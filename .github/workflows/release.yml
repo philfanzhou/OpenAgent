@@ -1,7 +1,8 @@
 name: Release
 
-# 发布流水线：v*.*.* 标签触发。先以 Engine 镜像的 runtime-tests 目标跑真实 OpenCode 回归，
-# 通过后把四个镜像推送到 GHCR，并上传 Compose 部署包。
+# 发布流水线：v*.*.* 标签触发。先校验版本号，再以 Engine 镜像的 runtime-tests 目标跑真实 OpenCode 回归，
+# 通过后把四个镜像推送到 GHCR、上传 Compose 部署包，最后创建 GitHub Release 并附上部署包。
+# 带 "-" 的标签（如 v1.0.0-rc1）按预发布处理：Release 标记为 Pre-release，latest 不动。
 # Engine 镜像行为依赖内嵌的 OpenCode 版本，版本标签带 -oc<版本> 后缀以区分不同 OpenCode 基线。
 
 on:
@@ -18,6 +19,32 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  validate-version:
+    name: Validate version tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      prerelease: ${{ steps.version.outputs.prerelease }}
+      number: ${{ steps.version.outputs.number }}
+    steps:
+      - name: Validate semantic version
+        id: version
+        env:
+          VERSION_TAG: ${{ github.ref_name }}
+        run: |
+          pattern='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+          if [[ ! "$VERSION_TAG" =~ $pattern ]]; then
+            echo "Tag must use semantic versioning, for example v1.2.3 or v1.2.3-rc.1" >&2
+            exit 1
+          fi
+          if [[ "$VERSION_TAG" == *-* ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+          # The tag without its v prefix: what the image tags are named after.
+          echo "number=${VERSION_TAG#v}" >> "$GITHUB_OUTPUT"
+
   gate:
     name: OpenCode runtime regression gate
     runs-on: ubuntu-latest
@@ -45,7 +72,7 @@ jobs:
 
   publish:
     name: Publish ${{ matrix.name }} image
-    needs: gate
+    needs: [validate-version, gate]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -123,7 +150,7 @@ jobs:
 
   compose-bundle:
     name: Compose deployment bundle
-    needs: gate
+    needs: [validate-version, gate]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -169,3 +196,41 @@ jobs:
         with:
           name: openagent-compose-bundle-${{ github.ref_name }}
           path: bundle
+
+  release:
+    name: Publish GitHub Release
+    # 排在镜像和部署包之后：任何一个没有成功，就不宣布这个版本。
+    needs: [validate-version, publish, compose-bundle]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download compose bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: openagent-compose-bundle-${{ github.ref_name }}
+          path: bundle
+
+      - name: Package compose bundle
+        env:
+          VERSION: ${{ needs.validate-version.outputs.number }}
+        run: |
+          archive="openagent-compose-bundle-v$VERSION.tar.gz"
+          tar --create --gzip --file "$archive" --directory bundle .
+          sha256sum "$archive" > "$archive.sha256"
+          ls -lh "$archive" "$archive.sha256"
+
+      # 本作业不检出仓库，所以要告诉 gh 发布到哪个仓库。
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          VERSION_TAG: ${{ github.ref_name }}
+          PRERELEASE: ${{ needs.validate-version.outputs.prerelease }}
+        run: |
+          arguments=("$VERSION_TAG" --verify-tag --generate-notes --title "$VERSION_TAG" openagent-compose-bundle-*.tar.gz openagent-compose-bundle-*.tar.gz.sha256)
+          if [[ "$PRERELEASE" == "true" ]]; then
+            arguments+=(--prerelease)
+          fi
+          gh release create "${arguments[@]}"
