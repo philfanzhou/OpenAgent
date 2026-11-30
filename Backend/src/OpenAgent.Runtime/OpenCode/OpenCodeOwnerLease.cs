@@ -54,5 +54,5 @@ internal static class OpenCodeOwnerLease
     }
 
     // EAGAIN/EWOULDBLOCK on Linux/macOS and sharing/lock violations on Windows.
-    private static bool IsLockContention(IOException error) => (error.HResult & 0xffff) is 11 or 35 or 32 or 33;
+    internal static bool IsLockContention(IOException error) => (error.HResult & 0xffff) is 11 or 35 or 32 or 33;
 }

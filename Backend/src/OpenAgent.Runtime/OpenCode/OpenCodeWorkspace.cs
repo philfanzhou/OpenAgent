@@ -5,6 +5,11 @@ namespace OpenAgent.Runtime.OpenCode;
 /// <summary>Private storage for a trusted service identity; does not isolate processes sharing that identity.</summary>
 internal static class OpenCodeWorkspace
 {
+    internal static readonly string ProcessOwnershipFile = Path.Combine(".state", "process-owner");
+
+    internal static bool IsProcessHomeName(string? name) => name is { Length: 34 }
+        && name.StartsWith("p-", StringComparison.Ordinal) && Guid.TryParseExact(name.AsSpan(2), "N", out _);
+
     internal static void CreatePrivateDirectory(string path)
     {
         if (OperatingSystem.IsWindows())
@@ -57,7 +62,7 @@ internal static class OpenCodeWorkspace
         foreach (string directory in RuntimeDirectories)
         {
             string path = Path.Combine(home, directory);
-            if (!Directory.Exists(path)) continue;
+            if (!Directory.Exists(path) && !File.Exists(path)) continue;
             Exception? failure = TryDelete(path);
             if (failure is not null) OpenCodeLog.CleanupFailure(logger, directory, failure.GetType().Name);
         }
@@ -67,6 +72,7 @@ internal static class OpenCodeWorkspace
     [
         .. OpenCodeProcess.StateVariables.Values.Distinct(StringComparer.Ordinal)
             .Where(name => name != "data").Select(name => Path.Combine(".state", name)),
+        ProcessOwnershipFile,
         ".file-exchange"
     ];
 }

@@ -156,7 +156,8 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
         OpenCodeWorkspace.CreatePrivateDirectory(settings.WorkspaceRoot);
         OpenCodeWorkspace.CreatePrivateDirectory(root);
         using FileStream ownerLease = await OpenCodeOwnerLease.AcquireAsync(parent, cancellationToken).ConfigureAwait(false);
-        await using OpenCodeSessionState? state = durable ? new(parent) : null;
+        await using OpenCodeSessionState sessionLease = await OpenCodeSessionState.AcquireAsync(parent, cancellationToken).ConfigureAwait(false);
+        OpenCodeSessionState? state = durable ? sessionLease : null;
         // 复用键 = 会话归属 + 启动身份：追问轮次命中保活进程，冷启动只在空闲窗口外支付。
         string leaseKey = owner + "/" + OpenCodeProcess.Identity(Launch, invocation, settings.AllowedNativeTools)
             + "/" + await OpenCodeSkills.FingerprintAsync(invocation.Skills, cancellationToken).ConfigureAwait(false);

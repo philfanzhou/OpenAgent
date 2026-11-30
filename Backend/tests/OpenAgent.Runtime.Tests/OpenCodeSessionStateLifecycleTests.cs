@@ -57,7 +57,7 @@ public sealed class OpenCodeSessionStateLifecycleTests
             });
 
             string home = Assert.Single(Directory.GetDirectories(durable, "p-*", SearchOption.AllDirectories));
-            Assert.Equal("data", Path.GetFileName(Assert.Single(Directory.GetDirectories(Path.Combine(home, ".state")))));
+            Assert.Equal("data", Path.GetFileName(Assert.Single(Directory.GetFileSystemEntries(Path.Combine(home, ".state")))));
             Assert.True(File.Exists(Path.Combine(home, ".state", "data", "opencode", "opencode.db")));
             Assert.Empty(Directory.GetDirectories(Path.Combine(home, ".state"), "tmp"));
             Assert.Empty(Directory.GetDirectories(home, ".file-exchange"));
@@ -76,24 +76,108 @@ public sealed class OpenCodeSessionStateLifecycleTests
         try
         {
             await using ModelFixture model = await ModelFixture.StartAsync((context, _) => ModelFixture.TextAsync(context, "answer"));
-            for (int round = 1; round <= 2; round++)
+            await using RuntimeFixture runtime = new(model.Endpoint, config => config["OpenCode:SessionStateRoot"] = durable);
+            await runtime.CollectAsync(runtime.Request with
             {
-                await using RuntimeFixture runtime = new(model.Endpoint, config => config["OpenCode:SessionStateRoot"] = durable);
-                // 第二轮换了指令：启动身份变化，第一轮的主目录不再可复用。
-                await runtime.CollectAsync((round == 1 ? runtime.Request : runtime.Request with { Instructions = "Answer briefly." }) with
-                {
-                    HistoryCheckpoint = round == 1 ? "initial" : "committed-first",
-                    CommitAsync = _ => Task.FromResult<string?>(round == 1 ? "committed-first" : "committed-second")
-                });
-            }
+                HistoryCheckpoint = "initial",
+                CommitAsync = _ => Task.FromResult<string?>("committed-first")
+            });
+            string oldHome = Assert.Single(Directory.GetDirectories(durable, "p-*", SearchOption.AllDirectories));
+            string backup = Path.Combine(Path.GetDirectoryName(oldHome)!, "p-backup");
+            Directory.CreateDirectory(backup);
+            string backupFile = Path.Combine(backup, "keep.txt");
+            await File.WriteAllTextAsync(backupFile, "backup");
 
-            string home = Assert.Single(Directory.GetDirectories(durable, "p-*", SearchOption.AllDirectories));
+            await runtime.CollectAsync(runtime.Request with
+            {
+                Instructions = "Answer briefly.",
+                HistoryCheckpoint = "committed-first",
+                CommitAsync = _ => Task.FromResult<string?>("committed-second")
+            });
+
+            Assert.False(Directory.Exists(oldHome));
+            Assert.Equal("backup", await File.ReadAllTextAsync(backupFile));
+            string home = Assert.Single(Directory.GetDirectories(durable, "p-*", SearchOption.AllDirectories)
+                .Where(path => OpenCodeWorkspace.IsProcessHomeName(Path.GetFileName(path))));
             OpenCodeSessionState.Snapshot snapshot = JsonSerializer.Deserialize<OpenCodeSessionState.Snapshot>(
                 await File.ReadAllTextAsync(Assert.Single(Directory.GetFiles(durable, Manifest, SearchOption.AllDirectories))))!;
             Assert.Equal(Path.GetFileName(home), snapshot.Home);
         }
         finally
         {
+            if (Directory.Exists(durable)) Directory.Delete(durable, recursive: true);
+        }
+    }
+
+    [OpenCodeTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RetiringOldKeeper_PreservesTheReplacementProcessesRuntimeState(bool replacementIdle)
+    {
+        string durable = Path.Combine(Path.GetTempPath(), "acp-state-replacement-" + Guid.NewGuid().ToString("N"));
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(30));
+        TaskCompletionSource nextPrompt = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource finishPrompt = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int calls = 0;
+        try
+        {
+            await using ModelFixture model = await ModelFixture.StartAsync(async (context, _) =>
+            {
+                if (Interlocked.Increment(ref calls) == 2)
+                {
+                    nextPrompt.TrySetResult();
+                    await finishPrompt.Task.WaitAsync(context.RequestAborted);
+                }
+                await ModelFixture.TextAsync(context, "answer");
+            });
+            void Configure(Dictionary<string, string?> config)
+            {
+                config["OpenCode:SessionStateRoot"] = durable;
+                config["OpenCode:KeepAliveSeconds"] = "60";
+            }
+
+            await using RuntimeFixture replacement = new(model.Endpoint, Configure);
+            string temp;
+            Task followUp;
+            await using (RuntimeFixture old = new(model.Endpoint, Configure))
+            {
+                await old.CollectAsync(old.Request with
+                {
+                    HistoryCheckpoint = "initial",
+                    CommitAsync = _ => Task.FromResult<string?>("committed")
+                }, timeout.Token);
+                Assert.Equal(1, old.Keeper.KeptCount);
+                string home = Assert.Single(Directory.GetDirectories(durable, "p-*", SearchOption.AllDirectories));
+                temp = Path.Combine(home, ".state", "tmp");
+
+                if (replacementIdle) finishPrompt.TrySetResult();
+                followUp = replacement.CollectAsync(replacement.Request with
+                {
+                    HistoryCheckpoint = "committed",
+                    CommitAsync = _ => Task.FromResult<string?>("next")
+                }, timeout.Token);
+                if (replacementIdle)
+                {
+                    await followUp;
+                    Assert.Equal(1, replacement.Keeper.KeptCount);
+                }
+                else
+                {
+                    if (await Task.WhenAny(nextPrompt.Task, followUp).WaitAsync(timeout.Token) == followUp) await followUp;
+                    await nextPrompt.Task.WaitAsync(timeout.Token);
+                }
+                Assert.Equal(home, Assert.Single(Directory.GetDirectories(durable, "p-*", SearchOption.AllDirectories)));
+                Assert.True(Directory.Exists(temp));
+            }
+
+            bool preserved = Directory.Exists(temp);
+            finishPrompt.TrySetResult();
+            await followUp;
+            Assert.True(preserved, "The prior keeper removed the replacement process's temporary directory.");
+        }
+        finally
+        {
+            finishPrompt.TrySetResult();
             if (Directory.Exists(durable)) Directory.Delete(durable, recursive: true);
         }
     }

@@ -155,8 +155,7 @@ internal sealed class OpenCodeSessionStateSweeper : IHostedService
             string name = entry.Name;
             if (entry is DirectoryInfo)
             {
-                if (name.Length != 34 || !name.StartsWith("p-", StringComparison.Ordinal)
-                    || !Guid.TryParseExact(name.AsSpan(2), "N", out _)) return false;
+                if (!OpenCodeWorkspace.IsProcessHomeName(name)) return false;
             }
             else if (name is not ("session.lock" or "committed-session.json" or OpenCodeOwnerLease.FileName)
                 && !(name.StartsWith("checkpoint-", StringComparison.Ordinal) && name.EndsWith(".tmp", StringComparison.Ordinal)
