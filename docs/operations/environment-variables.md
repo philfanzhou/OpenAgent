@@ -155,16 +155,18 @@ Redis 行为细节见 [Redis 集成](../integrations/redis-engine.md)。
 | `OpenCode__SessionStateRoot` | `%LOCALAPPDATA%\openagent\sessions`（镜像 `/home/app/openagent-sessions`） | 已提交原生会话状态根目录，必须绝对路径，否则启动校验失败；应挂持久卷 |
 | `OpenCode__RequestTimeoutSeconds` | `30` | 单 JSON-RPC 请求超时（1..3600） |
 | `OpenCode__TurnTimeoutSeconds` | `1800` | 单轮对话超时（1..86400） |
-| `OpenCode__MaxConcurrentTurns` | `8`（1..128） | 并发轮上限 |
+| `OpenCode__MaxConcurrentTurns` | `8`（1..128） | 并发轮上限；每个在跑轮次独占一个 OpenCode 进程 |
 | `OpenCode__MaxPromptCharacters` | `2097152` | 提示词长度上限 |
 | `OpenCode__LogUsageUpdates` | `false` | usage_update 事件日志开关 |
-| `OpenCode__KeepAliveSeconds` | `0`（关闭） | 空闲进程保活复用窗口 |
-| `OpenCode__MaxKeptProcesses` | `8` | 保活进程池上限 |
+| `OpenCode__KeepAliveSeconds` | `300`（0..86400） | 空闲进程保活复用窗口；窗口内同一会话追问免付进程冷启动（约省 2 秒），每个保活进程驻留约 0.5 GB。0 关闭：每轮结束回收进程 |
+| `OpenCode__MaxKeptProcesses` | `16`（1..128） | 保活进程池上限；池满时淘汰最久未使用的空闲进程。与并发上限之和是进程数上限，按内存预算设置，见下方"内存预算" |
 | `OpenCode__MaxSessionsPerProcess` | `64` | 单进程会话数上限 |
 | `OpenCode__SessionStateRetentionDays` | `14`（0..3650） | 已提交原生会话状态的保留天数，自最后一次成功提交起算，超期且无进程在用即回收；0 表示不按时间回收，大于 0 时必须长于 `KeepAliveSeconds` |
 | `OpenCode__AllowedNativeTools__0..n` | 空（Development json：`read,edit,write,bash`） | 放行给模型的 OpenCode 原生工具名。平台已无独立代码执行沙箱：需要模型执行代码时须在此放行（如 `bash`），放行即把对应主机读写/执行面交给 harness 进程 |
 
 宿主会向 OpenCode 子进程白名单透传 `NODE_TLS_REJECT_UNAUTHORIZED`、`NODE_EXTRA_CA_CERTS`（自签模型端点场景）及 `PATH`/`PATHEXT`/`COMSPEC`/`SystemRoot`/`WINDIR`。`OPENAGENT_MODEL_API_KEY`、`OPENCODE_CONFIG_CONTENT` 等由代码注入子进程，不是用户配置项。详见 [OpenCode 运行时](../integrations/opencode-runtime.md)。
+
+**内存预算。** 每个 OpenCode 进程空闲驻留约 0.5 GB（首轮峰值约 0.6 GB，建会话后短暂可到 0.75 GB），几乎全是进程私有内存，进程之间不共享；Engine 自身约 0.3 GB。进程数上限是 `MaxConcurrentTurns + MaxKeptProcesses`（在跑 + 保活），默认 8 + 16 = 24 个、约 13 GB，与宿主实际内存无关。容器内存上限应不小于 `0.5 GB + 0.55 GB × (MaxConcurrentTurns + MaxKeptProcesses)` 并留出约 25% 余量；不足时优先调低 `MaxKeptProcesses`（只影响追问是否要付冷启动，不影响吞吐），其次调低 `MaxConcurrentTurns`；只缩短 `KeepAliveSeconds` 不解决问题，它只决定负载停止后内存多快回落。16 GB 主机（容器上限 9.5 GB，2026-11-30 实测，8 并发新会话持续 90 秒）：默认配置 24 个进程触顶，7 次 OOM、4 轮失败、整轮 p50 29.7 秒；只把 `MaxKeptProcesses` 改成 4 后 128/128 成功、容器峰值 5.9 GB、整轮 p50 5.8 秒；改成 8 时 105/105 成功、峰值 7.6 GB；保活改成 60 或 120 秒而空闲上限仍为 16 时负载期间照样触顶（各 6 次 OOM）。
 
 ### 5.7 文件资产 / 对象存储（Engine）
 
