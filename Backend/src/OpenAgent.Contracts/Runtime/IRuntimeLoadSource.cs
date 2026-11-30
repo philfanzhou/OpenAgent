@@ -1,8 +1,9 @@
 namespace OpenAgent.Contracts.Runtime;
 
 /// <summary>
-/// 一个 Engine 上聊天运行时的占用：正在执行和等待名额的轮次数、名额容量，以及保活进程数。
-/// Engine 随心跳上报，Router 据此优先选择较空闲的实例；同一份数值也作为指标暴露。
+/// 单个已注册运行时的轮次占用、名额容量和空闲保活进程数。
+/// Engine 使用已注册来源计算心跳负载并暴露指标，当前来源为 OpenCode。
+/// Router 动态发现优先使用会话亲和结果，其余选择按心跳负载排序。
 /// </summary>
 public interface IRuntimeLoadSource
 {

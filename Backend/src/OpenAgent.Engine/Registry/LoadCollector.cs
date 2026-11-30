@@ -3,12 +3,18 @@ using OpenAgent.Contracts.Runtime;
 namespace OpenAgent.Engine.Registry;
 
 /// <summary>
-/// 随心跳上报的 Engine 负载（0–100）。取两类信号里较大的一个：聊天运行时的名额饱和度
-/// （在跑加排队的轮次占名额容量的比例），以及宿主自身的压力（内存、GC、线程池）。
+/// 随心跳上报 Engine 负载（0–100），取已注册运行时的名额饱和度与 Engine 进程压力的较大值。
 /// </summary>
-internal sealed class LoadCollector(IReadOnlyList<IRuntimeLoadSource>? runtimeLoad = null)
+internal sealed class LoadCollector(
+    IReadOnlyList<IRuntimeLoadSource>? runtimeLoad = null,
+    TimeProvider? timeProvider = null,
+    Func<TimeSpan>? getTotalGcPauseDuration = null)
 {
     private readonly IReadOnlyList<IRuntimeLoadSource> _runtimeLoad = runtimeLoad ?? [];
+    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
+    private readonly Func<TimeSpan> _getTotalGcPauseDuration = getTotalGcPauseDuration ?? GC.GetTotalPauseDuration;
+    private readonly object _gcSampleLock = new();
+    private (long Timestamp, TimeSpan TotalPause)? _lastGcSample;
 
     internal int GetCurrentLoad()
     {
@@ -25,7 +31,7 @@ internal sealed class LoadCollector(IReadOnlyList<IRuntimeLoadSource>? runtimeLo
         }
     }
 
-    /// <summary>在跑加排队的轮次占名额容量的比例：开始排队就越接近 100，满了就是 100。</summary>
+    /// <summary>运行与排队轮次占名额容量的比例，保留在 0–100 的上报范围内。</summary>
     internal int GetTurnSaturation()
     {
         int capacity = 0;
@@ -40,6 +46,7 @@ internal sealed class LoadCollector(IReadOnlyList<IRuntimeLoadSource>? runtimeLo
             : 0;
     }
 
+    /// <summary>Engine 托管堆占 GC 可用内存的比例。</summary>
     internal int GetMemoryPressure()
     {
         try
@@ -57,12 +64,28 @@ internal sealed class LoadCollector(IReadOnlyList<IRuntimeLoadSource>? runtimeLo
         }
     }
 
-    /// <summary>GC 压力是当前信号：自上次垃圾回收以来花在暂停上的时间占比，不是进程启动以来的累计次数。</summary>
+    /// <summary>两次心跳采样间的 GC 暂停时间占比。第一次采样建立基线。</summary>
     internal int GetGcPressure()
     {
         try
         {
-            return Math.Clamp((int)GC.GetGCMemoryInfo().PauseTimePercentage, 0, 100);
+            lock (_gcSampleLock)
+            {
+                TimeSpan totalPause = _getTotalGcPauseDuration();
+                long timestamp = _timeProvider.GetTimestamp();
+                if (_lastGcSample is not { } previous)
+                {
+                    _lastGcSample = (timestamp, totalPause);
+                    return 0;
+                }
+
+                TimeSpan elapsed = _timeProvider.GetElapsedTime(previous.Timestamp, timestamp);
+                if (elapsed <= TimeSpan.Zero) return 0;
+
+                _lastGcSample = (timestamp, totalPause);
+                double percentage = 100.0 * (totalPause - previous.TotalPause).Ticks / elapsed.Ticks;
+                return (int)Math.Clamp(percentage, 0, 100);
+            }
         }
         catch
         {

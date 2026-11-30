@@ -5,9 +5,7 @@ using OpenAgent.Contracts.Runtime;
 namespace OpenAgent.Engine.Registry;
 
 /// <summary>
-/// 把聊天运行时的占用暴露为指标：在跑与排队的轮次数、保活进程数。它们是当前值而非累计量，
-/// 采集时读取；没有注册任何运行时的组合（纯测试宿主）上报 0。
-/// 随宿主启动，保证仪表从进程启动起就可采集。
+/// 随宿主启动，采集已注册运行时负载来源的当前占用。当前来源为 OpenCode，空集合上报 0。
 /// </summary>
 internal sealed class RuntimeLoadMetrics : IHostedService, IDisposable
 {
@@ -21,15 +19,15 @@ internal sealed class RuntimeLoadMetrics : IHostedService, IDisposable
         _meter.CreateObservableUpDownCounter(
             "openagent_engine_runtime_active_turns",
             () => Sum(source => source.ActiveTurns),
-            description: "Turns that hold a runtime slot and are executing.");
+            description: "Executing turns reported by runtime load sources (currently OpenCode).");
         _meter.CreateObservableUpDownCounter(
             "openagent_engine_runtime_queued_turns",
             () => Sum(source => source.QueuedTurns),
-            description: "Turns that arrived and are waiting for a runtime slot.");
+            description: "Queued turns reported by runtime load sources (currently OpenCode).");
         _meter.CreateObservableUpDownCounter(
             "openagent_engine_runtime_kept_processes",
             () => Sum(source => source.KeptProcesses),
-            description: "Idle runtime processes kept alive for reuse.");
+            description: "Idle processes kept alive for reuse, reported by runtime load sources (currently OpenCode).");
     }
 
     internal Meter Meter => _meter;

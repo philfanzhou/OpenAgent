@@ -47,6 +47,36 @@ public sealed class LoadCollectorTests
         Assert.Equal(100, new LoadCollector([new FixedLoadSource(8, 0, 8)]).GetCurrentLoad());
         Assert.InRange(new LoadCollector([new FixedLoadSource(3, 0, 8)]).GetCurrentLoad(), 37, 100);
     }
+
+    [Fact]
+    public void GetGcPressure_UsesPauseAndElapsedTimeSincePreviousSample()
+    {
+        SamplingClock clock = new();
+        TimeSpan totalPause = TimeSpan.FromMinutes(15);
+        LoadCollector collector = new(timeProvider: clock, getTotalGcPauseDuration: () => totalPause);
+        clock.Advance(TimeSpan.FromHours(24));
+
+        Assert.Equal(0, collector.GetGcPressure());
+
+        clock.Advance(TimeSpan.FromSeconds(10));
+        totalPause += TimeSpan.FromSeconds(2);
+        Assert.Equal(20, collector.GetGcPressure());
+
+        clock.Advance(TimeSpan.FromSeconds(5));
+        Assert.Equal(0, collector.GetGcPressure());
+
+        clock.Advance(TimeSpan.FromSeconds(4));
+        totalPause += TimeSpan.FromSeconds(1);
+        Assert.Equal(25, collector.GetGcPressure());
+    }
+
+    private sealed class SamplingClock : TimeProvider
+    {
+        private long _timestamp;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => _timestamp;
+        internal void Advance(TimeSpan elapsed) => _timestamp += elapsed.Ticks;
+    }
 }
 
 public sealed class RuntimeLoadMetricsTests
