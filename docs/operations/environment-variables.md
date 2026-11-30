@@ -155,18 +155,22 @@ Redis 行为细节见 [Redis 集成](../integrations/redis-engine.md)。
 | `OpenCode__SessionStateRoot` | `%LOCALAPPDATA%\openagent\sessions`（镜像 `/home/app/openagent-sessions`） | 已提交原生会话状态根目录，必须绝对路径，否则启动校验失败；应挂持久卷 |
 | `OpenCode__RequestTimeoutSeconds` | `30` | 单 JSON-RPC 请求超时（1..3600） |
 | `OpenCode__TurnTimeoutSeconds` | `1800` | 单轮对话超时（1..86400） |
-| `OpenCode__MaxConcurrentTurns` | `8`（1..128） | 并发轮上限 |
+| `OpenCode__MaxConcurrentTurns` | `8`（1..128） | 全局并发轮次上限，适用于独占和共享模式 |
 | `OpenCode__MaxPromptCharacters` | `2097152` | 提示词长度上限 |
 | `OpenCode__LogUsageUpdates` | `false` | usage_update 事件日志开关 |
-| `OpenCode__KeepAliveSeconds` | `300` | 空闲进程保活复用窗口，设为 0 即回收 |
-| `OpenCode__MaxKeptProcesses` | `16` | 独占模式空闲进程池上限 |
+| `OpenCode__KeepAliveSeconds` | `300`（0..86400） | 独占和共享进程的空闲保活窗口，设为 0 时空闲进程立即进入回收 |
+| `OpenCode__MaxKeptProcesses` | `16`（1..128） | 独占模式的空闲进程池上限，池满时淘汰最久未用的实例 |
 | `OpenCode__SharedSessionsPerProcess` | `1`（1..32） | 共享实例的并发会话上限，设为 1 使用独占模式 |
 | `OpenCode__MaxSharedProcesses` | `4`（1..128） | 每个 Engine 的共享 OpenCode 实例总数上限 |
 | `OpenCode__MaxSessionsPerProcess` | `64` | 单进程会话数上限 |
 | `OpenCode__SessionStateRetentionDays` | `14`（0..3650） | 已提交原生会话状态的保留天数，自最后一次成功提交起算，超期且无进程在用即回收；0 表示不按时间回收，大于 0 时必须长于 `KeepAliveSeconds` |
 | `OpenCode__AllowedNativeTools__0..n` | 空（Development json：`read,edit,write,bash`） | 放行给模型的 OpenCode 原生工具名。平台已无独立代码执行沙箱：需要模型执行代码时须在此放行（如 `bash`），放行即把对应主机读写/执行面交给 harness 进程 |
 
-宿主会向 OpenCode 子进程白名单透传 `NODE_TLS_REJECT_UNAUTHORIZED`、`NODE_EXTRA_CA_CERTS`（自签模型端点场景）及 `PATH`/`PATHEXT`/`COMSPEC`/`SystemRoot`/`WINDIR`。`OPENAGENT_MODEL_API_KEY`、`OPENCODE_CONFIG_CONTENT` 等由代码注入子进程，不是用户配置项。详见 [OpenCode 运行时](../integrations/opencode-runtime.md)。
+宿主会向 OpenCode 子进程白名单透传 `NODE_TLS_REJECT_UNAUTHORIZED`、`NODE_EXTRA_CA_CERTS`（自签模型端点场景）及 `PATH`/`PATHEXT`/`COMSPEC`/`SystemRoot`/`WINDIR`，以及宿主显式设置的 `BUN_JSC_*`（JavaScriptCore 运行时参数，见下方「降低单进程内存」）。`OPENAGENT_MODEL_API_KEY`、`OPENCODE_CONFIG_CONTENT` 等由代码注入子进程，不是用户配置项。详见 [OpenCode 运行时](../integrations/opencode-runtime.md)。
+
+**独占模式内存预算。** OpenCode 1.19.3 每个进程空闲约 0.5 GB，首轮约 0.6 GB，建会话期间短暂可到 0.75 GB。Engine 自身约 0.3 GB。默认独占模式按 `MaxConcurrentTurns + MaxKeptProcesses`（8 + 16）估算实例数。容器起始预算可取 `0.5 GB + 0.55 GB × (MaxConcurrentTurns + MaxKeptProcesses)`，再留约 25% 余量。2026-11-30 的 16 GB 主机实测中，Engine 容器限额 9.5 GiB，8 并发新会话持续 90 秒。空闲上限 16 时发生 7 次 OOM，成功 36/40；上限 8 时成功 105/105，容器峰值 7.6 GB；上限 4 时成功 128/128，容器峰值 5.9 GB。空闲上限仍为 16 时，把保活缩短到 60 秒或 120 秒，两组各发生 6 次 OOM。混用共享与独占模式时，两类实例的内存都纳入预算，按共享池的会话密度和实际负载校准。详见 [共享 ACP 进程](../integrations/opencode-runtime.md#共享-acp-进程)。
+
+**降低单进程内存（可选）。** 显式设置在 Engine 环境中的 `BUN_JSC_*` 参数会透传给 OpenCode，并参与独占与共享进程的启动身份。使用随仓库提供的 Compose 部署时，可将变量设在 `deploy/openagent/engine/.env`。OpenCode 1.19.3 使用 Bun。2026-11-30 的 WSL2 独占模式对照中，21 轮后空闲进程 RSS 为 526 MB，设置 `BUN_JSC_useDFGJIT=0` 后为 473 MB（约 −10%，追问 p50 接近基线）。设置 `BUN_JSC_useJIT=0` 后为 326 MB（约 −38%），冷启动整轮从 3.9 秒升至 7.1 秒，追问 p50 从 1.41 秒升至 1.63 秒。共享进程可同时使用这些参数，实际收益取决于 OpenCode 版本、并发与负载。升级运行时后重新测量。原对照中 `BUN_JSC_forceRAMSize`、`BUN_JSC_gcMaxHeapSize` 和 `BUN_GC_TIMER_INTERVAL` 等选项的变化在波动范围内。
 
 ### 5.7 文件资产 / 对象存储（Engine）
 

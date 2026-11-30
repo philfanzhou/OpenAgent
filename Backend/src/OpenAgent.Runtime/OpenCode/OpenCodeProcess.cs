@@ -236,6 +236,9 @@ internal static class OpenCodeProcess
     private static readonly string[] HostPassthroughVariables =
         ["PATH", "PATHEXT", "COMSPEC", "SystemRoot", "WINDIR", "NODE_TLS_REJECT_UNAUTHORIZED", "NODE_EXTRA_CA_CERTS"];
 
+    /// <summary>Forward the host's explicit JavaScriptCore options and include them in the launch identity.</summary>
+    private const string RuntimeTuningPrefix = "BUN_JSC_";
+
     /// <summary>
     /// 进程复用身份：实际可执行文件、参数与除进程私有状态目录外的受控环境（含模型端点、
     /// 密钥、指令与工具放行策略，含宿主放行的原生工具）完全一致才允许复用；状态目录路径不参与身份。
@@ -349,6 +352,13 @@ internal static class OpenCodeProcess
             if (Environment.GetEnvironmentVariable(name) is { } value)
             {
                 environment[name] = name == "PATH" ? FilterWindowsStoreAliases(value) : value;
+            }
+        }
+        foreach (System.Collections.DictionaryEntry entry in Environment.GetEnvironmentVariables())
+        {
+            if (entry.Key is string name && entry.Value is string value && name.StartsWith(RuntimeTuningPrefix, StringComparison.Ordinal))
+            {
+                environment[name] = value;
             }
         }
         environment["OPENAGENT_MODEL_API_KEY"] = model.ApiKey;
