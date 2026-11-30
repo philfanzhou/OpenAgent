@@ -22,6 +22,29 @@ internal sealed class OpenCodeSessionState : IAsyncDisposable
         _lease = new FileStream(path, leaseOptions);
     }
 
+    internal static async Task<OpenCodeSessionState> AcquireAsync(string parent, CancellationToken ct)
+    {
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            OpenCodeSessionState? state = TryAcquire(parent);
+            if (state is not null) return state;
+            await Task.Delay(25, ct).ConfigureAwait(false);
+        }
+    }
+
+    internal static OpenCodeSessionState? TryAcquire(string parent)
+    {
+        try
+        {
+            return new OpenCodeSessionState(parent);
+        }
+        catch (IOException error) when (OpenCodeOwnerLease.IsLockContention(error))
+        {
+            return null;
+        }
+    }
+
     internal async Task<Snapshot?> TakeAsync(string key, string? checkpoint, CancellationToken ct)
     {
         if (!File.Exists(ManifestPath)) return null;
@@ -40,8 +63,7 @@ internal sealed class OpenCodeSessionState : IAsyncDisposable
         File.Delete(ManifestPath);
         if (snapshot is null || snapshot.Key != key || string.IsNullOrEmpty(checkpoint)
             || snapshot.Checkpoint != checkpoint || string.IsNullOrWhiteSpace(snapshot.SessionId)
-            || string.IsNullOrEmpty(snapshot.Home) || snapshot.Home.Length != 34 || !snapshot.Home.StartsWith("p-", StringComparison.Ordinal)
-            || !Guid.TryParseExact(snapshot.Home[2..], "N", out _)) return null;
+            || !OpenCodeWorkspace.IsProcessHomeName(snapshot.Home)) return null;
         string home = Path.Combine(_parent, snapshot.Home);
         if (!Directory.Exists(home)) return null;
         OpenCodeWorkspace.CreatePrivateDirectory(home);
