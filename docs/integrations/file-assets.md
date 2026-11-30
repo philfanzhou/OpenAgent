@@ -121,7 +121,12 @@ HTML 在 `sandbox="allow-scripts"`（不含 `allow-same-origin`）的 iframe 中
 早已修复）。
 
 部署注意：SkiaSharp 含原生库 `libSkiaSharp`（Windows 随主包分发；Linux 通过显式引用的
-`SkiaSharp.NativeAssets.Linux` 提供 linux-x64/glibc 资产，匹配 Engine.Host 的
-`aspnet:10.0` bookworm 镜像）。`libSkiaSharp.so` 依赖系统 `libfontconfig1`，
+`SkiaSharp.NativeAssets.Linux` 提供 glibc 资产，匹配 Engine.Host 的 `aspnet:10.0` 镜像，
+当前基于 Ubuntu 24.04）。`libSkiaSharp.so` 依赖系统 `libfontconfig1`，
 Engine.Host Dockerfile 的构建与运行阶段已安装；若更换基础镜像或使用 Alpine（musl），
 需改用 `SkiaSharp.NativeAssets.Linux.NoDependencies` 变体。
+
+Engine.Host Dockerfile 按 BuildKit 的 `TARGETARCH` 选择 RID（amd64 → `linux-x64`，
+arm64 → `linux-arm64`）还原并发布。不带 RID 的 `dotnet publish` 会把 SkiaSharp 全平台
+原生库与 Windows PDB（约 490MB）一并复制进输出；按 RID 发布后 publish 层从约 512MB
+降到约 36MB。
