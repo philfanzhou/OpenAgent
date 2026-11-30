@@ -67,74 +67,55 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
         using CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(Math.Min(options.Value.TurnTimeoutSeconds,
             invocation.Profile.Runtime?.TurnTimeoutSeconds ?? options.Value.TurnTimeoutSeconds)));
-        try
+        using (slot)
         {
-            // Retry once with a fresh process when a kept-alive process dies before any
-            // event is yielded (no side effects yet), instead of failing the whole turn.
-            bool yielded = false;
-            for (int attempt = 0; ; attempt++)
+            // Retry once, before any event is delivered to the caller.
+            bool canRetry = true;
+            while (true)
             {
-                bool retry = false;
                 await using IAsyncEnumerator<AgentStreamEvent> events = RunCoreAsync(invocation, deadline.Token).GetAsyncEnumerator();
                 while (true)
                 {
-                    bool available = false;
-                try
-                {
-                    available = await events.MoveNextAsync().ConfigureAwait(false);
-                }
-                catch (Exception) when (deadline.IsCancellationRequested)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    throw new AgentException(AgentErrorCode.LlmTimeout, "本轮执行超过时间限制：请稍后重试；若持续超时请联系管理员调整超时配置。");
-                }
-                catch (AgentException)
-                {
-                    throw;
-                }
-                catch (Exception error) when (attempt == 0 && !yielded && !deadline.IsCancellationRequested
-                    && error is IOException or ObjectDisposedException or EndOfStreamException or JsonException)
-                {
-                    retry = true;
-                    logger.LogWarning(
-                        "OpenCode process exited before any output; retrying with a fresh process. TraceId={TraceId}, ErrorType={ErrorType}",
-                        invocation.Turn.TraceId,
-                        error.GetType().Name);
-                }
-                catch (Exception error)
-                {
-                    // 实测 OpenCode 的 RPC 错误 Message 会逐字回带 provider 响应体（可能含
-                    // 密钥材料/账户标识），原始异常不得进入 SSE、持久化、ProblemDetails 或日志。
-                    // 分类器只输出错误码 + 固定中文模板；TraceId/错误码/RPC 码（纯数字）入日志，
-                    // 管理员按 TraceId 可定位到具体类别——旧路径只记异常类型名，无从排查。
-                    AgentException classified = OpenCodeErrorClassifier.Classify(error);
-                    logger.LogWarning(
-                        "OpenCode turn failed. TraceId={TraceId}, ErrorCode={ErrorCode}, Diagnostic={Diagnostic}",
-                        invocation.Turn.TraceId,
-                        classified.ErrorCode,
-                        classified.Details);
-                    throw classified;
-                }
-                if (retry)
-                {
-                    break;
-                }
-                if (!available)
-                {
-                    break;
-                }
-                yielded = true;
-                yield return events.Current;
-                }
-                if (!retry)
-                {
-                    break;
+                    bool available;
+                    try
+                    {
+                        available = await events.MoveNextAsync().ConfigureAwait(false);
+                    }
+                    catch (Exception) when (deadline.IsCancellationRequested)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        throw new AgentException(AgentErrorCode.LlmTimeout, "本轮执行超过时间限制：请稍后重试；若持续超时请联系管理员调整超时配置。");
+                    }
+                    catch (AgentException)
+                    {
+                        throw;
+                    }
+                    catch (Exception error) when (canRetry && !deadline.IsCancellationRequested
+                        && error is IOException or ObjectDisposedException or JsonException)
+                    {
+                        canRetry = false;
+                        logger.LogWarning(
+                            "OpenCode process exited before any output; retrying with a fresh process. TraceId={TraceId}, ErrorType={ErrorType}",
+                            invocation.Turn.TraceId,
+                            error.GetType().Name);
+                        break;
+                    }
+                    catch (Exception error)
+                    {
+                        // RPC errors can include raw provider responses. Only log classified fields.
+                        AgentException classified = OpenCodeErrorClassifier.Classify(error);
+                        logger.LogWarning(
+                            "OpenCode turn failed. TraceId={TraceId}, ErrorCode={ErrorCode}, Diagnostic={Diagnostic}",
+                            invocation.Turn.TraceId,
+                            classified.ErrorCode,
+                            classified.Details);
+                        throw classified;
+                    }
+                    if (!available) yield break;
+                    canRetry = false;
+                    yield return events.Current;
                 }
             }
-        }
-        finally
-        {
-            slot.Dispose();
         }
     }
 
@@ -194,14 +175,8 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
                 OpenCodeAgentProcess process = shared.Agent;
                 previousNativeSession = restored?.SessionId;
                 string sessionHome = Path.Combine(parent, restored?.Home ?? "p-" + Guid.NewGuid().ToString("N"));
-                agent = new OpenCodeAgentProcess(process.Process, process.Client, process.Initialized, leaseKey, process.Home, sessionHome)
-                {
-                    SharedKey = sharedKey,
-                    SessionId = restored?.SessionId,
-                    HistoryCheckpoint = restored?.Checkpoint,
-                    ToolSchema = restored?.ToolSchema,
-                    ReportedCompactions = (restored?.ReportedCompactions ?? []).ToHashSet(StringComparer.Ordinal)
-                };
+                agent = new OpenCodeAgentProcess(process.Process, process.Client, process.Initialized,
+                    leaseKey, process.Home, restored, sessionHome) { SharedKey = sharedKey };
                 OpenCodeWorkspace.RemoveUnusedHomes(parent, sessionHome, logger);
                 OpenCodeWorkspace.CreatePrivateDirectory(sessionHome);
                 OpenCodeWorkspace.CreatePrivateDirectory(agent.Workspace);
@@ -224,10 +199,8 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
                     .Select(tool => new { tool.Name, tool.Description, tool.ParametersJsonSchema }))));
             InitializeResponse initialized = agent.Initialized;
             if (shared is null) agent.Sessions++;
-            bool resume = agent.SessionId is not null && invocation.HistoryCheckpoint is not null
-                && invocation.HistoryCheckpoint == agent.HistoryCheckpoint && schema == agent.ToolSchema
-                && initialized.AgentCapabilities?.SessionCapabilities?.Resume is not null
-                && initialized.AgentCapabilities?.SessionCapabilities?.Close is not null;
+            bool resume = agent.CanResumeSession && agent.SessionId is not null && invocation.HistoryCheckpoint is not null
+                && invocation.HistoryCheckpoint == agent.HistoryCheckpoint && schema == agent.ToolSchema;
             logger.LogInformation("Native context selection. TraceId={TraceId}, Mode={Mode}, Reason={Reason}",
                 invocation.Turn.TraceId, resume ? "Resume" : "Replay",
                 resume ? "CommittedCheckpoint" : agent.SessionId is null ? "NoCommittedNativeSession" : "CheckpointSchemaOrCapabilityChanged");
@@ -400,9 +373,7 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
                 : await invocation.CommitAsync(cancellationToken).ConfigureAwait(false);
             agent.SessionId = agent.HistoryCheckpoint is null ? null : session.SessionId;
             agent.ToolSchema = schema;
-            if (state is not null && agent.SessionId is not null
-                && initialized.AgentCapabilities?.SessionCapabilities?.Resume is not null
-                && initialized.AgentCapabilities?.SessionCapabilities?.Close is not null)
+            if (state is not null && agent.SessionId is not null && agent.CanResumeSession)
             {
                 if (shared is not null) OpenCodeSharedSessionStore.Touch(agent.Home, agent.SessionId, logger);
                 await state.CommitAsync(agent, cancellationToken).ConfigureAwait(false);
@@ -433,22 +404,17 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
             }
             finally
             {
-                // 独占进程立即回收。共享进程先停止接收新轮次，等现有轮次退出。
-                if (agent is null && shared is not null)
+                try
                 {
-                    await shared.ReleaseAsync(healthy: false).ConfigureAwait(false);
+                    if (!completed && agent is not null) state?.Invalidate();
                 }
-                else if (agent is not null)
+                finally
                 {
-                    try
+                    if (shared is not null)
                     {
-                        if (!completed) state?.Invalidate();
-                    }
-                    finally
-                    {
-                        if (shared is not null)
+                        try
                         {
-                            try
+                            if (agent is not null)
                             {
                                 using CancellationTokenSource cleanup = new(TimeSpan.FromSeconds(2));
                                 if (previousNativeSession is not null && previousNativeSession != openedNativeSession)
@@ -467,16 +433,16 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
                                     if (failure is not null) OpenCodeLog.CleanupFailure(logger, "shared-workspace", failure.GetType().Name);
                                 }
                             }
-                            finally
-                            {
-                                await shared.ReleaseAsync(completed).ConfigureAwait(false);
-                            }
                         }
-                        else
+                        finally
                         {
-                            if (!completed) agent.Persisted = false;
-                            await keeper.ReleaseAsync(agent, completed).ConfigureAwait(false);
+                            await shared.ReleaseAsync(completed && agent is not null).ConfigureAwait(false);
                         }
+                    }
+                    else if (agent is not null)
+                    {
+                        if (!completed) agent.Persisted = false;
+                        await keeper.ReleaseAsync(agent, completed).ConfigureAwait(false);
                     }
                 }
             }

@@ -7,9 +7,10 @@ using OpenAgent.Runtime.Acp.Protocol;
 
 namespace OpenAgent.Runtime.OpenCode;
 
-/// <summary>独占的进程与工作区；创建、复用和销毁始终使用同一个生命周期。</summary>
+/// <summary>进程句柄和当前会话的工作区及检查点。</summary>
 internal sealed class OpenCodeAgentProcess(
-    AcpProcess process, AcpClient client, InitializeResponse initialized, string key, string home, string? sessionHome = null)
+    AcpProcess process, AcpClient client, InitializeResponse initialized, string key, string home,
+    OpenCodeSessionState.Snapshot? restored = null, string? sessionHome = null)
 {
     internal AcpProcess Process { get; } = process;
     internal AcpClient Client { get; } = client;
@@ -22,13 +23,14 @@ internal sealed class OpenCodeAgentProcess(
     internal string? SharedKey { get; init; }
     internal DateTimeOffset IdleDeadline;
     internal int Sessions;
-    internal string? SessionId;
-    internal string? HistoryCheckpoint;
-    internal string? ToolSchema;
+    internal string? SessionId = restored?.SessionId;
+    internal string? HistoryCheckpoint = restored?.Checkpoint;
+    internal string? ToolSchema = restored?.ToolSchema;
     internal bool Persisted;
     internal FileStream? OwnerLease { get; init; }
     internal string? Generation { get; init; }
-    internal HashSet<string> ReportedCompactions { get; set; } = [];
+    internal HashSet<string> ReportedCompactions { get; } = (restored?.ReportedCompactions ?? []).ToHashSet(StringComparer.Ordinal);
+    internal bool CanResumeSession => Initialized.AgentCapabilities?.SessionCapabilities is { Resume: not null, Close: not null };
     internal bool IsAlive => !Process.Exit.IsCompleted && !Client.Connection.Completion.IsCompleted;
 }
 
@@ -91,18 +93,14 @@ internal sealed class OpenCodeProcessKeeper : IAsyncDisposable
             FileInfo ownership = new(Path.Combine(home, OpenCodeWorkspace.ProcessOwnershipFile));
             if (ownership.Exists || ownership.LinkTarget is not null) OpenCodeWorkspace.RejectLink(ownership);
             File.WriteAllText(ownership.FullName, generation);
-            process = AcpProcess.Start(start);
-            client = new AcpClient(process.Transport, options: new()
+            (process, client, InitializeResponse initialized) = await OpenCodeProcess.StartAsync(start, new()
             {
                 RequestTimeout = TimeSpan.FromSeconds(_options.RequestTimeoutSeconds)
-            });
-            InitializeResponse initialized = await client.InitializeAsync(new("OpenAgent", "1"), ct).ConfigureAwait(false);
-            return new OpenCodeAgentProcess(process, client, initialized, key, home)
+            }, _logger, ct).ConfigureAwait(false);
+            return new OpenCodeAgentProcess(process, client, initialized, key, home, restored)
             {
                 OwnerLease = OpenCodeOwnerLease.Pin(parent),
-                Generation = generation,
-                SessionId = restored?.SessionId, HistoryCheckpoint = restored?.Checkpoint, ToolSchema = restored?.ToolSchema,
-                ReportedCompactions = (restored?.ReportedCompactions ?? []).ToHashSet(StringComparer.Ordinal)
+                Generation = generation
             };
         }
         catch
@@ -214,15 +212,7 @@ internal sealed class OpenCodeProcessKeeper : IAsyncDisposable
 
     private async Task DestroyAsync(AcpClient? client, AcpProcess? process, string home, bool preserveState = false, bool canClean = true)
     {
-        foreach (IAsyncDisposable? resource in new IAsyncDisposable?[] { client, process })
-        {
-            if (resource is null)
-            {
-                continue;
-            }
-            try { await resource.DisposeAsync().ConfigureAwait(false); }
-            catch (Exception error) { OpenCodeLog.CleanupFailure(_logger, resource.GetType().Name, error.GetType().Name); }
-        }
+        await OpenCodeProcess.StopAsync(client, process, _logger).ConfigureAwait(false);
         if (!canClean) return;
         if (preserveState)
         {

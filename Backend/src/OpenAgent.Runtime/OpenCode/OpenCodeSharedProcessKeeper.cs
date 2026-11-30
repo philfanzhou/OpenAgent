@@ -135,20 +135,15 @@ internal sealed class OpenCodeSharedProcessKeeper : IAsyncDisposable
         {
             databaseLease = OpenCodeSessionState.TryAcquire(home);
             if (databaseLease is null) return null;
-            process = AcpProcess.Start(OpenCodeProcess.Create(launch, invocation, _options.AllowedNativeTools, home));
-            client = new AcpClient(process.Transport, options: new()
-            {
-                RequestTimeout = TimeSpan.FromSeconds(_options.RequestTimeoutSeconds),
-                MaxSessions = _options.SharedSessionsPerProcess,
-                IsolateSessionFailures = true
-            });
-            InitializeResponse initialized = await client.InitializeAsync(new("OpenAgent", "1"), startup.Token).ConfigureAwait(false);
-            if (initialized.AgentCapabilities?.SessionCapabilities?.Close is null
-                || initialized.AgentCapabilities?.SessionCapabilities?.Resume is null)
-            {
-                return null;
-            }
+            (process, client, InitializeResponse initialized) = await OpenCodeProcess.StartAsync(
+                OpenCodeProcess.Create(launch, invocation, _options.AllowedNativeTools, home), new()
+                {
+                    RequestTimeout = TimeSpan.FromSeconds(_options.RequestTimeoutSeconds),
+                    MaxSessions = _options.SharedSessionsPerProcess,
+                    IsolateSessionFailures = true
+                }, _logger, startup.Token).ConfigureAwait(false);
             OpenCodeAgentProcess agent = new(process, client, initialized, string.Empty, home);
+            if (!agent.CanResumeSession) return null;
             using CancellationTokenSource prune = CancellationTokenSource.CreateLinkedTokenSource(startup.Token);
             prune.CancelAfter(TimeSpan.FromSeconds(2));
             await OpenCodeSharedSessionStore.PruneAsync(agent, _options.SessionStateRetentionDays, _logger, prune.Token)
@@ -166,7 +161,7 @@ internal sealed class OpenCodeSharedProcessKeeper : IAsyncDisposable
             {
                 try
                 {
-                    await DisposeResourcesAsync(client, process).ConfigureAwait(false);
+                    await OpenCodeProcess.StopAsync(client, process, _logger).ConfigureAwait(false);
                 }
                 finally
                 {
@@ -239,7 +234,7 @@ internal sealed class OpenCodeSharedProcessKeeper : IAsyncDisposable
             using (worker.OwnerLease)
             await using (worker.DatabaseLease)
             {
-                await DisposeResourcesAsync(worker.Agent.Client, worker.Agent.Process).ConfigureAwait(false);
+                await OpenCodeProcess.StopAsync(worker.Agent.Client, worker.Agent.Process, _logger).ConfigureAwait(false);
                 OpenCodeWorkspace.ReleaseRuntimeState(entry.Home, _logger);
             }
         }
@@ -250,16 +245,6 @@ internal sealed class OpenCodeSharedProcessKeeper : IAsyncDisposable
                 _entries.Remove(entry.Home);
                 SignalLocked();
             }
-        }
-    }
-
-    private async Task DisposeResourcesAsync(AcpClient? client, AcpProcess? process)
-    {
-        foreach (IAsyncDisposable? resource in new IAsyncDisposable?[] { client, process })
-        {
-            if (resource is null) continue;
-            try { await resource.DisposeAsync().ConfigureAwait(false); }
-            catch (Exception error) { OpenCodeLog.CleanupFailure(_logger, resource.GetType().Name, error.GetType().Name); }
         }
     }
 

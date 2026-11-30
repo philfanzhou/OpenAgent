@@ -4,11 +4,15 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Unicode;
+using Microsoft.Extensions.Logging;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Requests;
 using OpenAgent.Contracts.Runtime;
 using OpenAgent.Contracts.Security;
+using OpenAgent.Runtime.Acp.Client;
 using OpenAgent.Runtime.Acp.Processes;
+using OpenAgent.Runtime.Acp.Protocol;
+using OpenAgent.Runtime.Acp.Rpc;
 
 namespace OpenAgent.Runtime.OpenCode;
 
@@ -192,6 +196,34 @@ internal static class OpenCodeProcess
             }
         }
         return string.Join(';', kept);
+    }
+
+    internal static async Task<(AcpProcess Process, AcpClient Client, InitializeResponse Initialized)> StartAsync(
+        AcpProcessOptions start, AcpConnectionOptions options, ILogger logger, CancellationToken ct)
+    {
+        AcpProcess process = AcpProcess.Start(start);
+        AcpClient? client = null;
+        try
+        {
+            client = new AcpClient(process.Transport, options: options);
+            InitializeResponse initialized = await client.InitializeAsync(new("OpenAgent", "1"), ct).ConfigureAwait(false);
+            return (process, client, initialized);
+        }
+        catch
+        {
+            await StopAsync(client, process, logger).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    internal static async Task StopAsync(AcpClient? client, AcpProcess? process, ILogger logger)
+    {
+        foreach (IAsyncDisposable? resource in new IAsyncDisposable?[] { client, process })
+        {
+            if (resource is null) continue;
+            try { await resource.DisposeAsync().ConfigureAwait(false); }
+            catch (Exception error) { OpenCodeLog.CleanupFailure(logger, resource.GetType().Name, error.GetType().Name); }
+        }
     }
 
     internal static AcpProcessOptions Create(
