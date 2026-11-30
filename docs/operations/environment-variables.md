@@ -164,9 +164,11 @@ Redis 行为细节见 [Redis 集成](../integrations/redis-engine.md)。
 | `OpenCode__SessionStateRetentionDays` | `14`（0..3650） | 已提交原生会话状态的保留天数，自最后一次成功提交起算，超期且无进程在用即回收；0 表示不按时间回收，大于 0 时必须长于 `KeepAliveSeconds` |
 | `OpenCode__AllowedNativeTools__0..n` | 空（Development json：`read,edit,write,bash`） | 放行给模型的 OpenCode 原生工具名。平台已无独立代码执行沙箱：需要模型执行代码时须在此放行（如 `bash`），放行即把对应主机读写/执行面交给 harness 进程 |
 
-宿主会向 OpenCode 子进程白名单透传 `NODE_TLS_REJECT_UNAUTHORIZED`、`NODE_EXTRA_CA_CERTS`（自签模型端点场景）及 `PATH`/`PATHEXT`/`COMSPEC`/`SystemRoot`/`WINDIR`。`OPENAGENT_MODEL_API_KEY`、`OPENCODE_CONFIG_CONTENT` 等由代码注入子进程，不是用户配置项。详见 [OpenCode 运行时](../integrations/opencode-runtime.md)。
+宿主会向 OpenCode 子进程白名单透传 `NODE_TLS_REJECT_UNAUTHORIZED`、`NODE_EXTRA_CA_CERTS`（自签模型端点场景）及 `PATH`/`PATHEXT`/`COMSPEC`/`SystemRoot`/`WINDIR`，以及宿主显式设置的 `BUN_JSC_*`（JavaScriptCore 运行时参数，见下方"降低单进程内存"）。`OPENAGENT_MODEL_API_KEY`、`OPENCODE_CONFIG_CONTENT` 等由代码注入子进程，不是用户配置项。详见 [OpenCode 运行时](../integrations/opencode-runtime.md)。
 
 **内存预算。** 每个 OpenCode 进程空闲驻留约 0.5 GB（首轮峰值约 0.6 GB，建会话后短暂可到 0.75 GB），几乎全是进程私有内存，进程之间不共享；Engine 自身约 0.3 GB。进程数上限是 `MaxConcurrentTurns + MaxKeptProcesses`（在跑 + 保活），默认 8 + 16 = 24 个、约 13 GB，与宿主实际内存无关。容器内存上限应不小于 `0.5 GB + 0.55 GB × (MaxConcurrentTurns + MaxKeptProcesses)` 并留出约 25% 余量；不足时优先调低 `MaxKeptProcesses`（只影响追问是否要付冷启动，不影响吞吐），其次调低 `MaxConcurrentTurns`；只缩短 `KeepAliveSeconds` 不解决问题，它只决定负载停止后内存多快回落。16 GB 主机（容器上限 9.5 GB，2026-11-30 实测，8 并发新会话持续 90 秒）：默认配置 24 个进程触顶，7 次 OOM、4 轮失败、整轮 p50 29.7 秒；只把 `MaxKeptProcesses` 改成 4 后 128/128 成功、容器峰值 5.9 GB、整轮 p50 5.8 秒；改成 8 时 105/105 成功、峰值 7.6 GB；保活改成 60 或 120 秒而空闲上限仍为 16 时负载期间照样触顶（各 6 次 OOM）。
+
+**降低单进程内存（可选）。** OpenCode 由 Bun 编译，宿主显式设置的 `BUN_JSC_*`（JavaScriptCore 运行时参数）会透传给子进程并参与进程复用身份，改动后不会复用按旧参数启动的空闲进程。隔离实测（WSL2，2026-11-30，`dev@e822965e`，OpenCode 1.19.3）：21 轮后空闲进程 526 MB → `BUN_JSC_useDFGJIT=0` 473 MB（−10%，时延不变）→ `BUN_JSC_useJIT=0` 326 MB（−38%；冷启动整轮 3.9 → 7.1 秒，追问 p50 1.41 → 1.63 秒）。只在按内存预算调低进程数之后仍然不够时使用。这些是 Bun 引擎参数，上游没有兼容性承诺，升级 OpenCode 后需要复测；`BUN_JSC_forceRAMSize`、`BUN_JSC_gcMaxHeapSize`、`BUN_GC_TIMER_INTERVAL` 以及 `OPENCODE_DISABLE_CHANNEL_DB`、`OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER`、`OPENCODE_DISABLE_EMBEDDED_WEB_UI`、`OPENCODE_FAST_BOOT` 实测无效，编译后的可执行文件也不接受 `--smol`、`--jitless` 这类 Bun 命令行参数。
 
 ### 5.7 文件资产 / 对象存储（Engine）
 

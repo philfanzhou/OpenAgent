@@ -237,6 +237,13 @@ internal static class OpenCodeProcess
         ["PATH", "PATHEXT", "COMSPEC", "SystemRoot", "WINDIR", "NODE_TLS_REJECT_UNAUTHORIZED", "NODE_EXTRA_CA_CERTS"];
 
     /// <summary>
+    /// JavaScriptCore 运行时参数的透传前缀：OpenCode 由 Bun 编译，宿主显式设置的 BUN_JSC_*（如关闭 JIT
+    /// 以降低每个进程的驻留内存）进入子进程环境并参与进程复用身份。只影响 JS 引擎的执行策略，
+    /// 不涉及凭据或主机访问面；可执行文件不是 Bun 构建时上游忽略这些变量。
+    /// </summary>
+    private const string RuntimeTuningPrefix = "BUN_JSC_";
+
+    /// <summary>
     /// 进程复用身份：实际可执行文件、参数与除进程私有状态目录外的受控环境（含模型端点、
     /// 密钥、指令与工具放行策略，含宿主放行的原生工具）完全一致才允许复用；状态目录路径不参与身份。
     /// </summary>
@@ -349,6 +356,13 @@ internal static class OpenCodeProcess
             if (Environment.GetEnvironmentVariable(name) is { } value)
             {
                 environment[name] = name == "PATH" ? FilterWindowsStoreAliases(value) : value;
+            }
+        }
+        foreach (System.Collections.DictionaryEntry entry in Environment.GetEnvironmentVariables())
+        {
+            if (entry.Key is string name && entry.Value is string value && name.StartsWith(RuntimeTuningPrefix, StringComparison.Ordinal))
+            {
+                environment[name] = value;
             }
         }
         environment["OPENAGENT_MODEL_API_KEY"] = model.ApiKey;
