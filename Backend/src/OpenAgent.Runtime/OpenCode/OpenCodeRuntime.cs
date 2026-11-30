@@ -199,11 +199,14 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
                     .Select(tool => new { tool.Name, tool.Description, tool.ParametersJsonSchema }))));
             InitializeResponse initialized = agent.Initialized;
             if (shared is null) agent.Sessions++;
-            bool resume = agent.CanResumeSession && agent.SessionId is not null && invocation.HistoryCheckpoint is not null
+            // An older runtime can find the same native session ID but miss turns committed by the newer runtime.
+            bool downgraded = agent.RuntimeMajor < agent.HistoryRuntimeMajor;
+            bool resume = !downgraded && agent.CanResumeSession && agent.SessionId is not null && invocation.HistoryCheckpoint is not null
                 && invocation.HistoryCheckpoint == agent.HistoryCheckpoint && schema == agent.ToolSchema;
             logger.LogInformation("Native context selection. TraceId={TraceId}, Mode={Mode}, Reason={Reason}",
                 invocation.Turn.TraceId, resume ? "Resume" : "Replay",
-                resume ? "CommittedCheckpoint" : agent.SessionId is null ? "NoCommittedNativeSession" : "CheckpointSchemaOrCapabilityChanged");
+                resume ? "CommittedCheckpoint" : downgraded ? "RuntimeDowngraded"
+                    : agent.SessionId is null ? "NoCommittedNativeSession" : "CheckpointSchemaOrCapabilityChanged");
             // 每轮 resume 重新绑定 MCP 凭证；不把旧 bearer 或上一轮工具闭包保留到追问。
             AcpSession opened;
             try
@@ -246,7 +249,8 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
                     "The OpenCode workspace files could not be prepared.",
                     error.GetType().Name);
             }
-            await SelectModelAsync(session, invocation.Profile.Model.ModelId, cancellationToken).ConfigureAwait(false);
+            IReadOnlyList<SessionUpdate> buffered = await SelectModelAsync(session, invocation.Profile.Model.ModelId,
+                settings.RequestTimeoutSeconds, cancellationToken).ConfigureAwait(false);
             string manifest = files is null ? string.Empty : BuildFileManifest(files, invocation.Tools);
             ContentBlock[] prompt = BuildPrompt(resume ? [invocation.Messages[^1]] : invocation.Messages, settings.MaxPromptCharacters - manifest.Length);
             if (manifest.Length > 0)
@@ -258,6 +262,13 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
             await using IAsyncEnumerator<SessionNotification> updates = session.ReadUpdatesAsync().GetAsyncEnumerator();
             // OpenCode 把 MCP 工具显示为 "服务器名_工具名"；平台事件沿用无前缀工具名。
             AcpEventMapper mapper = new("openagent_", session.SessionId);
+            foreach (SessionUpdate update in buffered)
+            {
+                foreach (AgentStreamEvent item in mapper.Map(update))
+                {
+                    yield return item;
+                }
+            }
             bool closed = false;
             Exception? completionFailure = null;
             while (true)
@@ -289,8 +300,14 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
                 {
                     firstUpdateAt = clock.ElapsedMilliseconds;
                 }
+                SessionUpdate update = updates.Current.Update;
+                if (update is InfoUpdate info && OpenCodeErrorClassifier.ClassifyRetry(info) is { } retryFailure)
+                {
+                    logger.LogWarning("OpenCode provider certificate validation failed. TraceId={TraceId}", invocation.Turn.TraceId);
+                    throw retryFailure;
+                }
                 (long Used, long Size)? before = mapper.LastUsage;
-                foreach (AgentStreamEvent item in mapper.Map(updates.Current.Update))
+                foreach (AgentStreamEvent item in mapper.Map(update))
                 {
                     if (firstTokenAt < 0 && item.Type is AgentStreamEventType.Content or AgentStreamEventType.Reasoning)
                     {
@@ -372,6 +389,7 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
             agent.HistoryCheckpoint = invocation.CommitAsync is null ? null
                 : await invocation.CommitAsync(cancellationToken).ConfigureAwait(false);
             agent.SessionId = agent.HistoryCheckpoint is null ? null : session.SessionId;
+            agent.HistoryRuntimeMajor = agent.RuntimeMajor;
             agent.ToolSchema = schema;
             if (state is not null && agent.SessionId is not null && agent.CanResumeSession)
             {
@@ -460,21 +478,65 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
         }
     }
 
-    private static async Task SelectModelAsync(AcpSession session, string model, CancellationToken ct)
+    private static async Task<IReadOnlyList<SessionUpdate>> SelectModelAsync(
+        AcpSession session, string model, int requestTimeoutSeconds, CancellationToken ct)
     {
-        ConfigOption? option = session.State.ConfigOptions?.FirstOrDefault(item => item.Category == "model" || item.Id == "model");
-        string expected = "openagent/" + model;
+        ConfigOption? option = ModelOption(session);
         if (option is null)
         {
-            // OpenCode 从受控启动配置选模；没有 configOptions 时不猜测私有 RPC。
-            return;
+            // Older harnesses select the model from the launch configuration.
+            return [];
         }
-        if (option.CurrentValue.ValueKind == JsonValueKind.String && option.CurrentValue.GetString() == expected)
+
+        string expected = "openagent/" + model;
+        List<SessionUpdate>? buffered = null;
+        if (!OffersModel(option, expected))
         {
-            return;
+            // V2 can initially publish a default catalog before its configured provider is ready.
+            buffered = [];
+            using CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            deadline.CancelAfter(TimeSpan.FromSeconds(requestTimeoutSeconds));
+            try
+            {
+                await foreach (SessionNotification notification in session.ReadUpdatesAsync(deadline.Token).ConfigureAwait(false))
+                {
+                    if (notification.Update is ConfigUpdate)
+                    {
+                        option = ModelOption(session);
+                        if (option is not null && OffersModel(option, expected)) break;
+                    }
+                    else
+                    {
+                        buffered.Add(notification.Update);
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (deadline.IsCancellationRequested && !ct.IsCancellationRequested)
+            {
+            }
+            if (option is null || !OffersModel(option, expected))
+            {
+                throw new AgentException(AgentErrorCode.DependencyUnavailable, "OpenCode did not publish the configured model.");
+            }
         }
-        await session.SetConfigAsync(option.Id, AcpJson.Element(expected), ct).ConfigureAwait(false);
+
+        if (option.CurrentValue.ValueKind != JsonValueKind.String || !option.CurrentValue.ValueEquals(expected))
+        {
+            await session.SetConfigAsync(option.Id, AcpJson.Element(expected), ct).ConfigureAwait(false);
+        }
+        return buffered ?? [];
     }
+
+    private static ConfigOption? ModelOption(AcpSession session) =>
+        session.State.ConfigOptions?.FirstOrDefault(item => item.Category == "model" || item.Id == "model");
+
+    private static bool OffersModel(ConfigOption option, string model) =>
+        option.Options is not { } choices || ContainsChoice(choices, model);
+
+    private static bool ContainsChoice(JsonElement choices, string model) =>
+        choices.ValueKind == JsonValueKind.Array && choices.EnumerateArray().Any(choice =>
+            choice.TryGetProperty("options", out JsonElement group) ? ContainsChoice(group, model)
+                : choice.TryGetProperty("value", out JsonElement value) && value.ValueKind == JsonValueKind.String && value.ValueEquals(model));
 
     private static int Clamp(long value) => value > int.MaxValue ? int.MaxValue : value < 0 ? 0 : (int)value;
 

@@ -15,9 +15,10 @@ namespace OpenAgent.Runtime.Tests;
 public sealed class OpenCodeKeepAliveTests
 {
     [OpenCodeTheory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task MissingOrRejectedNativeSession_ReplaysPlatformHistory(bool rejected)
+    [InlineData("missing")]
+    [InlineData("rejected")]
+    [InlineData("newer")]
+    public async Task UnusableNativeSession_ReplaysPlatformHistory(string nativeState)
     {
         string durable = Path.Combine(Path.GetTempPath(), "acp-native-fallback-" + Guid.NewGuid().ToString("N"));
         int round = 0;
@@ -40,11 +41,17 @@ public sealed class OpenCodeKeepAliveTests
                 });
                 if (round != 1) continue;
                 string manifest = Assert.Single(Directory.GetFiles(durable, "committed-session.json", SearchOption.AllDirectories));
-                if (!rejected) File.Delete(manifest);
+                if (nativeState == "missing")
+                {
+                    File.Delete(manifest);
+                }
                 else
                 {
                     var state = JsonSerializer.Deserialize<OpenCodeSessionState.Snapshot>(await File.ReadAllTextAsync(manifest))!;
-                    await File.WriteAllTextAsync(manifest, JsonSerializer.Serialize(state with { SessionId = "ses_missing" }));
+                    Assert.NotNull(state.RuntimeMajor);
+                    var modified = nativeState == "newer" ? state with { RuntimeMajor = int.MaxValue }
+                        : state with { SessionId = "ses_missing" };
+                    await File.WriteAllTextAsync(manifest, JsonSerializer.Serialize(modified));
                 }
             }
         }
@@ -69,16 +76,10 @@ public sealed class OpenCodeKeepAliveTests
             await using ModelFixture model = await ModelFixture.StartAsync(async (context, request) =>
             {
                 int generation = ++generations;
-                bool structuredSummary = request.GetRawText().Contains("You MUST use this format for your response",
-                    StringComparison.Ordinal);
-                bool summarizing = structuredSummary || request.GetProperty("messages").EnumerateArray().Any(message =>
-                    message.GetProperty("role").GetString() == "system"
-                    && message.GetProperty("content").ToString().Contains("summar", StringComparison.OrdinalIgnoreCase));
-                if (summarizing)
+                if (ModelFixture.CompactionSummary(request, "retained-summary-native") is { } summary)
                 {
                     summaries++;
-                    await ModelFixture.TextAsync(context, structuredSummary
-                        ? "## Objective\n- retained-summary-native" : "retained-summary-native");
+                    await ModelFixture.TextAsync(context, summary);
                     return;
                 }
                 if (round == 3)

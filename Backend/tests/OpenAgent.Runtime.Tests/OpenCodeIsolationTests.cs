@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Runtime;
 using OpenAgent.Runtime.Acp.Client;
@@ -55,6 +56,10 @@ public sealed class OpenCodeIsolationTests : IDisposable
         Write(host, ".claude/skills/host-claude/SKILL.md", Skill("host-claude", "N02_CLAUDE_CANARY"));
         Write(host, ".agents/skills/host-agents/SKILL.md", Skill("host-agents", "N02_AGENTS_CANARY"));
         Write(host, ".claude/CLAUDE.md", "N02_PROMPT_CANARY");
+        // V2 bounds instruction discovery at the project root, so make the ancestor a repository.
+        Write(_root, ".git/HEAD", "ref: refs/heads/main\n");
+        Directory.CreateDirectory(Path.Combine(_root, ".git", "objects"));
+        Directory.CreateDirectory(Path.Combine(_root, ".git", "refs", "heads"));
         Write(_root, "AGENTS.md", "N02_ANCESTOR_CANARY");
         string ancestor = Write(_root, "ancestor.txt", "N02_CONFIG_CANARY");
         Write(_root, "opencode.json", JsonSerializer.Serialize(new { instructions = new[] { ancestor } }));
@@ -85,7 +90,7 @@ public sealed class OpenCodeIsolationTests : IDisposable
     }
 
     [OpenCodeFact]
-    public async Task DirtyIdentityHome_StillLoadsOpenCodeConfig_RequiresCleanServiceIdentity()
+    public async Task DirtyIdentityHome_LegacyConfigIsOnlyLoadedByV1()
     {
         string host = Path.Combine(_root, "dirty-identity");
         string identity = Write(host, ".opencode/identity.txt", "N02_DIRTY_IDENTITY_CANARY");
@@ -96,9 +101,9 @@ public sealed class OpenCodeIsolationTests : IDisposable
             injected |= request.GetRawText().Contains("N02_DIRTY_IDENTITY_CANARY", StringComparison.Ordinal);
             await ModelFixture.TextAsync(context, "ok");
         });
-        await PromptAsync(Request(model.Endpoint), Path.Combine(_root, "process"), host, hardened: true);
-        // This counterexample must remain visible: HOME flags alone do not provide isolation.
-        Assert.True(injected);
+        string version = await PromptAsync(Request(model.Endpoint), Path.Combine(_root, "process"), host, hardened: true);
+        // V1 loads the legacy ~/.opencode config even in a hardened launch.
+        Assert.Equal(version.StartsWith("1.", StringComparison.Ordinal), injected);
     }
 
     [OpenCodeFact]
@@ -252,7 +257,7 @@ public sealed class OpenCodeIsolationTests : IDisposable
         Assert.Throws<IOException>(() => OpenCodeWorkspace.CreatePrivateDirectory(_root));
     }
 
-    private async Task PromptAsync(RuntimeInvocation invocation, string processHome, string syntheticHost, bool hardened)
+    private async Task<string> PromptAsync(RuntimeInvocation invocation, string processHome, string syntheticHost, bool hardened)
     {
         string workspace = Path.Combine(processHome, "workspace");
         OpenCodeWorkspace.CreatePrivateDirectory(workspace);
@@ -268,14 +273,18 @@ public sealed class OpenCodeIsolationTests : IDisposable
             environment.Remove("OPENCODE_DISABLE_EXTERNAL_SKILLS");
             environment.Remove("OPENCODE_DISABLE_CLAUDE_CODE");
             environment.Remove("OPENCODE_DISABLE_PROJECT_CONFIG");
+            JsonNode config = JsonNode.Parse(environment["OPENCODE_CONFIG_CONTENT"])!;
+            config["permission"]!["skill"] = "allow";
+            environment["OPENCODE_CONFIG_CONTENT"] = config.ToJsonString();
         }
         using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(60));
         await using AcpProcess process = AcpProcess.Start(launch with { Environment = environment });
         await using AcpClient client = new(process.Transport);
-        await client.InitializeAsync(new("n02-canary", "1"), deadline.Token);
+        var initialized = await client.InitializeAsync(new("n02-canary", "1"), deadline.Token);
         await using AcpSession session = await client.NewSessionAsync(new(workspace, []), deadline.Token);
         await using AcpPromptTurn prompt = await session.StartPromptAsync([new Acp.Protocol.TextContent("hello")], deadline.Token);
         await prompt.Completion.WaitAsync(deadline.Token);
+        return Assert.IsType<string>(initialized.AgentInfo?.Version);
     }
 
     private static RuntimeInvocation Request(string endpoint) => new(new AgentRuntimeProfile

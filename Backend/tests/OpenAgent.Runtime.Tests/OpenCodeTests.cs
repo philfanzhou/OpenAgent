@@ -30,11 +30,17 @@ public sealed class OpenCodeTests
         await using ModelFixture model = await ModelFixture.StartAsync(async (context, request) =>
         {
             JsonElement user = request.GetProperty("messages").EnumerateArray().Last(message => message.GetProperty("role").GetString() == "user");
-            string[] parts = user.GetProperty("content").EnumerateArray().Select(part => part.GetProperty("text").GetString()!).ToArray();
-            string history = parts.First(part => part.StartsWith("[openagent://conversation/history]", StringComparison.Ordinal));
-            using JsonDocument previous = JsonDocument.Parse(history[(history.IndexOf('\n') + 1)..]);
+            JsonElement content = user.GetProperty("content");
+            string text = content.ValueKind == JsonValueKind.String
+                ? content.GetString()!
+                : string.Join("\n", content.EnumerateArray().Select(part => part.GetProperty("text").GetString()));
+            const string marker = "[openagent://conversation/history]\n";
+            int history = text.IndexOf(marker, StringComparison.Ordinal);
+            Assert.True(history >= 0, "Expected the platform history resource.");
+            string serializedHistory = text[(history + marker.Length)..].Split('\n')[0];
+            using JsonDocument previous = JsonDocument.Parse(serializedHistory);
             Assert.Equal("之前的决定", previous.RootElement[0].GetProperty("content").GetString());
-            Assert.Contains("继续", parts);
+            Assert.Contains("继续", text);
             Assert.Equal("Bearer local-test", context.Request.Headers.Authorization.ToString());
             await ModelFixture.TextAsync(context, "你好 ACP");
         });
@@ -70,13 +76,13 @@ public sealed class OpenCodeTests
                 string[] names = request.GetProperty("tools").EnumerateArray()
                     .Select(tool => tool.GetProperty("function").GetProperty("name").GetString()!).ToArray();
                 // 宿主白名单放行的原生工具进入模型工具列表；未放行的原生工具（如 grep）仍被排除。
-                Assert.Contains("bash", names);
+                string shell = ModelFixture.FindTool(request, "bash", "shell").GetProperty("name").GetString()!;
                 Assert.Contains("write", names);
                 Assert.DoesNotContain("grep", names);
                 await ModelFixture.ChunkAsync(context, new
                 {
                     role = "assistant",
-                    tool_calls = new[] { new { index = 0, id = "bash-1", type = "function", function = new { name = "bash", arguments = "{\"command\":\"echo native-bash-ok\"}" } } }
+                    tool_calls = new[] { new { index = 0, id = "bash-1", type = "function", function = new { name = shell, arguments = "{\"command\":\"echo native-bash-ok\"}" } } }
                 }, "tool_calls");
             }
             else
@@ -98,7 +104,7 @@ public sealed class OpenCodeTests
         Assert.Contains("native-bash-ok", toolResultSeenByModel);
         Assert.Equal("bash 已执行", Text(events));
         AgentStreamEvent result = Assert.Single(events, item => item.Type == AgentStreamEventType.ToolResult);
-        Assert.Equal("bash", result.ToolName);
+        Assert.Contains(result.ToolName, new[] { "bash", "shell" });
         Assert.Contains("native-bash-ok", result.Content);
         runtime.AssertWorkspacesReleased();
     }
@@ -388,7 +394,9 @@ public sealed class OpenCodeTests
                 if (step++ == 0)
                 {
                     name = "skill";
-                    arguments = "{\"name\":\"local-verification\"}";
+                    JsonElement properties = ModelFixture.FindTool(request, name).GetProperty("parameters").GetProperty("properties");
+                    string idField = properties.TryGetProperty("id", out _) ? "id" : "name";
+                    arguments = JsonSerializer.Serialize(new Dictionary<string, string> { [idField] = "local-verification" });
                     Assert.Contains("local-verification", request.GetRawText());
                 }
                 else if (step == 2)

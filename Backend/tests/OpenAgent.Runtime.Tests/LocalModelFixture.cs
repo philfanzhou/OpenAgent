@@ -63,6 +63,23 @@ internal sealed class ModelFixture(WebApplication app, ConcurrentQueue<Exception
         prompt.StartsWith("You are a title generator", StringComparison.Ordinal)
         || prompt.StartsWith("You name conversations so the user can find them later", StringComparison.Ordinal);
 
+    internal static JsonElement FindTool(JsonElement request, params string[] names) =>
+        Assert.Single(request.GetProperty("tools").EnumerateArray().Select(tool => tool.GetProperty("function")),
+            tool => names.Contains(tool.GetProperty("name").GetString(), StringComparer.Ordinal));
+
+    internal static string? CompactionSummary(JsonElement request, string summary)
+    {
+        if (request.GetRawText().Contains("You MUST use this format for your response", StringComparison.Ordinal))
+        {
+            return "## Objective\n- " + summary;
+        }
+        return request.GetProperty("messages").EnumerateArray().Any(message =>
+            message.GetProperty("role").GetString() == "system"
+            && message.GetProperty("content").ToString().Contains("summar", StringComparison.OrdinalIgnoreCase))
+            ? summary
+            : null;
+    }
+
     internal static Task TextAsync(HttpContext context, string text) => ChunkAsync(context, new { role = "assistant", content = text }, "stop");
 
     internal static async Task ChunkAsync(HttpContext context, object delta, string finish)

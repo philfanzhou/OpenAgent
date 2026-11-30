@@ -25,11 +25,13 @@ internal sealed class OpenCodeAgentProcess(
     internal int Sessions;
     internal string? SessionId = restored?.SessionId;
     internal string? HistoryCheckpoint = restored?.Checkpoint;
+    internal int? HistoryRuntimeMajor = restored?.RuntimeMajor;
     internal string? ToolSchema = restored?.ToolSchema;
     internal bool Persisted;
     internal FileStream? OwnerLease { get; init; }
     internal string? Generation { get; init; }
     internal HashSet<string> ReportedCompactions { get; } = (restored?.ReportedCompactions ?? []).ToHashSet(StringComparer.Ordinal);
+    internal int? RuntimeMajor { get; } = Version.TryParse(initialized?.AgentInfo?.Version, out Version? version) ? version.Major : null;
     internal bool CanResumeSession => Initialized.AgentCapabilities?.SessionCapabilities is { Resume: not null, Close: not null };
     internal bool IsAlive => !Process.Exit.IsCompleted && !Client.Connection.Completion.IsCompleted;
 }

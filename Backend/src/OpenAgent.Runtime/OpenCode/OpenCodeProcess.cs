@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Encodings.Web;
@@ -117,7 +118,7 @@ internal static class OpenCodeProcess
         throw new AgentException(
             AgentErrorCode.DependencyUnavailable,
             $"OpenCode executable '{name}' was not found on PATH or in npm install roots. "
-            + "Install opencode (npm install -g opencode-ai) or set OpenCode:Executable to an absolute path.");
+            + "Install opencode (npm install -g @opencode/cli) or set OpenCode:Executable to an absolute path.");
     }
 
     private static IEnumerable<string> WindowsCandidates(string dir, string name)
@@ -129,6 +130,13 @@ internal static class OpenCodeProcess
             : name;
         // npm 自定义全局前缀（如 D:\nodejs）会把前缀目录放进 PATH，
         // 包体与平台二进制位于其 node_modules 下，无法靠扩展名规则命中。
+        yield return Path.Combine(dir, "node_modules", "@opencode", "cli", "bin", stem + ".exe");
+        if (RuntimeInformation.OSArchitecture == Architecture.Arm64)
+        {
+            yield return Path.Combine(dir, "node_modules", "@opencode", "cli-windows-arm64", "bin", stem + ".exe");
+        }
+        yield return Path.Combine(dir, "node_modules", "@opencode", "cli-windows-x64-baseline", "bin", stem + ".exe");
+        yield return Path.Combine(dir, "node_modules", "@opencode", "cli-windows-x64", "bin", stem + ".exe");
         yield return Path.Combine(dir, "node_modules", "opencode-ai", "bin", stem + ".exe");
         yield return Path.Combine(dir, "node_modules", "opencode-windows-x64", "bin", stem + ".exe");
         yield return Path.Combine(dir, "node_modules", "opencode-windows-x64-baseline", "bin", stem + ".exe");
@@ -138,6 +146,7 @@ internal static class OpenCodeProcess
     {
         yield return Path.Combine(dir, name);
         // 前缀 bin 目录不在 PATH 时（nvm、项目内 tools 目录），按 node_modules 布局探测。
+        yield return Path.Combine(dir, "node_modules", "@opencode", "cli", "bin", name + ".exe");
         yield return Path.Combine(dir, "node_modules", "opencode-ai", "bin", name);
         yield return Path.Combine(dir, "node_modules", ".bin", name);
     }
@@ -313,21 +322,19 @@ internal static class OpenCodeProcess
             permission[server + "_*"] = "allow";
             permission["mcp_" + server + "_*"] = "allow";
         }
-        // skill 经工作区物化后由原生 skill 工具按需加载，SKILL.md 内容不再注入提示词。
-        if ((invocation.Skills?.Count ?? 0) > 0)
+        // Native tools remain opt-in. Managed skills are authorized by name even when the host enables the skill tool.
+        foreach (string tool in allowedNativeTools)
+        {
+            permission[tool] = "allow";
+        }
+        if (invocation.Skills is { Count: > 0 } || permission.ContainsKey("skill"))
         {
             JsonObject skills = new() { ["*"] = "deny" };
-            foreach (RuntimeSkill skill in invocation.Skills!)
+            foreach (RuntimeSkill skill in invocation.Skills ?? [])
             {
                 skills[skill.Name] = "allow";
             }
             permission["skill"] = skills;
-        }
-        // 宿主显式放行的原生工具（如 read/edit/write）：与 "*": "deny" 并存，只有放行项
-        // 可用；把对应主机访问面交给 harness 进程是宿主的知情选择，默认不放开。
-        foreach (string tool in allowedNativeTools)
-        {
-            permission[tool] = "allow";
         }
         JsonObject config = new()
         {

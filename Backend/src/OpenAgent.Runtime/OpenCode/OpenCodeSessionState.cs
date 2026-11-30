@@ -74,7 +74,7 @@ internal sealed class OpenCodeSessionState : IAsyncDisposable
     internal async Task CommitAsync(OpenCodeAgentProcess process, CancellationToken ct)
     {
         Snapshot snapshot = new(process.Key, Path.GetFileName(process.SessionHome), process.SessionId!,
-            process.HistoryCheckpoint!, process.ToolSchema!, [.. process.ReportedCompactions], process.SharedKey);
+            process.HistoryCheckpoint!, process.ToolSchema!, [.. process.ReportedCompactions], process.SharedKey, process.RuntimeMajor);
         string temporary = Path.Combine(_parent, "checkpoint-" + Guid.NewGuid().ToString("N") + ".tmp");
         try
         {
@@ -102,5 +102,7 @@ internal sealed class OpenCodeSessionState : IAsyncDisposable
     internal void Invalidate() => File.Delete(ManifestPath);
 
     public ValueTask DisposeAsync() => _lease.DisposeAsync();
-    internal sealed record Snapshot(string Key, string Home, string SessionId, string Checkpoint, string ToolSchema, string[]? ReportedCompactions = null, string? SharedKey = null);
+    internal sealed record Snapshot(
+        string Key, string Home, string SessionId, string Checkpoint, string ToolSchema,
+        string[]? ReportedCompactions = null, string? SharedKey = null, int? RuntimeMajor = null);
 }

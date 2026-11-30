@@ -272,6 +272,21 @@ public sealed class RuntimeBoundaryTests
     }
 
     [Fact]
+    public void Mapper_UsesToolContentWhenRawOutputOnlyContainsMetadata()
+    {
+        AcpEventMapper mapper = new("openagent_");
+        _ = Assert.Single(mapper.Map(new ToolCall("id", "Echo") { Name = "openagent_echo" }));
+        AgentStreamEvent result = Assert.Single(mapper.Map(new ToolCallUpdate("id")
+        {
+            Status = "completed",
+            Content = new ToolCallContent[] { new ToolContent(new TextContent("tool output")) },
+            RawOutput = JsonSerializer.SerializeToElement(new { metadata = new { truncated = false } })
+        }));
+        Assert.Equal("echo", result.ToolName);
+        Assert.Equal("tool output", result.Content);
+    }
+
+    [Fact]
     public async Task Bridge_RequiresItsOwnBearerTokenAndRevokesAccessOnCancellation()
     {
         int calls = 0;
