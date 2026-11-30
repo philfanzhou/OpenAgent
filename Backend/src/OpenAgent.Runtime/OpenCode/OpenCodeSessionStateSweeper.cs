@@ -91,8 +91,10 @@ internal sealed class OpenCodeSessionStateSweeper : IHostedService
             _options.SessionStateRoot, TimeSpan.FromDays(_options.SessionStateRetentionDays), Quiet, _options.WorkspaceRoot, ct).ConfigureAwait(false);
         (int temporaryOwners, int temporary) = await SweepRootAsync(
             _options.WorkspaceRoot, null, leftover, _options.SessionStateRoot, ct).ConfigureAwait(false);
-        OpenCodeLog.SessionStateSweepCompleted(_logger, committedOwners + temporaryOwners, committed + temporary, clock.ElapsedMilliseconds);
-        return committed + temporary;
+        int shared = SweepSharedRoot(_options.SessionStateRoot, TimeSpan.FromDays(_options.SessionStateRetentionDays), ct);
+        OpenCodeLog.SessionStateSweepCompleted(_logger, committedOwners + temporaryOwners, committed + temporary + shared,
+            clock.ElapsedMilliseconds);
+        return committed + temporary + shared;
     }
 
     /// <param name="retention">
@@ -143,6 +145,47 @@ internal sealed class OpenCodeSessionStateSweeper : IHostedService
             }
         }
         return (scanned, removed);
+    }
+
+    private int SweepSharedRoot(string root, TimeSpan retention, CancellationToken ct)
+    {
+        string shared = Path.Combine(root, OpenCodeSharedSessionStore.RootName);
+        if (!Directory.Exists(shared)) return 0;
+        OpenCodeWorkspace.RejectLink(new DirectoryInfo(shared));
+        int removed = 0;
+        DateTime now = UtcNow();
+        foreach (string home in Directory.EnumerateDirectories(shared))
+        {
+            ct.ThrowIfCancellationRequested();
+            string name = Path.GetFileName(home);
+            if (name.Length != 64 || !name.All(char.IsAsciiHexDigitLower)) continue;
+            try
+            {
+                using FileStream? gate = OpenCodeOwnerLease.TryOpenGate(home, exclusive: true);
+                if (gate is null || !Directory.Exists(home)) continue;
+                OpenCodeWorkspace.RejectLink(new DirectoryInfo(home));
+                FileInfo owner = new(Path.Combine(home, OpenCodeOwnerLease.FileName));
+                if (!owner.Exists) continue;
+                OpenCodeWorkspace.RejectLink(owner);
+                if (IsLeased(home, OpenCodeOwnerLease.FileName) || IsLeased(home, "session.lock")) continue;
+
+                DateTime? checkpoint = OpenCodeSharedSessionStore.LastCheckpointWriteUtc(home);
+                if (checkpoint is { } written)
+                {
+                    if (retention == TimeSpan.Zero || now - written < retention) continue;
+                }
+                else if (now - LastWrite(home) < Quiet) continue;
+
+                Exception? failure = OpenCodeWorkspace.TryDelete(home);
+                if (failure is not null) throw failure;
+                removed++;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                OpenCodeLog.CleanupFailure(_logger, "shared-session-state", error.GetType().Name);
+            }
+        }
+        return removed;
     }
 
     private static bool HasOwnerLayout(string owner)

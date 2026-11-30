@@ -158,8 +158,10 @@ Redis 行为细节见 [Redis 集成](../integrations/redis-engine.md)。
 | `OpenCode__MaxConcurrentTurns` | `8`（1..128） | 并发轮上限 |
 | `OpenCode__MaxPromptCharacters` | `2097152` | 提示词长度上限 |
 | `OpenCode__LogUsageUpdates` | `false` | usage_update 事件日志开关 |
-| `OpenCode__KeepAliveSeconds` | `0`（关闭） | 空闲进程保活复用窗口 |
-| `OpenCode__MaxKeptProcesses` | `8` | 保活进程池上限 |
+| `OpenCode__KeepAliveSeconds` | `300` | 空闲进程保活复用窗口，设为 0 即回收 |
+| `OpenCode__MaxKeptProcesses` | `16` | 独占模式空闲进程池上限 |
+| `OpenCode__SharedSessionsPerProcess` | `1`（1..32） | 共享实例的并发会话上限，设为 1 使用独占模式 |
+| `OpenCode__MaxSharedProcesses` | `4`（1..128） | 每个 Engine 的共享 OpenCode 实例总数上限 |
 | `OpenCode__MaxSessionsPerProcess` | `64` | 单进程会话数上限 |
 | `OpenCode__SessionStateRetentionDays` | `14`（0..3650） | 已提交原生会话状态的保留天数，自最后一次成功提交起算，超期且无进程在用即回收；0 表示不按时间回收，大于 0 时必须长于 `KeepAliveSeconds` |
 | `OpenCode__AllowedNativeTools__0..n` | 空（Development json：`read,edit,write,bash`） | 放行给模型的 OpenCode 原生工具名。平台已无独立代码执行沙箱：需要模型执行代码时须在此放行（如 `bash`），放行即把对应主机读写/执行面交给 harness 进程 |

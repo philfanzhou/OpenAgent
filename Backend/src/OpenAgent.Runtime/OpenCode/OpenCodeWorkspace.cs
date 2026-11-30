@@ -38,6 +38,17 @@ internal static class OpenCodeWorkspace
         }
     }
 
+    internal static void RemoveUnusedHomes(string owner, string home, ILogger logger)
+    {
+        foreach (string sibling in Directory.EnumerateDirectories(owner, "p-*"))
+        {
+            string name = Path.GetFileName(sibling);
+            if (!IsProcessHomeName(name) || name == Path.GetFileName(home)) continue;
+            Exception? failure = TryDelete(sibling);
+            if (failure is not null) OpenCodeLog.CleanupFailure(logger, "workspace", failure.GetType().Name);
+        }
+    }
+
     /// <summary>删除文件或目录（含内容）；成功返回 null，否则返回失败原因。目录项是符号链接时只删除链接本身。</summary>
     internal static Exception? TryDelete(string path)
     {

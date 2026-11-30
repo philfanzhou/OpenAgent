@@ -17,7 +17,7 @@ using OpenAgent.Runtime.Acp.Rpc;
 namespace OpenAgent.Runtime.OpenCode;
 
 /// <summary>工作区与已提交的 harness 会话随进程复用；ACP 连接句柄和工具授权按轮次更新。</summary>
-internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCodeProcessKeeper keeper, OpenCodeTurnGate gate, RuntimeToolBridge bridge, ILogger<OpenCodeRuntime> logger) : IAgentRuntimeDriver
+internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCodeProcessKeeper keeper, OpenCodeSharedProcessKeeper sharedKeeper, OpenCodeTurnGate gate, RuntimeToolBridge bridge, ILogger<OpenCodeRuntime> logger) : IAgentRuntimeDriver
 {
     private readonly OpenCodeTurnGate _gate = gate;
     private readonly object _launchGate = new();
@@ -157,9 +157,21 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
         await using OpenCodeSessionState sessionLease = await OpenCodeSessionState.AcquireAsync(parent, cancellationToken).ConfigureAwait(false);
         OpenCodeSessionState? state = durable ? sessionLease : null;
         // 复用键 = 会话归属 + 启动身份：追问轮次命中保活进程，冷启动只在空闲窗口外支付。
-        string leaseKey = owner + "/" + OpenCodeProcess.Identity(Launch, invocation, settings.AllowedNativeTools)
+        string launchKey = OpenCodeProcess.Identity(Launch, invocation, settings.AllowedNativeTools)
             + "/" + await OpenCodeSkills.FingerprintAsync(invocation.Skills, cancellationToken).ConfigureAwait(false);
+        string leaseKey = owner + "/" + launchKey;
+        string? sharedKey = durable && invocation.CommitAsync is not null && settings.SharedSessionsPerProcess > 1
+            && !string.IsNullOrWhiteSpace(invocation.Turn.TenantId) && !string.IsNullOrWhiteSpace(invocation.Turn.UserId)
+            && settings.AllowedNativeTools.Length == 0 && invocation.McpServers is not { Count: > 0 }
+            ? Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new[]
+            {
+                invocation.Turn.TenantId, invocation.Turn.UserId, invocation.Profile.AgentId, launchKey
+            })))
+            : null;
+        OpenCodeSharedProcessKeeper.Lease? shared = null;
         OpenCodeAgentProcess? agent = null;
+        string? openedNativeSession = null;
+        string? previousNativeSession = null;
         RuntimeToolLease? tools = null;
         RuntimeFilePreparation? files = null;
         bool completed = false;
@@ -170,8 +182,36 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
         try
         {
             OpenCodeSessionState.Snapshot? restored = state is null ? null
-                : await state.TakeAsync(leaseKey, invocation.HistoryCheckpoint, cancellationToken).ConfigureAwait(false);
-            agent = await keeper.AcquireAsync(leaseKey, parent, Launch, invocation, cancellationToken, restored).ConfigureAwait(false);
+                : await state.TakeAsync(leaseKey, invocation.HistoryCheckpoint, cancellationToken, sharedKey).ConfigureAwait(false);
+            // Existing exclusive checkpoints retain their own OpenCode database and workspace.
+            if (sharedKey is not null && (restored is null || restored.SharedKey is not null))
+            {
+                shared = await sharedKeeper.AcquireAsync(sharedKey, Launch, invocation, cancellationToken).ConfigureAwait(false);
+            }
+            if (shared is not null)
+            {
+                await keeper.RetireOwnerAsync(parent).ConfigureAwait(false);
+                OpenCodeAgentProcess process = shared.Agent;
+                previousNativeSession = restored?.SessionId;
+                string sessionHome = Path.Combine(parent, restored?.Home ?? "p-" + Guid.NewGuid().ToString("N"));
+                agent = new OpenCodeAgentProcess(process.Process, process.Client, process.Initialized, leaseKey, process.Home, sessionHome)
+                {
+                    SharedKey = sharedKey,
+                    SessionId = restored?.SessionId,
+                    HistoryCheckpoint = restored?.Checkpoint,
+                    ToolSchema = restored?.ToolSchema,
+                    ReportedCompactions = (restored?.ReportedCompactions ?? []).ToHashSet(StringComparer.Ordinal)
+                };
+                OpenCodeWorkspace.RemoveUnusedHomes(parent, sessionHome, logger);
+                OpenCodeWorkspace.CreatePrivateDirectory(sessionHome);
+                OpenCodeWorkspace.CreatePrivateDirectory(agent.Workspace);
+                if (restored is null) OpenCodeSkills.Materialize(agent.Workspace, invocation.Skills, cancellationToken);
+            }
+            else
+            {
+                agent = await keeper.AcquireAsync(leaseKey, parent, Launch, invocation, cancellationToken,
+                    restored is { SharedKey: null } ? restored : null).ConfigureAwait(false);
+            }
             agent.Persisted = false;
             processAt = clock.ElapsedMilliseconds;
             // 宿主共享桥只按本轮 bearer 注册/吊销工具集，不再每轮启动站点；端点长期存活，
@@ -183,7 +223,7 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
                 invocation.Tools.OrderBy(tool => tool.Name, StringComparer.Ordinal)
                     .Select(tool => new { tool.Name, tool.Description, tool.ParametersJsonSchema }))));
             InitializeResponse initialized = agent.Initialized;
-            agent.Sessions++;
+            if (shared is null) agent.Sessions++;
             bool resume = agent.SessionId is not null && invocation.HistoryCheckpoint is not null
                 && invocation.HistoryCheckpoint == agent.HistoryCheckpoint && schema == agent.ToolSchema
                 && initialized.AgentCapabilities?.SessionCapabilities?.Resume is not null
@@ -207,6 +247,7 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
                 opened = await agent.Client.NewSessionAsync(new(agent.Workspace, sessionServers), cancellationToken).ConfigureAwait(false);
             }
             await using AcpSession session = opened;
+            openedNativeSession = session.SessionId;
             // Runtime 身份在会话真正建立后才对外发布：这之前（进程获取/启动/建会）的进程级
             // 失败尚未产出任何事件，RunAsync 可安全地用全新进程重试一次。
             yield return new AgentStreamEvent
@@ -363,12 +404,14 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
                 && initialized.AgentCapabilities?.SessionCapabilities?.Resume is not null
                 && initialized.AgentCapabilities?.SessionCapabilities?.Close is not null)
             {
+                if (shared is not null) OpenCodeSharedSessionStore.Touch(agent.Home, agent.SessionId, logger);
                 await state.CommitAsync(agent, cancellationToken).ConfigureAwait(false);
             }
             completed = true;
         }
         finally
         {
+            if (!completed) shared?.StopAccepting();
             // 吊销本轮工具注册：共享桥继续监听，但旧 bearer 立即失效。
             if (tools is not null)
             {
@@ -390,8 +433,12 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
             }
             finally
             {
-                // 失败、取消或超限的进程立即销毁；只有完整成功的轮次才归还保活池。
-                if (agent is not null)
+                // 独占进程立即回收。共享进程先停止接收新轮次，等现有轮次退出。
+                if (agent is null && shared is not null)
+                {
+                    await shared.ReleaseAsync(healthy: false).ConfigureAwait(false);
+                }
+                else if (agent is not null)
                 {
                     try
                     {
@@ -399,8 +446,37 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
                     }
                     finally
                     {
-                        if (!completed) agent.Persisted = false;
-                        await keeper.ReleaseAsync(agent, completed).ConfigureAwait(false);
+                        if (shared is not null)
+                        {
+                            try
+                            {
+                                using CancellationTokenSource cleanup = new(TimeSpan.FromSeconds(2));
+                                if (previousNativeSession is not null && previousNativeSession != openedNativeSession)
+                                {
+                                    await OpenCodeSharedSessionStore.DeleteAsync(agent, previousNativeSession, logger, cleanup.Token)
+                                        .ConfigureAwait(false);
+                                }
+                                if (!agent.Persisted)
+                                {
+                                    if (openedNativeSession is not null)
+                                    {
+                                        await OpenCodeSharedSessionStore.DeleteAsync(agent, openedNativeSession, logger, cleanup.Token)
+                                            .ConfigureAwait(false);
+                                    }
+                                    Exception? failure = OpenCodeWorkspace.TryDelete(agent.SessionHome);
+                                    if (failure is not null) OpenCodeLog.CleanupFailure(logger, "shared-workspace", failure.GetType().Name);
+                                }
+                            }
+                            finally
+                            {
+                                await shared.ReleaseAsync(completed).ConfigureAwait(false);
+                            }
+                        }
+                        else
+                        {
+                            if (!completed) agent.Persisted = false;
+                            await keeper.ReleaseAsync(agent, completed).ConfigureAwait(false);
+                        }
                     }
                 }
             }

@@ -68,7 +68,7 @@ Runtime 在独立设置页保存 ID、名称、Provider 和单轮时限，存入
 - 子进程只继承 PATH/PATHEXT/COMSPEC/SystemRoot/WINDIR 白名单，不透传服务数据库口令或云凭据环境变量；用户配置的非注入保证仍依赖干净服务身份（见下文）。PATHEXT 缺失会让按名解析（`python` → `python.exe`）表现为"命令不存在"，Windows 上另会从子 PATH 剔除商店别名目录（`%LOCALAPPDATA%\Microsoft\WindowsApps`——AppModel 激活的存根在受控环境下挂死，且掩盖 PATH 中靠后的真实安装）。启动命令由宿主配置，聊天请求不能替换。宿主显式设置时额外透传 Node TLS 覆盖 `NODE_TLS_REJECT_UNAUTHORIZED`（跳过证书校验）与 `NODE_EXTRA_CA_CERTS`（追加自签名 CA），用于自签名证书的模型端点；未设置不进入子进程环境。
 - ApiFormat 映射为 OpenAI Chat Completions、OpenAI Responses、Anthropic 对应的 AI SDK Provider；Chat Completions 由确定性本地模型 + 真实 OpenCode 覆盖；Anthropic Messages 已通过智谱兼容端点真实模型调用，含 Skill/MCP 与 HTTP/SSE。OpenAI Responses 仍待真实服务商互操作验收；不据此宣称官方 Anthropic Claude 模型已验证。
 - ContextTokens 未配置时用 128000 作为驱动配置回退值；输出上限为上下文的四分之一且不超过 16384。实际模型限制应在平台模型 profile 中配置，不把回退值当作服务商能力。
-- 每轮使用独立的 ACP 连接句柄和工具 bearer；原生 session 通过 `session/resume` 跨轮延续。OpenCode 进程与固定工作区按"会话归属 + 启动身份 + Skill 内容"（租户/用户/会话/Agent、可执行文件、模型端点/密钥/参数、指令、Runtime ID、完整外部 MCP 定义、原生工具策略与 Skill 内容哈希）在 `KeepAliveSeconds` 窗口内保活复用，追问轮次免付进程冷启动，且不跨会话归属共享进程。新建 session 时旧消息按 role/content 序列化为嵌入 JSON 资源，并附窗口内图片；续接时只传当前 query 及当前附件，历史由 harness 保留。平台会话主键与持久化事实源不变；已提交 session 的原生数据库、固定工作区与检查点保存在 `SessionStateRoot`，进程重建后可通过 `session/resume` 恢复；不依赖 `session/load` 重放。缺少有效状态、不支持 resume/close 或恢复被拒绝时使用平台历史重建，并输出脱敏降级日志。历史中的工具结果是上下文数据，不会自动重放执行。
+- 默认每轮使用该会话独占的 ACP 连接和独立的工具 bearer；原生 session 通过 `session/resume` 跨轮延续。OpenCode 进程与固定工作区按"会话归属 + 启动身份 + Skill 内容"（租户/用户/会话/Agent、可执行文件、模型端点/密钥/参数、指令、Runtime ID、完整外部 MCP 定义、原生工具策略与 Skill 内容哈希）在 `KeepAliveSeconds` 窗口内保活复用，追问轮次免付进程冷启动，且不跨会话归属共享进程。新建 session 时旧消息按 role/content 序列化为嵌入 JSON 资源，并附窗口内图片；续接时只传当前 query 及当前附件，历史由 harness 保留。平台会话主键与持久化事实源不变；已提交 session 的原生数据库、固定工作区与检查点保存在 `SessionStateRoot`，进程重建后可通过 `session/resume` 恢复；不依赖 `session/load` 重放。缺少有效状态、不支持 resume/close 或恢复被拒绝时使用平台历史重建，并输出脱敏降级日志。历史中的工具结果是上下文数据，不会自动重放执行。
 - usage_update.used 是上下文占用量，不是本轮计费 token。harness 上报 usage_update 时终态 Usage 事件携带上下文占用（prompt=total=used、completion=0），不拆分计费；未上报时 TokenUsage 保持 null，ModelId/TraceId 仍随终态返回，会话持久化记录不落 TokenUsage。
 
 ## 配置与启动
@@ -90,6 +90,8 @@ Runtime 在独立设置页保存 ID、名称、Provider 和单轮时限，存入
     "SessionStateRoot": "/home/app/openagent-sessions",
     "KeepAliveSeconds": 300,
     "MaxKeptProcesses": 16,
+    "SharedSessionsPerProcess": 1,
+    "MaxSharedProcesses": 4,
     "MaxSessionsPerProcess": 64,
     "SessionStateRetentionDays": 14,
     "AllowedNativeTools": []
@@ -119,6 +121,14 @@ Runtime 在独立设置页保存 ID、名称、Provider 和单轮时限，存入
 - 工具 schema、平台历史版本、旧有效压缩投影代次变化时重建原生 session。启动配置、Skill 内容或归属变化时换新进程/工作区。自定义上下文 Provider 仍使用完整历史的新会话路径。
 - 追加发生版本冲突重试或幂等去重时不签发续用检查点；平台落库失败、未确认取消或消费者中断时销毁进程。已提交成功后的清理错误不会把持久化记录重新写成失败。
 - 存储版本与检查点保存在受控原生状态目录中，跨进程恢复要求目录仍可访问；它不构成 Worker 分布式故障迁移或 fencing 协议。恢复不可用时从平台历史重建，不自动重放有副作用的工具。
+
+### 共享 ACP 进程
+
+宿主将 `OpenCode__SharedSessionsPerProcess` 设为 `4` 可启用共享进程。默认值 `1` 使用独占模式。共享限于同租户、同用户、同 Agent 且启动配置与 Skill 内容一致的会话。配置了原生工具或外部 MCP 的请求，以及使用自定义上下文而无可提交检查点的请求，继续使用独占进程。每个会话使用自己的工作区、ACP session、检查点和按轮发放的工具凭据。
+
+`MaxSharedProcesses` 单独限制共享池内正在启动、运行、空闲和回收中的进程数，默认 4。满时先回收最久未用的空闲实例，其余请求等待名额并支持取消。一个共享身份同时使用一个共享实例；其并发轮次同时受 `SharedSessionsPerProcess` 和全局 `MaxConcurrentTurns` 限制。空闲进程受 `KeepAliveSeconds` 管理，Linux cgroup v2 达到可见有限额的 80% 时提前回收共享空闲进程。已运行轮次继续执行，达到累计轮次上限或发生失败的实例停止接收新轮次，待已有轮次退出后回收。进程级断连仍会影响该实例的全部会话。
+
+已提交的共享原生数据库存入 `SessionStateRoot/.shared`，每个会话的工作区和检查点仍在其原有的独立归属目录中。共享实例退出后，下一次使用同一数据卷可以恢复原生会话。新开启共享时，已有可用独占检查点的会话继续沿用原生状态。关闭共享、原生状态不可用或其他 Engine 正持有同一共享数据库时，可以使用独占进程和平台历史继续。会话检查点按既有保留期回收。共享实例启动时尝试清理共用数据库内已过期的原生记录；共享组的全部记录过期后，回收器可直接删除整个空闲数据库目录。
 
 ## 兼容组件与后续范围
 

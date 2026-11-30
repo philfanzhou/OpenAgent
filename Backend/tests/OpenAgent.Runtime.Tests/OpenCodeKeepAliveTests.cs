@@ -5,6 +5,7 @@ using OpenAgent.Contracts.Runtime;
 using OpenAgent.Contracts.Security;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
 namespace OpenAgent.Runtime.Tests;
@@ -53,8 +54,10 @@ public sealed class OpenCodeKeepAliveTests
         }
     }
 
-    [OpenCodeFact]
-    public async Task AutoCompaction_AfterColdRestart_RetainsNativeCompressedContext()
+    [OpenCodeTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AutoCompaction_AfterColdRestart_RetainsNativeCompressedContext(bool shared)
     {
         string durable = Path.Combine(Path.GetTempPath(), "acp-auto-compaction-" + Guid.NewGuid().ToString("N"));
         int round = 0;
@@ -66,13 +69,16 @@ public sealed class OpenCodeKeepAliveTests
             await using ModelFixture model = await ModelFixture.StartAsync(async (context, request) =>
             {
                 int generation = ++generations;
-                bool summarizing = request.GetProperty("messages").EnumerateArray().Any(message =>
+                bool structuredSummary = request.GetRawText().Contains("You MUST use this format for your response",
+                    StringComparison.Ordinal);
+                bool summarizing = structuredSummary || request.GetProperty("messages").EnumerateArray().Any(message =>
                     message.GetProperty("role").GetString() == "system"
                     && message.GetProperty("content").ToString().Contains("summar", StringComparison.OrdinalIgnoreCase));
                 if (summarizing)
                 {
                     summaries++;
-                    await ModelFixture.TextAsync(context, "retained-summary-native");
+                    await ModelFixture.TextAsync(context, structuredSummary
+                        ? "## Objective\n- retained-summary-native" : "retained-summary-native");
                     return;
                 }
                 if (round == 3)
@@ -90,7 +96,11 @@ public sealed class OpenCodeKeepAliveTests
             });
             for (round = 1; round <= 3; round++)
             {
-                await using RuntimeFixture runtime = new(model.Endpoint, config => config["OpenCode:SessionStateRoot"] = durable);
+                await using RuntimeFixture runtime = new(model.Endpoint, config =>
+                {
+                    config["OpenCode:SessionStateRoot"] = durable;
+                    config["OpenCode:SharedSessionsPerProcess"] = shared ? "2" : "1";
+                });
                 List<AgentStreamEvent> events = await runtime.CollectAsync(runtime.Request with
                 {
                     HistoryCheckpoint = "checkpoint-" + (round - 1),
@@ -102,7 +112,8 @@ public sealed class OpenCodeKeepAliveTests
                 Assert.EndsWith("answer-" + round, Text(events));
             }
             Assert.True(summaries > 0);
-            Assert.Equal("retained-summary-native", Assert.Single(compactions, item => item.Compaction?.Status == "Succeeded").Compaction?.Summary);
+            Assert.Contains("retained-summary-native",
+                Assert.Single(compactions, item => item.Compaction?.Status == "Succeeded").Compaction?.Summary);
         }
         finally
         {
@@ -406,8 +417,10 @@ public sealed class OpenCodeKeepAliveTests
         runtime.AssertWorkspacesReleased();
     }
 
-    [OpenCodeFact]
-    public async Task CommittedFollowUp_ResumesNativeHistoryAndUsesCurrentToolClosure()
+    [OpenCodeTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CommittedFollowUp_ResumesNativeHistoryAndUsesCurrentToolClosure(bool shared)
     {
         int turn = 0;
         List<int> invoked = [];
@@ -434,7 +447,11 @@ public sealed class OpenCodeKeepAliveTests
                 tool_calls = new[] { new { index = 0, id = "echo-" + turn, type = "function", function = new { name, arguments = "{}" } } }
             }, "tool_calls");
         });
-        await using RuntimeFixture runtime = new(model.Endpoint, settings => settings["OpenCode:KeepAliveSeconds"] = "120");
+        await using RuntimeFixture runtime = new(model.Endpoint, settings =>
+        {
+            settings["OpenCode:KeepAliveSeconds"] = "120";
+            settings["OpenCode:SharedSessionsPerProcess"] = shared ? "2" : "1";
+        });
         string checkpoint = "empty";
         for (turn = 1; turn <= 2; turn++)
         {
@@ -454,7 +471,8 @@ public sealed class OpenCodeKeepAliveTests
             Assert.Equal("answer-" + current, Text(events));
         }
         Assert.Equal([1, 2], invoked);
-        Assert.Equal(1, runtime.Keeper.ReusedCount);
+        Assert.Equal(shared ? 0 : 1, runtime.Keeper.ReusedCount);
+        Assert.Equal(1, runtime.Provider.GetRequiredService<OpenCodeTurnGate>().KeptProcesses);
     }
 
     [OpenCodeFact]

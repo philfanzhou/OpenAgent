@@ -9,7 +9,7 @@ namespace OpenAgent.Runtime.OpenCode;
 
 /// <summary>独占的进程与工作区；创建、复用和销毁始终使用同一个生命周期。</summary>
 internal sealed class OpenCodeAgentProcess(
-    AcpProcess process, AcpClient client, InitializeResponse initialized, string key, string home)
+    AcpProcess process, AcpClient client, InitializeResponse initialized, string key, string home, string? sessionHome = null)
 {
     internal AcpProcess Process { get; } = process;
     internal AcpClient Client { get; } = client;
@@ -17,7 +17,9 @@ internal sealed class OpenCodeAgentProcess(
     internal string Key { get; } = key;
     internal string Owner { get; } = Path.GetDirectoryName(home)!;
     internal string Home { get; } = home;
-    internal string Workspace { get; } = Path.Combine(home, "workspace");
+    internal string SessionHome { get; } = sessionHome ?? home;
+    internal string Workspace { get; } = Path.Combine(sessionHome ?? home, "workspace");
+    internal string? SharedKey { get; init; }
     internal DateTimeOffset IdleDeadline;
     internal int Sessions;
     internal string? SessionId;
@@ -78,14 +80,7 @@ internal sealed class OpenCodeProcessKeeper : IAsyncDisposable
         AcpClient? client = null;
         try
         {
-            // 同一归属目录只保留本轮使用的主目录：换键、检查点变化或恢复失败留下的旧主目录已不可复用。
-            foreach (string sibling in Directory.EnumerateDirectories(parent, "p-*"))
-            {
-                string name = Path.GetFileName(sibling);
-                if (!OpenCodeWorkspace.IsProcessHomeName(name) || name == Path.GetFileName(home)) continue;
-                Exception? failure = OpenCodeWorkspace.TryDelete(sibling);
-                if (failure is not null) OpenCodeLog.CleanupFailure(_logger, "workspace", failure.GetType().Name);
-            }
+            OpenCodeWorkspace.RemoveUnusedHomes(parent, home, _logger);
             string workspace = Path.Combine(home, "workspace");
             OpenCodeWorkspace.CreatePrivateDirectory(home);
             OpenCodeWorkspace.CreatePrivateDirectory(workspace);
@@ -116,6 +111,16 @@ internal sealed class OpenCodeProcessKeeper : IAsyncDisposable
             await DestroyAsync(client, process, home, restored is not null).ConfigureAwait(false);
             throw;
         }
+    }
+
+    internal async Task RetireOwnerAsync(string owner)
+    {
+        OpenCodeAgentProcess? process;
+        lock (_gate)
+        {
+            _kept.Remove(owner, out process);
+        }
+        if (process is not null) await DestroyAsync(process, holdsSessionLease: true).ConfigureAwait(false);
     }
 
     internal async ValueTask ReleaseAsync(OpenCodeAgentProcess process, bool healthy)

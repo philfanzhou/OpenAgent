@@ -69,6 +69,32 @@ public sealed class OpenCodeSessionStateSweeperTests : IDisposable
         Assert.True(File.Exists(Path.Combine(expired, Manifest)));
     }
 
+    [Fact]
+    public async Task SweepOnceAsync_RemovesExpiredSharedDatabaseOnlyAfterWorkerReleasesIt()
+    {
+        string shared = Path.Combine(_durable, OpenCodeSharedSessionStore.RootName);
+        OpenCodeWorkspace.CreatePrivateDirectory(_durable);
+        OpenCodeWorkspace.CreatePrivateDirectory(shared);
+        string home = Path.Combine(shared, new string('a', 64));
+        using (await OpenCodeOwnerLease.AcquireAsync(home, CancellationToken.None))
+        {
+            OpenCodeSharedSessionStore.Touch(home, "ses_old", NullLogger.Instance);
+        }
+        string foreign = Path.Combine(shared, new string('b', 64));
+        OpenCodeWorkspace.CreatePrivateDirectory(foreign);
+        Advance(TimeSpan.FromDays(15));
+
+        await using (OpenCodeSessionState lease = new(home))
+        {
+            Assert.Equal(0, await Sweeper(retentionDays: 14).SweepOnceAsync(CancellationToken.None));
+            Assert.True(Directory.Exists(home));
+        }
+        Assert.Equal(0, await Sweeper(retentionDays: 0).SweepOnceAsync(CancellationToken.None));
+        Assert.Equal(1, await Sweeper(retentionDays: 14).SweepOnceAsync(CancellationToken.None));
+        Assert.False(Directory.Exists(home));
+        Assert.True(Directory.Exists(foreign));
+    }
+
     [Theory]
     [InlineData(4, false)]
     [InlineData(6, true)]

@@ -20,6 +20,8 @@ await updates;
 
 `LoadSessionAsync` 会接收历史回放，`ResumeSessionAsync` 只恢复会话，`ListSessionsAsync` 支持 cwd/cursor，`DeleteSessionAsync` 与关闭会话分离。可选方法先验证协商能力。`SetModeAsync` / `SetConfigAsync` 接受已公布的配置；select 校验选项，boolean 发送对应 type。
 
+一个 `AcpClient` 可以同时绑定多个 session，按 `sessionId` 分发更新。宿主复用连接时可设置 `AcpConnectionOptions.IsolateSessionFailures`，让单个会话的更新积压或未确认取消保留同连接上的其他会话。发生未确认取消时，宿主应停止向该连接分配新任务，待其余轮次退出后回收。默认仍在此类失败时保护性关闭专用连接。
+
 ## Agent 与交互
 
 使用 `AcpAgentHost(transport, handlers)`。`AcpAgentHandlers` 必填 Initialize、NewSession、Prompt 三个委托，其他生命周期按需注册。Prompt 回调通过 `AcpAgentContext` 发送更新及反向权限/文件/终端/elicitation 请求。基于内存连接的完整可运行用例见 `Backend/tests/OpenAgent.Runtime.Acp.Tests/Client/`（`AcpAgentHost` 与回调的真实用法）与同目录 `TestDoubles/`；示例只使用内存，不调用模型。

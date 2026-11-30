@@ -13,6 +13,7 @@ public sealed class AcpClient : IAsyncDisposable
 {
     private readonly AcpClientHandlers _handlers;
     private readonly Dictionary<string, SessionFeed> _feeds = [];
+    private readonly LinkedList<string> _recentlyClosed = new();
     private readonly object _gate = new();
     private long _bufferedBytes;
     private int _initializing;
@@ -175,7 +176,7 @@ public sealed class AcpClient : IAsyncDisposable
         Require(Negotiated!.AgentCapabilities?.LoadSession == true);
         ValidateRoots(request.Cwd, request.AdditionalDirectories);
         RequireAdditionalRoots(request.AdditionalDirectories);
-        ReserveOpening();
+        ReserveOpening(request.SessionId);
         try
         {
             SessionResponse response = await Connection.RequestAsync<LoadSessionRequest, SessionResponse>("session/load", request, ct).ConfigureAwait(false);
@@ -195,7 +196,7 @@ public sealed class AcpClient : IAsyncDisposable
         Require(Negotiated!.AgentCapabilities?.SessionCapabilities?.Resume is not null);
         ValidateRoots(request.Cwd, request.AdditionalDirectories);
         RequireAdditionalRoots(request.AdditionalDirectories);
-        ReserveOpening();
+        ReserveOpening(request.SessionId);
         try
         {
             SessionResponse response = await Connection.RequestAsync<LoadSessionRequest, SessionResponse>("session/resume", request, ct).ConfigureAwait(false);
@@ -320,7 +321,7 @@ public sealed class AcpClient : IAsyncDisposable
         }
     }
     // 名额包含尚未收到响应的创建请求，不能只统计已经绑定的会话。
-    private void ReserveOpening()
+    private void ReserveOpening(string? id = null)
     {
         lock (_gate)
         {
@@ -329,6 +330,7 @@ public sealed class AcpClient : IAsyncDisposable
                 throw new InvalidOperationException("MaxSessions exceeded.");
             }
 
+            if (id is not null) _recentlyClosed.Remove(id);
             _opening++;
         }
     }
@@ -367,14 +369,28 @@ public sealed class AcpClient : IAsyncDisposable
         // new/load 的响应之前也可能收到更新：先按 sessionId 缓存，不绑定“当前 prompt”。
         lock (_gate)
         {
+            bool isolate = Connection.Options.IsolateSessionFailures;
+            if (isolate && !_feeds.ContainsKey(notification.SessionId)
+                && (_opening == 0 || _recentlyClosed.Contains(notification.SessionId)))
+            {
+                return;
+            }
+
             SessionFeed feed = GetFeed(notification.SessionId);
+            if (feed.Faulted) return;
             int bytes = Encoding.UTF8.GetByteCount(AcpJson.Element(notification).GetRawText());
+            if (_bufferedBytes + bytes > Connection.Options.MaxBufferedBytes || !feed.Queue.Writer.TryWrite((notification, bytes)))
+            {
+                IOException failure = new("ACP update buffer exceeded.");
+                if (!isolate) throw failure;
+
+                feed.Faulted = true;
+                feed.Queue.Writer.TryComplete(failure);
+                return;
+            }
+
             _bufferedBytes += bytes;
             feed.BufferedBytes += bytes;
-            if (_bufferedBytes > Connection.Options.MaxBufferedBytes || !feed.Queue.Writer.TryWrite((notification, bytes)))
-            {
-                throw new IOException("ACP update buffer exceeded.");
-            }
         }
     }
     internal void Consumed(SessionFeed feed, int bytes)
@@ -406,6 +422,11 @@ public sealed class AcpClient : IAsyncDisposable
         {
             if (_feeds.Remove(id, out SessionFeed? feed))
             {
+                if (Connection.Options.IsolateSessionFailures)
+                {
+                    _recentlyClosed.AddLast(id);
+                    if (_recentlyClosed.Count > Connection.Options.MaxSessions * 4) _recentlyClosed.RemoveFirst();
+                }
                 // Complete 允许消费者读完尾部；清理者不能与消费者竞争 TryRead，否则会静默丢事件。
                 _bufferedBytes -= feed.BufferedBytes;
                 feed.BufferedBytes = 0;
@@ -433,6 +454,7 @@ public sealed class AcpClient : IAsyncDisposable
         internal Channel<(SessionNotification Notification, int Bytes)> Queue { get; } = Channel.CreateBounded<(SessionNotification, int)>(new BoundedChannelOptions(capacity) { SingleWriter = true, SingleReader = true });
         internal bool Bound;
         internal bool Released;
+        internal bool Faulted;
         internal long BufferedBytes;
     }
 }
