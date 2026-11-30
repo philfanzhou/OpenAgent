@@ -208,7 +208,7 @@ internal static class ConversationEndpoints
         context.Features.Get<IHttpActivityFeature>()?.Activity.SetTag(AuditAttributeNames.ConversationId, conversationId);
         await AgentStreamWriter.WriteSseStreamAsync(
             context,
-            access.Run.ReadAsync(cancellationToken),
+            access.Run,
             access.Run.Request.TraceId!,
             conversationId,
             logger,

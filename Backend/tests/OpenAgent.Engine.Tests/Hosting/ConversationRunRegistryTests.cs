@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging.Abstractions;
 using OpenAgent.Contracts.Requests;
 using OpenAgent.Contracts.Security;
 using OpenAgent.Contracts.Runtime;
@@ -21,9 +23,9 @@ public sealed class ConversationRunRegistryTests
             ConversationRun run = registry.Start(CreateRequest("cancel-isolation"), CreateUser("tenant-1"));
             using var cancelled = new CancellationTokenSource();
             await using IAsyncEnumerator<AgentStreamEvent> first =
-                run.ReadAsync(cancelled.Token).GetAsyncEnumerator();
+                ReadAsync(run, cancelled.Token).GetAsyncEnumerator();
             await using IAsyncEnumerator<AgentStreamEvent> second =
-                run.ReadAsync().GetAsyncEnumerator();
+                ReadAsync(run).GetAsyncEnumerator();
 
             Assert.True(await first.MoveNextAsync());
             Assert.True(await second.MoveNextAsync());
@@ -65,7 +67,7 @@ public sealed class ConversationRunRegistryTests
             await reachedGate.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
             List<string?> contents = [];
-            await using (IAsyncEnumerator<AgentStreamEvent> reader = run.ReadAsync().GetAsyncEnumerator())
+            await using (IAsyncEnumerator<AgentStreamEvent> reader = ReadAsync(run).GetAsyncEnumerator())
             {
                 Assert.True(await reader.MoveNextAsync());
                 contents.Add(reader.Current.Content);
@@ -96,21 +98,25 @@ public sealed class ConversationRunRegistryTests
         }
     }
 
-    [Fact]
-    public async Task ReadAsync_PropagatesOriginalProducerException_AndCompletionRemainsSuccessful()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReadAsync_PropagatesOriginalProducerException_AndCompletionRemainsSuccessful(bool independentTimeout)
     {
-        var failure = new InvalidOperationException("original failure");
+        Exception failure = independentTimeout
+            ? new OperationCanceledException("producer timed out")
+            : new InvalidOperationException("original failure");
         var registry = new ConversationRunRegistry(Producer);
         await using (registry)
         {
             ConversationRun run = registry.Start(CreateRequest("error-propagation"), CreateUser("tenant-1"));
-            await using IAsyncEnumerator<AgentStreamEvent> reader = run.ReadAsync().GetAsyncEnumerator();
+            await using IAsyncEnumerator<AgentStreamEvent> reader = ReadAsync(run).GetAsyncEnumerator();
 
             Assert.True(await reader.MoveNextAsync());
             Assert.Equal("before-failure", reader.Current.Content);
-            InvalidOperationException observed = await Assert.ThrowsAsync<InvalidOperationException>(
-                () => reader.MoveNextAsync().AsTask());
+            Exception observed = await Assert.ThrowsAsync(failure.GetType(), () => reader.MoveNextAsync().AsTask());
             Assert.Same(failure, observed);
+            Assert.Null(run.CompletionStatus);
 
             await run.Completion;
             Assert.True(run.Completion.IsCompletedSuccessfully);
@@ -331,6 +337,307 @@ public sealed class ConversationRunRegistryTests
             });
             yield return Content("done");
         }
+    }
+
+    [Fact]
+    public async Task ReadAsync_AfterExplicitCancel_EndsAsCancelledWithoutFailure()
+    {
+        var entered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var registry = new ConversationRunRegistry(Producer);
+        await using (registry)
+        {
+            ConversationRun run = registry.Start(CreateRequest("cancel-status"), CreateUser("tenant-1"));
+            await using IAsyncEnumerator<AgentStreamEvent> reader = ReadAsync(run).GetAsyncEnumerator();
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            run.Cancel();
+
+            // 仍在监听的客户端看到的是一次正常的收尾，不是执行失败。
+            Assert.False(await reader.MoveNextAsync());
+            Assert.Equal("Cancelled", run.CompletionStatus);
+            await run.Completion;
+        }
+
+        async IAsyncEnumerable<AgentStreamEvent> Producer(
+            AgentRequest request,
+            IAgentUserContext user,
+            [EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            entered.TrySetResult(true);
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+            yield break;
+        }
+    }
+
+    [Fact]
+    public async Task ReadAsync_LateSubscriberAfterCancel_ReplaysProducedEventsWithoutFailure()
+    {
+        // 同会话新轮次取代旧轮次后，旧页面重连：只看到已产出的部分，然后正常结束。
+        var produced = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var registry = new ConversationRunRegistry(Producer);
+        await using (registry)
+        {
+            ConversationRun run = registry.Start(CreateRequest("cancel-replay"), CreateUser("tenant-1"));
+            await produced.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            run.Cancel();
+            await run.Completion;
+
+            List<string?> replayed = [];
+            await foreach (AgentStreamEvent item in ReadAsync(run))
+            {
+                replayed.Add(item.Content);
+            }
+
+            Assert.Equal(["partial"], replayed);
+            Assert.Equal("Cancelled", run.CompletionStatus);
+        }
+
+        async IAsyncEnumerable<AgentStreamEvent> Producer(
+            AgentRequest request,
+            IAgentUserContext user,
+            [EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            yield return Content("partial");
+            produced.TrySetResult(true);
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+            yield break;
+        }
+    }
+
+    [Fact]
+    public async Task ReadAsync_LastSubscriberLeavesBeforeStart_CancelsTheRunAfterTheGracePeriod()
+    {
+        var producerObservedCancellation = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var registry = new ConversationRunRegistry(Producer) { AbandonGrace = TimeSpan.FromMilliseconds(50) };
+        await using (registry)
+        {
+            ConversationRun run = registry.Start(CreateRequest("abandoned"), CreateUser("tenant-1"));
+            using var leaving = new CancellationTokenSource();
+            await using IAsyncEnumerator<AgentStreamEvent> reader = ReadAsync(run, leaving.Token).GetAsyncEnumerator();
+            leaving.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => reader.MoveNextAsync().AsTask());
+
+            // 没有人会再等这一轮：宽限期过后取消，把准入名额、会话锁和进程让出来。
+            Assert.True(await producerObservedCancellation.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.Equal("Cancelled", run.CompletionStatus);
+            await run.Completion;
+        }
+
+        async IAsyncEnumerable<AgentStreamEvent> Producer(
+            AgentRequest request,
+            IAgentUserContext user,
+            [EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            try
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                producerObservedCancellation.TrySetResult(cancellationToken.IsCancellationRequested);
+            }
+            yield break;
+        }
+    }
+
+    [Fact]
+    public async Task ReadAsync_SubscriberReattachesWithinGrace_RunIsNotCancelled()
+    {
+        // 刷新页面：旧连接断开后很快接上新的，不能因此丢掉这一轮。
+        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var registry = new ConversationRunRegistry(Producer) { AbandonGrace = TimeSpan.FromMilliseconds(50) };
+        await using (registry)
+        {
+            ConversationRun run = registry.Start(CreateRequest("reattach"), CreateUser("tenant-1"));
+            using var leaving = new CancellationTokenSource();
+            await using (IAsyncEnumerator<AgentStreamEvent> first = ReadAsync(run, leaving.Token).GetAsyncEnumerator())
+            {
+                leaving.Cancel();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first.MoveNextAsync().AsTask());
+            }
+            await using IAsyncEnumerator<AgentStreamEvent> second = ReadAsync(run).GetAsyncEnumerator();
+            // 测试迭代器在第一次 MoveNextAsync 时建立订阅。
+            ValueTask<bool> waiting = second.MoveNextAsync();
+            await Task.Delay(TimeSpan.FromMilliseconds(300));
+            Assert.Null(run.CompletionStatus);
+
+            release.TrySetResult(true);
+            Assert.True(await waiting);
+            Assert.Equal("answer", second.Current.Content);
+            Assert.False(await second.MoveNextAsync());
+        }
+
+        async IAsyncEnumerable<AgentStreamEvent> Producer(
+            AgentRequest request,
+            IAgentUserContext user,
+            [EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            await release.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            yield return Content("answer");
+        }
+    }
+
+    [Fact]
+    public async Task ReadAsync_LastSubscriberLeavesAfterStart_RunContinuesToCompletion()
+    {
+        // 已经开始产出的轮次照旧跑完并持久化：断线或刷新不丢结果。
+        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var registry = new ConversationRunRegistry(Producer) { AbandonGrace = TimeSpan.FromMilliseconds(50) };
+        await using (registry)
+        {
+            ConversationRun run = registry.Start(CreateRequest("detached-after-start"), CreateUser("tenant-1"));
+            using var leaving = new CancellationTokenSource();
+            await using (IAsyncEnumerator<AgentStreamEvent> reader = ReadAsync(run, leaving.Token).GetAsyncEnumerator())
+            {
+                Assert.True(await reader.MoveNextAsync());
+                Assert.Equal("first", reader.Current.Content);
+                leaving.Cancel();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => reader.MoveNextAsync().AsTask());
+            }
+
+            await Task.Delay(TimeSpan.FromMilliseconds(300));
+            Assert.Null(run.CompletionStatus);
+            release.TrySetResult(true);
+            await run.Completion;
+
+            List<string?> replayed = [];
+            await foreach (AgentStreamEvent item in ReadAsync(run))
+            {
+                replayed.Add(item.Content);
+            }
+            Assert.Equal(["first", "done"], replayed);
+            Assert.Null(run.CompletionStatus);
+        }
+
+        async IAsyncEnumerable<AgentStreamEvent> Producer(
+            AgentRequest request,
+            IAgentUserContext user,
+            [EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            yield return Content("first");
+            await release.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            yield return Content("done");
+        }
+    }
+
+    [Fact]
+    public async Task Stream_FirstSseWriteCancelled_UnobservedRunIsAbandoned()
+    {
+        await using ConversationRunRegistry registry = new(WaitForCancellation) { AbandonGrace = TimeSpan.FromMilliseconds(30) };
+        ConversationRun run = registry.Start(CreateRequest("first-write-cancelled"), CreateUser("tenant-1"));
+        DefaultHttpContext context = new();
+        using MemoryStream body = new();
+        context.Response.Body = body;
+        using CancellationTokenSource aborted = new();
+        aborted.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => AgentStreamWriter.WriteSseStreamAsync(
+            context, run, "trace", "first-write-cancelled", NullLogger.Instance, aborted.Token));
+        await run.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("Cancelled", run.CompletionStatus);
+    }
+
+    [Fact]
+    public async Task ReadAsync_ReconnectedSubscriberGetsFullGraceWhenItDisconnectsAgain()
+    {
+        TimeSpan grace = TimeSpan.FromSeconds(2);
+        await using ConversationRunRegistry registry = new(WaitForCancellation) { AbandonGrace = grace };
+        ConversationRun run = registry.Start(CreateRequest("reconnect-twice"), CreateUser("tenant-1"));
+        await AttachAndLeave();
+        await Task.Delay(TimeSpan.FromMilliseconds(1200));
+        Assert.Null(run.CompletionStatus);
+        await AttachAndLeave();
+
+        // Cross the first timer's deadline while still within the second connection's grace period.
+        await Task.Delay(TimeSpan.FromMilliseconds(1200));
+        Assert.False(run.Completion.IsCompleted);
+        await run.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("Cancelled", run.CompletionStatus);
+
+        async Task AttachAndLeave()
+        {
+            using CancellationTokenSource subscriber = new();
+            await using IAsyncEnumerator<AgentStreamEvent> reader = ReadAsync(run, subscriber.Token).GetAsyncEnumerator();
+            Task<bool> waiting = reader.MoveNextAsync().AsTask();
+            subscriber.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting);
+        }
+    }
+
+    [Fact]
+    public async Task Shutdown_ProducerCompletesDuringTokenCancellation_IsMarkedCancelled()
+    {
+        TaskCompletionSource ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        ConversationRun? run = null;
+        await using ConversationRunRegistry registry = new(Producer);
+        run = registry.Start(CreateRequest("shutdown-status-race"), CreateUser("tenant-1"));
+        await ready.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        await Task.Run(() => registry.StopAsync(CancellationToken.None)).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal("Cancelled", run.CompletionStatus);
+
+        async IAsyncEnumerable<AgentStreamEvent> Producer(
+            AgentRequest request, IAgentUserContext user, [EnumeratorCancellation] CancellationToken token)
+        {
+            // Cancel() invokes callbacks synchronously. Hold the shutdown thread until the
+            // producer has finalized, so StopRunsAsync cannot call run.Cancel() beforehand.
+            token.Register(() =>
+            {
+                release.SetResult();
+                run!.Completion.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+            });
+            ready.SetResult();
+            await release.Task;
+            token.ThrowIfCancellationRequested();
+            yield break;
+        }
+    }
+
+    [Fact]
+    public async Task ReadAsync_LateCancelDoesNotOverrideSuccessfulCompletion()
+    {
+        TaskCompletionSource finish = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using ConversationRunRegistry registry = new(Producer);
+        ConversationRun run = registry.Start(CreateRequest("cancel-after-commit"), CreateUser("tenant-1"));
+        await using IAsyncEnumerator<AgentStreamEvent> reader = ReadAsync(run).GetAsyncEnumerator();
+        try
+        {
+            Assert.True(await reader.MoveNextAsync());
+            Assert.Equal(AgentStreamEventType.Usage, reader.Current.Type);
+            run.Cancel();
+        }
+        finally
+        {
+            finish.TrySetResult();
+        }
+
+        Assert.False(await reader.MoveNextAsync());
+        Assert.Null(run.CompletionStatus);
+
+        async IAsyncEnumerable<AgentStreamEvent> Producer(
+            AgentRequest request, IAgentUserContext user, [EnumeratorCancellation] CancellationToken token)
+        {
+            yield return new AgentStreamEvent { Type = AgentStreamEventType.Usage };
+            await finish.Task;
+        }
+    }
+
+    private static async IAsyncEnumerable<AgentStreamEvent> ReadAsync(
+        ConversationRun run, [EnumeratorCancellation] CancellationToken token = default)
+    {
+        using ConversationRun.Subscription subscription = run.Subscribe();
+        await foreach (AgentStreamEvent item in subscription.ReadAsync(token))
+        {
+            yield return item;
+        }
+    }
+
+    private static async IAsyncEnumerable<AgentStreamEvent> WaitForCancellation(
+        AgentRequest request, IAgentUserContext user, [EnumeratorCancellation] CancellationToken token)
+    {
+        await Task.Delay(Timeout.InfiniteTimeSpan, token);
+        yield break;
     }
 
     private static AgentRequest CreateRequest(string conversationId) => new()

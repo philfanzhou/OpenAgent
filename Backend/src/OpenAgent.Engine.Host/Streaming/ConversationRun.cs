@@ -11,27 +11,34 @@ namespace OpenAgent.Engine.Host.Streaming;
 internal sealed class ConversationRun
 {
     private readonly object _gate = new();
+    private readonly TimeSpan _abandonGrace;
     private readonly Func<AgentRequest, IAgentUserContext, CancellationToken, IAsyncEnumerable<AgentStreamEvent>> _producer;
     private readonly Action<ConversationRun> _finalized;
     private readonly ActivityContext? _parentActivityContext;
     private readonly CancellationTokenSource _executionCancellation;
     private readonly List<AgentStreamEvent> _events = [];
-    private readonly HashSet<Subscriber> _subscribers = [];
+    private readonly HashSet<Subscription> _subscribers = [];
     private readonly TaskCompletionSource<bool> _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private bool _completed;
     private Exception? _failure;
+    private bool _cancellationRequested;
+    private bool _cancelled;
+    private long _subscriptionVersion;
 
     internal ConversationRun(
         AgentRequest request,
         IAgentUserContext user,
         CancellationToken hostShutdown,
         Func<AgentRequest, IAgentUserContext, CancellationToken, IAsyncEnumerable<AgentStreamEvent>> producer,
-        Action<ConversationRun> finalized)
+        Action<ConversationRun> finalized,
+        TimeSpan abandonGrace)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(user);
         ArgumentNullException.ThrowIfNull(producer);
         ArgumentNullException.ThrowIfNull(finalized);
+
+        _abandonGrace = abandonGrace;
 
         _parentActivityContext = Activity.Current?.Context;
         Request = CloneRequest(request);
@@ -49,6 +56,9 @@ internal sealed class ConversationRun
     internal DateTimeOffset StartedAt { get; }
 
     internal Task Completion => _completion.Task;
+
+    /// <summary>轮次以取消收尾时为 "Cancelled"，与持久化的会话状态同名；其余情况为 null。</summary>
+    internal string? CompletionStatus { get { lock (_gate) { return _cancelled ? "Cancelled" : null; } } }
 
     internal void Start()
     {
@@ -72,6 +82,58 @@ internal sealed class ConversationRun
 
     internal void Cancel()
     {
+        lock (_gate)
+        {
+            if (_completed || _cancellationRequested) return;
+            _cancellationRequested = true;
+        }
+        CancelExecution();
+    }
+
+    internal Subscription Subscribe()
+    {
+        lock (_gate)
+        {
+            Subscription subscription = new(this, _events.ToArray());
+            if (_completed)
+            {
+                subscription.Writer.TryComplete();
+            }
+            else
+            {
+                _subscribers.Add(subscription);
+                _subscriptionVersion++;
+            }
+            return subscription;
+        }
+    }
+
+    private void Detach(Subscription subscription)
+    {
+        long version;
+        lock (_gate)
+        {
+            if (!_subscribers.Remove(subscription) || _subscribers.Count > 0
+                || _completed || _events.Count > 0 || _cancellationRequested) return;
+            version = ++_subscriptionVersion;
+        }
+        _ = CancelIfAbandonedAsync(version);
+    }
+
+    private async Task CancelIfAbandonedAsync(long version)
+    {
+        await Task.Delay(_abandonGrace).ConfigureAwait(false);
+        lock (_gate)
+        {
+            // A reconnect, even one that has already disconnected again, invalidates this timer.
+            if (_completed || _events.Count > 0 || _cancellationRequested || version != _subscriptionVersion) return;
+            _cancellationRequested = true;
+        }
+        CancelExecution();
+    }
+
+    private void CancelExecution()
+    {
         try
         {
             _executionCancellation.Cancel();
@@ -79,64 +141,6 @@ internal sealed class ConversationRun
         catch (ObjectDisposedException)
         {
             // The producer has already finalized; cancellation is idempotent for callers.
-        }
-    }
-
-    internal async IAsyncEnumerable<AgentStreamEvent> ReadAsync(
-        [EnumeratorCancellation] CancellationToken cancellationToken = default)
-    {
-        Subscriber? subscriber = null;
-        AgentStreamEvent[] replay;
-        bool completed;
-        Exception? failure;
-
-        lock (_gate)
-        {
-            replay = _events.ToArray();
-            completed = _completed;
-            failure = _failure;
-            if (!completed)
-            {
-                subscriber = new Subscriber();
-                _subscribers.Add(subscriber);
-            }
-        }
-
-        try
-        {
-            foreach (AgentStreamEvent item in replay)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                yield return item;
-            }
-
-            if (completed)
-            {
-                ThrowFailure(failure);
-                yield break;
-            }
-
-            await foreach (AgentStreamEvent item in subscriber!.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
-            {
-                yield return item;
-            }
-
-            Exception? finalFailure;
-            lock (_gate)
-            {
-                finalFailure = _failure;
-            }
-            ThrowFailure(finalFailure);
-        }
-        finally
-        {
-            if (subscriber is not null)
-            {
-                lock (_gate)
-                {
-                    _subscribers.Remove(subscriber);
-                }
-            }
         }
     }
 
@@ -198,7 +202,7 @@ internal sealed class ConversationRun
             }
 
             _events.Add(item);
-            foreach (Subscriber subscriber in _subscribers)
+            foreach (Subscription subscriber in _subscribers)
             {
                 subscriber.Writer.TryWrite(item);
             }
@@ -207,7 +211,7 @@ internal sealed class ConversationRun
 
     private void Complete(Exception? failure)
     {
-        Subscriber[] subscribers;
+        Subscription[] subscribers;
         lock (_gate)
         {
             if (_completed)
@@ -216,11 +220,13 @@ internal sealed class ConversationRun
             }
 
             _completed = true;
-            _failure = failure;
+            _cancelled = failure is OperationCanceledException && _executionCancellation.IsCancellationRequested;
+            _failure = _cancelled ? null : failure;
             subscribers = _subscribers.ToArray();
+            _subscribers.Clear();
         }
 
-        foreach (Subscriber subscriber in subscribers)
+        foreach (Subscription subscriber in subscribers)
         {
             subscriber.Writer.TryComplete();
         }
@@ -236,8 +242,10 @@ internal sealed class ConversationRun
         }
     }
 
-    private static void ThrowFailure(Exception? failure)
+    private void ThrowFailure()
     {
+        Exception? failure;
+        lock (_gate) { failure = _failure; }
         if (failure is not null)
         {
             ExceptionDispatchInfo.Capture(failure).Throw();
@@ -274,7 +282,7 @@ internal sealed class ConversationRun
         IsAuthenticated = user.IsAuthenticated
     };
 
-    private sealed class Subscriber
+    internal sealed class Subscription(ConversationRun run, AgentStreamEvent[] replay) : IDisposable
     {
         private readonly Channel<AgentStreamEvent> _channel = Channel.CreateUnbounded<AgentStreamEvent>(
             new UnboundedChannelOptions
@@ -284,8 +292,24 @@ internal sealed class ConversationRun
                 AllowSynchronousContinuations = false
             });
 
-        internal ChannelReader<AgentStreamEvent> Reader => _channel.Reader;
-
         internal ChannelWriter<AgentStreamEvent> Writer => _channel.Writer;
+
+        internal async IAsyncEnumerable<AgentStreamEvent> ReadAsync(
+            [EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            foreach (AgentStreamEvent item in replay)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                yield return item;
+            }
+
+            await foreach (AgentStreamEvent item in _channel.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+            {
+                yield return item;
+            }
+            run.ThrowFailure();
+        }
+
+        public void Dispose() => run.Detach(this);
     }
 }
