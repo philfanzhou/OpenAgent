@@ -80,11 +80,10 @@ internal static class AgentChatEndpoints
         ConversationRun run = runs.Start(executionRequest, context.GetAgentRequest().User);
         await AgentStreamWriter.WriteSseStreamAsync(
             context,
-            run.ReadAsync(cancellationToken),
+            run,
             executionRequest.TraceId!,
             executionRequest.ConversationId!,
             logger,
-            cancellationToken,
-            () => run.CompletionStatus).ConfigureAwait(false);
+            cancellationToken).ConfigureAwait(false);
     }
 }

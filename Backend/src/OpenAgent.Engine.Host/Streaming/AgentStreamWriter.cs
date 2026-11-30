@@ -10,6 +10,21 @@ internal static class AgentStreamWriter
 
     internal static async Task WriteSseStreamAsync(
         HttpContext context,
+        ConversationRun run,
+        string traceId,
+        string conversationId,
+        ILogger logger,
+        CancellationToken cancellationToken)
+    {
+        // Register before writing the first frame, which can fail if the client has disconnected.
+        using ConversationRun.Subscription subscription = run.Subscribe();
+        await WriteSseStreamAsync(
+            context, subscription.ReadAsync(cancellationToken), traceId, conversationId, logger,
+            cancellationToken, () => run.CompletionStatus).ConfigureAwait(false);
+    }
+
+    internal static async Task WriteSseStreamAsync(
+        HttpContext context,
         IAsyncEnumerable<AgentStreamEvent> events,
         string traceId,
         string conversationId,
