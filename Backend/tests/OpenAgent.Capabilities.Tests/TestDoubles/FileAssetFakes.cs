@@ -11,6 +11,8 @@ internal sealed class RecordingFileAssetRepository : IFileAssetRepository
 {
     public Dictionary<string, FileAsset> Assets { get; } = [];
     public HashSet<string> References { get; } = new(StringComparer.Ordinal);
+    public Exception? ReferenceFailure { get; set; }
+    public int? LastOutputCandidateLimit { get; private set; }
 
     public Task CreateAsync(FileAsset asset, CancellationToken cancellationToken)
     {
@@ -34,12 +36,25 @@ internal sealed class RecordingFileAssetRepository : IFileAssetRepository
             .Where(asset => References.Contains($"{conversationId}:{asset.FileId}"))
             .ToArray());
 
+    public Task<IReadOnlyList<FileAsset>> ListRecentOutputsAsync(
+        string conversationId, string tenantId, string userId, int limit, CancellationToken cancellationToken)
+    {
+        LastOutputCandidateLimit = limit;
+        return Task.FromResult<IReadOnlyList<FileAsset>>(Assets.Values.Where(asset => asset.TenantId == tenantId && asset.OwnerUserId == userId
+            && asset.State == FileAssetState.Ready && asset.RuntimeOutputPath != null && References.Contains($"{conversationId}:{asset.FileId}"))
+            .OrderByDescending(asset => asset.CreatedAt).ThenByDescending(asset => asset.FileId, StringComparer.Ordinal).Take(limit).ToArray());
+    }
+
     public Task EnsureConversationReferencesAsync(
         string conversationId,
         IReadOnlyList<string> fileIds,
         DateTimeOffset createdAt,
         CancellationToken cancellationToken)
     {
+        if (ReferenceFailure is not null)
+        {
+            return Task.FromException(ReferenceFailure);
+        }
         foreach (string fileId in fileIds)
         {
             References.Add($"{conversationId}:{fileId}");
@@ -59,6 +74,9 @@ internal sealed class RecordingFileAssetRepository : IFileAssetRepository
 /// </summary>
 internal sealed class EmptyFileAssetRepository : IFileAssetRepository
 {
+    public Task<IReadOnlyList<FileAsset>> ListRecentOutputsAsync(
+        string conversationId, string tenantId, string userId, int limit, CancellationToken cancellationToken) =>
+        Task.FromResult<IReadOnlyList<FileAsset>>([]);
     public Task CreateAsync(FileAsset asset, CancellationToken cancellationToken) => Task.CompletedTask;
     public Task UpdateAsync(FileAsset asset, CancellationToken cancellationToken) => Task.CompletedTask;
     public Task<FileAsset?> GetAsync(string fileId, CancellationToken cancellationToken) =>
@@ -84,6 +102,7 @@ internal sealed class EmptyFileAssetRepository : IFileAssetRepository
 internal sealed class RecordingFileObjectStore : IFileObjectStore
 {
     public byte[] Content { get; set; } = [];
+    public Exception? WriteFailure { get; set; }
 
     /// <summary>Per-key read results; keys without an entry fall back to <see cref="Content"/>.</summary>
     public Dictionary<string, byte[]> ContentsByKey { get; } = new(StringComparer.Ordinal);
@@ -97,6 +116,10 @@ internal sealed class RecordingFileObjectStore : IFileObjectStore
         Stream content,
         CancellationToken cancellationToken)
     {
+        if (WriteFailure is not null)
+        {
+            throw WriteFailure;
+        }
         LastRequest = request;
         await using var buffer = new MemoryStream();
         await content.CopyToAsync(buffer, cancellationToken);
@@ -131,6 +154,12 @@ internal sealed class RecordingFileObjectStore : IFileObjectStore
 
         ReadCount++;
         return Task.FromResult(content);
+    }
+
+    public async Task CopyToAsync(string objectKey, Stream destination, long maxBytes, CancellationToken cancellationToken)
+    {
+        byte[] data = await ReadAsync(objectKey, maxBytes, cancellationToken);
+        await destination.WriteAsync(data, cancellationToken);
     }
 
     public Task DeleteAsync(string objectKey, CancellationToken cancellationToken) => Task.CompletedTask;

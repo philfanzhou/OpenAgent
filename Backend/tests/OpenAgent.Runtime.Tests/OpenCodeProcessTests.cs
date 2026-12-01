@@ -53,11 +53,13 @@ public sealed class OpenCodeProcessTests : IDisposable
         Assert.False(spec.ShellFallback);
     }
 
-    [Fact]
-    public void Resolve_WindowsNpmPackageLayoutHit_ReturnsPackageBinary()
+    [Theory]
+    [InlineData("opencode-ai")]
+    [InlineData("@opencode/cli")]
+    public void Resolve_WindowsNpmPackageLayoutHit_ReturnsPackageBinary(string package)
     {
         string prefix = CreateDir("nodejs");
-        string executable = CreateFile("nodejs", "node_modules", "opencode-ai", "bin", "opencode.exe");
+        string executable = CreateFile("nodejs", "node_modules", package.Replace('/', Path.DirectorySeparatorChar), "bin", "opencode.exe");
         var spec = OpenCodeProcess.ResolveCore("opencode", [], [prefix], windows: true, npmDefaultRoot: CreateDir("npm"));
         Assert.Equal(executable, spec.FileName);
     }

@@ -2,13 +2,14 @@ using System.Net;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using OpenAgent.Contracts.Runtime;
 using OpenAgent.Engine.Abstractions;
 using OpenAgent.Engine.Models;
 using OpenAgent.Engine.Observability;
 
 namespace OpenAgent.Engine.Registry;
 
-internal class RedisRegistry : IEngineRegistry, IDisposable
+internal class RedisRegistry : IEngineRegistry
 {
     internal const string RegistryIndexKey = "engine:registry:index";
 
@@ -17,8 +18,7 @@ internal class RedisRegistry : IEngineRegistry, IDisposable
     private readonly ILogger<RedisRegistry> _logger;
     private readonly IOptionsMonitor<HeartbeatOptions> _options;
     private bool _isRegistered;
-    private bool _disposed;
-    private readonly LoadCollector _loadCollector = new();
+    private readonly LoadCollector _loadCollector;
 
     private string RegistryKey => $"engine:registry:{_entry.EngineId}";
 
@@ -27,11 +27,13 @@ internal class RedisRegistry : IEngineRegistry, IDisposable
     public RedisRegistry(
         IRedisConnectionProvider redis,
         IOptionsMonitor<HeartbeatOptions> options,
-        ILogger<RedisRegistry> logger)
+        ILogger<RedisRegistry> logger,
+        IEnumerable<IRuntimeLoadSource>? runtimeLoad = null)
     {
         _logger = logger;
         _redis = redis;
         _options = options;
+        _loadCollector = new LoadCollector(runtimeLoad?.ToArray() ?? []);
 
         var heartbeatOptions = _options.CurrentValue;
         _entry = new RegistryEntry
@@ -62,11 +64,6 @@ internal class RedisRegistry : IEngineRegistry, IDisposable
         {
             _entry.Host = host;
         }
-    }
-
-    internal void UpdateLoad(int load)
-    {
-        _entry.Load = load;
     }
 
     public async Task RegisterAsync(CancellationToken cancellationToken = default)
@@ -163,16 +160,6 @@ internal class RedisRegistry : IEngineRegistry, IDisposable
         {
             EngineLog.EngineDeregisterFailed(_logger, ex);
         }
-    }
-
-    public void Dispose()
-    {
-        if (_disposed)
-        {
-            return;
-        }
-
-        _disposed = true;
     }
 
     private TimeSpan GetTtl()

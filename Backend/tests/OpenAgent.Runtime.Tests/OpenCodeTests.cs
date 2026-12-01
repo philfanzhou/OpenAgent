@@ -1,6 +1,8 @@
 using System.Net;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
@@ -28,11 +30,17 @@ public sealed class OpenCodeTests
         await using ModelFixture model = await ModelFixture.StartAsync(async (context, request) =>
         {
             JsonElement user = request.GetProperty("messages").EnumerateArray().Last(message => message.GetProperty("role").GetString() == "user");
-            string[] parts = user.GetProperty("content").EnumerateArray().Select(part => part.GetProperty("text").GetString()!).ToArray();
-            string history = parts.First(part => part.StartsWith("[openagent://conversation/history]", StringComparison.Ordinal));
-            using JsonDocument previous = JsonDocument.Parse(history[(history.IndexOf('\n') + 1)..]);
+            JsonElement content = user.GetProperty("content");
+            string text = content.ValueKind == JsonValueKind.String
+                ? content.GetString()!
+                : string.Join("\n", content.EnumerateArray().Select(part => part.GetProperty("text").GetString()));
+            const string marker = "[openagent://conversation/history]\n";
+            int history = text.IndexOf(marker, StringComparison.Ordinal);
+            Assert.True(history >= 0, "Expected the platform history resource.");
+            string serializedHistory = text[(history + marker.Length)..].Split('\n')[0];
+            using JsonDocument previous = JsonDocument.Parse(serializedHistory);
             Assert.Equal("之前的决定", previous.RootElement[0].GetProperty("content").GetString());
-            Assert.Contains("继续", parts);
+            Assert.Contains("继续", text);
             Assert.Equal("Bearer local-test", context.Request.Headers.Authorization.ToString());
             await ModelFixture.TextAsync(context, "你好 ACP");
         });
@@ -68,13 +76,13 @@ public sealed class OpenCodeTests
                 string[] names = request.GetProperty("tools").EnumerateArray()
                     .Select(tool => tool.GetProperty("function").GetProperty("name").GetString()!).ToArray();
                 // 宿主白名单放行的原生工具进入模型工具列表；未放行的原生工具（如 grep）仍被排除。
-                Assert.Contains("bash", names);
+                string shell = ModelFixture.FindTool(request, "bash", "shell").GetProperty("name").GetString()!;
                 Assert.Contains("write", names);
                 Assert.DoesNotContain("grep", names);
                 await ModelFixture.ChunkAsync(context, new
                 {
                     role = "assistant",
-                    tool_calls = new[] { new { index = 0, id = "bash-1", type = "function", function = new { name = "bash", arguments = "{\"command\":\"echo native-bash-ok\"}" } } }
+                    tool_calls = new[] { new { index = 0, id = "bash-1", type = "function", function = new { name = shell, arguments = "{\"command\":\"echo native-bash-ok\"}" } } }
                 }, "tool_calls");
             }
             else
@@ -96,7 +104,7 @@ public sealed class OpenCodeTests
         Assert.Contains("native-bash-ok", toolResultSeenByModel);
         Assert.Equal("bash 已执行", Text(events));
         AgentStreamEvent result = Assert.Single(events, item => item.Type == AgentStreamEventType.ToolResult);
-        Assert.Equal("bash", result.ToolName);
+        Assert.Contains(result.ToolName, new[] { "bash", "shell" });
         Assert.Contains("native-bash-ok", result.Content);
         runtime.AssertWorkspacesReleased();
     }
@@ -249,6 +257,24 @@ public sealed class OpenCodeTests
     }
 
     [OpenCodeFact]
+    public async Task ProviderError_FileCleanupAlsoFails_PreservesClassifiedErrorAndRetiresWorkspace()
+    {
+        await using ModelFixture model = await ModelFixture.StartAsync(async (context, request) =>
+        {
+            context.Response.StatusCode = 401;
+            await context.Response.WriteAsync("remote-secret");
+        });
+        await using RuntimeFixture runtime = new(model.Endpoint);
+        AgentException error = await Assert.ThrowsAsync<AgentException>(() => runtime.CollectAsync(runtime.Request with
+        {
+            PrepareFilesAsync = (_, _) => Task.FromResult(new RuntimeFilePreparation([], new TestDoubles.FailingRuntimeFileLease()))
+        }));
+        Assert.DoesNotContain("file-lease-cleanup-failed", error.ToString());
+        Assert.DoesNotContain("remote-secret", error.ToString());
+        runtime.AssertWorkspacesReleased();
+    }
+
+    [OpenCodeFact]
     public async Task ProviderError_DoesNotExposeRemotePayload()
     {
         await using ModelFixture model = await ModelFixture.StartAsync(async (context, request) =>
@@ -281,6 +307,20 @@ public sealed class OpenCodeTests
         Assert.Contains("API Key", error.Message);
         Assert.Null(error.InnerException);
         Assert.DoesNotContain("sk-probe", error.ToString());
+        runtime.AssertWorkspacesReleased();
+    }
+
+    [OpenCodeFact]
+    public async Task ProviderTlsError_ClassifiesAsConnectionFailure()
+    {
+        await using TlsModelFixture model = await TlsModelFixture.StartAsync();
+        await using RuntimeFixture runtime = new(model.Endpoint);
+
+        AgentException error = await Assert.ThrowsAsync<AgentException>(() => runtime.CollectAsync(runtime.Request));
+
+        Assert.Equal(AgentErrorCode.LlmConnectionFailed, error.ErrorCode);
+        Assert.Contains("TLS", error.Message);
+        Assert.Null(error.InnerException);
         runtime.AssertWorkspacesReleased();
     }
 
@@ -354,7 +394,9 @@ public sealed class OpenCodeTests
                 if (step++ == 0)
                 {
                     name = "skill";
-                    arguments = "{\"name\":\"local-verification\"}";
+                    JsonElement properties = ModelFixture.FindTool(request, name).GetProperty("parameters").GetProperty("properties");
+                    string idField = properties.TryGetProperty("id", out _) ? "id" : "name";
+                    arguments = JsonSerializer.Serialize(new Dictionary<string, string> { [idField] = "local-verification" });
                     Assert.Contains("local-verification", request.GetRawText());
                 }
                 else if (step == 2)
@@ -398,6 +440,36 @@ public sealed class OpenCodeTests
         string.Concat(events.Where(item => item.Type == AgentStreamEventType.Content).Select(item => item.Content));
 }
 
+internal sealed class TlsModelFixture(WebApplication app, X509Certificate2 certificate) : IAsyncDisposable
+{
+    internal string Endpoint => app.Services.GetRequiredService<IServer>()
+        .Features.Get<IServerAddressesFeature>()!.Addresses.Single(address => address.StartsWith("https://", StringComparison.Ordinal)) + "/v1";
+
+    internal static async Task<TlsModelFixture> StartAsync()
+    {
+        using RSA rsa = RSA.Create(2048);
+        CertificateRequest request = new("CN=127.0.0.1", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        SubjectAlternativeNameBuilder san = new();
+        san.AddIpAddress(IPAddress.Loopback);
+        request.CertificateExtensions.Add(san.Build());
+        X509Certificate2 certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddDays(1));
+
+        WebApplicationBuilder builder = WebApplication.CreateSlimBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0, listen => listen.UseHttps(certificate)));
+        WebApplication app = builder.Build();
+        app.MapPost("/v1/chat/completions", (HttpContext context) => context.Response.WriteAsync("unexpected request"));
+        await app.StartAsync();
+        return new(app, certificate);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await app.DisposeAsync();
+        certificate.Dispose();
+    }
+}
+
 internal sealed class RuntimeFixture : IAsyncDisposable
 {
     private readonly ServiceProvider _provider;
@@ -418,6 +490,7 @@ internal sealed class RuntimeFixture : IAsyncDisposable
         {
             ["OpenCode:Executable"] = Environment.GetEnvironmentVariable("OPENAGENT_TEST_OPENCODE"),
             ["OpenCode:WorkspaceRoot"] = _root,
+            ["OpenCode:SessionStateRoot"] = Path.Combine(_root, "durable"),
             ["OpenCode:RequestTimeoutSeconds"] = "30",
             ["OpenCode:TurnTimeoutSeconds"] = "45",
             // 默认每轮销毁进程，保持既有断言语义；保活场景由用例显式开启。
@@ -447,8 +520,7 @@ internal sealed class RuntimeFixture : IAsyncDisposable
 
     internal void AssertWorkspacesReleased()
     {
-        Assert.DoesNotContain(Directory.GetDirectories(_root, "*", SearchOption.AllDirectories),
-            path => Path.GetFileName(Path.GetDirectoryName(path)) != Path.GetFileName(_root));
+        Assert.Empty(Directory.GetDirectories(_root, "p-*", SearchOption.AllDirectories));
     }
 
     public async ValueTask DisposeAsync()

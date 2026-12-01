@@ -1,4 +1,3 @@
-using OpenAgent.Application.Conversation.Compaction;
 using Microsoft.Extensions.AI;
 using OpenAgent.Contracts.Conversation;
 using OpenAgent.Contracts.Files;
@@ -49,7 +48,7 @@ public sealed class AgentMessageAdapterTests
         {
             AdditionalProperties = new AdditionalPropertiesDictionary
             {
-                [CompactionMessageGroup.SummaryPropertyKey] = true
+                ["openagent:compaction-summary"] = true
             }
         };
         int sequence = 1;
@@ -99,7 +98,7 @@ public sealed class AgentMessageAdapterTests
     }
 
     [Fact]
-    public void FromStored_ToolCall_PreservesCallIdAndToolName()
+    public void FromStored_ToolExchange_PreservesCallIdAndToolName()
     {
         ConversationMessage stored = new()
         {
@@ -107,17 +106,30 @@ public sealed class AgentMessageAdapterTests
             Sequence = 1,
             Role = "assistant",
             Content = string.Empty,
-            ToolCallId = "call-1",
-            ToolName = "search"
+            ToolCallId = "read_file:0",
+            ToolName = "read_file"
         };
 
         ChatMessage? restored = AgentMessageAdapter.FromStored(stored);
 
         FunctionCallContent call = Assert.Single(
             restored!.Contents.OfType<FunctionCallContent>());
-        Assert.Equal("call-1", call.CallId);
-        Assert.Equal("search", call.Name);
+        Assert.Equal("read_file:0", call.CallId);
+        Assert.Equal("read_file", call.Name);
         Assert.Empty(restored.Contents.OfType<TextContent>());
+
+        var toolReply = new ConversationMessage
+        {
+            MessageId = "message-2",
+            Sequence = 2,
+            Role = "tool",
+            ToolCallId = "read_file:0",
+            Content = "file body"
+        };
+        ChatMessage? restoredReply = AgentMessageAdapter.FromStored(toolReply);
+        var result = Assert.Single(restoredReply!.Contents.OfType<FunctionResultContent>());
+        Assert.Equal(call.CallId, result.CallId);
+        Assert.Equal("file body", result.Result);
     }
 
     [Fact]
@@ -143,102 +155,6 @@ public sealed class AgentMessageAdapterTests
             restored!.Contents,
             content => content is TextReasoningContent { Text: "Inspect the skill first." });
         Assert.Empty(restored.Contents.OfType<TextContent>());
-    }
-
-    [Fact]
-    public void RemoveEmptyAssistantText_EmptyText_RemovesTextFromClone()
-    {
-        ChatMessage message = new(
-            ChatRole.Assistant,
-            [
-                new TextContent(string.Empty),
-                new TextReasoningContent("Inspect the skill first."),
-                new FunctionCallContent("call-1", "load_skill")
-            ]);
-
-        ChatMessage normalized = Assert.Single(
-            AgentMessageAdapter.RemoveEmptyAssistantText([message]));
-
-        Assert.NotSame(message, normalized);
-        Assert.Empty(normalized.Contents.OfType<TextContent>());
-        Assert.Single(normalized.Contents.OfType<TextReasoningContent>());
-        Assert.Single(normalized.Contents.OfType<FunctionCallContent>());
-        Assert.Single(message.Contents.OfType<TextContent>());
-    }
-
-    [Fact]
-    public void RemoveEmptyAssistantText_EmptyTextWithoutCalls_AlsoStripped()
-    {
-        // 没有 FunctionCallContent 的 assistant 消息同样会被网关序列化为 content:""，
-        // 空文本剥离不应以是否带调用为前提。
-        ChatMessage message = new(ChatRole.Assistant, [new TextContent(string.Empty)]);
-
-        ChatMessage normalized = Assert.Single(
-            AgentMessageAdapter.RemoveEmptyAssistantText([message]));
-
-        Assert.Empty(normalized.Contents);
-    }
-
-    [Fact]
-    public void RemoveEmptyAssistantText_NonAssistantEmptyText_PreservesMessage()
-    {
-        ChatMessage message = new(ChatRole.User, string.Empty);
-
-        ChatMessage normalized = Assert.Single(
-            AgentMessageAdapter.RemoveEmptyAssistantText([message]));
-
-        Assert.Same(message, normalized);
-    }
-
-    [Fact]
-    public void RemoveEmptyAssistantText_NonEmptyText_PreservesMessage()
-    {
-        ChatMessage message = new(
-            ChatRole.Assistant,
-            [
-                new TextContent("Loading the selected skill."),
-                new FunctionCallContent("call-1", "load_skill")
-            ]);
-
-        ChatMessage normalized = Assert.Single(
-            AgentMessageAdapter.RemoveEmptyAssistantText([message]));
-
-        Assert.Same(message, normalized);
-    }
-
-    [Theory]
-    [InlineData(null)]
-    [InlineData("")]
-    [InlineData("   ")]
-    public void NormalizeEmptyToolResults_EmptyResult_ReplacedWithPlaceholder(string? result)
-    {
-        ChatMessage message = new(
-            ChatRole.Tool,
-            [new FunctionResultContent("call-1", result)]);
-
-        ChatMessage normalized = Assert.Single(
-            AgentMessageAdapter.NormalizeEmptyToolResults([message]));
-
-        FunctionResultContent normalizedResult = Assert.Single(
-            normalized.Contents.OfType<FunctionResultContent>());
-        Assert.Equal(AgentMessageAdapter.EmptyToolResultPlaceholder, normalizedResult.Result);
-        // 原消息保持不变：规格化只作用于出站克隆，存储保留真实空值。
-        Assert.Equal(
-            result,
-            Assert.Single(message.Contents.OfType<FunctionResultContent>()).Result);
-    }
-
-    [Fact]
-    public void NormalizeEmptyToolResults_WithPayload_PreservesMessage()
-    {
-        ChatMessage message = new(
-            ChatRole.Tool,
-            [new FunctionResultContent("call-1", "{\"rows\":3}")]);
-
-        ChatMessage normalized = Assert.Single(
-            AgentMessageAdapter.NormalizeEmptyToolResults([message]));
-
-        Assert.Same(message, normalized);
     }
 
     [Fact]
@@ -283,40 +199,6 @@ public sealed class AgentMessageAdapterTests
         };
 
         Assert.Null(AgentMessageAdapter.FromStored(stored));
-    }
-
-    [Fact]
-    public void NormalizeEmptyToolArguments_NullArguments_ReplacedWithEmptyObject()
-    {
-        ChatMessage message = new(
-            ChatRole.Assistant,
-            [new FunctionCallContent("call-1", "revoke_share_link", null)]);
-
-        ChatMessage normalized = Assert.Single(
-            AgentMessageAdapter.NormalizeEmptyToolArguments([message]));
-
-        Assert.NotSame(message, normalized);
-        FunctionCallContent call = Assert.Single(normalized.Contents.OfType<FunctionCallContent>());
-        Assert.NotNull(call.Arguments);
-        Assert.Empty(call.Arguments);
-        // 原消息保持不变：序列化规格化只作用于出站克隆。
-        Assert.Null(Assert.Single(message.Contents.OfType<FunctionCallContent>()).Arguments);
-    }
-
-    [Fact]
-    public void NormalizeEmptyToolArguments_WithArguments_PreservesMessage()
-    {
-        ChatMessage message = new(
-            ChatRole.Assistant,
-            [new FunctionCallContent(
-                "call-1",
-                "read_file",
-                new Dictionary<string, object?> { ["fileId"] = "f-1" })]);
-
-        ChatMessage normalized = Assert.Single(
-            AgentMessageAdapter.NormalizeEmptyToolArguments([message]));
-
-        Assert.Same(message, normalized);
     }
 
     [Fact]

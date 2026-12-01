@@ -16,36 +16,6 @@ namespace OpenAgent.Engine.Tests.Hosting;
 public class HostingTests
 {
     [Fact]
-    public void UseAgentHost_MapsLegacyHealthCheckAliases()
-    {
-        var builder = WebApplication.CreateBuilder();
-        builder.Services.AddRouting();
-        builder.Services.AddHealthChecks()
-            .AddCheck("live-check", () => HealthCheckResult.Healthy(), tags: new[] { "live" })
-            .AddCheck("ready-check", () => HealthCheckResult.Healthy(), tags: new[] { "ready" });
-        builder.Services.Configure<AgentHostOptions>(options =>
-        {
-            options.EnableCors = false;
-            options.EnableSwagger = false;
-            options.EnableJwtAuth = false;
-        });
-
-        var app = builder.Build();
-        app.UseAgentHost(builder.Configuration);
-
-        var routePatterns = ((IEndpointRouteBuilder)app).DataSources
-            .SelectMany(source => source.Endpoints)
-            .OfType<RouteEndpoint>()
-            .Select(endpoint => endpoint.RoutePattern.RawText)
-            .ToList();
-
-        Assert.Contains("/health", routePatterns);
-        Assert.Contains("/ready", routePatterns);
-        Assert.Contains("/health/live", routePatterns);
-        Assert.Contains("/health/ready", routePatterns);
-    }
-
-    [Fact]
     public void UseAgentHost_MapsPrometheusMetricsEndpoint()
     {
         var builder = WebApplication.CreateBuilder();
@@ -101,11 +71,13 @@ public class HostingTests
             ("/api/v1/agent/agents", "GET", "ListAgents", "Agent"),
             ("/api/v1/agent/provider/conversations/{conversationId}", "GET", "ResolveProviderConversation", "Agent Provider"),
             ("/api/v1/agent/me", "GET", "CurrentAgentUser", "Agent"),
+            ("/api/v1/agent/runtimes", "GET", "AvailableAgentRuntimes", "Agent"),
             ("/api/v1/agent/conversations", "GET", "ListConversations", "Conversation"),
             ("/api/v1/agent/conversations/search", "GET", "SearchConversations", "Conversation"),
             ("/api/v1/agent/conversations/{conversationId}", "GET", "GetConversation", "Conversation"),
             ("/api/v1/agent/conversations/{conversationId}", "DELETE", "DeleteConversation", "Conversation"),
-            ("/api/v1/agent/conversations/{conversationId}/compact", "POST", "CompactConversation", "Conversation"),
+            ("/api/v1/agent/conversations/{conversationId}/stream", "GET", "ResumeConversationStream", "Conversation"),
+            ("/api/v1/agent/conversations/{conversationId}/cancel", "POST", "CancelConversation", "Conversation"),
             ("/api/v1/agent/conversations/{conversationId}/llm-interactions", "GET", "ListConversationLlmInteractions", "Conversation")
         };
 

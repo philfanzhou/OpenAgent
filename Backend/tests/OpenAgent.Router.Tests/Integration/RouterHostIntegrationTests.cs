@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text.Json;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text;
@@ -119,7 +120,7 @@ public sealed class RouterHostIntegrationTests : IClassFixture<RouterHostFixture
     }
 
     [Fact]
-    public async Task ConversationCompaction_ForwardsPostToEngine()
+    public async Task ConversationCompaction_IsUnavailable()
     {
         using RouterApplicationFactory factory = _fixture.CreateFactory();
         using HttpClient client = factory.CreateClient();
@@ -130,9 +131,7 @@ public sealed class RouterHostIntegrationTests : IClassFixture<RouterHostFixture
 
         using HttpResponseMessage response = await client.SendAsync(request);
 
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        Assert.Equal("conversation-1", _fixture.PrimaryEngine.LastCompactedConversationId);
-        Assert.StartsWith("Basic ", _fixture.PrimaryEngine.LastAuthorization, StringComparison.Ordinal);
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
     }
 
     [Fact]
@@ -161,6 +160,77 @@ public sealed class RouterHostIntegrationTests : IClassFixture<RouterHostFixture
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Equal("text/event-stream", response.Content.Headers.ContentType?.MediaType);
+    }
+
+    [Fact]
+    public async Task Chat_SseIdleTimeoutReleasesQuietUpstreamAndAllowsHeartbeats()
+    {
+        await using TestEngineHost idleEngine = new("idle-engine");
+        await using TestEngineHost heartbeatEngine = new("heartbeat-engine", sendHeartbeats: true);
+        await Task.WhenAll(idleEngine.StartAsync(), heartbeatEngine.StartAsync());
+        Dictionary<string, string?> settings = new() { ["RouterSettings:Routing:StreamingIdleTimeoutSeconds"] = "16" };
+        using RouterApplicationFactory idleRouter = _fixture.CreateFactory(idleEngine.Endpoint, settings: settings);
+        using RouterApplicationFactory heartbeatRouter = _fixture.CreateFactory(heartbeatEngine.Endpoint, settings: settings);
+        using HttpClient idleClient = idleRouter.CreateClient();
+        using HttpClient heartbeatClient = heartbeatRouter.CreateClient();
+        using HttpRequestMessage idleRequest = CreateChatRequest("idle", "/api/v1/agent/chat/sse");
+        using HttpRequestMessage heartbeatRequest = CreateChatRequest("heartbeats", "/api/v1/agent/chat/sse");
+        using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(36));
+        Task<HttpResponseMessage> heartbeatResponse = heartbeatClient.SendAsync(heartbeatRequest, deadline.Token);
+        using HttpResponseMessage idleResponse = await idleClient.SendAsync(idleRequest,
+            HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+        await using Stream idleStream = await idleResponse.Content.ReadAsStreamAsync(deadline.Token);
+        using StreamReader idleReader = new(idleStream);
+        Assert.Equal("event: token", await idleReader.ReadLineAsync(deadline.Token));
+        await idleEngine.WaitForSseCancellationAsync(deadline.Token);
+
+        using HttpResponseMessage completed = await heartbeatResponse;
+        Assert.Equal(HttpStatusCode.OK, completed.StatusCode);
+        Assert.Contains("event: done", await completed.Content.ReadAsStringAsync(deadline.Token));
+    }
+
+    [Fact]
+    public async Task RateLimiting_ConversationPollingUploadAndAnonymousUseIndependentBudgets()
+    {
+        Dictionary<string, string?> settings = new()
+        {
+            ["RouterSettings:RateLimiting:RequestsPerSecond"] = "0.001",
+            ["RouterSettings:RateLimiting:Conversations:BurstCapacity"] = "4",
+            ["RouterSettings:RateLimiting:Uploads:RequestsPerSecond"] = "0.001",
+            ["RouterSettings:RateLimiting:Uploads:BurstCapacity"] = "1",
+            ["RouterSettings:RateLimiting:Anonymous:RequestsPerSecond"] = "0.001",
+            ["RouterSettings:RateLimiting:Anonymous:BurstCapacity"] = "1"
+        };
+        using RouterApplicationFactory factory = _fixture.CreateFactory(burstCapacity: 1, settings: settings);
+        using HttpClient client = factory.CreateClient();
+        for (int request = 0; request < 5; request++)
+        {
+            using HttpRequestMessage poll = new(HttpMethod.Get, "/api/v1/agent/conversations");
+            AddAuthentication(poll);
+            using HttpResponseMessage response = await client.SendAsync(poll);
+            Assert.Equal(request < 4 ? HttpStatusCode.OK : HttpStatusCode.TooManyRequests, response.StatusCode);
+        }
+
+        using HttpRequestMessage upload = new(HttpMethod.Post, "/api/v1/agent/files");
+        AddAuthentication(upload);
+        using MultipartFormDataContent form = new();
+        form.Add(new ByteArrayContent(new byte[31 * 1024 * 1024]), "file", "large.bin");
+        upload.Content = form;
+        using HttpResponseMessage uploaded = await client.SendAsync(upload);
+        Assert.Equal(HttpStatusCode.Created, uploaded.StatusCode);
+        using HttpRequestMessage extraUpload = new(HttpMethod.Post, "/api/v1/agent/files");
+        AddAuthentication(extraUpload);
+        using HttpResponseMessage limitedUpload = await client.SendAsync(extraUpload);
+        Assert.Equal(HttpStatusCode.TooManyRequests, limitedUpload.StatusCode);
+
+        using HttpResponseMessage unauthorized = await client.GetAsync("/api/v1/agent/conversations");
+        using HttpResponseMessage limitedAnonymous = await client.GetAsync("/api/v1/agent/conversations");
+        Assert.Equal(HttpStatusCode.Unauthorized, unauthorized.StatusCode);
+        Assert.Equal(HttpStatusCode.TooManyRequests, limitedAnonymous.StatusCode);
+        Assert.NotNull(limitedAnonymous.Headers.RetryAfter);
+        using HttpRequestMessage chat = CreateChatRequest("chat uses a separate budget");
+        using HttpResponseMessage chatted = await client.SendAsync(chat);
+        Assert.Equal(HttpStatusCode.OK, chatted.StatusCode);
     }
 
     [Fact]
@@ -218,6 +288,24 @@ public sealed class RouterHostIntegrationTests : IClassFixture<RouterHostFixture
 
         Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
         Assert.Contains("openagent_router_forwarding_failures_total", metrics, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Chat_QueueFullDownstream_PassesThrough429WithRetryAfterAndProblemDetails()
+    {
+        using RouterApplicationFactory factory = _fixture.CreateFactory();
+        using HttpClient client = factory.CreateClient();
+        using HttpRequestMessage request = CreateChatRequest("queued out", "/api/v1/agent/chat/stream");
+
+        using HttpResponseMessage response = await client.SendAsync(request);
+
+        // 队列满是过载信号而不是转发故障：状态码、重试间隔和问题详情原样到达客户端，不被改写成流。
+        Assert.Equal(HttpStatusCode.TooManyRequests, response.StatusCode);
+        Assert.Equal("1", Assert.Single(response.Headers.GetValues("Retry-After")));
+        using JsonDocument problem = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal("RuntimeQueueFull", problem.RootElement.GetProperty("title").GetString());
+        Assert.Equal(8201, problem.RootElement.GetProperty("errorCode").GetInt32());
+        Assert.Equal(1, problem.RootElement.GetProperty("retryAfterSeconds").GetInt32());
     }
 
     private static HttpRequestMessage CreateChatRequest(

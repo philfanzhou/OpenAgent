@@ -1,218 +1,130 @@
 # 部署指南
 
-在仓库根目录执行以下操作。当前架构见 [系统上下文](../overview/SystemContext.md)，生产容灾与权限待办见 [任务清单](../planning/TODO.md)。
+本指南基于 `dev`：Engine（.NET 10 + OpenCode ACP）、Router、Chat；没有独立 Runner。
+基础设施配置与 Realm 保持不变。以下命令在 Linux、macOS 或 WSL 的仓库根目录执行，要求 Docker Compose >= 2.20。
 
-## 启动与更新
-
-目录与迁移说明见 [部署目录](../../deploy/README.md)，共享变量模板见
-[deployment.env.example](../../deploy/deployment.env.example)，全部变量与必填项说明见
-[环境变量指南](environment-variables.md)。已有部署必须保留原来的 Compose 项目名和数据卷。
-
-基础设施和实际代码镜像分开部署。基础设施 Compose 同时包含 PostgreSQL、Redis、MinIO 和 Keycloak；它只需要首次启动或基础设施变更时操作，数据卷不会随着应用镜像重复构建而被重建：
+## 配置与启动
 
 ```bash
-docker compose -p openagent-infrastructure \
-  -f deploy/infrastructure/docker-compose.yml \
-  --env-file .env --profile storage up -d
+scripts/deploy.sh init
+# 填写 deploy/openagent/ 的共享/专用 .env，以及 deploy/nginx/.env。
+scripts/build-images.sh
+scripts/deploy.sh check
+scripts/deploy.sh
 ```
 
-## HTTPS 与认证配置
+`init` 只将缺失的 `.env.example` 复制为 `.env`（0600），不覆盖已有文件。
+数据库连接串、S3 API 地址和凭据直接填入 Engine 文件；入口主机和端口直接填入 Nginx 文件。
+可选项全部注释并说明用途。默认保留当前 dev Compose 的 Production + JwtBearer / Keycloak 选择；
+共享文件中的公开 Issuer、内部 HTTPS discovery、Audience 和 ClientId 必须匹配现有 IdP。
+应用 appsettings 自身默认 Basic，与部署选择不同；如改用 Basic，须同时设置共享文件中的模式和密码。
 
-应用 Compose 只引用已构建或已拉取的镜像，绝不包含 `build` 定义；
-Chat、Router 与 Engine 不直接映射宿主机端口，分别由 Nginx 的 8081、8082、8083 HTTPS 端口代理。
-部署前请将内部 CA
-签发的证书和私钥放入 `deploy/openagent/nginx/certs/tls.crt` 与 `deploy/openagent/nginx/certs/tls.key`，并确保用户终端信任
-该 CA。证书 SAN 必须包含实际访问的内网域名。
-
-前端与 Keycloak 的公开地址必须使用 HTTPS；OIDC PKCE 和 Web Crypto 在普通 HTTP 页面中不可用。Nginx
-终止 TLS 后，Router、Engine 与 Keycloak 容器之间仍可使用内部 HTTP；浏览器可见的公开地址固定为 HTTPS，
-`MetadataAddress` 使用服务端可访问的内部 discovery 地址。Chat/Router/Engine 的公开地址由
-`OPENAGENT_PUBLIC_HOST` 和端口变量生成；Keycloak 公开地址默认同样由 `OPENAGENT_PUBLIC_HOST` 与
-`OPENAGENT_KEYCLOAK_PORT` 生成，需要覆盖时设置 `OPENAGENT_KEYCLOAK_PUBLIC_URL`。
-生产模式需配置
-`OPENAGENT_KEYCLOAK_COMMAND` 与反向代理转发头，内置 `start-dev` 仅用于本地联调。
-
-Engine 使用 ASP.NET Data Protection 保护 PostgreSQL/Redis 中的 LLM 和 RAG 密钥，应用 Compose 会将
-`/home/app/.aspnet/DataProtection-Keys` 挂载到独立的 `engine-data-protection` 数据卷。该卷必须和数据库卷
-一样保留；删除它会导致历史密钥无法解密，需重新录入密钥。
-
-从 [deployment.env.example](../../deploy/deployment.env.example) 复制变量到受保护且 shell 兼容的 `.env` 文件（不要提交）。模板中的凭据用于本地联调，生产环境需覆盖。
-
-开发环境若不经过 TLS 反向代理，可将 `OPENAGENT_PUBLIC_SCHEME` 设为 `http`，并使用 Development Basic；生产环境应保持 `https`。
-
-Compose 会把 `OPENAGENT_AUTH_*` 和 `OPENAGENT_KEYCLOAK_*` 认证变量同时注入 Engine 与 Router。需要本地使用 Basic 登录调试时，保持环境为 Development，并在 `.env` 中改为：
-
-```dotenv
-OPENAGENT_ASPNETCORE_ENVIRONMENT=Development
-OPENAGENT_AUTH_MODE=Basic
-OPENAGENT_AUTH_ENABLE_KEYCLOAK=false
-OPENAGENT_AUTH_ALLOW_DEVELOPMENT_ANONYMOUS=false
-```
-
-Basic 模式仅允许 Development 环境，开发账号为 `admin/admin` 或 `test/test`；生产环境必须使用 `JwtBearer`。`OPENAGENT_AUTH_REQUIRE_HTTPS_METADATA`、`OPENAGENT_AUTH_CLOCK_SKEW_SECONDS`、`OPENAGENT_KEYCLOAK_PUBLIC_URL` 和 `OPENAGENT_KEYCLOAK_METADATA_ADDRESS` 分别控制 OIDC 元数据校验、时钟容差、浏览器公开 Issuer 和服务端 discovery 地址。
-
-## 镜像构建与导出
-
-构建脚本支持本机 Docker 和 WSL Docker。未指定模式时会自动检测当前可用的 Docker；也可以使用
-`--docker-mode auto`、`--docker-mode docker` 或 `--docker-mode wsl-docker` 强制选择。部署也使用同一模式，
-确保镜像位于同一个 Docker daemon：
+先准备已有基础设施和有效证书，再运行部署。脚本只使用本地镜像，不自动 build / pull。
+默认先部署 Nginx 并由其创建网络，再启动业务并等待健康检查，也可分开执行：
 
 ```bash
-# 本机 Docker
-scripts/build-images.sh --env-file .env --docker-mode docker
-scripts/deploy.sh --env-file .env --docker-mode docker
-
-# WSL Docker（在 WSL 终端中执行）
-scripts/build-images.sh --env-file .env --docker-mode wsl-docker
-scripts/deploy.sh --env-file .env --docker-mode wsl-docker
+scripts/deploy.sh nginx  # 不要求数据库/S3凭据或业务镜像，可先启动入口
+scripts/deploy.sh app    # 业务就绪后加入 Nginx 网络
 ```
 
-先构建镜像，再部署；构建脚本不会启动容器，部署脚本不会执行构建。Chat 镜像的构建参数与部署环境文件
-同名（`OPENAGENT_PUBLIC_SCHEME`/`OPENAGENT_PUBLIC_HOST` 与 Router/Engine 端口），浏览器端地址在镜像内派生；
-不经过脚本直接 `docker build` 时也使用同一组变量。也可以在 `.env` 中设置
-`OPENAGENT_DOCKER_MODE=auto`、`docker` 或 `wsl-docker`，省略命令行参数；命令行 `--docker-mode` 优先于
-`.env` 中的设置。
+`check` 校验环境文件格式/路径、证书存在、Compose 结构及网络归属，不启动服务。
+它不验证数据库、S3 或 IdP 的真实连接与凭据；这些由服务启动和健康检查验证。
+Nginx 失败时不启动业务；业务失败时保留入口。脚本不会操作 infrastructure。
+维护页与维护开关尚未实现，本次提供独立入口生命周期。
 
-Windows PowerShell 可使用等价的 `scripts/build-images.ps1`；未指定 `-DockerMode` 时同样自动检测：
+## 固定名称与环境文件
 
-```powershell
-pwsh -File ./scripts/build-images.ps1 -EnvFile ./.env
-```
+项目固定为 `openagent-nginx` / `openagent-app`；Nginx 管理 `openagent` 网络，应用以 external 方式加入。
+Engine/Router 另加入既有 `openagent-infrastructure` 网络。项目、网络和镜像名称不接受环境变量覆盖。
+镜像固定为 `openagent-engine:latest`、`openagent-router:latest`、`openagent-chat:latest` 和 `nginx:latest`。
 
-需要将构建好的镜像导出为 TAR 时，可指定目录；目录不存在会自动创建，三个镜像分别导出为
-`openagent-engine.tar`、`openagent-router.tar` 和 `openagent-chat.tar`：
+| 示例文件（以 deploy/ 为根） | 对应 .env 的用途 |
+|---|---|
+| [openagent/.env.example](../../deploy/openagent/.env.example) | Engine / Router 共用环境、Redis、认证、遥测 |
+| [openagent/engine/.env.example](../../deploy/openagent/engine/.env.example) | 数据库、对象存储、心跳、Node/OpenCode TLS |
+| [openagent/router/.env.example](../../deploy/openagent/router/.env.example) | Engine 地址、意图识别超时和 Intern-Decision 密钥 |
+| [nginx/.env.example](../../deploy/nginx/.env.example) | 入口主机、端口、模板变量、证书目录与维护模式目录 |
+
+文件位置固定；Engine/Router 先读共享文件，再读专用文件，同名项以后者为准。
+应用的三个文件直接填写 .NET 原生 `__` 配置，由 Compose `env_file` 加载；不再有顶层 `deploy/.env` 或 S3/数据库别名转译。
+应用 Compose 显式使用 `deploy/openagent/.env` 作为 CLI 环境文件，避免隐式读取工作目录中的其他 `.env`。
+Nginx 的 `.env` 同时供其 Compose `--env-file`（端口、挂载）与容器 `env_file`（模板）使用，部署脚本仅读它做证书预检。
+端口变量只控制宿主机发布端口；Nginx 容器内固定监听 Chat `8081`、Router `8082`、Engine `8083`，修改外部端口无需改模板。
+原生服务值可包含连接串分号；含 `$`、`#` 的值用单引号包裹，不要用 shell source 应用文件。
+修改运行配置后重新部署即可生效。共享认证与遥测字段仅注入 Engine/Router，数据库与 S3 密钥只注入 Engine。
+
+### 监听地址与容器地址
+
+`ASPNETCORE_URLS` 的注释值来自镜像 Dockerfile 的 ENV：Engine 为 `http://+:5208`、Router 为 `http://+:5001`。
+这是镜像默认监听地址，省略时仍然生效，因此作为非必填项注释；不是 ASP.NET 通用默认端口。
+Router 的 `http://engine:5208` 及 Nginx 的 `engine:5208` / `router:5001` 是 Docker 服务名与内部端口，必须与监听端口一致。
+它们不属于 .NET 默认路由：Router 代码兜底是 localhost，不能用于跨容器访问，故其 EngineEndpoint 保持显式配置。
+
+Engine 文件直接配置 `FileAssets__ObjectStorage__ServiceUrl`，示例使用内置 MinIO 地址 `http://minio:9000`；外接 S3 时直接改值。
+连接地址与凭据直接填写在所属环境文件中，不嵌入其他变量、默认值分支或错误提示表达式。
+Nginx Compose 仅直接引用入口文件中的字段；默认值集中在其 .env.example。服务启动时仍执行自身配置/连接检查。
+
+
+## 镜像构建与 OpenCode
 
 ```bash
-scripts/build-images.sh --env-file .env --tar-dir ./dist/images
+scripts/build-images.sh               # 构建 Engine、Router，并拉取锁定的 Chat 镜像
+scripts/build-images.sh ./dist/images # 额外导出一个 openagent-images.tar
 ```
 
-PowerShell 使用 `-TarDirectory`，也可以在环境文件中设置 `OPENAGENT_IMAGE_TAR_DIR`。WSL Docker 模式会将
-仓库和导出目录转换为 WSL 正斜杠路径后再执行构建与导出。
+Engine 的 OpenCode 版本从 `Backend/opencode.version` 读取并经 `OPENCODE_VERSION` 构建参数传入，
+保留平台版本 label。升级版本先修改锁文件，并运行 Engine Dockerfile 的 `runtime-tests` 真实进程门禁。
+从 1.x 升到 2.x 前，在停写后备份 `OpenCode:SessionStateRoot`。使用同一状态卷的 Engine 应统一 OpenCode 大版本。2.x 可迁移旧版原生数据库，回退时使用升级前备份的原生状态。运行时检测到检查点由更高的大版本写入、平台检查点已推进或原生恢复被拒绝时，会回放平台历史重建会话。
+Chat 源码位于 [OpenAgent.Chat](https://github.com/philfanzhou/OpenAgent.Chat)。`deploy/openagent/chat-image` 锁定经过验证的镜像摘要，镜像不携带部署地址：在登录页连接设置中填写实际 Router/Engine 地址。
+Windows 在 WSL 中执行同一套 Bash 脚本，不再维护重复 PowerShell 实现或跨宿主 Docker 模式分支。
+发布仓库中的镜像须先拉取/导入并 retag 为上述固定本地名称；入口镜像也需提前准备。版本规则与发版步骤见[版本与发布](releases.md)。
 
-### OpenCode 版本锁定与镜像发布
+### 启用 OpenCode 文件交换
 
-Engine 镜像在构建期内嵌 OpenCode 的 Linux 原生二进制，运行容器不需要 Node/npm。内嵌版本由
-`Backend/opencode.version` 统一锁定：`scripts/build-images.sh`/`build-images.ps1` 读取该文件并经
-`OPENCODE_VERSION` 构建参数传入，镜像 label 记录 `io.openagent.opencode-version`。升级 OpenCode 的流程是
-先修改版本文件，用 `OPENAGENT_OPENCODE_VERSION` 临时覆盖跑通验证（或直接改文件），再以
-`docker build --target runtime-tests -f Backend/src/OpenAgent.Engine.Host/Dockerfile .` 通过真实进程回归后提交。
+在 Engine 的 `.env` 设置 `FileAssets__Enabled=true` 并配置可读写的 S3 存储桶后，OpenCode 默认启用文件交换。已有 `FileExchange__Enabled=false` 配置时，删除该配置即可恢复默认行为。根据部署环境和任务需要配置 `OpenCode__AllowedNativeTools__0` 等原生工具白名单。处理表格的脚本依赖由执行环境预装。轮次行为与原生工具授权边界见 [OpenCode 运行时](../integrations/opencode-runtime.md)。
 
-推送 `v*.*.*` Git 标签会触发 [Release 工作流](../../.github/workflows/release.yml)：先执行上述
-runtime-tests 真实回归门禁，通过后将 `openagent-engine`、`openagent-router` 与
-`openagent-chat` 三个镜像推送到 GHCR，并上传包含 `deploy/` 与版本说明的 Compose 部署包制品。Engine
-镜像的行为依赖内嵌 OpenCode 版本，版本标签带 `-oc<OpenCode 版本>` 后缀（如 `1.2.3-oc1.19.3`）以区分
-不同 OpenCode 基线；预发布标签（如 `v1.0.0-rc1`）不移动 `latest`。registry 版 Chat 镜像按默认公开地址
-（localhost）构建，生产部署需按自身 `OPENAGENT_PUBLIC_HOST` 重建 Chat 镜像，或在 `.env` 中以
-`OPENAGENT_CHAT_IMAGE` 指向自有构建的标签。
+自动保存的成品会占用 S3 空间，包括未发布的成品和内容发生变化后的历史版本。当前没有文件资产自动清理任务，运维侧按对象存储的容量和增长量做规划。
 
-## 应用更新与排障
+## 证书、数据卷与迁移
 
-浏览器访问 `https://openagent.intra.example:8081`；Router 与 Engine 分别使用 `https://openagent.intra.example:8082`
-和 `https://openagent.intra.example:8083`。Nginx 的默认
-请求体限制为 1100 MB（可用 `OPENAGENT_NGINX_CLIENT_MAX_BODY_SIZE` 调整），允许通过 Router 上传大文件
-（前端单文件上限 100 MB、单次会话附件总量 1000 MB）；后端仍会按 FileAssets 与 Skill 包自身的大小限制校验请求。
+Nginx 默认证书放在 `deploy/nginx/certs/tls.crt` 和 `tls.key`。
+`OPENAGENT_TLS_CERT_DIR=./certs` 相对 `deploy/nginx` 解析，也可直接填写绝对路径。
+Keycloak（infrastructure）同样从 `deploy/nginx/certs` 读取证书，与 Nginx 共用同一目录。
+已有部署若证书仍在旧目录 `deploy/openagent/nginx/certs`，将其迁移到 `deploy/nginx/certs`（或同时把 Nginx 证书目录指向旧目录）。
+终端、应用及 IdP 必须信任所用 CA。
 
-Compose 不包含任何模型凭据或已发布 Agent。Development Basic 兼容登录只适合受控联调，不应直接暴露到
-内网或公网；生产环境请使用 HTTPS 的企业 IdP 与 OIDC。
+前端维护模式以文件为开关：`deploy/nginx/maintenance/maintenance.html` 存在时，Nginx 对前端（8081）
+返回 503 与该页面内容，删除文件即恢复，无需 reload；Router 与 Engine 不受影响。
+页面模板见 [maintenance.html.example](../../deploy/nginx/maintenance/maintenance.html.example)：
+单文件自包含（内联样式、无脚本与外部资源），修改后复制为 `maintenance.html` 即生效。
+目录可用 `OPENAGENT_MAINTENANCE_DIR` 调整，默认 `./maintenance`，相对路径以 `deploy/nginx` 为基准。
+仓库不跟踪 `maintenance.html` 本身，避免新部署直接进入维护模式。
+Engine 的 `engine-data-protection` 卷继续挂载到 `/home/app/.aspnet/DataProtection-Keys`，保持 dev 非 root 镜像路径。
+保留该卷及原密钥，不会自动迁移数据；代码执行由 OpenCode 原生工具负责，不配置 Runner 服务或密钥。
 
-镜像更新时依次执行构建与部署；仅修改运行时变量（例如 OTLP 地址）时只执行部署。三个应用镜像标签可分别由
-`OPENAGENT_ENGINE_IMAGE`、`OPENAGENT_ROUTER_IMAGE` 与 `OPENAGENT_CHAT_IMAGE` 覆盖，因而也可改为私有镜像仓库
-已经推送的标签：
+旧自定义项目/网络需先迁移到固定名称。若已有 `openagent` 网络不属于 Nginx，需在维护窗口停止其全部连接容器，
+确认无连接后手工移除旧网络，再由 `scripts/deploy.sh nginx` 创建；脚本不自动接管或删除网络。
+旧应用项目中的 Nginx 容器也需先停止/移除，释放入口端口。停止整套服务时先停业务，再停入口。
 
-```bash
-scripts/build-images.sh --env-file .env
-scripts/deploy.sh --env-file .env
-```
+顶层环境文件已移除。已有顶层 `.env` 不会自动转换或删除；请将数据库/S3 值移入 Engine，入口参数移入 Nginx，认证与遥测移入共享文件。
+原 `OPENAGENT_OTLP_TRACES_ENDPOINT` / `HEADERS` 对应共享文件中的 OTEL 通用出口；也可显式采用 traces 专用变量，
+使审计掩码网关仅接收 traces。旧 Basic 密码迁到 `Authentication__BasicPassword`，Intern-Decision 密钥迁到 Router 文件。
+原 dev 的 `NODE_TLS_REJECT_UNAUTHORIZED=0` 改为可选项；依赖自签名回源时需按 Engine 示例显式取消注释，或配置附加 CA。
+生产 OIDC metadata 保持 HTTPS；公开 Issuer 与内部 discovery 地址按实际部署分别配置。
 
-如需停止应用，不会删除基础设施数据：
+## 基础设施与排障
 
-```bash
-docker compose -p openagent-app -f deploy/openagent/docker-compose.yml down
-```
+`deploy/infrastructure/` 使用单独的基础设施配置，管理 PostgreSQL、Redis、MinIO 和 Keycloak profiles。Redis 仅供容器网络访问，使用 `OPENAGENT_REDIS_PASSWORD` 启动。切换前执行 `BGSAVE` 并确认备份完成，在同一维护窗口同步 Engine、Router、预览和其他 Redis 客户端的连接配置。预览使用 `openagent-preview-redis` 网络，运行 `scripts/preview.sh up` 时从当前环境取得 `OPENAGENT_REDIS_PASSWORD`。动态 Engine 注册只接受 `RouterSettings:ServiceDiscovery:AllowedHosts` 或 `AllowedNetworks` 中的目标。启用 Keycloak profile 时需提供 `OPENAGENT_KEYCLOAK_ADMIN_PASSWORD`。已有管理员账号仍按 IdP 的凭据管理流程轮换。
 
-Gina 是可选 Provider，后续请按实际环境手动配置 Router 的 Provider 设置。Gina 的
-`GET /api/agentlist` 必须返回数组或包含 `agents`/`data` 数组的 JSON；聊天使用 `POST /api/chat`。
-若 Router 日志显示 Provider 不可用，先从 Router 容器内验证 `BaseUrl`、TLS、Token 和这两个路径，
-再检查 Gina 返回的 JSON 字段是否至少包含 `id`/`agent_id` 或 `agentId`。
+Nginx 的 Engine 公共端口将 `/api/v1/agent/chat` 及其子路径交给 Router 做执行授权。文件分享及服务间接口继续使用 Engine 路径。上线时核对实际允许的入口，确认其中没有绕过 Nginx 的公共 Engine 端口，并用同一身份验证 Router 与 Engine 公共入口的允许、拒绝和文件分享行为。
 
-如需清理本地基础设施及其数据卷，必须明确执行：
+### 审计 Collector 与故障补传
 
-```bash
-docker compose -p openagent-infrastructure \
-  -f deploy/infrastructure/docker-compose.yml \
-  down -v
-```
+`deploy/openagent/audit-collector.compose.yml` 可在应用主机单独启动 Collector。配置 `OPENAGENT_AUDIT_GATEWAY_ENDPOINT` 为原网关基地址和端口，`OPENAGENT_AUDIT_GATEWAY_AUTHORIZATION` 为原网关完整授权头，`OPENAGENT_AUDIT_QUEUE_DIR` 为同一主机上的持久目录。队列内容尚未经网关脱敏。切换前确认磁盘容量、可接受的断网窗口和保留期，目录限定 Collector UID `10001` 可读写，目录权限设为 `0700`。
 
-## 时间、身份与对象存储
+用 `docker compose --env-file <collector-env> -f audit-collector.compose.yml up -d` 启动后，在 Engine 和 Router 共同环境文件配置 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://audit-collector:4318` 和 `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`。原网关授权头只放在 Collector 的环境配置。若旧配置通过 `OTEL_EXPORTER_OTLP_ENDPOINT` 或 `OpenTelemetry__OtlpEndpoint` 指向审计网关，移除该共享设置，并为其他信号单独指定各自的端点。切换后逐项核对审计会话、工具记录与 Auto 路由。
 
-服务器时间必须由宿主机的 NTP/chrony/systemd-timesyncd 同步；容器的 `TZ` 只影响日志显示，不能
-修复 JWT 的有效期判断。可在服务器执行 `timedatectl status`、`timedatectl timesync-status`，
-确认 `System clock synchronized: yes` 后再重启应用。不要通过大幅增加 `ClockSkewSeconds` 掩盖小时级
-时钟偏差；当前默认容差为 60 秒，仅用于网络抖动。
-
-需要验证真实 OIDC 登录时，基础设施 Compose 会导入本地 Realm、SPA Client 和租户 Claim Mapper；
-用户与租户组织需要在 Keycloak 管理台中手动创建，详细命令参见 [Keycloak 本地认证集成](../integrations/keycloak.md)。
-
-默认使用 Compose 内置的 MinIO（bucket `openagent-files`）。接入外部 S3/MinIO 时，可覆盖
-`OPENAGENT_S3_SERVICE_URL`、`OPENAGENT_S3_BUCKET`、`OPENAGENT_S3_ACCESS_KEY`、
-`OPENAGENT_S3_SECRET_KEY`；仅在自签名证书场景显式设置
-`OPENAGENT_ALLOW_INSECURE_TLS=true`。
-
-如果服务器容器没有正确安装内部 CA，可在确认所有出站地址可信的前提下设置
-`OPENAGENT_ALLOW_INSECURE_TLS=true`，让 LLM、S3、MCP、RAG 及其他平台 HTTP 请求跳过 TLS 证书校验。
-该选项默认关闭，生产环境优先安装并信任内部 CA；它同时覆盖平台 HTTP 客户端和 JWT/OIDC 认证回调。
-
-## 日志中心
-
-将外部 Collector 地址写入 `.env` 的 `OPENAGENT_OTLP_ENDPOINT` 后执行部署脚本。Exporter、信号出口和 Trace 关联规则统一见 [可观测性](../overview/Observability.md)；本仓库不管理 Collector 容器。Nginx JSON 访问日志保留 `traceparent` 与 `X-Trace-Id`，供部署侧日志中心关联。
-
-## 已有部署与访问地址
-
-迁移已有部署时，必须把 `OPENAGENT_INFRA_PROJECT`、`OPENAGENT_COMPOSE_PROJECT` 和
-`OPENAGENT_INFRA_NETWORK` 设为现有项目/网络名称，或继续使用原来的 `-p`。
-目录移动不迁移数据；项目名变化会选择不同的数据卷，包括 Data Protection 密钥卷。
-不执行 `down -v`，也不重建已有 Realm 来应用地址变更。
-
-默认公网主机是 localhost：Chat 8081、Router 8082、Engine 8083、Keycloak 58081，
-分别通过 HTTPS 访问。容器之间使用服务别名和内部端口；宿主端口修改不影响内部连接。
-Keycloak 直接提供 HTTPS，内部 HTTP 8080 不发布到宿主机。
-应用栈创建独立的 `openagent` 网络；Engine 和 Router 额外加入基础设施网络以访问数据库、Redis、MinIO 和 Keycloak，
-Chat、Nginx 不直接加入基础设施网络。
-
-`OPENAGENT_CHAT_PUBLIC_URL` 同时用于 CORS、Keycloak 回调、Web Origin 和退出回调，
-默认由 `OPENAGENT_PUBLIC_SCHEME`/`OPENAGENT_PUBLIC_HOST` 与 `OPENAGENT_CHAT_PORT` 派生，无需重复配置。
-切换到 443 时设 `OPENAGENT_CHAT_PORT=443`、`OPENAGENT_CHAT_PUBLIC_URL=https://localhost`；
-域名替换时同时更新公开 URL。Keycloak 的公开 URL 必须匹配其 HTTPS 对外入口，
-Engine/Router 使用同一值作为 Authority。已有 Realm 的 Client 地址需通过管理台更新，
-启动导入文件不是已有配置的更新机制。
-
-默认证书为 `deploy/openagent/nginx/certs/tls.crt` 和 `tls.key`，两套服务共用。
-自定义时给 `OPENAGENT_TLS_CERT_DIR` 设置绝对路径。证书和私钥不应进入 Git 或镜像。
-本地部署可直接使用示例中的默认凭据；生产环境应覆盖数据库、MinIO 和 Keycloak 凭据。示例不包含实际部署域名、私钥或服务器目录。
-
-对象存储使用 `OPENAGENT_S3_SERVICE_URL` 供引擎内部访问。客户端对外下载与分享使用平台端点（`/api/v1/share/{token}`、认证下载），S3 无需公网域名；底层存储实现仍保留签名能力。默认保持 TLS 校验。
-
-## 认证边界
-
-生产认证使用可配置的 OIDC/OAuth2 身份提供方与 JWT Bearer 校验，验证 issuer、audience、签名和有效期。
-Basic 兼容登录严格限制在 Development；它只解析凭据，不查询用户目录，也不校验真实密码。
-认证只负责建立身份，角色、Agent ACL、能力权限与租户授权由独立的服务端授权层判断。
-详见 [安全设计文档](../modules/security.md)。
-
-
-## OpenCode 服务身份与已有密钥卷
-
-Engine 镜像以非 root `app`（UID 1654）启动，系统 home 为 `/home/app`，OpenCode 私有状态位于 `/var/lib/openagent/opencode`。不要挂载个人 HOME、开发机技能目录或 Docker socket。该部署仅支持可信开发/单一信任域；多租户隔离边界及 N03/N04 可用模式见 [OpenCode 运行时](../integrations/opencode-runtime.md#n02宿主继承缓解与受支持模式)。
-
-首次创建的 Data Protection 卷从新镜像取得服务账户目录权限。已有部署必须在切换镜像前停止 Engine、备份原有 `engine-data-protection` 实际命名卷（保留原 Compose 项目名），再将同一卷的所有权调整为镜像的 APP_UID。Compose 仅把原卷挂载位置从 `/root/.aspnet/DataProtection-Keys` 改到 `/home/app/.aspnet/DataProtection-Keys`，不移动/生成/删除密钥。未迁移权限时新账户可能无法读取旧密钥；不能通过重新录入全部模型密钥来掩盖迁移错误。
-
-以下为运维操作模板，替换准确卷名和新镜像后再执行；不要操作其他项目的卷，也不要输出 key XML：
-
-```sh
-# Engine 停止且卷已备份后执行；只挂载原密钥卷，不启动服务。
-docker run --rm --user 0 --entrypoint sh \
-  -v '<原有实际密钥卷名>:/keys' '<新 Engine 镜像>' \
-  -c 'chown -R "$APP_UID:$APP_UID" /keys && chmod 700 /keys && find /keys -type f -exec chmod 600 {} +'
-```
-
-用原有 Compose 项目名启动新镜像后，验证 readiness、既有模型凭据解密和一轮聊天，再结束维护窗口。回退时停止 Engine，将镜像与 Compose 挂载目标一起回退，保留同一个密钥卷；旧 root 镜像可读取迁移后的所有者权限。不要删除卷或重新生成密钥。若运维自定义了 UID/只读文件系统/挂载路径，须按实际身份预置 home、状态目录与卷 ACL，并单独验证。
+抓取应用 `openagent_trace_export_failures_total` 和 Collector 内网 `8888` 的队列容量、占用和发送失败指标。队列上限为 10000 个请求。演练时在网关离线期间生成带工具调用的轮次，重启 Collector，再恢复网关并核对积压记录。回退时将应用 traces 专用端点和授权头恢复到原网关，保留 Collector 队列目录，待核对积压状态后再停用 Collector。
+MinIO 镜像源按原基础设施 Compose 中的说明配置；应用启动会执行待应用的 EF 迁移。
+完整变量与默认值见 [环境变量指南](environment-variables.md)，认证见 [Keycloak](../integrations/keycloak.md)，
+遥测见 [可观测性](../overview/Observability.md)，OpenCode 的原生工具与版本验证见 [运行时](../integrations/opencode-runtime.md)。

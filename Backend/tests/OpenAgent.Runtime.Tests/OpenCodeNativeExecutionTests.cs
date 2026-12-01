@@ -57,14 +57,13 @@ public sealed class OpenCodeNativeExecutionTests
                 .Where(message => message.GetProperty("role").GetString() == "tool").ToArray();
             if (results.Length == 0)
             {
-                string[] tools = request.GetProperty("tools").EnumerateArray()
-                    .Select(tool => tool.GetProperty("function").GetProperty("name").GetString()!).ToArray();
-                Assert.Contains("bash", tools);
-                Assert.DoesNotContain(tools, name => name.EndsWith("_execute_code", StringComparison.Ordinal));
+                string shell = ModelFixture.FindTool(request, "bash", "shell").GetProperty("name").GetString()!;
+                Assert.DoesNotContain(request.GetProperty("tools").EnumerateArray(),
+                    tool => tool.GetProperty("function").GetProperty("name").GetString()!.EndsWith("_execute_code", StringComparison.Ordinal));
                 await ModelFixture.ChunkAsync(context, new
                 {
                     role = "assistant", tool_calls = new[] { new { index = 0, id = "native-execution", type = "function",
-                        function = new { name = "bash", arguments = JsonSerializer.Serialize(new { command }) } } }
+                        function = new { name = shell, arguments = JsonSerializer.Serialize(new { command }) } } }
                 }, "tool_calls");
             }
             else

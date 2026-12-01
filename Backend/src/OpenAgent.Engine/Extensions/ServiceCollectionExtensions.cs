@@ -7,8 +7,10 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Capabilities;
+using OpenAgent.Contracts.Skills;
 using OpenAgent.Engine.Abstractions;
 using OpenAgent.Engine.Config;
+using OpenAgent.Engine.Management.Skills;
 using OpenAgent.Engine.Models;
 using OpenAgent.Engine.Redis;
 using OpenAgent.Engine.Registry;
@@ -63,18 +65,26 @@ internal static class ServiceCollectionExtensions
         services.Replace(ServiceDescriptor.Singleton<ISkillCatalog>(serviceProvider =>
             serviceProvider.GetRequiredService<SkillCatalogStore>()));
 
+        services.AddSingleton<ISkillPackageManagementService, SkillPackageManagementService>();
+
         services.AddSingleton<IAgentConfigProvider>(serviceProvider =>
             serviceProvider.GetRequiredService<ConfigurationService>());
 
         services.AddHostedService<RedisRagRegistrar>();
 
         services.AddHealthChecks()
-            .AddCheck<RedisHealthCheck>("redis", tags: new[] { "infrastructure", "ready", "live" })
-            .AddCheck<ConfigHealthCheck>("agent-config", tags: new[] { "ready" })
-            .AddCheck<LlmHealthCheck>("llm-connectivity", tags: new[] { "live" });
+            .AddCheck("engine", () => HealthCheckResult.Healthy("Engine is alive"), tags: ["live"])
+            .AddCheck<RedisHealthCheck>("redis", tags: ["infrastructure", "ready"],
+                timeout: TimeSpan.FromSeconds(5))
+            .AddCheck<ConfigHealthCheck>("agent-config", tags: ["ready"],
+                timeout: TimeSpan.FromSeconds(5))
+            .AddCheck<LlmHealthCheck>("model-config", tags: ["ready"],
+                timeout: TimeSpan.FromSeconds(5));
 
         services.AddSingleton<IEngineRegistry, RedisRegistry>();
         services.AddHostedService<HeartbeatService>();
+        // 仪表要随宿主启动就存在，不能等第一次被解析：直接作为宿主服务注册。
+        services.AddHostedService<RuntimeLoadMetrics>();
 
         services.AddSingleton<ShutdownService>();
         services.AddHostedService(sp => sp.GetRequiredService<ShutdownService>());

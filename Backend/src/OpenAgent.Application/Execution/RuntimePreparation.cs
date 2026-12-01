@@ -27,6 +27,7 @@ internal sealed class RuntimePreparation(
     CapabilityToolFactory capabilities,
     IEnumerable<IAgentFeatureFactory> factories,
     FileAssetExecutionContext files,
+    FileExchangeContext exchange,
     AgentAuthorizationGate authorization,
     IServiceProvider services,
     IOptions<AgentExecutionOptions> options,
@@ -45,6 +46,7 @@ internal sealed class RuntimePreparation(
         IAgentUserContext user,
         string input,
         IReadOnlyList<FileAsset> attachments,
+        Func<Exception, Exception> normalizeFailure,
         CancellationToken ct)
     {
         files.Set(turn);
@@ -98,7 +100,7 @@ internal sealed class RuntimePreparation(
                 }
             }
             // 上下文压缩由 OpenCode 原生负责（单轮内自压缩并上报 compaction_update）；
-            // 平台不再做跨轮自动压缩，跨轮整理仅保留手动压缩端点。
+            // 平台不再创建摘要客户端或执行自动/手动压缩。
             tools.AddRange(context.Tools ?? []);
             List<RuntimeTool> exported = [];
             HashSet<string> names = new(StringComparer.Ordinal);
@@ -133,9 +135,13 @@ internal sealed class RuntimePreparation(
             scope.InvocationRequest = new RuntimeInvocation(profile, turn, context.Instructions ?? string.Empty,
                 context.Messages.Select(ToRuntimeMessage).ToArray(), exported, skills, mcpServers)
             {
+                Username = user.Username,
                 // 自定义 Provider 可改写非持久化上下文，此时维持完整历史的新会话路径。
                 HistoryCheckpoint = features.Any(feature => feature.ContextProviders.Count > 0) ? null : scope.HistoryCheckpoint,
-                CommitAsync = scope.CommitAsync
+                CommitAsync = scope.CommitAsync,
+                PrepareFilesAsync = exchange.Enabled
+                    ? (workspace, token) => exchange.PrepareAsync(workspace, attachments, token)
+                    : null
             };
             return scope;
         }
@@ -154,7 +160,7 @@ internal sealed class RuntimePreparation(
                     TakeOwnership(feature);
                 }
             }
-            await scope.FailAsync(error).ConfigureAwait(false);
+            await scope.FailAsync(normalizeFailure(error)).ConfigureAwait(false);
             await scope.DisposeAsync().ConfigureAwait(false);
             throw;
         }

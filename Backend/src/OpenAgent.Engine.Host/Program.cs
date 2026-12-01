@@ -10,7 +10,7 @@ using OpenAgent.Engine.Host.Files;
 using OpenAgent.Engine.Host.Extensions;
 using OpenAgent.Engine.Host.Health;
 using OpenAgent.Engine.Host.Middleware;
-using OpenAgent.Engine.Host.Skills;
+using OpenAgent.Engine.Host.Streaming;
 using OpenAgent.Engine.Hosting;
 using OpenAgent.Engine.Hosting.Authentication;
 using OpenAgent.Framework;
@@ -36,15 +36,18 @@ builder.Services.AddOpenCodeRuntime(builder.Configuration);
 builder.Services.AddOpenAgentFramework(builder.Configuration);
 // 文件对象存储：本地磁盘缺省已由 AddFileAssetServices 注册；配置对象存储时替换为 S3。
 builder.Services.AddFileAssetObjectStorage(builder.Configuration);
-builder.Services.AddSingleton<SkillPackageManagementService>();
 
 builder.Services.AddAgentEngine(builder.Configuration);
 builder.Services.AddHealthChecks()
-    .AddCheck<DatabaseHealthCheck>("database", tags: ["infrastructure", "ready"]);
+    .AddCheck<DatabaseHealthCheck>("database", tags: ["infrastructure", "ready"],
+        timeout: TimeSpan.FromSeconds(5));
 builder.Services.AddEngineErrorHandling();
+builder.Services.AddSingleton<ConversationRunRegistry>();
+builder.Services.AddHostedService(services => services.GetRequiredService<ConversationRunRegistry>());
 var app = builder.Build();
 
-if (app.Environment.IsDevelopment() && app.Configuration.GetValue<bool>("Database:ApplyMigrationsOnStartup"))
+// 显式开关在任意环境生效；部署 Compose 默认开启，全新数据库由此完成建表。
+if (app.Configuration.GetValue<bool>("Database:ApplyMigrationsOnStartup"))
 {
     await using AsyncServiceScope scope = app.Services.CreateAsyncScope();
     IDbContextFactory<OpenAgentDbContext> contexts = scope.ServiceProvider.GetRequiredService<IDbContextFactory<OpenAgentDbContext>>();
@@ -68,6 +71,5 @@ if (app.Environment.IsDevelopment())
 }
 app.MapAgentEndpoints();
 app.MapFileShareDownloads();
-app.MapHealthReport();
 
 app.Run();

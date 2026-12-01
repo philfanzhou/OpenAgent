@@ -10,12 +10,32 @@ internal static class AgentStreamWriter
 
     internal static async Task WriteSseStreamAsync(
         HttpContext context,
-        IAsyncEnumerable<AgentStreamEvent> events,
+        ConversationRun run,
         string traceId,
         string conversationId,
         ILogger logger,
         CancellationToken cancellationToken)
     {
+        // Register before writing the first frame, which can fail if the client has disconnected.
+        using ConversationRun.Subscription subscription = run.Subscribe();
+        await WriteSseStreamAsync(
+            context, subscription.ReadAsync(cancellationToken), traceId, conversationId, logger,
+            cancellationToken, () => run.CompletionStatus).ConfigureAwait(false);
+    }
+
+    internal static async Task WriteSseStreamAsync(
+        HttpContext context,
+        IAsyncEnumerable<AgentStreamEvent> events,
+        string traceId,
+        string conversationId,
+        ILogger logger,
+        CancellationToken cancellationToken,
+        Func<string?>? completionStatus = null)
+    {
+        // Resolve authorization/admission before committing SSE headers. Queue-full failures
+        // remain HTTP problems; accepted waiters immediately yield a queued status event.
+        await using IAsyncEnumerator<AgentStreamEvent> enumerator = events.GetAsyncEnumerator(cancellationToken);
+        bool available = await enumerator.MoveNextAsync().ConfigureAwait(false);
         context.Response.StatusCode = StatusCodes.Status200OK;
         StreamingResponseHeaders.ApplySse(context);
         TokenUsage? usage = null;
@@ -35,8 +55,9 @@ internal static class AgentStreamWriter
             "conversation",
             JsonSerializer.Serialize(new { conversationId }, JsonOptions),
             cancellationToken).ConfigureAwait(false);
-        await foreach (AgentStreamEvent streamEvent in events.WithCancellation(cancellationToken))
+        for (; available; available = await enumerator.MoveNextAsync().ConfigureAwait(false))
         {
+            AgentStreamEvent streamEvent = enumerator.Current;
             if (streamEvent.Type == AgentStreamEventType.Usage)
             {
                 usage = streamEvent.Usage;
@@ -48,6 +69,8 @@ internal static class AgentStreamWriter
             string eventName = streamEvent.Type switch
             {
                 AgentStreamEventType.RuntimeStarted => "runtime",
+                AgentStreamEventType.Compaction => "compaction",
+                AgentStreamEventType.ExecutionStatus => "execution_status",
                 AgentStreamEventType.Reasoning => "reasoning",
                 AgentStreamEventType.ToolCall => "tool_call",
                 AgentStreamEventType.ToolResult => "tool_result",
@@ -56,7 +79,10 @@ internal static class AgentStreamWriter
             };
             string data = JsonSerializer.Serialize(new
             {
+                status = streamEvent.Status,
+                queueMilliseconds = streamEvent.QueueMilliseconds,
                 runtime = streamEvent.Runtime,
+                compaction = streamEvent.Compaction,
                 content = streamEvent.Content,
                 toolName = streamEvent.ToolName,
                 toolCallId = streamEvent.ToolCallId,
@@ -67,9 +93,12 @@ internal static class AgentStreamWriter
                 cancellationToken).ConfigureAwait(false);
         }
 
-        string done = JsonSerializer.Serialize(
-            new { done = true, usage, modelId, conversationId, traceId = turnTraceId ?? traceId },
-            JsonOptions);
+        // 以取消收尾时带上 status:"Cancelled"，不另发 error 事件；正常结束的载荷保持原样。
+        string? status = completionStatus?.Invoke();
+        object donePayload = status is null
+            ? new { done = true, usage, modelId, conversationId, traceId = turnTraceId ?? traceId }
+            : new { done = true, status, usage, modelId, conversationId, traceId = turnTraceId ?? traceId };
+        string done = JsonSerializer.Serialize(donePayload, JsonOptions);
         await WriteSseEventAsync(context, "done", done, cancellationToken).ConfigureAwait(false);
     }
 

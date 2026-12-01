@@ -78,8 +78,10 @@ def start(args):
         with socket.socket() as listener:
             listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             listener.bind(('127.0.0.1', port))
+    frontend = args.chat_dir.expanduser().resolve()
+    if not (frontend / 'package.json').is_file():
+        raise SystemExit(f'OpenAgent.Chat checkout missing at {frontend}. Clone it next to OpenAgent or supply --chat-dir PATH.')
     subprocess.run(['dotnet', 'build', 'Backend/OpenAgent.sln'], cwd=ROOT, check=True)
-    frontend = ROOT / 'Frontend/OpenAgent.Chat'
     subprocess.run(['pnpm', 'install', '--frozen-lockfile'], cwd=frontend, check=True)
     connection, data_root = database(args)
     backend_url = f'http://127.0.0.1:{args.engine_port}'
@@ -127,6 +129,7 @@ if __name__ == '__main__':
     parser.add_argument('action', choices=['up', 'down', 'status'])
     parser.add_argument('--engine-port', type=int, default=5240)
     parser.add_argument('--web-port', type=int, default=5184)
+    parser.add_argument('--chat-dir', type=Path, default=ROOT.parent / 'OpenAgent.Chat')
     parser.add_argument('--opencode', default='opencode')
     parser.add_argument('--postgres-bin', default='')
     parser.add_argument('--postgres-port', type=int, default=55432)

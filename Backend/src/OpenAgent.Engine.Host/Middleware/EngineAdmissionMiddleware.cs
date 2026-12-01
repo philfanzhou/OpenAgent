@@ -19,7 +19,7 @@ internal sealed class EngineAdmissionMiddleware(RequestDelegate next)
         {
             EnsureChatAccess(request.User);
         }
-        using RequestScope scope = new(shutdown, context.Request.Path, request.TraceId);
+        using RequestScope scope = new(shutdown, context.Request.Path);
         await next(context).ConfigureAwait(false);
     }
 

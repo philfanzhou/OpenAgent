@@ -8,9 +8,10 @@ namespace OpenAgent.Runtime;
 /// <param name="toolNamePrefix">
 /// harness 给 MCP 工具名加的服务器前缀（如 OpenCode 的 "openagent_"），映射前剥掉以沿用平台工具名；null 表示不剥。
 /// </param>
-internal sealed class AcpEventMapper(string? toolNamePrefix = null)
+internal sealed class AcpEventMapper(string? toolNamePrefix = null, string? sessionId = null)
 {
     private readonly Dictionary<string, ToolState> _tools = [];
+    private readonly AcpCompactionMapper _compactions = new(sessionId ?? "unknown");
 
     /// <summary>
     /// 最近一次 usage_update：Used 为本轮结束时 harness 的上下文占用，Size 为其对端窗口上限。
@@ -37,24 +38,24 @@ internal sealed class AcpEventMapper(string? toolNamePrefix = null)
                 };
                 break;
             case ToolCall call:
-                ToolState state = new(Name(call.Name ?? call.Title), call.RawInput, call.Content, call.RawOutput);
+                ToolState state = new(call.Name ?? call.Title, call.RawInput, call.Content, call.RawOutput);
                 _tools[call.ToolCallId] = state;
                 yield return Call(call.ToolCallId, state);
                 if (call.Status is "completed" or "failed")
                 {
                     state.Completed = true;
-                    yield return Result(call.ToolCallId, state);
+                    yield return Result(call.ToolCallId, state, call.Status == "failed");
                 }
                 break;
             case ToolCallUpdate patch:
                 bool first = !_tools.TryGetValue(patch.ToolCallId, out ToolState? current);
-                current ??= new(Name(patch.Name.Value ?? patch.Title.Value ?? "tool"), null, null, null);
+                current ??= new(patch.Name.Value ?? patch.Title.Value ?? "tool", null, null, null);
                 _tools[patch.ToolCallId] = current;
                 string? previousInput = current.Input?.GetRawText();
                 string previousName = current.Name;
                 if (patch.Name.IsDefined && !patch.Name.IsNull)
                 {
-                    current.Name = Name(patch.Name.Value!);
+                    current.Name = patch.Name.Value!;
                 }
                 if (patch.RawInput.IsDefined)
                 {
@@ -70,12 +71,12 @@ internal sealed class AcpEventMapper(string? toolNamePrefix = null)
                 }
                 if (first || previousName != current.Name || (patch.RawInput.IsDefined && previousInput != current.Input?.GetRawText()))
                 {
-                    yield return Call(patch.ToolCallId, current);
+                    yield return Call(patch.ToolCallId, current, isUpdate: true);
                 }
                 if (!current.Completed && patch.Status.Value is "completed" or "failed")
                 {
                     current.Completed = true;
-                    yield return Result(patch.ToolCallId, current);
+                    yield return Result(patch.ToolCallId, current, patch.Status.Value == "failed");
                 }
                 break;
             case PlanUpdate plan:
@@ -88,6 +89,9 @@ internal sealed class AcpEventMapper(string? toolNamePrefix = null)
                     })
                 };
                 break;
+            case CompactionUpdate or CompactionSummaryChunk:
+                yield return new() { Type = AgentStreamEventType.Compaction, Compaction = _compactions.Map(update) };
+                break;
             case UsageUpdate usage:
                 LastUsage = (usage.Used, usage.Size);
                 break;
@@ -97,6 +101,8 @@ internal sealed class AcpEventMapper(string? toolNamePrefix = null)
     private string Name(string name) => toolNamePrefix is { } prefix && name.StartsWith(prefix, StringComparison.Ordinal)
         ? name[prefix.Length..]
         : name;
+
+    private bool IsBridged(string name) => toolNamePrefix is { } prefix && name.StartsWith(prefix, StringComparison.Ordinal);
 
     private static string Output(JsonElement output)
     {
@@ -108,31 +114,46 @@ internal sealed class AcpEventMapper(string? toolNamePrefix = null)
         return output.ValueKind == JsonValueKind.String ? output.GetString() ?? string.Empty : output.GetRawText();
     }
 
-    private static AgentStreamEvent Call(string id, ToolState tool) => new()
+    private AgentStreamEvent Call(string id, ToolState tool, bool isUpdate = false) => new()
     {
         Type = AgentStreamEventType.ToolCall,
         ToolCallId = id,
-        ToolName = tool.Name,
+        ToolName = Name(tool.Name),
+        IsBridgedTool = IsBridged(tool.Name),
+        IsToolUpdate = isUpdate,
         ToolArguments = tool.Input is { ValueKind: JsonValueKind.Object } input
             ? JsonSerializer.Deserialize<Dictionary<string, object?>>(input)
             : new Dictionary<string, object?>()
     };
 
-    private static AgentStreamEvent Result(string id, ToolState tool) => new()
+    private AgentStreamEvent Result(string id, ToolState tool, bool failed) => new()
     {
         Type = AgentStreamEventType.ToolResult,
         ToolCallId = id,
-        ToolName = tool.Name,
-        Content = tool.Output is { } output
-            ? Output(output)
-            : string.Join("\n", (tool.Content ?? []).Select(content => content switch
-            {
-                ToolContent { Content: TextContent text } => text.Text,
-                ToolDiff diff => diff.NewText,
-                ToolTerminal terminal => "Terminal: " + terminal.TerminalId,
-                _ => string.Empty
-            }))
+        ToolName = Name(tool.Name),
+        IsBridgedTool = IsBridged(tool.Name),
+        ToolFailed = failed,
+        Content = ResultContent(tool)
     };
+
+    private static string ResultContent(ToolState tool)
+    {
+        // OpenCode 2 puts rendered output in content and only metadata/error in rawOutput.
+        if (tool.Output is { } raw && (raw.ValueKind != JsonValueKind.Object
+            || raw.EnumerateObject().Any(property => !property.NameEquals("metadata") && !property.NameEquals("error"))))
+        {
+            return Output(raw);
+        }
+
+        string text = string.Join("\n", (tool.Content ?? []).Select(content => content switch
+        {
+            ToolContent { Content: TextContent item } => item.Text,
+            ToolDiff diff => diff.NewText,
+            ToolTerminal terminal => "Terminal: " + terminal.TerminalId,
+            _ => string.Empty
+        }));
+        return text.Length == 0 && tool.Output is { } fallback ? Output(fallback) : text;
+    }
 
     private sealed class ToolState(string name, JsonElement? input, ToolCallContent[]? content, JsonElement? output)
     {

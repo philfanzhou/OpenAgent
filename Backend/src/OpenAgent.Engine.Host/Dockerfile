@@ -2,8 +2,23 @@
 # latest 仅保留给手动 docker build 的临时构建，升级版本需先通过 --target runtime-tests 真实进程回归。
 FROM node:22-bookworm-slim AS opencode
 ARG OPENCODE_VERSION=latest
-RUN npm install --prefix /opt/opencode --ignore-scripts --no-audit --no-fund opencode-ai@${OPENCODE_VERSION} \
-    && node -e 'const fs=require("fs"); const pkg="opencode-linux-"+process.arch+(process.arch==="x64"?"-baseline":"")+"/bin/opencode"; fs.copyFileSync(require.resolve(pkg,{paths:["/opt/opencode"]}),"/opencode"); fs.chmodSync("/opencode",0o755)'
+ARG TARGETARCH
+RUN case "${TARGETARCH}" in \
+      amd64) architecture=x64-baseline ;; \
+      arm64) architecture=arm64 ;; \
+      *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac \
+    && case "${OPENCODE_VERSION}" in \
+      1.*) package="opencode-linux-${architecture}" ;; \
+      *) package="@opencode/cli-linux-${architecture}" ;; \
+    esac \
+    && npm install --prefix /opt/opencode --ignore-scripts --no-audit --no-fund "${package}@${OPENCODE_VERSION}" \
+    && install -m 755 "/opt/opencode/node_modules/${package}/bin/opencode" /opencode
+
+FROM node:22-bookworm-slim AS pi
+RUN npm install --prefix /opt/pi --ignore-scripts --no-audit --no-fund \
+      @openma/pi-acp@0.1.8 @earendil-works/pi-coding-agent@1.6.0 \
+      @earendil-works/pi-agent-core@1.6.0 @earendil-works/pi-ai@1.6.0
 
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
@@ -14,11 +29,21 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY Backend/ Backend/
-RUN dotnet restore Backend/OpenAgent.sln
-RUN dotnet publish Backend/src/OpenAgent.Engine.Host/OpenAgent.Engine.Host.csproj \
-    --configuration Release \
-    --no-restore \
-    --output /app/publish
+# 不带 RID 的 publish 会把 SkiaSharp 全平台原生库与 Windows PDB（约 490MB）一并复制进输出，
+# 因此按 BuildKit 的目标平台选择 RID；其余架构没有 .NET 运行时，直接失败。
+ARG TARGETARCH
+RUN case "${TARGETARCH}" in \
+      amd64) rid=linux-x64 ;; \
+      arm64) rid=linux-arm64 ;; \
+      *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac \
+    && dotnet restore Backend/OpenAgent.sln --runtime "${rid}" \
+    && dotnet publish Backend/src/OpenAgent.Engine.Host/OpenAgent.Engine.Host.csproj \
+        --configuration Release \
+        --runtime "${rid}" \
+        --self-contained false \
+        --no-restore \
+        --output /app/publish
 
 # 显式目标：真实 Linux OpenCode + 本地模型/工具链路，不使用外部模型账户。
 FROM build AS runtime-tests
@@ -30,7 +55,19 @@ USER $APP_UID
 RUN OPENAGENT_TEST_OPENCODE=/usr/local/bin/opencode dotnet test Backend/tests/OpenAgent.Runtime.Tests --no-restore --nologo
 RUN OPENAGENT_TEST_OPENCODE=/usr/local/bin/opencode dotnet test Backend/tests/OpenAgent.Engine.Tests --no-restore --nologo --filter FullyQualifiedName~OpenCodeSseTests
 
-FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
+# 显式选择才构建的容量测试目标：生产镜像不安装 ps，也不运行负载测试。
+FROM runtime-tests AS capacity-tests
+USER root
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends procps \
+    && rm -rf /var/lib/apt/lists/*
+USER $APP_UID
+ENV OPENAGENT_TEST_OPENCODE=/usr/local/bin/opencode \
+    OPENAGENT_RUN_CAPACITY=1 \
+    OPENAGENT_CAPACITY_OUTPUT=/tmp/openagent-capacity.json
+CMD ["dotnet", "test", "Backend/tests/OpenAgent.Engine.Tests", "--no-build", "--nologo", "--filter", "FullyQualifiedName~OpenCodeCapacityTests"]
+
+FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime-base
 ARG OPENCODE_VERSION=latest
 WORKDIR /app
 # python3 与 node 供放行的 OpenCode 原生工具（bash 等）和脚本在容器内执行；
@@ -49,10 +86,17 @@ LABEL org.opencontainers.image.title="OpenAgent Engine" \
 
 ENV ASPNETCORE_URLS=http://+:5208
 ENV HOME=/home/app \
-    OpenCode__WorkspaceRoot=/var/lib/openagent/opencode
-RUN mkdir -p /home/app/.aspnet/DataProtection-Keys /var/lib/openagent/opencode \
+    OpenCode__WorkspaceRoot=/var/lib/openagent/opencode \
+    OpenCode__SessionStateRoot=/home/app/openagent-sessions
+RUN mkdir -p /home/app/.aspnet/DataProtection-Keys /var/lib/openagent/opencode /home/app/openagent-sessions \
     && chown -R ${APP_UID}:${APP_UID} /home/app /var/lib/openagent \
-    && chmod 700 /home/app /var/lib/openagent/opencode
+    && chmod 700 /home/app /var/lib/openagent/opencode /home/app/openagent-sessions
 USER $APP_UID
 EXPOSE 5208
 ENTRYPOINT ["dotnet", "OpenAgent.Engine.Host.dll"]
+
+FROM runtime-base AS runtime-with-pi
+COPY --from=pi /opt/pi /opt/pi
+ENV Pi__Executable=/opt/pi/node_modules/.bin/openma-pi-acp
+
+FROM runtime-base AS runtime

@@ -35,11 +35,11 @@
 | 模块 | 所属项目与实现目录 | 注册文件 |
 |---|---|---|
 | 执行 | Application/Execution/ | RuntimeServiceExtensions.cs |
-| 模型、转换、观测 | Application/{ModelProviders,Mapping,Observability}/ | ModelProviderServiceExtensions.cs |
-| 会话 | Application/Conversation/{History,Compaction,Store,Lock}/ | ConversationServiceExtensions.cs |
+| 消息转换、平台观测 | Application/{Mapping,Observability}/ | 随执行注册；模型调用由 Runtime/OpenCode 承担 |
+| 会话 | Application/Conversation/{History,Store,Lock}/ | ConversationServiceExtensions.cs |
 | SDK 工具机制 | Application/Tooling/{Abstractions,Discovery,Invocation}/ | ToolingServiceExtensions.cs |
 | MCP 适配 | Application/Capabilities/Mcp/ | McpServiceExtensions.cs |
-| Skill 适配与包解析 | Application/Capabilities/Skill/ | SkillServiceExtensions.cs |
+| Skill 适配 | Application/Capabilities/Skill/（包解析/校验在 Contracts/Skills/AgentSkillPackageArchive.cs） | SkillServiceExtensions.cs |
 | Skill 目录 | ISkillCatalog 在 Contracts/Capabilities/；Engine 实现在 Engine/Config/SkillCatalogStore | 随 Skill 组合注册 |
 | RAG | Capabilities/Rag/ | RagServiceExtensions.cs |
 | 内置能力 | Capabilities/{Code,Workspace,Plan,UserProfile}/ | BuiltinCapabilityServiceExtensions.cs |
@@ -57,7 +57,7 @@ Capabilities 不依赖 MCP/模型 SDK 或 Application。Application 的 Executio
 
 ## 前端修改入口
 
-下表以 `Frontend/OpenAgent.Chat/src/` 为根。feature 仅依赖本域与 shared，shared 不引用 feature/app，跨域协作由 app 或参数/回调完成。
+下表以 [OpenAgent.Chat 的 src](https://github.com/philfanzhou/OpenAgent.Chat/tree/main/src) 为根。feature 仅依赖本域与 shared，shared 不引用 feature/app，跨域协作由 app 或参数/回调完成。
 
 | 目录 | 当前职责 |
 |---|---|
@@ -85,7 +85,7 @@ dotnet build Backend/OpenAgent.sln
 dotnet test Backend/OpenAgent.sln --no-build
 # 只检查后端边界
 dotnet test Backend/tests/OpenAgent.Architecture.Tests/OpenAgent.Architecture.Tests.csproj
-# 在 Frontend/OpenAgent.Chat 下执行
+# 在独立的 OpenAgent.Chat 仓库根目录执行
 pnpm check
 ```
 

@@ -1,6 +1,5 @@
 using System.Text.Json;
 using Microsoft.Extensions.AI;
-using OpenAgent.Application.Conversation.Compaction;
 using OpenAgent.Contracts.Conversation;
 using OpenAgent.Contracts.Files;
 
@@ -109,7 +108,7 @@ internal static class AgentMessageAdapter
         foreach (ChatMessage message in messages)
         {
             bool isSummary = message.AdditionalProperties?.TryGetValue(
-                CompactionMessageGroup.SummaryPropertyKey,
+                "openagent:compaction-summary",
                 out object? summaryValue) == true
                 && summaryValue is true;
             string? role;
@@ -241,6 +240,7 @@ internal static class AgentMessageAdapter
             {
                 Reasoning = message.Metadata.Reasoning,
                 ExecutionStatus = message.Metadata.ExecutionStatus,
+                Error = message.Metadata.Error,
                 ToolArguments = message.Metadata.ToolArguments,
                 Extensions = message.Metadata.Extensions == null
                     ? null
@@ -255,108 +255,6 @@ internal static class AgentMessageAdapter
                 .Distinct(StringComparer.Ordinal)
                 .ToArray()
         };
-    }
-
-    /// <summary>
-    /// assistant 消息里的空 TextContent 会被部分网关序列化为 content:"" 并拒绝
-    /// （Anthropic 空 text 块、Moonshot/Kimi 等）；出站前统一剥离。
-    /// </summary>
-    internal static IEnumerable<ChatMessage> RemoveEmptyAssistantText(
-        IEnumerable<ChatMessage> messages)
-    {
-        foreach (ChatMessage message in messages)
-        {
-            if (message.Role != Microsoft.Extensions.AI.ChatRole.Assistant
-                || !message.Contents.OfType<TextContent>().Any(content =>
-                    string.IsNullOrEmpty(content.Text)))
-            {
-                yield return message;
-                continue;
-            }
-
-            ChatMessage normalized = message.Clone();
-            normalized.Contents = normalized.Contents
-                .Where(content => content is not TextContent text
-                    || !string.IsNullOrEmpty(text.Text))
-                .ToList();
-            yield return normalized;
-        }
-    }
-
-    /// <summary>
-    /// 空工具结果（工具返回 null/空白）在 wire 上序列化为 content:""，严格网关会拒绝；
-    /// 出站统一替换为占位符，存储仍保留真实空值。
-    /// </summary>
-    internal static IEnumerable<ChatMessage> NormalizeEmptyToolResults(
-        IEnumerable<ChatMessage> messages)
-    {
-        foreach (ChatMessage message in messages)
-        {
-            if (message.Role != Microsoft.Extensions.AI.ChatRole.Tool
-                || message.Contents.OfType<FunctionResultContent>()
-                    .All(HasResultPayload))
-            {
-                yield return message;
-                continue;
-            }
-
-            ChatMessage normalized = message.Clone();
-            normalized.Contents = normalized.Contents
-                .Select(content =>
-                    content is FunctionResultContent { Exception: null } result
-                        && !HasResultPayload(result)
-                        ? new FunctionResultContent(result.CallId, EmptyToolResultPlaceholder)
-                        : content)
-                .ToList();
-            yield return normalized;
-        }
-    }
-
-    internal const string EmptyToolResultPlaceholder = "(tool returned no output)";
-
-    private static bool HasResultPayload(FunctionResultContent result) =>
-        result.Result is not null
-        && (result.Result is not string text || !string.IsNullOrWhiteSpace(text));
-
-    /// <summary>
-    /// 出站消息规格化入口：空工具结果、空 assistant 文本、null 工具参数依次处理。
-    /// 所有 API 格式共用，且位于交互记录器外层——记录器捕获的就是最终 wire 消息。
-    /// </summary>
-    internal static IEnumerable<ChatMessage> NormalizeOutbound(
-        IEnumerable<ChatMessage> messages) =>
-        NormalizeEmptyToolArguments(
-            RemoveEmptyAssistantText(
-                NormalizeEmptyToolResults(messages)));
-
-    /// <summary>
-    /// 无参调用在 wire 上常表现为 "arguments":"" 或缺省，解析后 Arguments 为 null；
-    /// 出站序列化会把 null 写成 "arguments":"null"，被严格网关（如 Moonshot/Kimi）拒绝，
-    /// 导致模型传入空参数时整轮执行终止。出站前统一把 null 规格化为空对象。
-    /// </summary>
-    internal static IEnumerable<ChatMessage> NormalizeEmptyToolArguments(
-        IEnumerable<ChatMessage> messages)
-    {
-        foreach (ChatMessage message in messages)
-        {
-            if (message.Role != Microsoft.Extensions.AI.ChatRole.Assistant
-                || message.Contents.OfType<FunctionCallContent>().All(call =>
-                    call.Arguments != null))
-            {
-                yield return message;
-                continue;
-            }
-
-            ChatMessage normalized = message.Clone();
-            normalized.Contents = normalized.Contents
-                .Select(content => content is FunctionCallContent { Arguments: null } call
-                    ? new FunctionCallContent(
-                        call.CallId,
-                        call.Name,
-                        new Dictionary<string, object?>())
-                    : content)
-                .ToList();
-            yield return normalized;
-        }
     }
 
     private static ConversationMessage CreateStored(

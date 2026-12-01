@@ -20,6 +20,7 @@ builder.Services.AddAgentHost(builder.Configuration, options =>
 {
     options.ServiceName = "openagent-router";
     options.OpenTelemetrySource = "OpenAgent.Router";
+    options.AdditionalTraceSources = ["YARP.ReverseProxy"];
 });
 
 builder.Services.AddHttpContextAccessor();
@@ -59,18 +60,20 @@ builder.Services.AddHttpForwarder();
 
 builder.Services.AddHealthChecks()
     .AddCheck<RouterHealthCheck>("router", tags: new[] { "live" })
-    .AddCheck<RouterReadyCheck>("router-ready", tags: new[] { "ready" });
+    .AddCheck<RouterReadyCheck>("router-ready", tags: ["ready"],
+        timeout: TimeSpan.FromSeconds(5));
 
 var app = builder.Build();
 
 app.UseAgentHost(builder.Configuration);
 app.UseAgentErrorHandling();
 app.UseMiddleware<JwtUserContextMiddleware>();
+app.UseWhen(RateLimitingMiddleware.AppliesTo,
+    branch => branch.UseMiddleware<RateLimitingMiddleware>());
 app.UseWhen(
     context => context.Request.Path.StartsWithSegments("/api/v1/agent/chat"),
     branch =>
     {
-        branch.UseMiddleware<RateLimitingMiddleware>();
         branch.UseMiddleware<IdempotencyMiddleware>();
         branch.UseMiddleware<QueryCacheMiddleware>();
     });

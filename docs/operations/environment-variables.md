@@ -1,6 +1,6 @@
 # 环境变量指南
 
-本文件是 OpenAgent 环境变量的唯一事实源：覆盖 Engine.Host、Router 两个宿主实际读取的全部配置环境变量、Compose 部署层的 `OPENAGENT_*` 包装变量、前端构建变量，以及不同场景的最小配置集。部署流程本身见 [部署指南](deployment.md)。
+本文件是 OpenAgent 环境变量的唯一事实源：覆盖 Engine.Host、Router 两个宿主实际读取的全部配置环境变量、按服务加载的 Compose 环境文件，以及不同场景的最小配置集。部署流程本身见 [部署指南](deployment.md)。
 
 ## 1. 配置加载规则
 
@@ -8,7 +8,7 @@
 
 - 优先级从低到高：`appsettings.json` → `appsettings.{Environment}.json` → User Secrets（仅 Development）→ **全部环境变量** → 命令令行。
 - 环境变量用双下划线 `__` 表示配置层级，等价于 `:`。例如 `Authentication__Mode` 覆盖 `appsettings.json` 的 `Authentication:Mode`。数组用 `节__键__0`、`节__键__1` 形式。
-- 不存在 `OPENAGENT__SECTION__KEY` 之类的应用前缀；`deploy/` 里的 `OPENAGENT_*` 是 **Compose/脚本插值变量**，由 compose 文件转换成 `节__键` 形式再注入容器（见第 6 节）。
+- 不存在 `OPENAGENT__SECTION__KEY` 之类的应用前缀；`deploy/` 中应用参数直接填写原生变量，Nginx 模板变量单独放在入口配置（见第 6 节）。
 
 少数变量绕过 IConfiguration 直读：`OTEL_EXPORTER_OTLP_ENDPOINT`（OTLP 回退地址）、`ASPNETCORE_URLS` / `ASPNETCORE_HTTP_PORTS`（心跳端口探测）、`PATH` / `PATHEXT` 等（OpenCode 子进程可执行解析与最小环境透传）。
 
@@ -17,10 +17,10 @@
 | 场景 | 需要设置的环境变量 |
 |---|---|
 | 本地裸机开发（`dotnet run`） | **零配置**。Development 配置默认 Basic 匿名登录、连接本机 PostgreSQL（`localhost:5432`，账号 openagent/openagent）。前置条件：本机可用的 PostgreSQL 与 `opencode` 可执行；否则见第 5.2 / 5.6 节覆盖 |
-| 本地 Docker 全栈（Keycloak） | 复制 `deploy/deployment.env.example` 为 `.env`，其余走 Compose 兜底值。默认 `OPENAGENT_ASPNETCORE_ENVIRONMENT=Development` |
-| 内网/生产部署 | `OPENAGENT_ASPNETCORE_ENVIRONMENT=Production`；`OPENAGENT_PUBLIC_HOST`（+443 时设置 `OPENAGENT_CHAT_PORT=443` 等）；覆盖数据库/MinIO/Keycloak 管理员默认凭据；`OPENAGENT_KEYCLOAK_COMMAND=start`。认证变量见第 3 节 |
+| 本地 Docker 全栈 | 运行 `scripts/deploy.sh init`，填写 Engine 连接/凭据及共享运行配置；当前 dev 部署选择 Production + JWT/Keycloak |
+| 内网/生产部署 | 填写应用共享与各服务 `.env`；端口和运行参数可配置，项目/网络/镜像名称固定，见第 6 节 |
 | 启用代码执行 | 平台无独立沙箱：经 `OpenCode__AllowedNativeTools__0..n` 放行 OpenCode 原生工具（如 `read`/`edit`/`write`/`bash`），见第 5.6 节与 [OpenCode 运行时](../integrations/opencode-runtime.md) |
-| 外接 S3/MinIO | `OPENAGENT_S3_SERVICE_URL`、`OPENAGENT_S3_BUCKET`、`OPENAGENT_S3_ACCESS_KEY`、`OPENAGENT_S3_SECRET_KEY`（等价 `FileAssets__ObjectStorage__*`） |
+| 外接 S3/MinIO | `deploy/openagent/engine/.env` 中的 `FileAssets__ObjectStorage__ServiceUrl`、`BucketName`、`AccessKey`、`SecretKey` |
 | 接入日志中心 | `.env` 设置 `OPENAGENT_OTLP_ENDPOINT`（OTLP gRPC/HTTP 地址）；规则见 [可观测性](../overview/Observability.md) |
 | 自签证书内网 | `OPENAGENT_ALLOW_INSECURE_TLS=true`（逃生门，默认关闭；详见第 5.12 节） |
 
@@ -30,18 +30,19 @@ Engine 与 Router 共用同一套认证（都经 `AddAgentHost` 组合，`Backen
 
 ### 3.1 需要改动的变量
 
-| 环境变量 | Compose 包装 | 必填 | 默认（生效值） | 说明 |
-|---|---|---|---|---|
-| `Authentication__Mode=JwtBearer` | `OPENAGENT_AUTH_MODE` | 是 | `JwtBearer`（镜像 json 与 Compose 兜底均是） | 切到 JWT 校验 |
-| `Authentication__Authority` | 由 `OPENAGENT_KEYCLOAK_PUBLIC_URL`（或 `OPENAGENT_PUBLIC_HOST`+`OPENAGENT_KEYCLOAK_PORT` 派生）+`/realms/openagent` | **是** | 生产 json 置空 → **必须提供** | OIDC 签发方，须绝对 HTTP(S) URI |
-| `Authentication__Audience` | `OPENAGENT_AUTH_AUDIENCE` | **是** | 空串（json）/ `openagent-api`（Compose 兜底） | JWT audience 校验 |
-| `Authentication__ClientId` | `OPENAGENT_AUTH_CLIENT_ID` | **是** | 空串（json）/ `openagent-chat`（Compose 兜底） | OIDC 客户端 ID，透传给前端登录页 |
-| `Authentication__MetadataAddress` | `OPENAGENT_KEYCLOAK_METADATA_ADDRESS` | 否 | `http://keycloak:8080/realms/openagent/.well-known/openid-configuration` | 服务端 discovery 地址（浏览器不可达的容器内地址） |
-| `Authentication__RequireHttpsMetadata` | `OPENAGENT_AUTH_REQUIRE_HTTPS_METADATA` | 否 | 代码 true / Compose 兜底 false | 见下方校验规则 |
-| `Authentication__ClockSkewSeconds` | `OPENAGENT_AUTH_CLOCK_SKEW_SECONDS` | 否 | `60`（0..300） | JWT 时钟容差，仅用于网络抖动 |
-| `Authentication__Scopes__0..n` | — | 否 | json：`openid,profile,email,organization` | 透传给前端 OIDC 请求 |
-| `Authentication__EnableKeycloak` | `OPENAGENT_AUTH_ENABLE_KEYCLOAK` | 否 | `true` | **仅控制前端是否显示 OIDC 登录入口**（`/api/v1/auth/config`），不影响服务端 JWT 校验 |
-| `Authentication__EnableApiKey` | `OPENAGENT_AUTH_ENABLE_API_KEY` | 否 | `false` | 叠加第三方 API Key 混合模式，见 [认证模块文档](../modules/security.md) |
+以下参数直接填写在 `deploy/openagent/.env`，Engine / Router 共用，不经过包装变量。
+
+| 原生变量 | 要求 | 默认来源与示例部署值 | 说明 |
+|---|---|---|---|
+| `Authentication__Mode` | 部署选择 | 应用默认 Basic；本部署示例显式 JwtBearer | 选择认证模式 |
+| `Authentication__Authority` | JWT 必填 | 应用为空；部署文件直接填写完整 Realm URL | OIDC 签发方 |
+| `Authentication__Audience` / `ClientId` | JWT 必填 | 部署示例 openagent-api / openagent-chat | API audience 与 SPA client |
+| `Authentication__MetadataAddress` | 可选 | 应用无固定地址；本部署填写内部 HTTPS discovery | 服务端发现地址，与公开 Issuer 分开配置 |
+| `Authentication__RequireHttpsMetadata` | 可选 | 默认 true | 生产 metadata 必须 HTTPS |
+| `Authentication__ClockSkewSeconds` | 可选 | 默认 60（0..300） | JWT 时钟容差 |
+| `Authentication__Scopes__0..n` | 可选 | json：openid、profile、email、organization | 下发给前端的 OIDC scopes |
+| `Authentication__EnableKeycloak` | 可选 | 应用默认 false；本部署示例显式 true | 显示 OIDC 登录入口 |
+| `Authentication__EnableApiKey` | 可选 | 默认 false | 叠加第三方 API Key 认证 |
 
 **校验规则**（`Backend/src/OpenAgent.Engine/Hosting/Authentication/AgentAuthenticationOptionsValidator.cs`，启动即校验、失败拒绝启动）：
 
@@ -67,40 +68,26 @@ Authentication__ClientId=openagent-chat
 Authentication__RequireHttpsMetadata=true
 ```
 
-Compose 部署只需在 `.env` 中（其余走兜底）：
-
-```dotenv
-OPENAGENT_PUBLIC_HOST=openagent.intra.example
-# 需要覆盖派生值时：
-# OPENAGENT_KEYCLOAK_PUBLIC_URL=https://keycloak.intra.example
-# OPENAGENT_AUTH_AUDIENCE=openagent-api
-# OPENAGENT_AUTH_CLIENT_ID=openagent-chat
-```
+Compose 部署按应用 Compose 中的 OIDC 注释启用（取消 `Authentication__Mode=JwtBearer` 等注释行并启动 `keycloak` profile），公开地址按基础设施 Compose 注释覆盖；Engine 与 Router 必须使用同一组参数。
 
 前端不需要任何认证环境变量：OIDC 参数由 `GET /api/v1/auth/config` 下发。
 
-## 4. 启用 Basic 认证（仅开发）
+## 4. Basic 认证（应用默认，可按部署显式启用）
 
-Basic 是 Development 专用兼容登录，**非 Development 环境设置 `Authentication__Mode=Basic` 会直接启动失败**（`AgentAuthenticationOptionsValidator.cs`）。凭据硬编码为 `admin/admin`、`test/test`（`Backend/src/OpenAgent.Engine/Hosting/Authentication/DevelopmentCredentials.cs`），无法用环境变量修改，也不校验真实用户目录。
+Basic 是部署默认认证方式，内置双账号 `admin` / `test`（默认密码与用户名相同），任意环境可用，不区分 Development 与 Production，Engine 与 Router 共用（`Backend/src/OpenAgent.Engine/Hosting/Authentication/BasicCredentials.cs`）。设置 `Authentication__BasicPassword` 后两个账号共用该密码，覆盖内置密码（固定时间比较）；租户默认 `development`。
 
 | 环境变量 | 默认 | 说明 |
 |---|---|---|
-| `ASPNETCORE_ENVIRONMENT=Development` | `Production` | **前置条件**，handler 与校验器双重限制 |
-| `Authentication__Mode=Basic` | Development json 已默认 | 无必填子项 |
-| `Authentication__EnableKeycloak=false` | `true` | 可选：隐藏前端 OIDC 登录入口，只留账号密码表单 |
-| `Authentication__AllowDevelopmentAnonymous` | 代码 `true` / json 与 Compose `false` | `true` 时无凭据请求认证为 `development-user`；`false` 时必须带 Basic 头 |
+| `Authentication__Mode=Basic` | 部署默认 | 任意环境可用，无需 Development |
+| `Authentication__BasicPassword` | 空 | 可选；设置后覆盖内置双账号密码（`admin` 与 `test` 共用该密码） |
+| `Authentication__BasicTenantId` | `development` | Basic 登录租户；Engine 与 Router 必须一致 |
+| `Authentication__EnableKeycloak=false` | `false` | 隐藏前端 OIDC 登录入口，只留账号密码表单 |
+| `Authentication__AllowDevelopmentAnonymous` | 默认 false；Development 可另行覆盖 | `true` 时无凭据请求认证为 `development-user`；`false` 时必须带 Basic 头 |
 | `Authentication__DevelopmentUserId` / `__DevelopmentTenantId` | `development-user` / `development` | 匿名身份与租户 |
 
-Basic 模式下 `POST /api/v1/auth/password/token`（仅 Development 映射）返回 `base64(user:pass)` 供前端当 AccessToken 使用。
+Basic 模式下 `POST /api/v1/auth/password/token`（`Mode=Basic` 时映射）返回 `base64(user:pass)` 供前端当 AccessToken 使用。
 
-本地 Docker 联调切 Basic（`deploy/.env`）：
-
-```dotenv
-OPENAGENT_ASPNETCORE_ENVIRONMENT=Development
-OPENAGENT_AUTH_MODE=Basic
-OPENAGENT_AUTH_ENABLE_KEYCLOAK=false
-OPENAGENT_AUTH_ALLOW_DEVELOPMENT_ANONYMOUS=false
-```
+本部署示例使用 JWT。如需 Basic，在共享 `.env` 中显式设置 `Authentication__Mode=Basic`、`Authentication__EnableKeycloak=false`；可选设置 `Authentication__BasicPassword` 覆盖内置双账号密码；匿名访问默认关闭。
 
 ## 5. .NET 配置环境变量参考
 
@@ -110,12 +97,12 @@ OPENAGENT_AUTH_ALLOW_DEVELOPMENT_ANONYMOUS=false
 
 | 变量 | 适用 | 默认 | 作用 / 缺失影响 |
 |---|---|---|---|
-| `ASPNETCORE_ENVIRONMENT` | E/R | `Production`（应用 Compose 兜底 `Development`） | 选择 appsettings 覆盖文件；门控 Basic 认证、启动迁移、管理端点、Swagger |
+| `ASPNETCORE_ENVIRONMENT` | E/R | `Production`（应用 Compose 同为 `Production`；预览栈用 `Development`） | 选择 appsettings 覆盖文件；门控管理端点、Swagger。Basic 认证与启动迁移（`Database__ApplyMigrationsOnStartup`）在任意环境均按开关生效 |
 | `ASPNETCORE_URLS` | E/R | 镜像 Dockerfile 固定：engine `http://+:5208`、router `http://+:5001` | Kestrel 绑定；也用于心跳端口探测 |
 | `ASPNETCORE_HTTP_PORTS` | E | — | 心跳端口探测优先于此变量 |
 | `DOTNET_ENVIRONMENT` | E/R | — | `ASPNETCORE_ENVIRONMENT` 缺失时的回退 |
 | `AllowedHosts` | E/R | `*` | 主机过滤 |
-| `Cors__AllowedOrigins__0..n` | E/R | `http://localhost:5173` | CORS 白名单（应用 Compose 注入 Chat 公开地址） |
+| `Cors__AllowedOrigins__0..n` | E/R | `*` | 默认允许任意来源、方法和请求头；主/预览 Compose 不覆盖。通配模式不启用跨域 Cookie，支持 Authorization 头；如需白名单，用完整来源地址替换 `*`（协议、主机、端口，无路径和末尾斜杠），白名单来源沿用允许 credentials 的行为 |
 
 ### 5.2 数据库与存储（Engine）
 
@@ -165,17 +152,42 @@ Redis 行为细节见 [Redis 集成](../integrations/redis-engine.md)。
 | `OpenCode__Executable` | `opencode`（容器镜像内嵌绝对路径） | 可执行名或绝对路径。找不到时**启动正常、首次聊天抛错**（DependencyUnavailable）；显式路径不存在为配置错误 |
 | `OpenCode__Arguments__0..n` | `["acp"]` | 子进程参数 |
 | `OpenCode__WorkspaceRoot` | `%TEMP%\openagent-acp` | ACP 会话工作区根，必须绝对路径，否则启动校验失败 |
+| `OpenCode__SessionStateRoot` | `%LOCALAPPDATA%\openagent\sessions`（镜像 `/home/app/openagent-sessions`） | 已提交原生会话状态根目录，必须绝对路径，否则启动校验失败；应挂持久卷 |
 | `OpenCode__RequestTimeoutSeconds` | `30` | 单 JSON-RPC 请求超时（1..3600） |
 | `OpenCode__TurnTimeoutSeconds` | `1800` | 单轮对话超时（1..86400） |
-| `OpenCode__MaxConcurrentTurns` | `8`（1..128） | 并发轮上限 |
+| `OpenCode__MaxConcurrentTurns` | `8`（1..128） | 全局并发轮次上限，适用于独占和共享模式 |
 | `OpenCode__MaxPromptCharacters` | `2097152` | 提示词长度上限 |
 | `OpenCode__LogUsageUpdates` | `false` | usage_update 事件日志开关 |
-| `OpenCode__KeepAliveSeconds` | `0`（关闭） | 空闲进程保活复用窗口 |
-| `OpenCode__MaxKeptProcesses` | `8` | 保活进程池上限 |
+| `OpenCode__KeepAliveSeconds` | `300`（0..86400） | 独占和共享进程的空闲保活窗口，设为 0 时空闲进程立即进入回收 |
+| `OpenCode__MaxKeptProcesses` | `16`（1..128） | 独占模式的空闲进程池上限，池满时淘汰最久未用的实例 |
+| `OpenCode__SharedSessionsPerProcess` | `1`（1..32） | 共享实例的并发会话上限，设为 1 使用独占模式 |
+| `OpenCode__MaxSharedProcesses` | `4`（1..128） | 每个 Engine 的共享 OpenCode 实例总数上限 |
 | `OpenCode__MaxSessionsPerProcess` | `64` | 单进程会话数上限 |
+| `OpenCode__SessionStateRetentionDays` | `14`（0..3650） | 已提交原生会话状态的保留天数，自最后一次成功提交起算，超期且无进程在用即回收；0 表示不按时间回收，大于 0 时必须长于 `KeepAliveSeconds` |
 | `OpenCode__AllowedNativeTools__0..n` | 空（Development json：`read,edit,write,bash`） | 放行给模型的 OpenCode 原生工具名。平台已无独立代码执行沙箱：需要模型执行代码时须在此放行（如 `bash`），放行即把对应主机读写/执行面交给 harness 进程 |
 
-宿主会向 OpenCode 子进程白名单透传 `NODE_TLS_REJECT_UNAUTHORIZED`、`NODE_EXTRA_CA_CERTS`（自签模型端点场景）及 `PATH`/`PATHEXT`/`COMSPEC`/`SystemRoot`/`WINDIR`。`OPENAGENT_MODEL_API_KEY`、`OPENCODE_CONFIG_CONTENT` 等由代码注入子进程，不是用户配置项。详见 [OpenCode 运行时](../integrations/opencode-runtime.md)。
+宿主会向 OpenCode 子进程白名单透传 `NODE_TLS_REJECT_UNAUTHORIZED`、`NODE_EXTRA_CA_CERTS`（自签模型端点场景）及 `PATH`/`PATHEXT`/`COMSPEC`/`SystemRoot`/`WINDIR`，以及宿主显式设置的 `BUN_JSC_*`（JavaScriptCore 运行时参数，见下方「降低单进程内存」）。`OPENAGENT_MODEL_API_KEY`、`OPENCODE_CONFIG_CONTENT` 等由代码注入子进程，不是用户配置项。详见 [OpenCode 运行时](../integrations/opencode-runtime.md)。
+
+**独占模式内存基线（1.19.3）。** OpenCode 1.19.3 每个进程空闲约 0.5 GB，首轮约 0.6 GB，建会话期间短暂可到 0.75 GB。Engine 自身约 0.3 GB。默认独占模式按 `MaxConcurrentTurns + MaxKeptProcesses`（8 + 16）估算实例数。容器起始预算可取 `0.5 GB + 0.55 GB × (MaxConcurrentTurns + MaxKeptProcesses)`，再留约 25% 余量。2026-11-30 的 16 GB 主机实测中，Engine 容器限额 9.5 GiB，8 并发新会话持续 90 秒。空闲上限 16 时发生 7 次 OOM，成功 36/40；上限 8 时成功 105/105，容器峰值 7.6 GB；上限 4 时成功 128/128，容器峰值 5.9 GB。空闲上限仍为 16 时，把保活缩短到 60 秒或 120 秒，两组各发生 6 次 OOM。混用共享与独占模式时，两类实例的内存都纳入预算，按共享池的会话密度和实际负载校准。详见 [共享 ACP 进程](../integrations/opencode-runtime.md#共享-acp-进程)。
+
+2.4.3 的单会话容器峰值对照见 [OpenCode 运行时](../integrations/opencode-runtime.md#配置与启动)。旧版预算公式适用于 1.19.3 的实测负载，2.x 的容量按实际 Engine 容器峰值和响应时间重新校准。
+
+**降低单进程内存（可选）。** 显式设置在 Engine 环境中的 `BUN_JSC_*` 参数会透传给 OpenCode，并参与独占与共享进程的启动身份。使用随仓库提供的 Compose 部署时，可将变量设在 `deploy/openagent/engine/.env`。OpenCode 1.19.3 使用 Bun。2026-11-30 的 WSL2 独占模式对照中，21 轮后空闲进程 RSS 为 526 MB，设置 `BUN_JSC_useDFGJIT=0` 后为 473 MB（约 −10%，追问 p50 接近基线）。设置 `BUN_JSC_useJIT=0` 后为 326 MB（约 −38%），冷启动整轮从 3.9 秒升至 7.1 秒，追问 p50 从 1.41 秒升至 1.63 秒。共享进程可同时使用这些参数，实际收益取决于 OpenCode 版本、并发与负载。升级运行时后重新测量。原对照中 `BUN_JSC_forceRAMSize`、`BUN_JSC_gcMaxHeapSize` 和 `BUN_GC_TIMER_INTERVAL` 等选项的变化在波动范围内。
+
+进程内准入（`RuntimeAdmission`，Engine；队列满返回 429，详见 [OpenCode 运行时](../integrations/opencode-runtime.md#n03并发准入排队与取消)）：
+
+| 变量 | 默认 | 作用 / 缺失影响 |
+|---|---|---|
+| `RuntimeAdmission__MaxConcurrentTurns` | `8`（1..128） | 整个进程同时执行的轮次上限；与 `OpenCode__MaxConcurrentTurns` 保持一致 |
+| `RuntimeAdmission__MaxQueuedTurns` | `16`（0..4096） | 整个进程的等待队列上限，超出立即返回 429；0 表示不排队 |
+| `RuntimeAdmission__MaxConcurrentPerTenant` | `8`（1..进程上限） | 单个租户同时执行的轮次上限；多租户部署可调低以保证公平 |
+| `RuntimeAdmission__MaxQueuedPerTenant` | `16`（0..进程队列上限） | 单个租户的等待队列上限 |
+| `RuntimeAdmission__QueueTimeoutSeconds` | `120`（1..3600） | 排队最长等待时间，超时按错误收尾 |
+| `RuntimeAdmission__ExecutionTimeoutSeconds` | `1800`（1..86400） | 从获准执行到持久化结束的时限，与所选 Runtime 的时限取较小值 |
+| `RuntimeAdmission__RetryAfterSeconds` | `1`（1..3600） | 429 与排队超时提示的重试间隔（秒）；不自动重试 |
+
+两级上限需成组调整：租户限额不能高于进程限额，否则启动校验失败。
+
 
 ### 5.7 文件资产 / 对象存储（Engine）
 
@@ -249,98 +261,50 @@ Redis 行为细节见 [Redis 集成](../integrations/redis-engine.md)。
 | `OPENAGENT_ALLOW_INSECURE_TLS` | `false` | 部署逃生门：跳过 LLM、S3、MCP、RAG、OIDC 回调等出站请求的 TLS 证书校验。仅自签证书受控场景使用，生产优先安装内部 CA |
 | `Secrets__{tenantId}__{name}` | 无 | 租户密钥的配置引用形式（`Backend/src/OpenAgent.Engine/Config/ConfigurationSecretResolver.cs`） |
 
-## 6. Compose 部署变量（`OPENAGENT_*`）
+## 6. Compose 部署配置
 
-这一层变量只在 `deploy/` 的 Compose 文件与脚本中插值（`.env` 文件），由 Compose 转换成第 5 节的 `节__键` 注入容器，或供基础设施容器自身使用。模板见 `deploy/deployment.env.example`。
+应用的共享 `.env` 位于 `deploy/openagent/`；Engine / Router 专用配置在其子目录，Nginx 配置在 `deploy/nginx/`。
+不再使用顶层 `.env` 或数据库/S3的 `OPENAGENT_*` 别名，各文件直接填写原生变量。
+项目/网络/镜像名称固定，可选项均注释；加载过程见 [部署指南](deployment.md)。
 
-### 6.1 认证与 Keycloak
+| 位置 | 主要配置 |
+|---|---|
+| `deploy/openagent/.env` | Production、Redis、JWT/Keycloak、Issuer/discovery、Audience/ClientId；可选 Basic、API Key、CORS、OTLP 与服务版本 |
+| `deploy/openagent/engine/.env` | 完整数据库连接串、迁移开关、S3 地址与凭据、文件资产、心跳；可选 bucket/region、分享基地址、Node TLS |
+| `deploy/openagent/router/.env` | Engine 内部地址、意图识别超时；可选 Intern-Decision 密钥 |
+| `deploy/nginx/.env` | server name、入口端口、请求体上限、证书目录、维护模式目录 |
 
-| 变量 | 默认 | 注入为 / 用途 |
-|---|---|---|
-| `OPENAGENT_AUTH_MODE` | `JwtBearer` | engine/router 的 `Authentication__Mode` |
-| `OPENAGENT_AUTH_ENABLE_KEYCLOAK` / `OPENAGENT_AUTH_ENABLE_API_KEY` | `true` / `false` | 对应 `Authentication__Enable*` |
-| `OPENAGENT_AUTH_ALLOW_DEVELOPMENT_ANONYMOUS` | `false` | `Authentication__AllowDevelopmentAnonymous` |
-| `OPENAGENT_AUTH_AUDIENCE` / `OPENAGENT_AUTH_CLIENT_ID` | `openagent-api` / `openagent-chat` | `Authentication__Audience` / `ClientId` |
-| `OPENAGENT_AUTH_REQUIRE_HTTPS_METADATA` / `OPENAGENT_AUTH_CLOCK_SKEW_SECONDS` | `false` / `60` | 对应 `Authentication__*` |
-| `OPENAGENT_KEYCLOAK_PUBLIC_URL` | 由 `OPENAGENT_PUBLIC_HOST`+`OPENAGENT_KEYCLOAK_PORT` 派生 | 双重用途：派生 `Authentication__Authority` 与 Keycloak 容器 `KC_HOSTNAME` |
-| `OPENAGENT_KEYCLOAK_METADATA_ADDRESS` | `http://keycloak:8080/realms/openagent/.well-known/openid-configuration` | `Authentication__MetadataAddress` |
-| `OPENAGENT_KEYCLOAK_ADMIN_USERNAME` / `OPENAGENT_KEYCLOAK_ADMIN_PASSWORD` | `admin` / `admin` | Keycloak 容器 `KC_BOOTSTRAP_ADMIN_*`，生产必改 |
-| `OPENAGENT_KEYCLOAK_COMMAND` | `start --import-realm` | Keycloak 启动命令；生产用 `start`（首次导入后） |
-| `OPENAGENT_KEYCLOAK_BACKCHANNEL_DYNAMIC` / `OPENAGENT_KEYCLOAK_HTTP_ENABLED` | `true` / `true` | Keycloak 容器 `KC_HOSTNAME_BACKCHANNEL_DYNAMIC` / `KC_HTTP_ENABLED` |
+只有 Nginx 文件由脚本做证书预检时 source；应用文件仅由 Compose 解析，连接串的分号不经过 shell 执行。
+含 `$` / `#` 的凭据应将整个值放在单引号内，避免 Compose 插值改变字面量。
+`ASPNETCORE_URLS` 默认来自两个 Dockerfile 的 ENV（Engine 5208、Router 5001）；容器服务地址仍需显式指向 `engine` / `router`。
+基础设施 Compose 与自身变量保持原样，使用单独的基础设施环境文件。
 
-### 6.2 数据库 / Redis / S3
 
-| 变量 | 默认 | 用途 |
-|---|---|---|
-| `OPENAGENT_POSTGRES_DB` / `__USER` / `__PASSWORD` | `openagent` / `openagent` / `openagent` | 同时拼进 engine 连接串与 PostgreSQL 容器 `POSTGRES_*`；生产必改密码 |
-| `OPENAGENT_POSTGRES_HOST` / `__INTERNAL_PORT` | `postgres` / `5432` | engine 连接串的目标地址（容器网络内） |
-| `OPENAGENT_POSTGRES_PORT` | `5432` | PostgreSQL 宿主机发布端口 |
-| `OPENAGENT_REDIS_HOST` / `__INTERNAL_PORT` | `redis` / `6379` | engine/router 的 `ConnectionStrings__Redis` |
-| `OPENAGENT_REDIS_PORT` | `6379` | Redis 宿主机发布端口 |
-| `OPENAGENT_S3_SERVICE_URL` / `OPENAGENT_S3_BUCKET` / `OPENAGENT_S3_ACCESS_KEY` / `OPENAGENT_S3_SECRET_KEY` | `http://minio:9000` / `openagent-files` / `openagent` / `openagent-secret` | engine 的 `FileAssets__ObjectStorage__*`；AK/SK 同时是 MinIO 容器 `MINIO_ROOT_*` |
-| `OPENAGENT_MINIO_PORT` / `OPENAGENT_MINIO_CONSOLE_PORT` | `9000` / `9001` | MinIO 宿主机发布端口 |
-| `OPENAGENT_FILE_ASSETS_ENABLED` | `true` | engine 的 `FileAssets__Enabled` |
-| `OPENAGENT_SHARE_PUBLIC_BASE_URL` | 空 | engine 的 `FileAssets__Share__PublicBaseUrl` |
+## 7. 前端连接
 
-### 6.3 地址 / 端口 / 网络 / TLS
+Chat 只使用浏览器中保存的连接，不读取前端环境变量或部署配置文件。首次打开页面选择 Router 或直连 Engine，
+填写当前模式的一个完整 HTTP(S) 后台地址；支持路径前缀，不允许账号、密码、查询参数或片段。
+默认连接模式为 Router，地址为空时直接显示连接页，不请求后台 API，也不猜测 localhost 端口。
+地址和连接模式保存在 localStorage，认证凭据保存在当前标签页的 sessionStorage。
+租户显示默认值为 development，登录后以服务端认证身份中的租户为准。
 
-| 变量 | 默认 | 用途 |
-|---|---|---|
-| `OPENAGENT_PUBLIC_HOST` / `OPENAGENT_PUBLIC_SCHEME` | `localhost` / `https` | 派生所有公开 URL（Chat、Keycloak、CORS、前端构建参数） |
-| `OPENAGENT_CHAT_PORT` / `OPENAGENT_ROUTER_PORT` / `OPENAGENT_ENGINE_PORT` / `OPENAGENT_KEYCLOAK_PORT` | `8081` / `8082` / `8083` / `58081` | Nginx HTTPS 发布端口；Keycloak 8443 的映射端口 |
-| `OPENAGENT_CHAT_PUBLIC_URL` | 由 scheme+host+chat 端口派生 | 同时用于 CORS、Keycloak 回调与 Web Origin、Chat 镜像构建 |
-| `OPENAGENT_COMPOSE_PROJECT` / `OPENAGENT_APP_NETWORK` / `OPENAGENT_INFRA_PROJECT` / `OPENAGENT_INFRA_NETWORK` | `openagent-app` / `openagent` / `openagent-infrastructure` / `openagent-infrastructure` | Compose 项目名与网络名；迁移已有部署必须保持 |
-| `OPENAGENT_NGINX_CLIENT_MAX_BODY_SIZE` | `1100m` | Nginx 上传体积限制 |
-| `OPENAGENT_TLS_CERT_DIR` | `deploy/openagent/nginx/certs` | 证书目录（Nginx 与 Keycloak 共用） |
-
-### 6.4 镜像 / 构建 / 脚本
-
-| 变量 | 默认 | 用途 |
-|---|---|---|
-| `OPENAGENT_ENGINE_IMAGE` / `OPENAGENT_ROUTER_IMAGE` / `OPENAGENT_CHAT_IMAGE` | `openagent-*:latest` | 各服务镜像标签 |
-| `OPENAGENT_SERVICE_VERSION` | `development` | 注入 `OpenTelemetry__ServiceVersion` |
-| `OPENAGENT_OTLP_ENDPOINT` | 空（禁用） | engine/router 的 `OpenTelemetry__OtlpEndpoint` |
-| `OPENAGENT_ALLOW_INSECURE_TLS` | `false` | 原名注入 engine/router |
-| `OPENAGENT_DOCKER_MODE` | `auto` | 构建部署脚本选择 docker / wsl-docker |
-| `OPENAGENT_IMAGE_TAR_DIR` | 空 | 镜像 TAR 导出目录 |
-| `OPENAGENT_OPENCODE_VERSION` | `Backend/opencode.version` 锁定值 | 仅升级前临时覆盖验证 |
-| `OPENAGENT_TENANT_ID` | `development` | Chat 镜像构建参数（→ 前端 `VITE_OPENAGENT_TENANT_ID`） |
-
-### 6.5 无效 / 遗留变量（避免踩坑）
-
-以下键在部署文件中出现过但当前代码**不读取**，设置无效：
-
-- `Engine__AllowMockAgent`（`deploy/openagent/preview.compose.yml` 遗留）；
-- `Engine__AdvertisedHost` / `Engine__AdvertisedPort`（Engine.Host 的 `appsettings.Development.json` 遗留；现行键是 `Heartbeat__AdvertisedHost` / `Heartbeat__AdvertisedPort`）。
-
-## 7. 前端变量
-
-前端构建时内联 `VITE_*`（浏览器无法读取运行时环境变量），定义在 `Frontend/OpenAgent.Chat/Dockerfile` 与 `Frontend/OpenAgent.Chat/src/shared/api/http.ts`：
-
-| 变量 | 来源 | 默认 | 作用 |
-|---|---|---|---|
-| `OPENAGENT_PUBLIC_SCHEME` / `OPENAGENT_PUBLIC_HOST` / `OPENAGENT_ROUTER_PORT` / `OPENAGENT_ENGINE_PORT` | Dockerfile 构建参数 | `https` / `localhost` / `8082` / `8083` | 镜像内拼出下面两个 `VITE_*` |
-| `OPENAGENT_TENANT_ID` | Dockerfile 构建参数 | `development` | `VITE_OPENAGENT_TENANT_ID` |
-| `VITE_OPENAGENT_ROUTER_BASE_URL` | 构建注入 / 本地 dev server | `https://{host}:{router端口}` | Router API 基地址 |
-| `VITE_OPENAGENT_ENGINE_BASE_URL` | 构建注入 / 本地 dev server | `https://{host}:{engine端口}` | 直连 Engine 模式的基地址 |
-| `VITE_OPENAGENT_TENANT_ID` | 构建注入 / 本地 dev server | `development` | 默认租户 |
-| `VITE_OPENAGENT_CONNECTION_MODE` | 本地 dev server | `router` | 默认连接模式（`engine` / `router`） |
-
-认证参数（authority、clientId、scopes、模式）统一由后端 `GET /api/v1/auth/config` 下发，前端没有对应环境变量。
+旧版 `VITE_OPENAGENT_*` 前端构建变量及 `OPENAGENT_TENANT_ID` 不再读取。
+认证参数（authority、clientId、scopes、模式）由目标后台 `GET /api/v1/auth/config` 下发。
+独立前端部署见[部署指南](deployment.md#前端连接)。
 
 ## 8. 必填与缺失影响总览
 
 | 变量 | 适用场景 | 缺失 / 非法后果 |
 |---|---|---|
-| `Authentication__Authority` / `__Audience` / `__ClientId` | `Mode=JwtBearer`（生产默认） | Engine 与 Router **启动失败**；生产 json 三者为空，必须经 `.env` 或直接环境变量提供 |
-| `Authentication__Mode=Basic` 且非 Development | — | 启动失败（Basic 仅限 Development） |
+| `Authentication__Authority` / `__Audience` / `__ClientId` | `Mode=JwtBearer`（可选启用） | Engine 与 Router **启动失败**；生产 json 三者为空，必须经 `.env` 或直接环境变量提供 |
+| `Authentication__Mode=Basic` 且 `__BasicTenantId` 为空 | `Mode=Basic` | 启动失败（Basic 登录租户不能为空；内置双账号始终可用） |
 | `RequireHttpsMetadata=false` 且（非 Development 或 Authority 非 localhost） | 本地 HTTP 联调外 | 启动失败 |
 | `ConnectionStrings__OpenAgentDatabase` | Engine | 键完全缺失 → 启动异常；保留默认值 → 只连本机库（生产不可用） |
 | `FileAssets__ObjectStorage__*` | `FileAssets__Enabled=true` | 桶名/区域为空或凭证不成对 → 启动失败（默认值已满足） |
 | `OpenTelemetry__OtlpEndpoint` | 可选 | 不设 → 禁用 OTLP 导出（可运行）；设了但 URI 非法 → 启动异常 |
 | `OpenCode__Executable` / `PATH` 中的 opencode | 聊天功能 | 启动正常，**首次聊天报错**（DependencyUnavailable） |
 | `ConnectionStrings__Redis` | 可选 | Engine/Router 降级运行（无会话缓存、静态路由、内存缓存） |
-| `OPENAGENT_POSTGRES_PASSWORD` / MinIO 与 Keycloak 管理员凭据 | 生产 | 不改默认凭据 = 安全风险（功能不中断） |
+| 应用各 `.env` | Compose 部署 | `check` 只校验配置结构；实际连接、凭据与认证选项由服务启动校验，不再经顶层变量转译校验 |
 
 ## 9. 相关文档
 

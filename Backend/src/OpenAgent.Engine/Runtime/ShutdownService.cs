@@ -22,7 +22,7 @@ internal class ShutdownService : BackgroundService
         _timeout = TimeSpan.FromSeconds(configuration.GetValue("Shutdown:TimeoutSeconds", 30));
     }
 
-    internal string RegisterRequest(string requestType, string? traceId = null)
+    internal string RegisterRequest(string requestType)
     {
         if (_isShuttingDown)
         {
@@ -36,7 +36,6 @@ internal class ShutdownService : BackgroundService
         {
             Id = requestId,
             RequestType = requestType,
-            TraceId = traceId ?? requestId,
             StartTime = DateTime.UtcNow
         };
 
@@ -91,10 +90,6 @@ internal class ShutdownService : BackgroundService
         _shutdownSemaphore.Release();
     }
 
-    internal int InFlightRequestCount => _inFlightRequests.Count;
-
-    internal bool IsShuttingDown => _isShuttingDown;
-
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         try
@@ -116,7 +111,6 @@ internal class ShutdownService : BackgroundService
     {
         public string Id { get; set; } = string.Empty;
         public string RequestType { get; set; } = string.Empty;
-        public string TraceId { get; set; } = string.Empty;
         public DateTime StartTime { get; set; }
     }
 }

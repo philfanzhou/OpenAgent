@@ -23,6 +23,11 @@ internal static class OpenCodeSkills
             }
             CopyDirectory(skill.Path, Path.Combine(workspace, ".opencode", "skills", name), cancellationToken);
         }
+        if (skills is { Count: > 0 })
+        {
+            // 工作区出现 .opencode 目录后，OpenCode 也会对它启动后台依赖安装。
+            OpenCodeConfigDependencies.Seed(Path.Combine(workspace, ".opencode"));
+        }
     }
 
     internal static async Task<string> FingerprintAsync(IReadOnlyList<RuntimeSkill>? skills, CancellationToken ct)
@@ -86,7 +91,13 @@ internal static class OpenCodeSkills
             }
             else
             {
-                File.Copy(entry.FullName, destination, overwrite: false);
+                // 目标工作区随持久化进程复用且内容由 harness 可写：覆盖前必须拒绝目标
+                // 侧的链接/reparse point，防止 overwrite 语义跟随链接把包内容写穿工作区。
+                if (File.Exists(destination))
+                {
+                    OpenCodeWorkspace.RejectLink(new FileInfo(destination));
+                }
+                File.Copy(entry.FullName, destination, overwrite: true);
             }
         }
     }

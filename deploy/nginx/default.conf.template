@@ -1,0 +1,116 @@
+log_format openagent_json escape=json
+    '{"time":"$time_iso8601","remote_addr":"$remote_addr","request":"$request",'
+    '"status":$status,"request_time":$request_time,"upstream_response_time":"$upstream_response_time",'
+    '"traceparent":"$http_traceparent","trace_id":"$http_x_trace_id"}';
+
+access_log /dev/stdout openagent_json;
+error_log /dev/stderr warn;
+
+# Docker DNS resolves services again after application containers are recreated.
+# Nginx must also be able to start while the application is stopped.
+resolver 127.0.0.11 valid=10s ipv6=off;
+
+upstream openagent_chat {
+    zone openagent_chat 64k;
+    server chat:80 resolve;
+}
+
+upstream openagent_router {
+    zone openagent_router 64k;
+    server router:5001 resolve;
+}
+
+upstream openagent_engine {
+    zone openagent_engine 64k;
+    server engine:5208 resolve;
+}
+
+map $uri $openagent_engine_entry_upstream {
+    ~*^/api/v1/agent/chat(?:/|$) openagent_router;
+    default openagent_engine;
+}
+
+server {
+    listen 8081 ssl;
+    server_name ${OPENAGENT_NGINX_SERVER_NAME};
+
+    ssl_certificate /etc/nginx/tls/tls.crt;
+    ssl_certificate_key /etc/nginx/tls/tls.key;
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    # 维护模式：文件即开关，每次请求实时检查，无需 reload；删除文件即恢复。
+    if (-f /etc/nginx/maintenance/maintenance.html) {
+        return 503;
+    }
+
+    error_page 503 @maintenance;
+    location @maintenance {
+        add_header Retry-After 300 always;
+        root /etc/nginx/maintenance;
+        rewrite ^(.*)$ /maintenance.html break;
+    }
+
+    location / {
+        proxy_pass http://openagent_chat;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+
+server {
+    listen 8082 ssl;
+    server_name ${OPENAGENT_NGINX_SERVER_NAME};
+
+    ssl_certificate /etc/nginx/tls/tls.crt;
+    ssl_certificate_key /etc/nginx/tls/tls.key;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    client_max_body_size ${OPENAGENT_NGINX_CLIENT_MAX_BODY_SIZE};
+    client_body_timeout 1h;
+
+    location / {
+        proxy_pass http://openagent_router;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Trace-Id $http_x_trace_id;
+        proxy_set_header traceparent $http_traceparent;
+        proxy_set_header tracestate $http_tracestate;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_read_timeout 1h;
+        proxy_send_timeout 1h;
+    }
+}
+
+server {
+    listen 8083 ssl;
+    server_name ${OPENAGENT_NGINX_SERVER_NAME};
+
+    ssl_certificate /etc/nginx/tls/tls.crt;
+    ssl_certificate_key /etc/nginx/tls/tls.key;
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    location / {
+        proxy_pass http://$openagent_engine_entry_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Trace-Id $http_x_trace_id;
+        proxy_set_header traceparent $http_traceparent;
+        proxy_set_header tracestate $http_tracestate;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_read_timeout 1h;
+        proxy_send_timeout 1h;
+    }
+}

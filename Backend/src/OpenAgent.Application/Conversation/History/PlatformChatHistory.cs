@@ -40,6 +40,34 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
     private readonly int _maxInlineImageCount;
     private readonly int _inlineImageHistoryTurns;
     private readonly List<ConversationMessage> _pending = [];
+    private readonly Dictionary<string, ContextSummary> _compactions = [];
+
+    internal ContextSummary ObserveCompaction(ContextSummary incoming, string? statusOverride = null)
+    {
+        int boundary = _compactions.TryGetValue(incoming.CompressionId, out ContextSummary? prior)
+            ? prior.SourceEndSequence : _nextSequence + _streamedToolMessages.Count;
+        ContextSummary summary = new()
+        {
+            CompressionId = incoming.CompressionId, Strategy = incoming.Strategy, Trigger = incoming.Trigger,
+            Status = statusOverride ?? incoming.Status, Summary = incoming.Summary, Error = incoming.Error,
+            LastCompressedAt = incoming.LastCompressedAt, SourceEndSequence = boundary,
+            RuntimeSessionId = incoming.RuntimeSessionId, RuntimeCompactionId = incoming.RuntimeCompactionId,
+            TraceId = _conversation.TraceId, IsRuntimeEvent = true
+        };
+        _compactions[summary.CompressionId] = summary;
+        return summary;
+    }
+
+    internal void FinalizeCompactions(string status)
+    {
+        foreach (ContextSummary summary in _compactions.Values.Where(item => item.Status == "InProgress").ToArray())
+        {
+            ObserveCompaction(summary, status);
+        }
+    }
+
+    private Task PersistCompactionsAsync(CancellationToken ct) =>
+        _store.RecordCompactionsAsync(_conversation, _lockHandle, _compactions.Values, ct);
     private readonly StringBuilder _partialAssistant = new();
     private readonly StringBuilder _partialReasoning = new();
     private readonly List<ChatMessage> _streamedToolMessages = [];
@@ -51,10 +79,11 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
     private int _nextSequence = 1;
     private bool _loaded;
     private bool _userRecorded;
-    private bool _released;
     private bool _stored;
     private bool _finalized;
     private bool _completionStaged;
+    private int _responseStart;
+    private ConversationStatus _pendingStatus = ConversationStatus.Completed;
 
     public PlatformChatHistory(
         PlatformChatHistoryContext context,
@@ -209,7 +238,7 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
     private ConversationMessage BuildPartialMessage(ConversationStatus status, MessageErrorMetadata? error = null)
     {
         string reasoning = _partialReasoning.ToString();
-        return ConversationSessionStore.Message(
+        ConversationMessage message = ConversationSessionStore.Message(
             _nextSequence++,
             "assistant",
             _partialAssistant.ToString(),
@@ -221,9 +250,10 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
                 Extensions = RuntimeMetadata
             },
             modelId: _modelId);
+        return AgentMessageAdapter.AssociateFiles(message, _fileExecution.Published);
     }
 
-    /// <summary>加锁并加载既有会话历史；失败或无会话时返回空列表。当前消息由调用方拼接。</summary>
+    /// <summary>加锁并验证归属后加载会话历史；失败直接向上传播，不开放持久化。</summary>
     internal async Task<List<ChatMessage>> LoadAsync(CancellationToken cancellationToken)
     {
         if (_loaded)
@@ -239,8 +269,9 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
                 conversation.ConversationId!,
                 DefaultLockTtl,
                 cancellationToken).ConfigureAwait(false);
-            if (_lockHandle == null)
+            if (_lockHandle?.IsHeld != true)
             {
+                await ReleaseLockAsync().ConfigureAwait(false);
                 throw new AgentException(
                     AgentErrorCode.Conflict,
                     "Conversation is being processed by another request");
@@ -249,9 +280,9 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
 
         try
         {
-            _loaded = true;
             if (!conversation.IsValid)
             {
+                _loaded = true;
                 return [];
             }
 
@@ -265,7 +296,9 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
             _checkpointValid = true;
             _nextSequence = loaded.NextSequence;
             List<ChatMessage> history = await BuildHistoryAsync(loaded.History, cancellationToken).ConfigureAwait(false);
-            return RepairToolHistory(history);
+            List<ChatMessage> repaired = RepairToolHistory(history);
+            _loaded = true;
+            return repaired;
         }
         catch
         {
@@ -525,6 +558,7 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
         IReadOnlyList<ChatMessage> responseMessages,
         CancellationToken cancellationToken)
     {
+        EnsureCanPersist();
         _finalized = true;
         StageResponses(responseMessages);
         _completionStaged = true;
@@ -539,6 +573,7 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
     private void StageResponses(IEnumerable<ChatMessage>? responseMessages)
     {
         RecordUser();
+        _responseStart = _pending.Count;
         HashSet<string> recordedCallIds = new(StringComparer.Ordinal);
         foreach (FunctionCallContent call in (responseMessages ?? [])
             .SelectMany(message => message.Contents.OfType<FunctionCallContent>()))
@@ -572,6 +607,7 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
         {
             return;
         }
+        EnsureCanPersist();
         if (!_completionStaged)
         {
             throw new InvalidOperationException("Conversation completion was not staged.");
@@ -601,6 +637,7 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
 
         int? savedVersion = await _store.SaveAsync(
             _conversation,
+            _lockHandle,
             _currentVersion,
             _pending,
             ConversationStatus.Completed,
@@ -608,6 +645,8 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
         _checkpointValid = savedVersion.HasValue;
         _currentVersion = savedVersion ?? _currentVersion;
         _stored = true;
+        FinalizeCompactions("Interrupted");
+        await PersistCompactionsAsync(cancellationToken).ConfigureAwait(false);
         await ReleaseLockAsync().ConfigureAwait(false);
     }
 
@@ -649,11 +688,26 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
                     _conversation.TraceId);
             }
 
+            if (!_loaded || _stored)
+            {
+                return;
+            }
+            EnsureCanPersist();
+
+            // A failed commit must not persist both staged completion and a new partial response.
+            if (_completionStaged && _pending.Count > _responseStart)
+            {
+                _nextSequence = _pending[_responseStart].Sequence;
+                _pending.RemoveRange(_responseStart, _pending.Count - _responseStart);
+                _completionStaged = false;
+            }
             RecordUser();
             _finalized = true;
             ConversationStatus status = error is OperationCanceledException
                 ? ConversationStatus.Cancelled
                 : ConversationStatus.Failed;
+            _pendingStatus = status;
+            _checkpointValid = false;
             StageStreamedToolMessages();
             // 失败原因随消息持久化：SSE error 事件只存活一次流式连接，前端刷新后
             // 只剩"响应未完成"占位；取消是用户主动行为，不携带错误。
@@ -664,11 +718,14 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
                     : null));
             await _store.SaveAsync(
                 _conversation,
+                _lockHandle,
                 _currentVersion,
                 _pending,
                 status,
                 CancellationToken.None).ConfigureAwait(false);
             _stored = true;
+            FinalizeCompactions(error is OperationCanceledException ? "Cancelled" : "Interrupted");
+            await PersistCompactionsAsync(CancellationToken.None).ConfigureAwait(false);
         }
         finally
         {
@@ -682,7 +739,8 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
         {
             if (_loaded && !_stored)
             {
-                ConversationStatus status = ConversationStatus.Completed;
+                EnsureCanPersist();
+                ConversationStatus status = _pendingStatus;
                 if (!_finalized)
                 {
                     _finalized = true;
@@ -693,11 +751,14 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
                 }
                 await _store.SaveAsync(
                     _conversation,
+                    _lockHandle,
                     _currentVersion,
                     _pending,
                     status,
                     CancellationToken.None).ConfigureAwait(false);
                 _stored = true;
+                FinalizeCompactions("Interrupted");
+                await PersistCompactionsAsync(CancellationToken.None).ConfigureAwait(false);
             }
         }
         finally
@@ -762,17 +823,21 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
             fileIds: published.Select(file => file.FileId).ToArray()));
     }
 
+    private void EnsureCanPersist()
+    {
+        if (!_loaded || (_conversation.IsValid && _lockHandle?.IsHeld != true))
+        {
+            throw new AgentException(AgentErrorCode.Conflict, "Conversation lock is not held by this request.");
+        }
+    }
+
     private async ValueTask ReleaseLockAsync()
     {
-        if (_released)
+        IConversationLockHandle? handle = _lockHandle;
+        _lockHandle = null;
+        if (handle != null)
         {
-            return;
-        }
-
-        _released = true;
-        if (_lockHandle != null)
-        {
-            await _lockHandle.DisposeAsync().ConfigureAwait(false);
+            await handle.DisposeAsync().ConfigureAwait(false);
         }
     }
 }
