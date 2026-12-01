@@ -86,14 +86,13 @@ public static class ExecutionFailureDescriptor
             return null;
         }
 
-        ClientResultException? provider = FindClientResultException(exception);
         // 上下文超限（含 Runtime 分类器产出的 LlmContextOverflow 模板文案，同样命中
         // 链式标记）：精确可执行建议优先于错误码标题映射，并携带 Code 供前端分级。
         if (IsContextLengthExceeded(exception))
         {
             return new MessageErrorMetadata(
                 ContextOverflowTitle,
-                BuildContextOverflowDetail(provider?.Status, provider?.Message),
+                BuildContextOverflowDetail(exception),
                 traceId,
                 AgentErrorCode.LlmContextOverflow.ToString());
         }
@@ -105,7 +104,7 @@ public static class ExecutionFailureDescriptor
                 traceId,
                 agent.ErrorCode.ToString());
         }
-        if (provider != null)
+        if (FindClientResultException(exception) is { } provider)
         {
             return new MessageErrorMetadata(
                 "模型服务返回错误",
@@ -118,9 +117,15 @@ public static class ExecutionFailureDescriptor
             traceId);
     }
 
+    public static string BuildContextOverflowDetail(Exception exception)
+    {
+        ClientResultException? provider = FindClientResultException(exception);
+        return BuildContextOverflowDetail(provider?.Status, provider?.Message);
+    }
+
     public static string BuildContextOverflowDetail(int? status, string? message)
     {
-        string core = status is int value ? $"（{ProviderCore(value, message)}）" : string.Empty;
+        string core = status is int value ? $"（{ProviderCore(value, ParseParenthetical(message).Type)}）" : string.Empty;
         return $"请求内容超出当前模型的上下文窗口上限{core}。请开启新会话，或精简历史消息与附件后重试。";
     }
 
@@ -132,14 +137,14 @@ public static class ExecutionFailureDescriptor
     public static string FormatProviderError(int status, string? message)
     {
         (string type, string detail) = ParseParenthetical(message);
-        string core = ProviderCore(status, message);
+        string core = ProviderCore(status, type);
         return string.IsNullOrWhiteSpace(detail)
             ? $"模型服务返回错误（{core}）。请检查模型配置后重试。"
             : $"模型服务返回错误（{core}）：{detail}";
     }
 
-    private static string ProviderCore(int status, string? message) =>
-        ParseParenthetical(message).Type is { Length: > 0 } type
+    private static string ProviderCore(int status, string type) =>
+        type.Length > 0
             ? $"HTTP {status} · {type}"
             : $"HTTP {status}";
 
