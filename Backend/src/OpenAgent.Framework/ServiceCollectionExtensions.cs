@@ -4,12 +4,14 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using OpenAgent.Contracts.Approvals;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Conversation;
 using OpenAgent.Contracts.Files;
 using OpenAgent.Contracts.Infrastructure;
 using OpenAgent.Contracts.Security;
 using OpenAgent.Contracts.Skills;
+using OpenAgent.Framework.Approvals;
 using OpenAgent.Framework.Configuration;
 using OpenAgent.Framework.Conversations;
 using OpenAgent.Framework.Skills;
@@ -54,6 +56,8 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<ILlmConfigRepository, LlmConfigRepository>();
         services.AddSingleton<IRuntimeProfileRepository, RuntimeProfileRepository>();
         services.AddSingleton<IMcpConfigRepository, McpConfigRepository>();
+        // 工具审批状态机持久化（Issue #334）：审批服务在 Application，落库实现在此注册。
+        services.AddSingleton<IToolApprovalStore, EfToolApprovalStore>();
 
         ConversationCacheOptions cache = configuration.GetSection(ConversationCacheOptions.SectionName)
             .Get<ConversationCacheOptions>() ?? new();

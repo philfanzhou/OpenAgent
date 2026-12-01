@@ -20,7 +20,11 @@ public class ApplicationModuleDependencyTests
         ["Rag"] = ["Tooling", "Security", "Mapping"],
         ["Plan"] = ["Tooling"],
         ["UserProfile"] = ["Tooling"],
-        ["Execution"] = ["Files", "Conversation", "Tooling", "Security", "Mapping", "Observability"]
+        // 审批状态机只依赖 Contracts 契约（IToolApprovalStore/IToolApprovalService），
+        // 程序集内不引用其他模块；拦截点在 Execution。
+        ["Approvals"] = [],
+        ["Email"] = [],
+        ["Execution"] = ["Files", "Conversation", "Tooling", "Security", "Mapping", "Observability", "Approvals"]
     };
 
     [Fact]

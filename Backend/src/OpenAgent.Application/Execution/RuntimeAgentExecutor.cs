@@ -190,7 +190,10 @@ public sealed class RuntimeAgentExecutor
         }
         ResolvedFileRequest attachments = await _files.ResolveAsync(resolved, user, cancellationToken).ConfigureAwait(false);
         await using RuntimePreparationScope scope = await _preparation.CreateAsync(profile, turn, user, request.Query, attachments.Files, normalizeFailure, writer, cancellationToken).ConfigureAwait(false);
-        IAsyncEnumerator<AgentStreamEvent> events = driver.RunAsync(scope.InvocationRequest, cancellationToken).GetAsyncEnumerator();
+        IAsyncEnumerator<AgentStreamEvent> runtime = driver.RunAsync(scope.InvocationRequest, cancellationToken).GetAsyncEnumerator();
+        // 驱动事件与平台侧审批事件（scope.TurnEvents）合并：工具挂起等待审批时
+        // 驱动流暂停，approval_request/resolved 仍需及时进入 SSE 流。
+        IAsyncEnumerator<AgentStreamEvent> events = TurnEventMerge.MergeAsync(runtime, scope.TurnEvents.Reader, cancellationToken).GetAsyncEnumerator();
         using ToolAuditTrail tools = new(turn, user.Username);
         bool finalized = false;
         Exception? failure = null;
@@ -268,6 +271,7 @@ public sealed class RuntimeAgentExecutor
                 // 先确认取消并回收进程/工具，随后才持久化中止状态并释放会话锁。
                 // 否则下一轮可能拿到锁，而上一轮工具仍在修改同一会话的数据。
                 await events.DisposeAsync().ConfigureAwait(false);
+                await runtime.DisposeAsync().ConfigureAwait(false);
             }
             finally
             {

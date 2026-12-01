@@ -24,6 +24,7 @@ RuntimePreparation
 - **统一工具集合**：模型看到平台能力与 skill 工具，无需感知来源差异；外部 MCP 工具由 harness 原生发现。错误与预算截断语义见 [执行错误处理](execution.md)。
 - **结构化结果契约**：`CapabilityDefinition.Invoke` 返回 `ToolResult`（Content/IsError/IsTruncated/TruncationHint/Metadata）；错误走统一信封 `{"error","code","hint"}` 而不是抛异常。
 - **调用再授权**：每次调用前重新查授权，避免发现与调用之间权限变化仍沿用旧授权。
+- **执行前人工审批**：声明 `Approval`（如 send_email）的工具在授权通过后、执行前挂起等待会话所有者决策；状态机、SSE 事件与决策端点见 [审批闭环](approvals.md)。
 - **并发控制**：能力源显式声明 `ReadOnly` 的工具可并发；其余工具由每轮共享信号量串行化，排队等待计入单次调用超时。
 - **Schema 硬化**：内置工具 schema 全部封闭（`additionalProperties:false`、参数带 type、required 引用校验）；非法 schema 生产降级 + Error 日志、Development 直接抛错；`BuiltInToolSchemaTests` 在 CI 兜底。
 - **计划工具**：`update_plan`（对标 Claude Code TodoWrite / Codex update_plan）：全量重发步骤列表，≤1 个 in_progress；结果快照落进会话时间线，SSE 附加 `plan_updated` 事件。

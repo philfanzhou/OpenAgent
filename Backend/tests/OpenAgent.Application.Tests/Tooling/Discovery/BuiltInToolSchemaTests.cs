@@ -173,6 +173,14 @@ public class BuiltInToolSchemaTests
             new PlanCapabilitySource(),
             new AgentConfig(),
             ["update_plan"]);
+
+        yield return new CapabilityDefinitionHarness(
+            new OpenAgent.Capabilities.Email.EmailCapabilitySource(
+                new FakeEmailSender(),
+                Microsoft.Extensions.Options.Options.Create(
+                    new OpenAgent.Capabilities.Email.EmailOptions { Host = "smtp.test", From = "noreply@test.local" })),
+            new AgentConfig(),
+            ["send_email"]);
     }
 
     private static AgentUserContext User() => new()
@@ -196,6 +204,12 @@ public class BuiltInToolSchemaTests
             IAgentUserContext user,
             CancellationToken cancellationToken) =>
             Task.FromResult<IReadOnlyList<CapabilityDefinition>>([definition]);
+    }
+
+    private sealed class FakeEmailSender : OpenAgent.Capabilities.Email.IEmailSender
+    {
+        public Task SendAsync(OpenAgent.Capabilities.Email.OutboundEmail message, CancellationToken cancellationToken = default) =>
+            Task.CompletedTask;
     }
 
     private sealed class TestHostEnvironment : IHostEnvironment

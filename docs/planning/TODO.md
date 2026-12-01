@@ -64,6 +64,13 @@
 
 每个 PR 记录负责人、基线、改动范围、本地验证命令、结果和回退方式。涉及 Engine、Runtime 或 Router 的发布在获准的环境执行附件附 A 的回归。发送一条含工具调用的消息，确认审计库收到新会话与工具记录并在审计台可见，再新建 Auto 会话验证实际路由。生产验收结果在发布后单独登记。 [部署与回退](../operations/deployment.md)
 
+## 工具审批闭环（#334）
+
+- [ ] **TA01 平台工具审批最小闭环**（本地实现，待验收）。负责人：agent-3；基线 `dev@c6f8c730`，分支 `feat/334-tool-approvals`。承接 #282/#283：`send_email` 打通通用工具审批，A08 的最小子集。
+  范围：`openagent.tool_approvals` 状态机（Pending→Approved/Denied/Timeout/Cancelled 单次迁移）与 EF 持久化（Contracts 接口 + Framework 落库 + 迁移 `20261201070618_AddToolApprovals`）；拦截点在 `RuntimePreparation` 工具回调（授权后、执行前），挂起等待经进程内 TCS + `AgentExecution:ToolApprovalTimeoutSeconds`（默认 300 秒，超时按拒绝）；`approval_requested`/`approval_resolved` SSE 事件经 `TurnEventMerge` 与驱动事件合并；决策端点 `POST /api/v1/agent/conversations/{conversationId}/approvals/{approvalId}/approve|deny`（+列表/详情，仅会话所有者）；启动清扫把残留 Pending 标 Timeout（#283 重启查证：状态与执行结果可查，进程内等待不续接）；`send_email`（Capabilities/Email，SMTP 未配置不可发现）与测试用第二示例工具验证复用。文档见 [审批模块](../modules/approvals.md) 与 [ToolApprovals 表](../database/tables/ToolApprovals.md)。
+  验收证据：Application.Tests 13 项（状态机转移/并发决策/超时/取消/清扫 + 端到端未批准不执行、批准执行一次、重复决策零二次执行、参数变化需新审批）；Engine.Tests 端点矩阵 3 项 + 路由契约更新；Capabilities.Tests Email 6 项；架构门禁通过。
+  待验收：真实 OpenCode 进程 + SMTP 环境联调、前端审批卡片（OpenAgent.Chat 独立仓另行处理）、ACP `session/request_permission` 原生工具路径（A08 完整形态）、跨实例审批接管与 RunGrant（不在本闭环）。
+
 ## 已完成基线
 
 - [x] **B01 Core 第一批边界**：功能归域、模块 DI、MCP/Skill 扩展接口、Runner 客户端及产物发布复用、测试目录与依赖门禁。证据：[PR #158](https://github.com/philfanzhou/OpenAgent/pull/158)。

@@ -107,7 +107,7 @@ internal sealed class CapabilityToolFactory
                 cancellationToken).ConfigureAwait(false);
     }
 
-    private sealed class CapabilityAIFunction : AIFunction, IToolConcurrencyProvider
+    private sealed class CapabilityAIFunction : AIFunction, IToolConcurrencyProvider, IToolApprovalProvider
     {
         private readonly CapabilityDefinition _definition;
         private readonly JsonElement _schema;
@@ -130,6 +130,7 @@ internal sealed class CapabilityToolFactory
         public override string Description => _definition.Description;
         public override JsonElement JsonSchema => _schema;
         public ToolConcurrency Concurrency => _definition.Concurrency;
+        public ToolApprovalPolicy? Approval => _definition.Approval;
 
         protected override async ValueTask<object?> InvokeCoreAsync(
             AIFunctionArguments arguments,

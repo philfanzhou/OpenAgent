@@ -12,6 +12,8 @@ using OpenAgent.Application.Tooling.Discovery;
 using OpenAgent.Application.Tooling.Invocation;
 using OpenAgent.Capabilities.Files.Requests;
 using OpenAgent.Capabilities.Security;
+using OpenAgent.Contracts.Approvals;
+using OpenAgent.Contracts.Capabilities;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Conversation;
 using OpenAgent.Contracts.Files;
@@ -32,7 +34,8 @@ internal sealed class RuntimePreparation(
     IServiceProvider services,
     IOptions<AgentExecutionOptions> options,
     ILogger<IsolatedToolFunction> logger,
-    IConversationTurnJournal? journal = null)
+    IConversationTurnJournal? journal = null,
+    IToolApprovalService? approvals = null)
 {
     internal async Task<IConversationTurnWriter?> BeginTurnAsync(TurnContext turn, string input, CancellationToken ct)
     {
@@ -120,6 +123,9 @@ internal sealed class RuntimePreparation(
                     prepared = feature.PrepareTool?.Invoke(prepared) ?? prepared;
                 }
                 AgentExecutionOptions policy = options.Value;
+                ToolApprovalPolicy? approvalPolicy = (AITool)prepared is IToolApprovalProvider approvalProvider
+                    ? approvalProvider.Approval
+                    : null;
                 AIFunction function = (AIFunction)IsolatedToolFunction.Wrap(prepared,
                     policy.ToolCallTimeoutSeconds > 0 ? TimeSpan.FromSeconds(policy.ToolCallTimeoutSeconds) : Timeout.InfiniteTimeSpan,
                     ToolResultBudgets.Resolve(policy, tool.Name),
@@ -133,6 +139,11 @@ internal sealed class RuntimePreparation(
                     // 每次调用重新查授权，避免 tools/list 之后权限变化仍沿用旧授权。
                     await authorization.EnsureAuthorizedAsync(profile.AgentId, AgentResourceType.Tool, function.Name, "invoke", user, token).ConfigureAwait(false);
                     await authorization.EnsureAuthorizedAsync(profile.AgentId, AgentResourceType.Function, function.Name, "invoke", user, token).ConfigureAwait(false);
+                    if (approvalPolicy is not null && approvals is not null)
+                    {
+                        return await InvokeWithApprovalAsync(
+                            function, arguments, approvalPolicy, scope, turn, user, approvals, policy, token).ConfigureAwait(false);
+                    }
                     object? result = await function.InvokeAsync(new AIFunctionArguments(arguments.ToDictionary(item => item.Key, item => item.Value)) { Services = services }, token).ConfigureAwait(false);
                     return ToolResultText.Render(result) ?? string.Empty;
                 }));
@@ -201,5 +212,87 @@ internal sealed class RuntimePreparation(
         RuntimeAttachment[] attachments = message.Contents.OfType<DataContent>()
             .Select(data => new RuntimeAttachment(data.MediaType, data.Data)).ToArray();
         return new RuntimeMessage(message.Role.Value, text.ToString(), attachments);
+    }
+
+    /// <summary>
+    /// 需审批工具的执行路径：授权通过后先创建 Pending 记录、把 approval_request
+    /// 事件写进轮次事件通道（执行器合并进 SSE 流），再挂起等待决策。
+    /// 批准→执行一次并回写执行结果；拒绝/超时/取消→返回工具错误信封，不执行。
+    /// 等待发生在 IsolatedToolFunction（单次调用超时与独占门）之外，
+    /// 审批等待不占用工具调用超时预算，也不阻塞其他工具调用。
+    /// </summary>
+    private async Task<string> InvokeWithApprovalAsync(
+        AIFunction function,
+        IReadOnlyDictionary<string, object?> arguments,
+        ToolApprovalPolicy approvalPolicy,
+        RuntimePreparationScope scope,
+        TurnContext turn,
+        IAgentUserContext user,
+        IToolApprovalService approvals,
+        AgentExecutionOptions policy,
+        CancellationToken token)
+    {
+        string callId = Guid.NewGuid().ToString("N");
+        string preview;
+        try
+        {
+            preview = approvalPolicy.BuildPreview(arguments);
+        }
+        catch (Exception)
+        {
+            // 预览构造失败视为工具自身缺陷：不执行也不挂起，直接错误信封。
+            return ToolResult.Error(
+                $"Tool '{function.Name}' could not render its approval preview.",
+                code: "tool_error",
+                hint: "Check the arguments; if they look correct, avoid this tool for the current turn.").Content;
+        }
+        ToolApprovalRequest request = new(
+            turn.TenantId, user.UserId, turn.ConversationId ?? string.Empty, turn.TraceId,
+            function.Name, callId, preview,
+            policy.ToolApprovalTimeoutSeconds > 0
+                ? TimeSpan.FromSeconds(policy.ToolApprovalTimeoutSeconds)
+                : Timeout.InfiniteTimeSpan);
+        ToolApprovalRecord approval = await approvals.OpenAsync(request, token).ConfigureAwait(false);
+        scope.TurnEvents.Writer.TryWrite(new AgentStreamEvent
+        {
+            Type = AgentStreamEventType.ApprovalRequested,
+            ToolName = function.Name,
+            ToolCallId = callId,
+            ApprovalId = approval.ApprovalId,
+            ApprovalExpiresAt = approval.ExpiresAt,
+            Content = preview
+        });
+        ToolApprovalOutcome outcome = await approvals.AwaitAsync(
+            approval.ApprovalId, request.Timeout, token).ConfigureAwait(false);
+        scope.TurnEvents.Writer.TryWrite(new AgentStreamEvent
+        {
+            Type = AgentStreamEventType.ApprovalResolved,
+            ToolName = function.Name,
+            ToolCallId = callId,
+            ApprovalId = approval.ApprovalId,
+            ApprovalState = outcome.State.ToString()
+        });
+        if (outcome.State != ToolApprovalState.Approved)
+        {
+            string reason = outcome.State switch
+            {
+                ToolApprovalState.Denied => "The user denied this action.",
+                ToolApprovalState.Timeout => "The approval request timed out before the user decided.",
+                _ => "The turn was cancelled before the user decided."
+            };
+            return ToolResult.Error(
+                reason,
+                code: outcome.State == ToolApprovalState.Timeout ? "approval_timeout" : "approval_denied",
+                hint: outcome.State == ToolApprovalState.Denied
+                    ? "Ask the user how to proceed instead of repeating the same call."
+                    : "Ask the user whether to try again.").Content;
+        }
+        object? result = await function.InvokeAsync(
+            new AIFunctionArguments(arguments.ToDictionary(item => item.Key, item => item.Value)) { Services = services },
+            token).ConfigureAwait(false);
+        bool isError = result is ToolResult { IsError: true };
+        string rendered = ToolResultText.Render(result) ?? string.Empty;
+        await approvals.ReportExecutionAsync(turn.TenantId, approval.ApprovalId, !isError, isError ? rendered : null, token).ConfigureAwait(false);
+        return rendered;
     }
 }

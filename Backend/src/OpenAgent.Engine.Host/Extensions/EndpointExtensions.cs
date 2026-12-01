@@ -3,6 +3,7 @@ using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Runtime;
 using OpenAgent.Contracts.Security;
 using OpenAgent.Engine.Host.Endpoints.Agents;
+using OpenAgent.Engine.Host.Endpoints.Approvals;
 using OpenAgent.Engine.Host.Endpoints.Chat;
 using OpenAgent.Engine.Host.Endpoints.Conversations;
 using OpenAgent.Engine.Host.Endpoints.Files;
@@ -24,6 +25,7 @@ internal static class EndpointExtensions
         group.MapAgentCatalog();
         group.MapAgentProviderContract();
         group.MapConversations();
+        group.MapApprovals();
 
         group.MapGet("/runtimes", ([FromServices] IConfiguredRuntimeProfiles? profiles, HttpContext context) =>
         {

@@ -9,6 +9,13 @@ public sealed class AgentExecutionOptions
     /// </summary>
     public int ToolCallTimeoutSeconds { get; set; } = 300;
 
+    /// <summary>
+    /// 需审批工具挂起等待人工决策的时间上限（秒）。超时按拒绝处理：
+    /// 记录收敛为 Timeout，工具收到错误信封，轮次继续而不是终止会话。
+    /// 等待发生在单次调用超时与独占门之外，不计入 ToolCallTimeoutSeconds。
+    /// </summary>
+    public int ToolApprovalTimeoutSeconds { get; set; } = 300;
+
     // 工具结果字符预算（约 4 字符 ≈ 1 token），对最终回传模型的文本生效：
     // 超预算的结果做"头尾保留、中间折叠"截断，并附收窄提示引导模型减小下一次请求。
     // 分级对齐主流实现（Claude Code 默认 25k tokens、Codex exec 默认 10k tokens）。
