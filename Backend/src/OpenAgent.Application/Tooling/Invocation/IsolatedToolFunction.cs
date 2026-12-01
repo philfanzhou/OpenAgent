@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
 using OpenAgent.Contracts.Capabilities;
+using OpenAgent.Contracts.Conversation;
 using OpenAgent.Application.Mapping;
 using OpenAgent.Application.Tooling.Abstractions;
 
@@ -28,6 +29,7 @@ internal sealed class IsolatedToolFunction : AIFunction
     private readonly ToolConcurrency _concurrency;
     private readonly SemaphoreSlim? _exclusiveGate;
     private readonly ILogger? _logger;
+    private readonly IConversationTurnWriter? _turnWriter;
 
     private IsolatedToolFunction(
         AIFunction inner,
@@ -35,7 +37,8 @@ internal sealed class IsolatedToolFunction : AIFunction
         ToolResultBudget budget,
         ToolConcurrency concurrency,
         SemaphoreSlim? exclusiveGate,
-        ILogger? logger)
+        ILogger? logger,
+        IConversationTurnWriter? turnWriter)
     {
         _inner = inner;
         _callTimeout = callTimeout;
@@ -43,6 +46,7 @@ internal sealed class IsolatedToolFunction : AIFunction
         _concurrency = concurrency;
         _exclusiveGate = exclusiveGate;
         _logger = logger;
+        _turnWriter = turnWriter;
     }
 
     public override string Name => _inner.Name;
@@ -66,9 +70,10 @@ internal sealed class IsolatedToolFunction : AIFunction
         ToolResultBudget budget = default,
         ToolConcurrency concurrency = ToolConcurrency.Exclusive,
         SemaphoreSlim? exclusiveGate = null,
-        ILogger? logger = null) =>
+        ILogger? logger = null,
+        IConversationTurnWriter? turnWriter = null) =>
         tool is AIFunction function
-            ? new IsolatedToolFunction(function, toolCallTimeout, budget, concurrency, exclusiveGate, logger)
+            ? new IsolatedToolFunction(function, toolCallTimeout, budget, concurrency, exclusiveGate, logger, turnWriter)
             : tool;
 
     protected override async ValueTask<object?> InvokeCoreAsync(
@@ -96,10 +101,18 @@ internal sealed class IsolatedToolFunction : AIFunction
                 acquired = true;
             }
 
+            string? operationId = _turnWriter?.Dispatch(_inner.Name);
             object? result = await _inner.InvokeAsync(
                 arguments,
                 effectiveToken).ConfigureAwait(false);
-            return Render(result);
+            object? rendered = Render(result);
+            if (operationId != null)
+            {
+                string receipt = result is JsonElement { ValueKind: JsonValueKind.String } scalar
+                    ? Truncate(scalar.GetString() ?? string.Empty) : ToolResultText.Render(rendered) ?? string.Empty;
+                _turnWriter!.Acknowledge(operationId, receipt, result is ToolResult { IsError: true });
+            }
+            return rendered;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
