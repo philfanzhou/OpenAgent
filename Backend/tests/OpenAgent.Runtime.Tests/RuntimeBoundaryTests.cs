@@ -153,6 +153,40 @@ public sealed class RuntimeBoundaryTests
     }
 
     [Fact]
+    public void Launch_PassesThroughJavaScriptCoreTuningOnlyWhenHostSetsThem()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "acp-launch-" + Guid.NewGuid().ToString("N"));
+        // 上游不认识的选项不会改变引擎行为，只用来验证按前缀透传，避免影响并行运行的其他用例。
+        const string name = "BUN_JSC_OpenAgentProbe";
+        string? previous = Environment.GetEnvironmentVariable(name);
+        try
+        {
+            RuntimeInvocation request = new(new AgentRuntimeProfile
+            {
+                AgentId = "agent",
+                Config = new AgentConfig(),
+                Model = new LlmConfig { ModelId = "chosen", ApiKey = "selected-secret", Endpoint = "https://example.test/v1", ContextTokens = 100000 }
+            }, new TurnContext { TenantId = "tenant", ConversationId = "c", UserId = "u", TraceId = "t" }, "", [new("user", "hello")], []);
+            OpenCodeLaunchSpec launch = new("opencode", ["acp"]);
+            Environment.SetEnvironmentVariable(name, null);
+            var withoutTuning = OpenCodeProcess.Create(launch, request, [], root);
+            Assert.False(withoutTuning.Environment!.ContainsKey(name));
+            string identity = OpenCodeProcess.Identity(launch, request, []);
+
+            Environment.SetEnvironmentVariable(name, "1");
+            var withTuning = OpenCodeProcess.Create(launch, request, [], root);
+            Assert.Equal("1", withTuning.Environment![name]);
+            // 运行时参数参与复用身份：改动后不会复用按旧参数启动的空闲进程。
+            Assert.NotEqual(identity, OpenCodeProcess.Identity(launch, request, []));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(name, previous);
+            Directory.Delete(root, true);
+        }
+    }
+
+    [Fact]
     public void Launch_HostAllowedNativeToolsArePermittedWhileOthersStayDenied()
     {
         string root = Path.Combine(Path.GetTempPath(), "acp-launch-" + Guid.NewGuid().ToString("N"));
@@ -235,6 +269,21 @@ public sealed class RuntimeBoundaryTests
         Assert.Equal("结果", result.Content);
         Assert.Empty(mapper.Map(new ToolCallUpdate("id") { Status = "completed" }));
         Assert.Empty(mapper.Map(new UsageUpdate(100, 1000)));
+    }
+
+    [Fact]
+    public void Mapper_UsesToolContentWhenRawOutputOnlyContainsMetadata()
+    {
+        AcpEventMapper mapper = new("openagent_");
+        _ = Assert.Single(mapper.Map(new ToolCall("id", "Echo") { Name = "openagent_echo" }));
+        AgentStreamEvent result = Assert.Single(mapper.Map(new ToolCallUpdate("id")
+        {
+            Status = "completed",
+            Content = new ToolCallContent[] { new ToolContent(new TextContent("tool output")) },
+            RawOutput = JsonSerializer.SerializeToElement(new { metadata = new { truncated = false } })
+        }));
+        Assert.Equal("echo", result.ToolName);
+        Assert.Equal("tool output", result.Content);
     }
 
     [Fact]

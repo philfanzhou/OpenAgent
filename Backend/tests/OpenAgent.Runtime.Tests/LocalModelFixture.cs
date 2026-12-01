@@ -39,7 +39,7 @@ internal sealed class ModelFixture(WebApplication app, ConcurrentQueue<Exception
             if (document.RootElement.GetProperty("messages").EnumerateArray().Any(message =>
                 message.GetProperty("role").GetString() == "system"
                 && message.GetProperty("content").ValueKind == JsonValueKind.String
-                && message.GetProperty("content").GetString()!.StartsWith("You are a title generator", StringComparison.Ordinal)))
+                && IsTitlePrompt(message.GetProperty("content").GetString()!)))
             {
                 await TextAsync(context, "Local test");
                 return;
@@ -57,6 +57,27 @@ internal sealed class ModelFixture(WebApplication app, ConcurrentQueue<Exception
         });
         await app.StartAsync();
         return new ModelFixture(app, failures);
+    }
+
+    private static bool IsTitlePrompt(string prompt) =>
+        prompt.StartsWith("You are a title generator", StringComparison.Ordinal)
+        || prompt.StartsWith("You name conversations so the user can find them later", StringComparison.Ordinal);
+
+    internal static JsonElement FindTool(JsonElement request, params string[] names) =>
+        Assert.Single(request.GetProperty("tools").EnumerateArray().Select(tool => tool.GetProperty("function")),
+            tool => names.Contains(tool.GetProperty("name").GetString(), StringComparer.Ordinal));
+
+    internal static string? CompactionSummary(JsonElement request, string summary)
+    {
+        if (request.GetRawText().Contains("You MUST use this format for your response", StringComparison.Ordinal))
+        {
+            return "## Objective\n- " + summary;
+        }
+        return request.GetProperty("messages").EnumerateArray().Any(message =>
+            message.GetProperty("role").GetString() == "system"
+            && message.GetProperty("content").ToString().Contains("summar", StringComparison.OrdinalIgnoreCase))
+            ? summary
+            : null;
     }
 
     internal static Task TextAsync(HttpContext context, string text) => ChunkAsync(context, new { role = "assistant", content = text }, "stop");

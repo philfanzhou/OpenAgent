@@ -33,6 +33,12 @@ public sealed class OpenCodeOptions
     /// <summary>空闲会话上限；池满时淘汰最久未使用的会话。</summary>
     public int MaxKeptProcesses { get; set; } = 16;
 
+    /// <summary>Concurrent conversations per shared process. One keeps the exclusive process model.</summary>
+    public int SharedSessionsPerProcess { get; set; } = 1;
+
+    /// <summary>Maximum running, starting or idle shared processes on this Engine.</summary>
+    public int MaxSharedProcesses { get; set; } = 4;
+
     /// <summary>单个进程最多服务的 ACP 会话数；超过即销毁重建，约束 harness 侧会话/内存累积。</summary>
     public int MaxSessionsPerProcess { get; set; } = 64;
 

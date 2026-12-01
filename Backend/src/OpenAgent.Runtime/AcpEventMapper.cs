@@ -133,16 +133,27 @@ internal sealed class AcpEventMapper(string? toolNamePrefix = null, string? sess
         ToolName = Name(tool.Name),
         IsBridgedTool = IsBridged(tool.Name),
         ToolFailed = failed,
-        Content = tool.Output is { } output
-            ? Output(output)
-            : string.Join("\n", (tool.Content ?? []).Select(content => content switch
-            {
-                ToolContent { Content: TextContent text } => text.Text,
-                ToolDiff diff => diff.NewText,
-                ToolTerminal terminal => "Terminal: " + terminal.TerminalId,
-                _ => string.Empty
-            }))
+        Content = ResultContent(tool)
     };
+
+    private static string ResultContent(ToolState tool)
+    {
+        // OpenCode 2 puts rendered output in content and only metadata/error in rawOutput.
+        if (tool.Output is { } raw && (raw.ValueKind != JsonValueKind.Object
+            || raw.EnumerateObject().Any(property => !property.NameEquals("metadata") && !property.NameEquals("error"))))
+        {
+            return Output(raw);
+        }
+
+        string text = string.Join("\n", (tool.Content ?? []).Select(content => content switch
+        {
+            ToolContent { Content: TextContent item } => item.Text,
+            ToolDiff diff => diff.NewText,
+            ToolTerminal terminal => "Terminal: " + terminal.TerminalId,
+            _ => string.Empty
+        }));
+        return text.Length == 0 && tool.Output is { } fallback ? Output(fallback) : text;
+    }
 
     private sealed class ToolState(string name, JsonElement? input, ToolCallContent[]? content, JsonElement? output)
     {

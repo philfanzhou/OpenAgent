@@ -68,14 +68,14 @@ Runtime 在独立设置页保存 ID、名称、Provider 和单轮时限，存入
 - 子进程只继承 PATH/PATHEXT/COMSPEC/SystemRoot/WINDIR 白名单，不透传服务数据库口令或云凭据环境变量；用户配置的非注入保证仍依赖干净服务身份（见下文）。PATHEXT 缺失会让按名解析（`python` → `python.exe`）表现为"命令不存在"，Windows 上另会从子 PATH 剔除商店别名目录（`%LOCALAPPDATA%\Microsoft\WindowsApps`——AppModel 激活的存根在受控环境下挂死，且掩盖 PATH 中靠后的真实安装）。启动命令由宿主配置，聊天请求不能替换。宿主显式设置时额外透传 Node TLS 覆盖 `NODE_TLS_REJECT_UNAUTHORIZED`（跳过证书校验）与 `NODE_EXTRA_CA_CERTS`（追加自签名 CA），用于自签名证书的模型端点；未设置不进入子进程环境。
 - ApiFormat 映射为 OpenAI Chat Completions、OpenAI Responses、Anthropic 对应的 AI SDK Provider；Chat Completions 由确定性本地模型 + 真实 OpenCode 覆盖；Anthropic Messages 已通过智谱兼容端点真实模型调用，含 Skill/MCP 与 HTTP/SSE。OpenAI Responses 仍待真实服务商互操作验收；不据此宣称官方 Anthropic Claude 模型已验证。
 - ContextTokens 未配置时用 128000 作为驱动配置回退值；输出上限为上下文的四分之一且不超过 16384。实际模型限制应在平台模型 profile 中配置，不把回退值当作服务商能力。
-- 每轮使用独立的 ACP 连接句柄和工具 bearer；原生 session 通过 `session/resume` 跨轮延续。OpenCode 进程与固定工作区按"会话归属 + 启动身份 + Skill 内容"（租户/用户/会话/Agent、可执行文件、模型端点/密钥/参数、指令、Runtime ID、完整外部 MCP 定义、原生工具策略与 Skill 内容哈希）在 `KeepAliveSeconds` 窗口内保活复用，追问轮次免付进程冷启动，且不跨会话归属共享进程。新建 session 时旧消息按 role/content 序列化为嵌入 JSON 资源，并附窗口内图片；续接时只传当前 query 及当前附件，历史由 harness 保留。平台会话主键与持久化事实源不变；已提交 session 的原生数据库、固定工作区与检查点保存在 `SessionStateRoot`，进程重建后可通过 `session/resume` 恢复；不依赖 `session/load` 重放。缺少有效状态、不支持 resume/close 或恢复被拒绝时使用平台历史重建，并输出脱敏降级日志。历史中的工具结果是上下文数据，不会自动重放执行。
+- 默认每轮使用该会话独占的 ACP 连接和独立的工具 bearer；原生 session 通过 `session/resume` 跨轮延续。OpenCode 进程与固定工作区按"会话归属 + 启动身份 + Skill 内容"（租户/用户/会话/Agent、可执行文件、模型端点/密钥/参数、指令、Runtime ID、完整外部 MCP 定义、原生工具策略与 Skill 内容哈希）在 `KeepAliveSeconds` 窗口内保活复用，追问轮次免付进程冷启动，且不跨会话归属共享进程。新建 session 时旧消息按 role/content 序列化为嵌入 JSON 资源，并附窗口内图片；续接时只传当前 query 及当前附件，历史由 harness 保留。平台会话主键与持久化事实源不变；已提交 session 的原生数据库、固定工作区与检查点保存在 `SessionStateRoot`，进程重建后可通过 `session/resume` 恢复；不依赖 `session/load` 重放。缺少有效状态、不支持 resume/close 或恢复被拒绝时使用平台历史重建，并输出脱敏降级日志。历史中的工具结果是上下文数据，不会自动重放执行。
 - usage_update.used 是上下文占用量，不是本轮计费 token。harness 上报 usage_update 时终态 Usage 事件携带上下文占用（prompt=total=used、completion=0），不拆分计费；未上报时 TokenUsage 保持 null，ModelId/TraceId 仍随终态返回，会话持久化记录不落 TokenUsage。
 
 ## 配置与启动
 
 免 Docker 的本机启动、前端配置与数据生命周期见 [本机预览](../operations/local-preview.md)。
 
-开发机安装 OpenCode（不固定版本），先验证 `opencode --version`。首个执行轮次按以下顺序解析可执行文件（`OpenCode:Executable`，默认 `opencode`）：配置为路径且存在时直接使用；否则依次探测 PATH 目录直接命中、各 PATH 目录与 npm 默认全局根（`%APPDATA%\npm`）下的 npm 安装布局（`node_modules/opencode-ai/bin`、`node_modules/opencode-windows-x64[-baseline]/bin`）；Windows 上仍找不到时经 `cmd.exe` 转发 `.cmd/.bat` shim 兜底，全部未命中时报 `DependencyUnavailable` 并附带安装指引。Linux/macOS 的 npm 启动器可直接执行，PATH 命中即可。Engine 镜像内嵌的 Linux 原生二进制版本由仓库根的 `Backend/opencode.version` 锁定，`scripts/build-images.sh` 与 Release 工作流读取该文件并经 `OPENCODE_VERSION` 构建参数传入；OpenCode 本体自包含、运行无需 Node/npm，镜像另含 python3 与 node 22（npm 不随镜像分发），供宿主放行的原生工具（如 `bash`）与脚本在容器内执行——这扩大的是容器内可执行面，不改变应用层授权的性质。镜像 label 记录 `io.openagent.opencode-version`，Engine 发布标签带 `-oc<版本>` 后缀。`latest` 仅保留给手动 `docker build` 的临时构建，构建脚本直接使用版本文件，临时验证可手工传入 `OPENCODE_VERSION` 构建参数；预览脚本仍支持其专用的临时覆盖变量。升级 OpenCode 时先修改版本文件，并以 `docker build --target runtime-tests` 通过真实进程回归后再发布。 `scripts/preview.sh up` 同样读取版本文件（允许 `OPENAGENT_OPENCODE_VERSION` 临时覆盖），先显式传入 `OPENCODE_VERSION` 构建，再以 `up --no-build` 启动，避免预览重新构建时回落到 latest。
+开发机可用 `npm install -g @opencode/cli@2.4.3` 安装与 Engine 镜像一致的版本，再验证 `opencode --version`。首个执行轮次按以下顺序解析可执行文件（`OpenCode:Executable`，默认 `opencode`）：配置为路径且存在时直接使用；否则依次探测 PATH 目录直接命中、各 PATH 目录与 npm 默认全局根（`%APPDATA%\npm`）下的 npm 安装布局（`node_modules/@opencode/cli/bin` 及对应平台包，兼容旧版 `opencode-ai` 布局）；Windows 上仍找不到时经 `cmd.exe` 转发 `.cmd/.bat` shim 兜底，全部未命中时报 `DependencyUnavailable` 并附带安装指引。Linux/macOS 的 npm 启动器可直接执行，PATH 命中即可。Engine 镜像内嵌的 Linux 原生二进制版本由仓库根的 `Backend/opencode.version` 锁定，`scripts/build-images.sh` 与 Release 工作流读取该文件并经 `OPENCODE_VERSION` 构建参数传入。镜像按架构直接安装 `@opencode/cli-linux-arm64` 或 `@opencode/cli-linux-x64-baseline`；OpenCode 本体自包含、运行无需 Node/npm，镜像另含 python3 与 node 22（npm 不随镜像分发），供宿主放行的原生工具（如 `bash`）与脚本在容器内执行——这扩大的是容器内可执行面，不改变应用层授权的性质。镜像 label 记录 `io.openagent.opencode-version`，Engine 发布标签带 `-oc<版本>` 后缀。`latest` 仅保留给手动 `docker build` 的临时构建，构建脚本直接使用版本文件，临时验证可手工传入 `OPENCODE_VERSION` 构建参数；预览脚本仍支持其专用的临时覆盖变量。升级 OpenCode 时先修改版本文件，并以 `docker build --target runtime-tests` 通过真实进程回归后再发布。 `scripts/preview.sh up` 同样读取版本文件（允许 `OPENAGENT_OPENCODE_VERSION` 临时覆盖），先显式传入 `OPENCODE_VERSION` 构建，再以 `up --no-build` 启动，避免预览重新构建时回落到 latest。
 
 ```json
 {
@@ -90,6 +90,8 @@ Runtime 在独立设置页保存 ID、名称、Provider 和单轮时限，存入
     "SessionStateRoot": "/home/app/openagent-sessions",
     "KeepAliveSeconds": 300,
     "MaxKeptProcesses": 16,
+    "SharedSessionsPerProcess": 1,
+    "MaxSharedProcesses": 4,
     "MaxSessionsPerProcess": 64,
     "SessionStateRetentionDays": 14,
     "AllowedNativeTools": []
@@ -103,7 +105,11 @@ Runtime 在独立设置页保存 ID、名称、Provider 和单轮时限，存入
 
 每轮另有一行分段计时日志（EventId 4501，Information，默认开启，不含对话内容）：`process`（进程获取/启动+initialize，近 0 表示命中保活）、`sessionNew`（ACP session/new + 桥租约）、`prompt`（模型配置+发送）、`firstUpdate`（prompt→首个 session/update，衡量 ACP 链路活性）、`firstToken`（prompt→首个可见 token，包含 harness 准备与模型 TTFT）、`stream`（首 token→轮次完成）、`close`（会话关闭+清理+归还）。用于判别延迟归属；firstToken 同时包含 harness 内部准备，需结合模型请求发送时刻区分模型侧耗时。
 
-进程与工作区保活：默认空闲保留 300 秒，最多 16 个空闲会话；`KeepAliveSeconds=0` 可关闭。`MaxSessionsPerProcess`（默认 64）限制累计轮次；到期、失败、取消或超限回收进程；已提交的原生会话状态保留在 SessionStateRoot，失败/取消轮次的原生状态作废，每个会话最多保留一个空闲进程，池满时淘汰最久未使用者；会话配置变更会替换旧空闲项。原生会话主目录首次随机生成；恢复时重用检查点指向的原目录，只有命中同一归属和配置身份的独占租约才能继续使用，不跨租户/用户/会话/Agent 复用。Skill 使用平台验证过的包哈希参与身份；无哈希时计算本地文件内容哈希，避免给正常追问重复扫描包内容。空闲进程稳定后 CPU 占用很低，但每个仍驻留约 0.6 GB 内存，300 秒窗口和 LRU 容量上限共同限制驻留；忙进程上限仍由 `MaxConcurrentTurns` 控制，空闲数上限不等于宿主总进程上限。工具桥仍按轮次注册、吊销独立 bearer，不保留上一轮的工具闭包。
+默认独占模式下，进程与工作区空闲保留 300 秒，最多 16 个空闲会话；`KeepAliveSeconds=0` 可关闭。`MaxSessionsPerProcess`（默认 64）限制累计轮次；到期、失败、取消或超限回收进程；已提交的原生会话状态保留在 SessionStateRoot，失败/取消轮次的原生状态作废，每个会话最多保留一个空闲进程，池满时淘汰最久未使用者；会话配置变更会替换旧空闲项。原生会话主目录首次随机生成；恢复时重用检查点指向的原目录，只有命中同一归属和配置身份的独占租约才能继续使用，不跨租户/用户/会话/Agent 复用。Skill 使用平台验证过的包哈希参与身份；无哈希时计算本地文件内容哈希，避免给正常追问重复扫描包内容。300 秒窗口和 LRU 容量上限共同限制空闲进程驻留；忙进程上限仍由 `MaxConcurrentTurns` 控制，独占模式的进程数按两者之和估算（在跑 + 保活，默认 24 个）。工具桥仍按轮次注册、吊销独立 bearer，不保留上一轮的工具闭包。
+
+**2.4.3 单会话对照。** Linux arm64 容器使用同一 ACP 驱动和本地确定性模型，容器峰值从 1.19.3 的 643 MiB 降到 464–473 MiB（约 27%），只统计 ACP 父进程的峰值 RSS 从 611 MiB 降到 117–120 MiB。容量预算应使用包括 2.x 服务子进程及文件页的容器口径，并在实际并发、模型和工具负载下复测。
+
+**1.19.3 进程内存基线**（同一环境，2026-11-30，`dev@e822965e`）。一轮后空闲的进程 RSS 约 0.49–0.55 GB，几乎全是私有内存：JavaScriptCore/bmalloc 堆约 375 MB、匿名读写页约 14 MB、JIT 代码约 10 MB，只有约 85 MB 的可执行文件页在进程间共享；N 个进程合计约 `0.45 × N + 0.4 GB`，Engine 自身约 0.27 GB。单独拉起一个 `opencode acp` 进程：`initialize` 完成即约 370 MB，建会话后冲到 0.55–0.75 GB，空闲 40 秒回落到约 0.41 GB——这部分是上游应用自身的底座，21 轮追问内没有随轮次增长的趋势。`BUN_JSC_forceRAMSize`、`BUN_JSC_gcMaxHeapSize`、`BUN_GC_TIMER_INTERVAL`、`BUN_JSC_useConcurrentGC` 以及 `OPENCODE_DISABLE_CHANNEL_DB`、`OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER`、`OPENCODE_DISABLE_EMBEDDED_WEB_UI`、`OPENCODE_FAST_BOOT`、`OPENCODE_DISABLE_PRUNE` 实测都没有影响（变化在 ±40 MB 的运行间波动内）；编译后的可执行文件不接受 Bun 命令行参数（`--smol`、`--jitless` 会让进程启动即退出）。这组对照中，关闭 DFG JIT 或关闭全部 JIT 的收益超出波动范围。见[环境变量文档](../operations/environment-variables.md)。
 
 **后台依赖安装。** OpenCode 1.x 加载配置时，会对 XDG 配置目录、`OPENCODE_CONFIG_DIR` 和工作区里的 `.opencode` 目录各启动一次后台依赖安装（添加 `@opencode-ai/plugin`，供 JS/TS 配置文件 import），上游没有开关，1.19.6 仍然如此。安装会访问 npm registry 并解包数千个文件：保活开启时，进程在轮次结束后约 30 秒内持续占用 1.3–1.6 核，并在主目录留下 npm 缓存和 `node_modules`。平台只通过 `OPENCODE_CONFIG_CONTENT` 提供 JSON 配置，不加载 JS/TS 配置插件。`OpenCodeConfigDependencies` 在创建进程目录时向这三处预置满足上游跳过检查的空壳（空的 `node_modules` 目录加只登记依赖名的 `package-lock.json`），使安装成为空操作。空壳不含真实包，上游若确实需要该包会回到按需安装；已有目录只拒绝链接，不收紧权限位，升级前已提交的会话仍可追问。
 
@@ -119,6 +125,14 @@ Runtime 在独立设置页保存 ID、名称、Provider 和单轮时限，存入
 - 工具 schema、平台历史版本、旧有效压缩投影代次变化时重建原生 session。启动配置、Skill 内容或归属变化时换新进程/工作区。自定义上下文 Provider 仍使用完整历史的新会话路径。
 - 追加发生版本冲突重试或幂等去重时不签发续用检查点；平台落库失败、未确认取消或消费者中断时销毁进程。已提交成功后的清理错误不会把持久化记录重新写成失败。
 - 存储版本与检查点保存在受控原生状态目录中，跨进程恢复要求目录仍可访问；它不构成 Worker 分布式故障迁移或 fencing 协议。恢复不可用时从平台历史重建，不自动重放有副作用的工具。
+
+### 共享 ACP 进程
+
+宿主将 `OpenCode__SharedSessionsPerProcess` 设为 `4` 可启用共享进程。默认值 `1` 使用独占模式。共享限于同租户、同用户、同 Agent 且启动配置与 Skill 内容一致的会话。配置了原生工具或外部 MCP 的请求，以及使用自定义上下文而无可提交检查点的请求，继续使用独占进程。每个会话使用自己的工作区、ACP session、检查点和按轮发放的工具凭据。
+
+`MaxSharedProcesses` 单独限制共享池内正在启动、运行、空闲和回收中的进程数，默认 4。满时先回收最久未用的空闲实例，其余请求等待名额并支持取消。一个共享身份同时使用一个共享实例；其并发轮次同时受 `SharedSessionsPerProcess` 和全局 `MaxConcurrentTurns` 限制。空闲进程受 `KeepAliveSeconds` 管理，Linux cgroup v2 达到可见有限额的 80% 时提前回收共享空闲进程。已运行轮次继续执行，达到累计轮次上限或发生失败的实例停止接收新轮次，待已有轮次退出后回收。进程级断连仍会影响该实例的全部会话。
+
+已提交的共享原生数据库存入 `SessionStateRoot/.shared`，每个会话的工作区和检查点仍在其原有的独立归属目录中。共享实例退出后，下一次使用同一数据卷可以恢复原生会话。新开启共享时，已有可用独占检查点的会话继续沿用原生状态。关闭共享、原生状态不可用或其他 Engine 正持有同一共享数据库时，可以使用独占进程和平台历史继续。会话检查点按既有保留期回收。共享实例启动时尝试清理共用数据库内已过期的原生记录；共享组的全部记录过期后，回收器可直接删除整个空闲数据库目录。
 
 ## 兼容组件与后续范围
 
@@ -171,11 +185,11 @@ SDK 控制台继续只有 SDK 引用，外部连接入口见 [控制台使用](a
 - 保留配置宏转义、底层原生工具默认拒绝及 ACP 文件/终端回调关闭；开发配置继续显式放行 `read/edit/write/bash`，保持 OpenCode 自身代码执行能力。Runner 不作为本轮执行方案。按名称授权 Skill 避免附带放行 OpenCode 内建或其他磁盘技能。目录检查与包复制防止正常执行中误跟随链接，不承诺抵抗同 UID 恶意进程并发替换路径的竞态。
 - Engine 发布镜像及 `runtime-tests` 阶段使用 .NET 镜像的非 root `app` 身份（UID 1654），干净系统 home 为 `/home/app`。Engine 和 OpenCode 仍共享这一身份；它消除开发者账户的隐式继承，不能隔离 Engine 自身的配置、进程内凭据或其他租户。
 
-上游 1.19.3 的 [Skill 扫描](https://github.com/anomalyco/opencode/blob/v1.19.3/packages/opencode/src/skill/index.ts)、[扫描开关](https://github.com/anomalyco/opencode/blob/v1.19.3/packages/opencode/src/effect/runtime-flags.ts)、[全局 home](https://github.com/anomalyco/opencode/blob/v1.19.3/packages/core/src/global.ts)、[配置目录](https://github.com/anomalyco/opencode/blob/v1.19.3/packages/opencode/src/config/paths.ts)与[配置合并](https://github.com/anomalyco/opencode/blob/v1.19.3/packages/opencode/src/config/config.ts)说明了为什么不能只改 HOME：系统身份的 `~/.opencode` 仍可进入配置来源，系统 managed config 也能参与合并。测试专用 `OPENCODE_TEST_HOME` / `OPENCODE_TEST_MANAGED_CONFIG_DIR` 只用于构造临时反例，生产代码不设置或透传它们。macOS managed preferences 也不在上述开关的隔离保证内。
+2.4.3 仍可发现服务身份 home 下的 `.agents/skills`。平台只将本轮已授权下发的 Skill 名称加入许可规则。进程仍使用干净的服务账户、受控工作区和配置目录。旧版 1.19.3 的 [Skill 扫描](https://github.com/anomalyco/opencode/blob/v1.19.3/packages/opencode/src/skill/index.ts)、[扫描开关](https://github.com/anomalyco/opencode/blob/v1.19.3/packages/opencode/src/effect/runtime-flags.ts)、[全局 home](https://github.com/anomalyco/opencode/blob/v1.19.3/packages/core/src/global.ts)、[配置目录](https://github.com/anomalyco/opencode/blob/v1.19.3/packages/opencode/src/config/paths.ts)与[配置合并](https://github.com/anomalyco/opencode/blob/v1.19.3/packages/opencode/src/config/config.ts)说明了为什么不能只改 HOME：系统身份的 `~/.opencode` 仍可进入配置来源，系统 managed config 也能参与合并。测试专用 `OPENCODE_TEST_HOME` / `OPENCODE_TEST_MANAGED_CONFIG_DIR` 只用于构造临时反例，生产代码不设置或透传它们。macOS managed preferences 也不在上述开关的隔离保证内。
 
 | 模式 | 适用边界 | N03/N04 使用条件 |
 |---|---|---|
-| OpenCode 原生执行：干净独立 OS 服务账户，或一次性非 root 测试容器 | 仅可信开发/单一信任域；系统 home、祖先目录、XDG 与 managed config 均由运维确认干净，不挂载个人 HOME/凭据/socket；显式授权所需 read/edit/write/bash。开发配置保留此授权 | 固定 1.19.3、专属目录，记录实际工具列表和 Node/Python 版本；N03 冷启动基线保活 0，确定性本地模型，并包含真实代码执行负载；N04 仅实验性调整保活后恢复 0 |
+| OpenCode 原生执行：干净独立 OS 服务账户，或一次性非 root 测试容器 | 仅可信开发/单一信任域；系统 home、祖先目录、XDG 与 managed config 均由运维确认干净，不挂载个人 HOME/凭据/socket；显式授权所需 read/edit/write/bash。开发配置保留此授权 | 使用仓库锁定版本和专属目录，记录实际工具列表和 Node/Python 版本；N03 冷启动基线保活 0，确定性本地模型，并包含真实代码执行负载；N04 仅实验性调整保活后恢复 0 |
 | 最小工具模式（底层默认拒绝） | 用于纯聊天/平台工具的独立对照，不能替代原生代码执行验收；external_directory 仍为单独权限，不因放行 bash 自动开放 | 与执行模式分别报告，不能用该模式数据声称 Node/Python 执行容量；跨目录探针另行标记其权限 |
 | 个人账户、脏服务账户、共享 Engine 容器承载互不信任租户 | 不获多租户安全验收；环境白名单与应用权限不足以形成 OS 隔离 | 不用于得出多租户安全或生产容量结论 |
 

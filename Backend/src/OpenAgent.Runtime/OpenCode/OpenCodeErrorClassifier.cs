@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using OpenAgent.Contracts.Requests;
 using OpenAgent.Contracts.Security;
+using OpenAgent.Runtime.Acp.Protocol;
 using OpenAgent.Runtime.Acp.Rpc;
 
 namespace OpenAgent.Runtime.OpenCode;
@@ -74,6 +75,29 @@ internal static class OpenCodeErrorClassifier
         "\\b(400|401|402|403|404|408|409|413|422|429|500|502|503|504)\\b",
         RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
+    // OpenCode 2 retries transport failures, including certificate errors that require a configuration change.
+    internal static AgentException? ClassifyRetry(InfoUpdate update)
+    {
+        if (update.Meta is not { ValueKind: JsonValueKind.Object } meta
+            || !meta.TryGetProperty("opencode/retry", out JsonElement retry) || retry.ValueKind != JsonValueKind.Object
+            || !retry.TryGetProperty("error", out JsonElement error) || error.ValueKind != JsonValueKind.Object
+            || !error.TryGetProperty("type", out JsonElement type) || type.ValueKind != JsonValueKind.String
+            || !type.ValueEquals("provider.transport")
+            || !error.TryGetProperty("message", out JsonElement message) || message.ValueKind != JsonValueKind.String)
+        {
+            return null;
+        }
+
+        string reason = message.GetString()!;
+        int separator = reason.IndexOf(':');
+        string code = separator < 0 ? reason : reason[..separator];
+        return code is "DEPTH_ZERO_SELF_SIGNED_CERT" or "SELF_SIGNED_CERT_IN_CHAIN" or "CERT_HAS_EXPIRED"
+            or "CERT_NOT_YET_VALID" or "UNABLE_TO_VERIFY_LEAF_SIGNATURE" or "UNABLE_TO_GET_ISSUER_CERT"
+            or "UNABLE_TO_GET_ISSUER_CERT_LOCALLY" or "ERR_TLS_CERT_ALTNAME_INVALID"
+            ? ConnectionFailure("provider-tls")
+            : null;
+    }
+
     public static AgentException Classify(Exception error)
     {
         AcpRpcException? rpc = FindAcpRpcException(error);
@@ -128,10 +152,7 @@ internal static class OpenCodeErrorClassifier
 
             if (ConnectionPattern.IsMatch(message))
             {
-                return new AgentException(
-                    AgentErrorCode.LlmConnectionFailed,
-                    "无法连接模型服务：请检查模型服务地址、网络连接和 TLS 证书配置后重试。",
-                    diagnostic);
+                return ConnectionFailure(diagnostic);
             }
             // 未识别形态的 provider 错误：沿用通用执行失败码，摘要只带状态码。
             return new AgentException(
@@ -158,6 +179,11 @@ internal static class OpenCodeErrorClassifier
                 error.GetType().Name),
         };
     }
+
+    private static AgentException ConnectionFailure(string diagnostic) => new(
+        AgentErrorCode.LlmConnectionFailed,
+        "无法连接模型服务：请检查模型服务地址、网络连接和 TLS 证书配置后重试。",
+        diagnostic);
 
     private static string? ExtractHttpStatus(string? message)
     {

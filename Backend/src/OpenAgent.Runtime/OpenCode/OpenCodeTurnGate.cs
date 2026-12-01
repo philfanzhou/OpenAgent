@@ -11,21 +11,24 @@ internal sealed class OpenCodeTurnGate : IRuntimeLoadSource, IDisposable
 {
     private readonly SemaphoreSlim _slots;
     private readonly OpenCodeProcessKeeper _keeper;
+    private readonly OpenCodeSharedProcessKeeper? _sharedKeeper;
     private readonly int _capacity;
     private int _active;
     private int _queued;
 
-    public OpenCodeTurnGate(IOptions<OpenCodeOptions> options, OpenCodeProcessKeeper keeper)
+    public OpenCodeTurnGate(IOptions<OpenCodeOptions> options, OpenCodeProcessKeeper keeper,
+        OpenCodeSharedProcessKeeper? sharedKeeper = null)
     {
         _capacity = options.Value.MaxConcurrentTurns;
         _slots = new SemaphoreSlim(_capacity, _capacity);
         _keeper = keeper;
+        _sharedKeeper = sharedKeeper;
     }
 
     public int ActiveTurns => Volatile.Read(ref _active);
     public int QueuedTurns => Volatile.Read(ref _queued);
     public int TurnCapacity => _capacity;
-    public int KeptProcesses => _keeper.KeptCount;
+    public int KeptProcesses => _keeper.KeptCount + (_sharedKeeper?.KeptCount ?? 0);
 
     /// <summary>等待名额；返回的句柄释放时归还名额。</summary>
     internal async Task<Slot> EnterAsync(CancellationToken cancellationToken)

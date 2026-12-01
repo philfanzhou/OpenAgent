@@ -45,7 +45,7 @@ internal sealed class OpenCodeSessionState : IAsyncDisposable
         }
     }
 
-    internal async Task<Snapshot?> TakeAsync(string key, string? checkpoint, CancellationToken ct)
+    internal async Task<Snapshot?> TakeAsync(string key, string? checkpoint, CancellationToken ct, string? sharedKey = null)
     {
         if (!File.Exists(ManifestPath)) return null;
         OpenCodeWorkspace.RejectLink(new FileInfo(ManifestPath));
@@ -63,6 +63,7 @@ internal sealed class OpenCodeSessionState : IAsyncDisposable
         File.Delete(ManifestPath);
         if (snapshot is null || snapshot.Key != key || string.IsNullOrEmpty(checkpoint)
             || snapshot.Checkpoint != checkpoint || string.IsNullOrWhiteSpace(snapshot.SessionId)
+            || snapshot.SharedKey is not null && snapshot.SharedKey != sharedKey
             || !OpenCodeWorkspace.IsProcessHomeName(snapshot.Home)) return null;
         string home = Path.Combine(_parent, snapshot.Home);
         if (!Directory.Exists(home)) return null;
@@ -72,7 +73,8 @@ internal sealed class OpenCodeSessionState : IAsyncDisposable
 
     internal async Task CommitAsync(OpenCodeAgentProcess process, CancellationToken ct)
     {
-        Snapshot snapshot = new(process.Key, Path.GetFileName(process.Home), process.SessionId!, process.HistoryCheckpoint!, process.ToolSchema!, [.. process.ReportedCompactions]);
+        Snapshot snapshot = new(process.Key, Path.GetFileName(process.SessionHome), process.SessionId!,
+            process.HistoryCheckpoint!, process.ToolSchema!, [.. process.ReportedCompactions], process.SharedKey, process.RuntimeMajor);
         string temporary = Path.Combine(_parent, "checkpoint-" + Guid.NewGuid().ToString("N") + ".tmp");
         try
         {
@@ -100,5 +102,7 @@ internal sealed class OpenCodeSessionState : IAsyncDisposable
     internal void Invalidate() => File.Delete(ManifestPath);
 
     public ValueTask DisposeAsync() => _lease.DisposeAsync();
-    internal sealed record Snapshot(string Key, string Home, string SessionId, string Checkpoint, string ToolSchema, string[]? ReportedCompactions = null);
+    internal sealed record Snapshot(
+        string Key, string Home, string SessionId, string Checkpoint, string ToolSchema,
+        string[]? ReportedCompactions = null, string? SharedKey = null, int? RuntimeMajor = null);
 }

@@ -44,6 +44,8 @@ public static class RuntimeServiceExtensions
                 // 共享存储下，另一实例的空闲保活进程不能比它的会话状态活得久。
                 && options.SessionStateRetentionDays is >= 0 and <= 3650
                 && (options.SessionStateRetentionDays == 0 || options.SessionStateRetentionDays * 86400L > options.KeepAliveSeconds)
+                && options.SharedSessionsPerProcess is >= 1 and <= 32
+                && options.MaxSharedProcesses is >= 1 and <= 128
                 && options.MaxSessionsPerProcess is > 0 and <= 10000
                 && options.AllowedNativeTools is not null
                 // OpenCode 在 JSON 解析前展开 {file:...}/{env:...} 宏，白名单条目带花括号
@@ -53,6 +55,7 @@ public static class RuntimeServiceExtensions
             .ValidateOnStart();
         services.TryAddSingleton<RuntimeToolBridge>();
         services.TryAddSingleton<OpenCodeProcessKeeper>();
+        services.TryAddSingleton<OpenCodeSharedProcessKeeper>();
         // 闸门是单例：运行时用它排队，心跳与指标读它的在跑/排队数，必须是同一个实例。
         services.TryAddSingleton<OpenCodeTurnGate>();
         services.TryAddSingleton<IRuntimeLoadSource>(ResolveTurnGate);
