@@ -1,4 +1,5 @@
 using System.Text;
+using System.Threading.Channels;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
 using OpenAgent.Application.Conversation.History;
@@ -15,6 +16,12 @@ internal sealed class RuntimePreparationScope(
     ILogger logger) : IAsyncDisposable
 {
     internal IConversationTurnWriter? TurnWriter { get; init; }
+    /// <summary>
+    /// 平台侧产生的轮次事件（审批请求/收敛）通道：执行器把它与运行时驱动事件
+    /// 合并进 SSE 流；Dispose 时完成通道以释放等待方。
+    /// </summary>
+    internal Channel<AgentStreamEvent> TurnEvents { get; } = Channel.CreateUnbounded<AgentStreamEvent>(
+        new UnboundedChannelOptions { SingleReader = true, AllowSynchronousContinuations = false });
     internal List<AgentFeature> Features { get; } = [];
     /// <summary>本轮 Exclusive 工具共享的串行门；随轮次释放。</summary>
     internal SemaphoreSlim ExclusiveGate { get; } = new(1, 1);
@@ -111,6 +118,7 @@ internal sealed class RuntimePreparationScope(
 
     public async ValueTask DisposeAsync()
     {
+        TurnEvents.Writer.TryComplete();
         await DisposeResourceAsync(history).ConfigureAwait(false);
         foreach (AgentFeature feature in Enumerable.Reverse(Features))
         {

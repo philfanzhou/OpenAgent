@@ -15,4 +15,6 @@ public sealed record CapabilityDefinition(
     string ResourceId,
     Func<IReadOnlyDictionary<string, object?>, CancellationToken, Task<ToolResult>> Invoke,
     string? ParentResourceId = null,
-    ToolConcurrency Concurrency = ToolConcurrency.Exclusive);
+    ToolConcurrency Concurrency = ToolConcurrency.Exclusive,
+    /// <summary>非空时该工具执行前需人工批准（Issue #334 工具审批闭环）。</summary>
+    ToolApprovalPolicy? Approval = null);

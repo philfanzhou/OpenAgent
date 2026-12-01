@@ -20,12 +20,14 @@ public sealed class OpenAgentDbContext(DbContextOptions<OpenAgentDbContext> opti
 
     internal DbSet<RuntimeConfigurationEntity> RuntimeConfigurations => Set<RuntimeConfigurationEntity>();
     internal DbSet<McpConfigurationEntity> McpConfigurations => Set<McpConfigurationEntity>();
+    internal DbSet<ToolApprovalEntity> ToolApprovals => Set<ToolApprovalEntity>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.HasDefaultSchema("openagent");
         modelBuilder.ApplyConfiguration(new RuntimeConfigurationEntityConfiguration());
         modelBuilder.ApplyConfiguration(new McpConfigurationEntityConfiguration());
+        modelBuilder.ApplyConfiguration(new ToolApprovalEntityConfiguration());
         modelBuilder.ApplyConfiguration(new ConversationEntityConfiguration());
         modelBuilder.ApplyConfiguration(new ConversationMessageEntityConfiguration());
         modelBuilder.ApplyConfiguration(new LlmInteractionEntityConfiguration());

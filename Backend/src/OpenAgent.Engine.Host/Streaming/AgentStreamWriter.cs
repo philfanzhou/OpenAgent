@@ -75,6 +75,8 @@ internal static class AgentStreamWriter
                 AgentStreamEventType.ToolCall => "tool_call",
                 AgentStreamEventType.ToolResult => "tool_result",
                 AgentStreamEventType.PlanUpdated => "plan_updated",
+                AgentStreamEventType.ApprovalRequested => "approval_requested",
+                AgentStreamEventType.ApprovalResolved => "approval_resolved",
                 _ => "content"
             };
             string data = JsonSerializer.Serialize(new
@@ -86,7 +88,10 @@ internal static class AgentStreamWriter
                 content = streamEvent.Content,
                 toolName = streamEvent.ToolName,
                 toolCallId = streamEvent.ToolCallId,
-                toolArguments = streamEvent.ToolArguments
+                toolArguments = streamEvent.ToolArguments,
+                approvalId = streamEvent.ApprovalId,
+                approvalState = streamEvent.ApprovalState,
+                expiresAt = streamEvent.ApprovalExpiresAt
             }, JsonOptions);
             await heartbeat.WriteAsync(
                 token => WriteSseEventAsync(context, eventName, data, token),

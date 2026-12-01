@@ -21,13 +21,14 @@ public static class ApplicationServiceExtensions
         return services
             .AddSecurityServices(configuration)
             .AddToolingServices(configuration)
-            .AddBuiltinCapabilityServices()
+            .AddBuiltinCapabilityServices(configuration)
             .AddConversationServices(configuration)
             .AddFileAssetServices(configuration)
             .AddMcpServices()
             .AddSkillServices()
             .AddRagServices()
-            .AddRuntimeServices(configuration);
+            .AddRuntimeServices(configuration)
+            .AddApprovalServices();
     }
 
     private sealed class ApplicationRegistration;

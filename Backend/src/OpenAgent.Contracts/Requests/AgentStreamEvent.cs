@@ -14,7 +14,11 @@ public enum AgentStreamEventType
     PlanUpdated,
     RuntimeStarted,
     Compaction,
-    ExecutionStatus
+    ExecutionStatus,
+    /// <summary>需审批工具在执行前挂起，Content 为参数预览 JSON，前端据此渲染审批卡片。</summary>
+    ApprovalRequested,
+    /// <summary>审批已收敛（批准/拒绝/超时/取消），ApprovalState 为终态名称。</summary>
+    ApprovalResolved
 }
 
 public sealed record AgentStreamEvent
@@ -26,6 +30,12 @@ public sealed record AgentStreamEvent
     public string? ToolName { get; init; }
     public string? ToolCallId { get; init; }
     public object? ToolArguments { get; init; }
+    /// <summary>审批事件携带的审批 ID（approval_requested / approval_resolved）。</summary>
+    public string? ApprovalId { get; init; }
+    /// <summary>审批终态名称（approval_resolved）：Approved/Denied/Timeout/Cancelled。</summary>
+    public string? ApprovalState { get; init; }
+    /// <summary>审批超时时间（approval_requested）。</summary>
+    public DateTimeOffset? ApprovalExpiresAt { get; init; }
     [JsonIgnore] public bool IsBridgedTool { get; init; }
     [JsonIgnore] public bool IsToolUpdate { get; init; }
     [JsonIgnore] public bool ToolFailed { get; init; }

@@ -22,6 +22,7 @@ PostgreSQL 是当前 OpenAgent 持久化业务数据的唯一事实源；EF Core
 | `openagent.skill_definitions` | 租户可绑定的 Skill 目录元数据（名称、对象键与包哈希）；不表示某个 Agent 已绑定 |
 | `openagent.third_party_api_keys` | 第三方服务 API Key，租户绑定、服务端加密保存，经授权的集成按租户解析 |
 | `openagent.llm_interaction_logs` | 大模型交互请求/响应审计日志（已脱敏），按会话与轮次 TraceId 检索 |
+| `openagent.tool_approvals` | 工具审批状态机（Pending→批准/拒绝/超时/取消，单次迁移），详见 [ToolApprovals](./tables/ToolApprovals.md) |
 
 文件字节生产环境保存在 S3/MinIO，Development 可持久化到本机受限目录；对象存储不保存租户、用户、会话或生命周期事实。Redis 如被部署，保存
 可过期的会话热副本、派生配置缓存并提供分布式锁与 Pub/Sub；这些派生数据均可由数据库回填。
