@@ -68,3 +68,19 @@ Router 自己暴露存活、就绪和明细报告，统一端点语义见 [健�
 ## 验证
 
 Router 测试不依赖真实 Redis；限流失败/降级路径使用 mock，Engine readiness 使用进程内 TCP 测试下游验证。
+
+## 独立仓迁移核对（#333）
+
+对照基线为平台 dev `6a558b18`、平台 main `3950343e` 和独立仓 main `bc11841f`。平台 dev 的发布和 Engine 集成测试仍直接使用平台 Router。生产容器的镜像来源、摘要和上一次可回退摘要尚待核实，当前应保留两个平台分支的源码和构建依赖。
+
+| 范围 | 对照结果 | 完成迁移前的工作 |
+| --- | --- | --- |
+| 路由与会话绑定 | 两边的 ConversationProviderStore 都有 Redis 首次绑定的条件写入。平台 dev 使用 KeyTtl，独立仓按 affinity 计算保留时间。 | 对相同会话验证首选实例、并发绑定和过期后的重路由。 |
+| 授权、撤权与故障 | 平台 dev 使用 30 秒 ACL 快照，读取故障时可继续采用有效快照，过期返回 503。独立仓在 Redis 读取异常时立即返回 503。 | 确认生产要求的故障行为及撤权窗口，在独立仓覆盖正常撤权、Redis 中断和恢复。 |
+| 流式转发 | 平台 dev 的 StreamingForwardingError 在流式响应开始前遇到转发故障时可写出 SSE error 和 done。独立仓 ForwardingErrorHandler 的对应分支返回 HTTP problem；响应已开始时保留断流。 | 用相同的聊天和续播请求验证首帧前故障与首帧后断流，决定客户端兼容行为。 |
+| Engine 接口与测试 | 平台 dev 的 OpenAgent.Engine.Tests 以 RouterHost 别名直接引用同仓项目，TurnAuditExportTests 通过该宿主请求 Engine 并检查跨服务追踪。 | 用独立仓发布镜像驱动同一套转发和追踪验收，再解除项目引用。 |
+| 构建与部署 | 平台 dev 发布工作流从 Backend/src/OpenAgent.Router/Dockerfile 构建 openagent-router，预览 Compose 也引用该文件。平台 main 仍有 src/OpenAgent.Router 和本地镜像构建脚本，Compose 接受 OPENAGENT_ROUTER_IMAGE 覆盖。独立仓从自身仓库发布 GHCR 包 openagent.router。 | 分别更新平台发布、预览构建、部署与回退引用。先在测试环境验证带摘要的镜像组合。 |
+
+代码核对入口见 [平台 dev Router](https://github.com/philfanzhou/OpenAgent/tree/6a558b18ebe517aa5d03bd8fe4e7e8ebe2acca22/Backend/src/OpenAgent.Router)、[平台 main 部署](https://github.com/philfanzhou/OpenAgent/tree/3950343ea72658bc98565dd4a9e6d74ba14d3dd7/deploy/openagent)、[独立 Router](https://github.com/philfanzhou/OpenAgent.Router/tree/bc11841f5f341d55c6e93721c3032e83be1d148e/src/OpenAgent.Router) 和 [平台发布矩阵](https://github.com/philfanzhou/OpenAgent/blob/6a558b18ebe517aa5d03bd8fe4e7e8ebe2acca22/.github/workflows/release.yml)。
+
+生产核验时，从运行中的 Router 容器取得 image ID，再读取该镜像的 RepoDigests 和构建 revision。将结果与当次发布的 registry manifest 或构建记录核对，并在 #333 记录当前版本、升级目标与回退版本各自的仓库和摘要。本地 latest 别名可被重新打标。核对时两个仓库的 GitHub Deployments 均为空，生产摘要需由实际部署记录补足。
