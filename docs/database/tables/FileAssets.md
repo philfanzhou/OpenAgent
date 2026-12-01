@@ -34,3 +34,13 @@ ORDER BY retention_class;
 ```
 
 `message`、`active_share` 和 `conversation` 分别保护消息附件、有效分享和续聊素材。`unreferenced_output` 用于估算可能回收的容量。清理前由运营和运维确认保留期限与规则，并在执行时重新检查引用及对象所有权。
+
+### 环境管理员只读报表
+
+用 `PGSERVICE` 或 libpq 环境变量选择目标环境的只读 PostgreSQL 账号，使用该管理员有权查询的数据库或受行级权限限制的视图。报表展示此账号可见的全部未删除会话。MinIO 的 mc alias 指向同一环境使用的存储服务。需要 Python 3、支持 CSV 输出的 psql 和 mc。
+
+```bash
+PGSERVICE=openagent-staging python scripts/session-file-report.py --environment staging --alias staging --bucket openagent-files --dedicated-bucket
+```
+
+独占桶包含该环境全部会话文件时选 `--dedicated-bucket`。共享桶必须改用 `--prefix 环境的文件前缀`。报表按字节显示存储侧所有对象版本的用量、桶配额余量，以及共享集群的可用总容量和剩余容量。共享桶的配额属于整个桶。无读取权限的指标显示“无法获取”，MinIO 明确返回无配额时显示“未设配额”。会话排行合并消息和会话两种引用，同一文件在每个会话只计一次。
