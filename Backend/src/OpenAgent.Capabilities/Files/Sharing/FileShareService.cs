@@ -31,7 +31,7 @@ internal sealed class FileShareService(
         {
             throw new AgentException(AgentErrorCode.DependencyUnavailable, $"File '{fileId}' is not ready.");
         }
-        EnsureTenantObjectKey(asset.ObjectKey, scope.TenantId);
+        FileObjectTenantScope.EnsureTenantPartition(asset.ObjectKey, scope.TenantId);
 
         (DateTimeOffset expiresAt, int? maxDownloads, FileShareMode mode) = ResolvePolicy(request);
         string token = FileShareTokens.NewToken();
@@ -207,16 +207,5 @@ internal sealed class FileShareService(
         string path = $"{IFileShareService.RoutePrefix}/{token}";
         string? baseUrl = options.Value.PublicBaseUrl?.TrimEnd('/');
         return string.IsNullOrWhiteSpace(baseUrl) ? path : $"{baseUrl}{path}";
-    }
-
-    private static void EnsureTenantObjectKey(string objectKey, string tenantId)
-    {
-        if (!FileObjectTenantScope.ContainsTenantPartition(objectKey, tenantId))
-        {
-            throw new TenantDataIsolationException(
-                tenantId,
-                null,
-                "File object storage key is outside the tenant partition.");
-        }
     }
 }

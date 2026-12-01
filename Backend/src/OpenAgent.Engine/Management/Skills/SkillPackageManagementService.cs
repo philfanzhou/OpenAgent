@@ -278,7 +278,7 @@ internal sealed class SkillPackageManagementService(
             skillId,
             cancellationToken).ConfigureAwait(false);
         if (skill == null || string.IsNullOrWhiteSpace(skill.ObjectKey)) return null;
-        EnsureTenantSharedObjectKey(skill.ObjectKey, tenantId);
+        FileObjectTenantScope.EnsureTenantSharedSkillKey(skill.ObjectKey, tenantId);
 
         byte[] markdownBytes = System.Text.Encoding.UTF8.GetBytes(markdown);
         AgentSkillPackageMetadata markdownMetadata = AgentSkillPackageArchive.InspectFiles(
@@ -376,7 +376,7 @@ internal sealed class SkillPackageManagementService(
             skillId,
             cancellationToken).ConfigureAwait(false);
         if (skill == null || string.IsNullOrWhiteSpace(skill.ObjectKey)) return null;
-        EnsureTenantSharedObjectKey(skill.ObjectKey, tenantId);
+        FileObjectTenantScope.EnsureTenantSharedSkillKey(skill.ObjectKey, tenantId);
 
         if (string.Equals(skill.PackageFormat, "directory", StringComparison.OrdinalIgnoreCase))
         {
@@ -387,7 +387,7 @@ internal sealed class SkillPackageManagementService(
             SkillPackageStorageFile? markdown = index.Files.FirstOrDefault(file =>
                 string.Equals(Path.GetFileName(file.RelativePath), "SKILL.md", StringComparison.OrdinalIgnoreCase));
             if (markdown == null) return null;
-            EnsureTenantSharedObjectKey(markdown.ObjectKey, tenantId);
+            FileObjectTenantScope.EnsureTenantSharedSkillKey(markdown.ObjectKey, tenantId);
             byte[] content = await objectStore.ReadAsync(markdown.ObjectKey, cancellationToken).ConfigureAwait(false);
             return System.Text.Encoding.UTF8.GetString(content);
         }
@@ -488,7 +488,7 @@ internal sealed class SkillPackageManagementService(
     private async Task DeletePackageBestEffortAsync(string tenantId, string? objectKey, string? packageFormat)
     {
         if (string.IsNullOrWhiteSpace(objectKey)) return;
-        EnsureTenantSharedObjectKey(objectKey, tenantId);
+        FileObjectTenantScope.EnsureTenantSharedSkillKey(objectKey, tenantId);
 
         if (string.Equals(packageFormat, "directory", StringComparison.OrdinalIgnoreCase))
         {
@@ -501,7 +501,7 @@ internal sealed class SkillPackageManagementService(
                     EnsureTenantIndex(index, tenantId);
                     foreach (SkillPackageStorageFile file in index.Files)
                     {
-                        EnsureTenantSharedObjectKey(file.ObjectKey, tenantId);
+                        FileObjectTenantScope.EnsureTenantSharedSkillKey(file.ObjectKey, tenantId);
                         await DeleteObjectBestEffortAsync(file.ObjectKey).ConfigureAwait(false);
                     }
                 }
@@ -526,7 +526,7 @@ internal sealed class SkillPackageManagementService(
         var files = new List<SkillPackageFile>(index.Files.Count);
         foreach (SkillPackageStorageFile file in index.Files)
         {
-            EnsureTenantSharedObjectKey(file.ObjectKey, tenantId);
+            FileObjectTenantScope.EnsureTenantSharedSkillKey(file.ObjectKey, tenantId);
             byte[] content = await objectStore.ReadAsync(file.ObjectKey, cancellationToken).ConfigureAwait(false);
             string actual = Convert.ToHexString(SHA256.HashData(content)).ToLowerInvariant();
             if (!string.Equals(actual, file.Sha256, StringComparison.OrdinalIgnoreCase))
@@ -541,14 +541,6 @@ internal sealed class SkillPackageManagementService(
         if (!string.Equals(index.TenantId, tenantId, StringComparison.Ordinal))
         {
             throw new InvalidOperationException("Skill storage index belongs to another tenant.");
-        }
-    }
-
-    private static void EnsureTenantSharedObjectKey(string objectKey, string tenantId)
-    {
-        if (!FileObjectTenantScope.ContainsTenantSharedPartition(objectKey, tenantId))
-        {
-            throw new InvalidOperationException("Skill object storage key is outside the tenant-shared partition.");
         }
     }
 }
