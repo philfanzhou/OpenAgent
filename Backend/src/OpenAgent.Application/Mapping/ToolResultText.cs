@@ -29,33 +29,6 @@ internal static class ToolResultText
     internal static string JoinContents(IEnumerable<AIContent> contents) =>
         string.Join("\n", contents.Select(RenderContent).Where(part => !string.IsNullOrEmpty(part)));
 
-    /// <summary>
-    /// 展平 CallToolResult（McpClientTool 对带 isError/structuredContent/_meta 或
-    /// resource_link 的结果整体序列化成 JsonElement，由 MCP 落盘管道反序列化后
-    /// 经由此处渲染）。_meta 属协议层管道信息，不参与渲染；isError 与
-    /// ErrorContent 一致地加前缀，模型才能与正常结果区分开。
-    /// </summary>
-    internal static string RenderCallToolResult(CallToolResult result)
-    {
-        var parts = new List<string>();
-        foreach (ContentBlock block in result.Content)
-        {
-            string part = RenderBlock(block);
-            if (!string.IsNullOrEmpty(part))
-            {
-                parts.Add(part);
-            }
-        }
-
-        if (result.StructuredContent is { ValueKind: JsonValueKind.Object } structured)
-        {
-            parts.Add(structured.GetRawText());
-        }
-
-        string joined = string.Join("\n", parts);
-        return result.IsError == true && joined.Length > 0 ? $"[tool error] {joined}" : joined;
-    }
-
     private static string RenderContent(AIContent content) => content switch
     {
         TextContent text => text.Text ?? string.Empty,
@@ -64,20 +37,6 @@ internal static class ToolResultText
             : $"[tool error] {error.Message}",
         DataContent data => RenderDataContent(data),
         UriContent { Uri: { } uri } => uri.ToString(),
-        _ => string.Empty
-    };
-
-    private static string RenderBlock(ContentBlock block) => block switch
-    {
-        TextContentBlock text => text.Text ?? string.Empty,
-        EmbeddedResourceBlock { Resource: TextResourceContents textResource } => textResource.Text ?? string.Empty,
-        EmbeddedResourceBlock { Resource: BlobResourceContents blob } => RenderBinary(
-            blob.Uri,
-            blob.MimeType ?? "application/octet-stream",
-            blob.DecodedData.Length),
-        ImageContentBlock image => RenderBinary(null, image.MimeType, image.DecodedData.Length),
-        AudioContentBlock audio => RenderBinary(null, audio.MimeType, audio.DecodedData.Length),
-        ResourceLinkBlock link => link.Uri,
         _ => string.Empty
     };
 
@@ -99,12 +58,6 @@ internal static class ToolResultText
         return uri is null
             ? $"[binary content: {data.MediaType}, {data.Data.Length} bytes]"
             : $"{uri} [binary content: {data.MediaType}, {data.Data.Length} bytes]";
-    }
-
-    private static string RenderBinary(string? uri, string mediaType, int byteCount)
-    {
-        string placeholder = $"[binary content: {mediaType}, {byteCount} bytes]";
-        return uri is null ? placeholder : $"{uri} {placeholder}";
     }
 
     private static string RenderUnknown(object result)

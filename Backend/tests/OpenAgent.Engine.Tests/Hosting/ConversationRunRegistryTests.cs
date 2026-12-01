@@ -292,16 +292,22 @@ public sealed class ConversationRunRegistryTests
         // 回归：生产者 span 必须经 ActivitySource 创建（可被 OTLP 订阅导出）并挂在
         // HTTP 请求 activity 之下；轮次审计标签写入该 span，审计网关才能关联会话。
         // 旧实现用裸 new Activity()，监听器看不到、永不导出，会话身份全部丢失。
+        using Activity http = new("POST /api/v1/agent/chat/stream");
         Activity? exported = null;
         using ActivityListener listener = new()
         {
             ShouldListenTo = source => source.Name == "OpenAgent.Engine",
             Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
-            ActivityStarted = activity => exported = activity,
+            ActivityStarted = activity =>
+            {
+                if (activity.ParentSpanId == http.SpanId && activity.TraceId == http.TraceId)
+                {
+                    exported = activity;
+                }
+            },
         };
         ActivitySource.AddActivityListener(listener);
 
-        Activity http = new Activity("POST /api/v1/agent/chat/stream");
         http.Start();
         try
         {

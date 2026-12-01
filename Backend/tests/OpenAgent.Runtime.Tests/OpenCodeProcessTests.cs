@@ -59,7 +59,7 @@ public sealed class OpenCodeProcessTests : IDisposable
     public void Resolve_WindowsNpmPackageLayoutHit_ReturnsPackageBinary(string package)
     {
         string prefix = CreateDir("nodejs");
-        string executable = CreateFile("nodejs", "node_modules", package, "bin", "opencode.exe");
+        string executable = CreateFile("nodejs", "node_modules", package.Replace('/', Path.DirectorySeparatorChar), "bin", "opencode.exe");
         var spec = OpenCodeProcess.ResolveCore("opencode", [], [prefix], windows: true, npmDefaultRoot: CreateDir("npm"));
         Assert.Equal(executable, spec.FileName);
     }

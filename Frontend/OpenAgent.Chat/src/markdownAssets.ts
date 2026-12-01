@@ -151,20 +151,3 @@ export function rewriteMarkdownImages(
   })
   return result
 }
-
-/** 解析并整体重写：先并发解析所有引用，再把命中的替换为 blob URL 后返回新源文。 */
-export async function resolveMarkdownImages(
-  markdown: string,
-  resolver: MarkdownImageResolver,
-): Promise<string> {
-  const refs = extractImageRefs(markdown).filter(ref => !isSelfContainedImageRef(ref))
-  if (!refs.length) return markdown
-  const resolved = await Promise.all(refs.map(ref => resolver.resolve(ref).catch(() => undefined)))
-  const urlByRef = new Map<string, string>()
-  refs.forEach((ref, index) => {
-    const url = resolved[index]
-    if (url) urlByRef.set(ref, url)
-  })
-  if (!urlByRef.size) return markdown
-  return rewriteMarkdownImages(markdown, src => urlByRef.get(src))
-}

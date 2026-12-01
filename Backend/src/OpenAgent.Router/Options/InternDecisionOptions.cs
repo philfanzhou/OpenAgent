@@ -53,9 +53,6 @@ internal sealed class InternDecisionOptions
     /// </remarks>
     public string DefaultAgentDescription { get; set; } = "通用对话助手";
 
-    /// <summary>Whether an API key was found in the environment.</summary>
-    internal bool HasApiKey => !string.IsNullOrWhiteSpace(ResolveApiKey());
-
     /// <summary>Reads the API key from the environment, or <see langword="null"/>.</summary>
     internal static string? ResolveApiKey() =>
         NullIfBlank(Environment.GetEnvironmentVariable(ApiKeyEnvironmentVariable));

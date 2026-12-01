@@ -6,10 +6,10 @@ internal class RequestScope : IDisposable
     private readonly string _requestId;
     private bool _disposed;
 
-    public RequestScope(ShutdownService service, string requestType, string? traceId = null)
+    public RequestScope(ShutdownService service, string requestType)
     {
         _service = service;
-        _requestId = service.RegisterRequest(requestType, traceId);
+        _requestId = service.RegisterRequest(requestType);
     }
 
     public void Dispose()
