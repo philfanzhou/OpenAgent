@@ -121,7 +121,9 @@ public class DeploymentTopologyTests
             .Distinct(StringComparer.Ordinal)
             .ToArray();
 
-        Assert.Equal(3, referenced.Length);
+        Assert.Equal(
+            ["Backend/src/OpenAgent.Engine.Host/Dockerfile", "Backend/src/OpenAgent.Router/Dockerfile"],
+            referenced.Order(StringComparer.Ordinal));
         Assert.Contains("Backend/opencode.version", script, StringComparison.Ordinal);
         Assert.Contains("OPENCODE_VERSION=$opencode_version", script, StringComparison.Ordinal);
 
