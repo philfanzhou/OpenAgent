@@ -85,3 +85,9 @@ dotnet test Backend/OpenAgent.sln --no-build --no-restore \
 - 自动压缩执行：`Backend/src/OpenAgent.Runtime/OpenCode/OpenCodeRuntime.cs`（ACP 对端 OpenCode）。
 - 历史交互查询：`Backend/src/OpenAgent.Engine.Host/Endpoints/Conversations/ConversationEndpoints.cs`。
 - 测试：`Backend/tests/OpenAgent.Application.Tests/Conversation/`（History/、Lock/）。
+
+## 中断轮次与平台工具回执
+
+Engine 在用户轮次通过准入后持久化轮次标识、输入及开始时间，然后向客户端发送 started。平台工具通过授权检查并获得执行许可后，Engine 先保存操作标识，再调用工具，返回后保存展示用的结果。会话详情的 `turns` 字段按轮次返回这些记录。当前 Engine 活着且持有写入锁时，关闭浏览器后仍显示进行中。进程被终止后，操作系统释放锁，原会话显示已中断。没有回执的操作保留为待确认，读取详情只检查快照与锁。用户需到外部系统核对副作用。
+
+快照位于 `OpenCode:SessionStateRoot/turn-receipts`，按租户、用户和会话分目录，使用拥有者权限保护。重新部署时须保留该会话卷，将其纳入与聊天内容相同的备份和数据清理流程。历史记录从启用本功能后开始收集。直接由 OpenCode 或 Pi 发起的外部 MCP 调用不经过平台工具桥，首版只记录这些轮次的整体状态。

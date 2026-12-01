@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging;
 using OpenAgent.Application.Conversation.History;
 using OpenAgent.Application.Tooling.Abstractions;
 using OpenAgent.Application.Tooling.Invocation;
+using OpenAgent.Contracts.Conversation;
 using OpenAgent.Contracts.Requests;
 using OpenAgent.Contracts.Runtime;
 
@@ -13,6 +14,7 @@ internal sealed class RuntimePreparationScope(
     PlatformChatHistory history,
     ILogger logger) : IAsyncDisposable
 {
+    internal IConversationTurnWriter? TurnWriter { get; init; }
     internal List<AgentFeature> Features { get; } = [];
     /// <summary>本轮 Exclusive 工具共享的串行门；随轮次释放。</summary>
     internal SemaphoreSlim ExclusiveGate { get; } = new(1, 1);
@@ -86,6 +88,7 @@ internal sealed class RuntimePreparationScope(
         }
         await history.PersistAsync(responses, ct).ConfigureAwait(false);
         await history.CompleteAsync(_usage, InvocationRequest.Profile.Model.ModelId, ct).ConfigureAwait(false);
+        TurnWriter?.Finish("completed");
         _completed = true;
     }
 

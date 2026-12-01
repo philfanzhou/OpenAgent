@@ -15,6 +15,8 @@ public sealed record ConversationRecord
     public DateTimeOffset LastMessageAt { get; set; } = DateTimeOffset.UtcNow;
     public int MessageCount { get; set; }
     public List<ConversationMessage> Messages { get; set; } = [];
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<ConversationTurn>? Turns { get; init; }
     public List<ContextSummary> ContextSummaries { get; set; } = [];
 
     /// <summary>
@@ -45,5 +47,6 @@ public enum ConversationStatus
     Running = 0,
     Completed = 1,
     Failed = 2,
-    Cancelled = 3
+    Cancelled = 3,
+    Interrupted = 4
 }

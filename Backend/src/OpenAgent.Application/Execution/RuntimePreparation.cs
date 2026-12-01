@@ -31,8 +31,17 @@ internal sealed class RuntimePreparation(
     AgentAuthorizationGate authorization,
     IServiceProvider services,
     IOptions<AgentExecutionOptions> options,
-    ILogger<IsolatedToolFunction> logger)
+    ILogger<IsolatedToolFunction> logger,
+    IConversationTurnJournal? journal = null)
 {
+    internal async Task<IConversationTurnWriter?> BeginTurnAsync(TurnContext turn, string input, CancellationToken ct)
+    {
+        if (journal == null || string.IsNullOrEmpty(turn.ConversationId) || string.IsNullOrEmpty(turn.TenantId)
+            || turn.ConversationType is ConversationType.Internal or ConversationType.Channel) return null;
+        await EnsureConversationAsync(turn, input, ct).ConfigureAwait(false);
+        return journal.Begin(turn, input);
+    }
+
     internal Task EnsureConversationAsync(TurnContext turn, string query, CancellationToken ct)
     {
         return conversations.EnsureConversationAsync(turn, query, ct);
@@ -45,11 +54,12 @@ internal sealed class RuntimePreparation(
         string input,
         IReadOnlyList<FileAsset> attachments,
         Func<Exception, Exception> normalizeFailure,
+        IConversationTurnWriter? writer,
         CancellationToken ct)
     {
         files.Set(turn);
         PlatformChatHistory history = conversations.Create(turn, profile.Model.ModelId, input, attachments, profile.Model.Modality == ModelModality.Multimodal);
-        RuntimePreparationScope scope = new(history, logger);
+        RuntimePreparationScope scope = new(history, logger) { TurnWriter = writer };
         // 历史加载、平台工具发现与各 feature 工厂互不依赖（EF 仓储均按调用创建独立
         // DbContext），并行执行消除串行等待；结果仍按注册顺序合并，保持顺序与串行一致。
         // 任务在 try 内增量收集：工厂同步抛出时已启动的任务仍能进入统一的失败回收。
@@ -113,7 +123,7 @@ internal sealed class RuntimePreparation(
                 AIFunction function = (AIFunction)IsolatedToolFunction.Wrap(prepared,
                     policy.ToolCallTimeoutSeconds > 0 ? TimeSpan.FromSeconds(policy.ToolCallTimeoutSeconds) : Timeout.InfiniteTimeSpan,
                     ToolResultBudgets.Resolve(policy, tool.Name),
-                    ToolConcurrencyRules.Resolve(tool), scope.ExclusiveGate, logger);
+                    ToolConcurrencyRules.Resolve(tool), scope.ExclusiveGate, logger, scope.TurnWriter);
                 if (!names.Add(function.Name))
                 {
                     throw new InvalidOperationException("Duplicate runtime tool name: " + function.Name);

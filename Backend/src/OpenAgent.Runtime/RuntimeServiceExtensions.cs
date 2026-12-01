@@ -3,6 +3,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
+using OpenAgent.Contracts.Conversation;
 using OpenAgent.Contracts.Runtime;
 using OpenAgent.Runtime.OpenCode;
 using OpenAgent.Runtime.Pi;
@@ -53,6 +54,7 @@ public static class RuntimeServiceExtensions
                 && options.AllowedNativeTools.All(tool => !tool.Contains('{') && !tool.Contains('}')),
                 "Invalid OpenCode runtime configuration.")
             .ValidateOnStart();
+        services.TryAddSingleton<IConversationTurnJournal, ConversationTurnJournal>();
         services.TryAddSingleton<RuntimeToolBridge>();
         services.TryAddSingleton<OpenCodeProcessKeeper>();
         services.TryAddSingleton<OpenCodeSharedProcessKeeper>();

@@ -113,15 +113,27 @@ internal static class ConversationEndpoints
         [FromServices] IFileAssetService files,
         HttpContext context,
         string conversationId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        [FromServices] IConversationTurnJournal? journal = null)
     {
         var access = await FindOwnedAsync(queryService, runs, context, conversationId, cancellationToken)
             .ConfigureAwait(false);
         if (access.Failure != null)
             return access.Failure;
 
+        ConversationRecord WithTurns(ConversationRecord record, bool active)
+        {
+            var turns = journal?.Read(record.TenantId, record.UserId, record.ConversationId);
+            return record with
+            {
+                Turns = turns,
+                Status = !active && turns?.LastOrDefault() is { State: "interrupted" }
+                    ? ConversationStatus.Interrupted : record.Status
+            };
+        }
+
         if (access.Run == null)
-            return TypedResults.Ok(access.Record!);
+            return TypedResults.Ok(WithTurns(access.Record!, false));
 
         ConversationRun run = access.Run;
         ConversationRecord record = access.Record ?? new ConversationRecord
@@ -176,10 +188,10 @@ internal static class ConversationEndpoints
             var finalized = await FindOwnedAsync(queryService, runs, context, conversationId, cancellationToken)
                 .ConfigureAwait(false);
             if (finalized.Failure != null) return finalized.Failure;
-            if (finalized.Run == null) return TypedResults.Ok(finalized.Record!);
+            if (finalized.Run == null) return TypedResults.Ok(WithTurns(finalized.Record!, false));
         }
 
-        return TypedResults.Ok(record with
+        return TypedResults.Ok(WithTurns(record with
         {
             Status = ConversationStatus.Running,
             TraceId = run.Request.TraceId,
@@ -187,7 +199,7 @@ internal static class ConversationEndpoints
             LastMessageAt = run.StartedAt,
             MessageCount = messages.Count,
             Messages = messages
-        });
+        }, true));
     }
 
     private static async Task<IResult> ResumeStreamAsync(

@@ -7,6 +7,7 @@ using OpenAgent.Application.Conversation;
 using OpenAgent.Application.Observability;
 using OpenAgent.Capabilities.Files.Requests;
 using OpenAgent.Contracts.Configuration;
+using OpenAgent.Contracts.Conversation;
 using OpenAgent.Contracts.Requests;
 using OpenAgent.Contracts.Runtime;
 using OpenAgent.Contracts.Security;
@@ -135,6 +136,7 @@ public sealed class RuntimeAgentExecutor
         using CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(Math.Min(_limits.ExecutionTimeoutSeconds,
             profile.Runtime?.TurnTimeoutSeconds ?? _limits.ExecutionTimeoutSeconds)));
+        using IConversationTurnWriter? writer = await _preparation.BeginTurnAsync(turn, request.Query, deadline.Token).ConfigureAwait(false);
         yield return new AgentStreamEvent
         {
             Type = AgentStreamEventType.ExecutionStatus, Status = "started",
@@ -143,7 +145,7 @@ public sealed class RuntimeAgentExecutor
         Exception Normalize(Exception error) => error is OperationCanceledException && deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested
             ? new AgentException(AgentErrorCode.RuntimeExecutionTimeout, "Runtime execution exceeded its time limit.") : error;
         await using IAsyncEnumerator<AgentStreamEvent> admitted = ExecuteAdmittedAsync(
-            request, user, profile, turn, agentId, measurement, driver, Normalize, deadline.Token).GetAsyncEnumerator();
+            request, user, profile, turn, agentId, measurement, driver, Normalize, writer, deadline.Token).GetAsyncEnumerator();
         while (true)
         {
             bool available;
@@ -151,9 +153,12 @@ public sealed class RuntimeAgentExecutor
             {
                 available = await admitted.MoveNextAsync().ConfigureAwait(false);
             }
-            catch (OperationCanceledException) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+            catch (Exception error)
             {
-                throw new AgentException(AgentErrorCode.RuntimeExecutionTimeout, "Runtime execution exceeded its time limit.");
+                Exception failure = Normalize(error);
+                writer?.Finish(failure is OperationCanceledException ? "cancelled" : "failed");
+                if (!ReferenceEquals(error, failure)) throw failure;
+                throw;
             }
             if (!available) break;
             yield return admitted.Current;
@@ -163,6 +168,7 @@ public sealed class RuntimeAgentExecutor
     private async IAsyncEnumerable<AgentStreamEvent> ExecuteAdmittedAsync(
         AgentRequest request, IAgentUserContext user, AgentRuntimeProfile profile, TurnContext turn, string agentId,
         EngineMeter.EngineExecutionMeasurement measurement, IAgentRuntimeDriver driver, Func<Exception, Exception> normalizeFailure,
+        IConversationTurnWriter? writer,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -178,12 +184,12 @@ public sealed class RuntimeAgentExecutor
             TraceId = turn.TraceId,
             FileIds = request.FileIds
         };
-        if (resolved.FileIds.Count > 0)
+        if (writer == null && resolved.FileIds.Count > 0)
         {
             await _preparation.EnsureConversationAsync(turn, request.Query, cancellationToken).ConfigureAwait(false);
         }
         ResolvedFileRequest attachments = await _files.ResolveAsync(resolved, user, cancellationToken).ConfigureAwait(false);
-        await using RuntimePreparationScope scope = await _preparation.CreateAsync(profile, turn, user, request.Query, attachments.Files, normalizeFailure, cancellationToken).ConfigureAwait(false);
+        await using RuntimePreparationScope scope = await _preparation.CreateAsync(profile, turn, user, request.Query, attachments.Files, normalizeFailure, writer, cancellationToken).ConfigureAwait(false);
         IAsyncEnumerator<AgentStreamEvent> events = driver.RunAsync(scope.InvocationRequest, cancellationToken).GetAsyncEnumerator();
         using ToolAuditTrail tools = new(turn, user.Username);
         bool finalized = false;
