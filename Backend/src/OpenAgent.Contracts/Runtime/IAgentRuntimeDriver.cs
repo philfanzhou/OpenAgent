@@ -6,6 +6,8 @@ namespace OpenAgent.Contracts.Runtime;
 /// <summary>推理运行时边界；平台负责已授权的输入、工具和持久化，驱动不暴露协议类型。</summary>
 public interface IAgentRuntimeDriver
 {
+    string Provider => "OpenCode";
+
     IAsyncEnumerable<AgentStreamEvent> RunAsync(
         RuntimeInvocation invocation,
         CancellationToken cancellationToken = default);
@@ -25,6 +27,12 @@ public sealed record RuntimeInvocation(
 
     /// <summary>终态事件被消费后提交平台历史，返回新的检查点；失败必须丢弃运行时状态。</summary>
     public Func<CancellationToken, Task<string?>>? CommitAsync { get; init; }
+
+    /// <summary>Bind the turn's platform file tools after acquiring the workspace, before exposing the MCP bridge.</summary>
+    public Func<IRuntimeWorkspaceFiles, CancellationToken, Task<RuntimeFilePreparation>>? PrepareFilesAsync { get; init; }
+
+    /// <summary>引擎登录名（如 Keycloak/SSO 账号），供审计桥把工具调用关联到真实账号；缺省为空。</summary>
+    public string? Username { get; init; }
 }
 
 public sealed record RuntimeMessage(

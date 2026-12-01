@@ -1,6 +1,7 @@
 using OpenAgent.Application.Tests.TestDoubles;
 using System.Collections.Concurrent;
 using System.Text.Json;
+using System.Net.Http.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Hosting.Server;
@@ -21,11 +22,12 @@ using OpenAgent.Contracts.Security;
 using OpenAgent.Application.Conversation.Store;
 using OpenAgent.Application.Execution;
 using OpenAgent.Application.Exten;
-using OpenAgent.Application.ModelProviders;
-using OpenAgent.Application.Observability;
 using OpenAgent.Application.Runtime.Agent;
 using OpenAgent.Engine.Host.Streaming;
 using OpenAgent.Engine.Host;
+using OpenAgent.Engine.Host.Endpoints.Chat;
+using OpenAgent.Engine.Host.Endpoints.Conversations;
+using OpenAgent.Engine.Host.Middleware;
 using OpenAgent.Engine.Hosting;
 using Xunit;
 
@@ -80,6 +82,8 @@ public sealed class SseToolStreamingTests
         (string _, JsonElement doneData) = Assert.Single(frames, frame => frame.Event == "done");
         Assert.True(doneData.GetProperty("done").GetBoolean());
         Assert.Equal("tool-shape-conversation", doneData.GetProperty("conversationId").GetString());
+        // 正常结束的 done 不带 status，载荷与引入取消状态之前一致。
+        Assert.False(doneData.TryGetProperty("status", out _));
     }
 
     [Fact]
@@ -187,6 +191,7 @@ public sealed class SseToolStreamingTests
     internal sealed class StreamingHost : IAsyncDisposable
     {
         private readonly WebApplication _application;
+        private readonly CapturingLoggerProvider _loggerProvider;
 
         private StreamingHost(
             WebApplication application,
@@ -195,7 +200,7 @@ public sealed class SseToolStreamingTests
         {
             _application = application;
             Store = store;
-            Logs = loggerProvider.Logs;
+            _loggerProvider = loggerProvider;
             Client = new HttpClient { BaseAddress = new Uri(Endpoint) };
         }
 
@@ -203,7 +208,9 @@ public sealed class SseToolStreamingTests
 
         internal HttpClient Client { get; }
 
-        internal IReadOnlyList<CapturedLog> Logs { get; }
+        internal IServiceProvider Services => _application.Services;
+
+        internal IReadOnlyList<CapturedLog> Logs => _loggerProvider.Logs;
 
         internal string Endpoint => _application.Services
             .GetRequiredService<IServer>()
@@ -215,7 +222,9 @@ public sealed class SseToolStreamingTests
             Dictionary<string, string?>? settings = null,
             Action<IServiceCollection>? configure = null,
             LlmConfig? model = null,
-            IAgentUserContext? user = null)
+            IAgentUserContext? user = null,
+            Action<WebApplication>? configureApplication = null,
+            bool useConversationRuns = false)
         {
             var builder = WebApplication.CreateBuilder(new WebApplicationOptions
             {
@@ -224,6 +233,8 @@ public sealed class SseToolStreamingTests
             builder.WebHost.UseKestrel().UseUrls("http://127.0.0.1:0");
 
             var capture = new CapturingLoggerProvider();
+            // Match Program.cs so the real file-transfer fixture can exercise >30 MiB uploads.
+            builder.WebHost.ConfigureKestrel(options => options.Limits.MaxRequestBodySize = 256L * 1024 * 1024);
             builder.Services.AddSingleton<ILoggerProvider>(capture);
             builder.Services.AddSingleton(capture);
 
@@ -246,8 +257,6 @@ public sealed class SseToolStreamingTests
             builder.Services.RemoveAll<AgentRuntimeResolver>();
             builder.Services.AddSingleton<IAgentRuntimeResolver>(
                 new StaticRuntimeResolver(agentConfig ?? new AgentConfig { MaxTurns = 4 }, model));
-            builder.Services.RemoveAll<IAgentChatClientFactory>();
-            builder.Services.AddSingleton<IAgentChatClientFactory>(new Factory(new ThrowingChatClient()));
             builder.Services.RemoveAll<IConversationStore>();
             builder.Services.AddSingleton<IConversationStore, InMemoryConversationStore>();
             builder.Services.RemoveAll<IFileAssetRepository>();
@@ -256,21 +265,61 @@ public sealed class SseToolStreamingTests
             // 中文 SSE 文案）；此前用无参 AddAgentErrorHandling 导致流式错误帧走默认
             // ProblemDetails 投影，测试宿主与生产行为不一致。
             builder.Services.AddEngineErrorHandling();
+            if (useConversationRuns)
+            {
+                builder.Services.AddSingleton<ConversationRunRegistry>();
+                builder.Services.AddHostedService(services => services.GetRequiredService<ConversationRunRegistry>());
+            }
 
             // 附加替换位于全部默认注册之后（RemoveAll 类替换才能生效）。
             configure?.Invoke(builder.Services);
+            if (useConversationRuns)
+            {
+                // The in-memory store uses this identity in the producer's background scope.
+                builder.Services.RemoveAll<ICurrentUserContext>();
+                builder.Services.AddSingleton<ICurrentUserContext>(new FixedCurrentUserContext());
+            }
             WebApplication application = builder.Build();
             // 本测试宿主环境下 WebHost.UseUrls 会被默认地址（localhost:5000）覆盖，
             // 并发跑多个宿主时必然端口冲突；Build 后显式写 Urls 才稳定生效。
             application.Urls.Clear();
             application.Urls.Add("http://127.0.0.1:0");
             application.UseAgentErrorHandling();
+            configureApplication?.Invoke(application);
+            if (useConversationRuns)
+            {
+                application.Use((context, next) =>
+                {
+                    context.Features.Set(new AgentRequestFeature(Guid.NewGuid().ToString("N"), user ?? User));
+                    return next(context);
+                });
+                var routes = application.MapGroup("/api/v1/agent");
+                routes.MapAgentChat();
+                routes.MapConversations();
+            }
+            else
+            {
+                MapDirectStream(application, user);
+            }
+            await application.StartAsync().ConfigureAwait(false);
+            var store = Assert.IsType<InMemoryConversationStore>(
+                application.Services.GetRequiredService<IConversationStore>());
+            return new StreamingHost(
+                application,
+                store,
+                application.Services.GetRequiredService<CapturingLoggerProvider>());
+        }
+
+        private static void MapDirectStream(WebApplication application, IAgentUserContext? user) =>
             application.MapPost("/api/v1/agent/chat/stream",
                 async (HttpContext context, RuntimeAgentExecutor executor, CancellationToken ct) =>
             {
+                ChatRequest? input = context.Request.HasJsonContentType()
+                    ? await context.Request.ReadFromJsonAsync<ChatRequest>(ct).ConfigureAwait(false) : null;
                 var request = new AgentRequest
                 {
-                    Query = "hello",
+                    Query = input?.Message ?? "hello",
+                    FileIds = input?.FileIds ?? [],
                     AgentId = "default",
                     LlmProfileId = "test-profile",
                     ConversationId = context.Request.Headers["X-Conversation-Id"].FirstOrDefault()
@@ -285,22 +334,22 @@ public sealed class SseToolStreamingTests
                     context.RequestServices.GetRequiredService<ILogger<StreamingHost>>(),
                     ct).ConfigureAwait(false);
             });
-            await application.StartAsync().ConfigureAwait(false);
-            var store = Assert.IsType<InMemoryConversationStore>(
-                application.Services.GetRequiredService<IConversationStore>());
-            return new StreamingHost(
-                application,
-                store,
-                application.Services.GetRequiredService<CapturingLoggerProvider>());
-        }
 
         internal async Task<List<(string Event, JsonElement Data)>> PostStreamAsync(
-            string conversationId)
+            string conversationId, IReadOnlyList<string>? fileIds = null, string? message = null, string? runtimeId = null)
         {
             using HttpRequestMessage request = new(
                 HttpMethod.Post,
                 "/api/v1/agent/chat/stream");
             request.Headers.Add("X-Conversation-Id", conversationId);
+            if (fileIds is not null || message is not null || runtimeId is not null)
+            {
+                request.Content = JsonContent.Create(new ChatRequest
+                {
+                    Message = message ?? "hello", FileIds = fileIds?.ToList() ?? [],
+                    Context = runtimeId is null ? null : new() { ["runtimeId"] = runtimeId }
+                });
+            }
             using HttpResponseMessage response = await Client.SendAsync(
                 request,
                 HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
@@ -337,21 +386,6 @@ public sealed class SseToolStreamingTests
             await _application.DisposeAsync().ConfigureAwait(false);
         }
 
-        internal sealed class ThrowingChatClient : IChatClient
-        {
-            public Task<Microsoft.Extensions.AI.ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default) =>
-                throw new InvalidOperationException("Chat inference must run through the runtime driver.");
-
-            public IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default) =>
-                throw new InvalidOperationException("Chat inference must run through the runtime driver.");
-
-            public object? GetService(Type serviceType, object? serviceKey = null) => null;
-
-            public void Dispose()
-            {
-            }
-        }
-
         private sealed class StaticRuntimeResolver(AgentConfig config, LlmConfig? model) : IAgentRuntimeResolver
         {
             public Task<AgentRuntimeProfile> ResolveAsync(
@@ -367,17 +401,6 @@ public sealed class SseToolStreamingTests
                 });
         }
 
-        private sealed class Factory(IChatClient provider) : IAgentChatClientFactory
-        {
-            public IChatClient Create(LlmConfig llm, LlmInteractionCapture? capture = null) =>
-                provider;
-
-            public IChatClient CreateSummarizationClient(
-                LlmConfig llm,
-                ContextPolicy? policy,
-                LlmInteractionCapture? capture = null) => provider;
-        }
-
         private sealed class FixedCurrentUserContext : ICurrentUserContext
         {
             public string UserId => User.UserId;
@@ -389,6 +412,9 @@ public sealed class SseToolStreamingTests
 
         private sealed class EmptyFileAssetRepository : IFileAssetRepository
         {
+            public Task<IReadOnlyList<FileAsset>> ListRecentOutputsAsync(
+                string conversationId, string tenantId, string userId, int limit, CancellationToken cancellationToken) =>
+                Task.FromResult<IReadOnlyList<FileAsset>>([]);
             public Task CreateAsync(FileAsset asset, CancellationToken cancellationToken) =>
                 Task.CompletedTask;
 

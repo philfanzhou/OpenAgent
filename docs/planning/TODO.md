@@ -7,7 +7,62 @@
 - `[x]` 表示已合并并有验收记录；`[ ]` 表示仍有工作。下列未完成任务默认状态为**待开发**、负责人为**未分配**，不能用已有 PR 代替分派或验收。
 - 领取任务时在该项补充“负责人 / 状态（待开发、开发中、待评审、待验证、阻塞） / 实现 PR / 验收证据”；有阻塞需记录原因与依赖 ID。
 - 每项独立 PR；写明拥有目录、共享文件、契约、验证和回退。公共 DTO、Host Program、项目/包引用、数据库模型/迁移及前端 app 由集成人协调。同一文件的迁移先合入共同基线。
-- 后端范围以下以 `Backend/src/OpenAgent.*` 为根，前端以 `Frontend/OpenAgent.Chat/src/` 为根。结构迁移保持协议和行为兼容；功能/schema 变化单独验收及制定回退方案。
+- 后端范围以下以 `Backend/src/OpenAgent.*` 为根，前端以 [OpenAgent.Chat 的 src](https://github.com/philfanzhou/OpenAgent.Chat/tree/main/src) 为根。结构迁移保持协议和行为兼容；功能/schema 变化单独验收及制定回退方案。
+
+## OpenAgent 稳定性修复计划（2026-11-25）
+
+**实施范围仅限 11 月 24 日邮件《OpenAgent平台开发任务支持》及其两份 Markdown 附件明确提出的修复和验收项。** 条目编号采用详细版，首批顺序采用简要版的建议。每处改动对应到附件条目及其验收条件。关联 GitHub Issue 和 PR 用于核对当前状态、已合入内容及重叠范围。GitHub `dev` 核对基线为 `87319d1e`。当前修复在本地 worktree，等待推送确认。 [dev 基线](https://github.com/philfanzhou/OpenAgent/commit/87319d1e)
+
+### 实施顺序
+
+1. **首批先做第 2 项**。用本地 HTTP 和 OTLP 接收端建立审计回归测试，再补告警。第 3 项可先核对事件来源并确认去重规则。第 5 项可先做导出监测，本地补传演练通过后再安排测试环境切换。
+2. **第二批补齐已知缺口**。优先复核第 4 项的 S3 故障路径和第 6、7 项与 PR #308 的分工。第 8、9、11、12、13 项按各自前置条件拆分交付。第 10 项先量化容量和恢复成本，清理策略另行确认。
+3. **第 1 项先做适配器验证**。验证 Pi 的 ACP 与平台工具能力后再做产品接入。上线验收依赖第 2、3 项及第 4 项的归档故障隔离。
+
+### 首批审计修复
+
+| 附件项 | 状态与主责范围 | 实施与验收 |
+|---|---|---|
+| **2 · 轮次审计身份防回归** | 建议首做，待确认。Application/Observability、Application/Execution、Engine.Host 的续播端点及 Engine.Tests。`f22d7ec5` 已修复生产者 span 的导出，仍缺失败告警和真实导出验证。 [修复提交](https://github.com/philfanzhou/OpenAgent/commit/f22d7ec5) · [相关 Issue #267](https://github.com/philfanzhou/OpenAgent/issues/267) | 执行步骤见下文。复用生产宿主的 OTLP 注册与现有 HTTP 测试夹具。 |
+| **3 · 原生工具和外部 MCP 审计** | 待确认平台工具去重规则。Application/Observability 与 Runtime 工具事件。现有 `OpenAgent` 工具源和 Engine 的订阅不匹配，待结束记录跨轮次共享。 [相关 Issue #278](https://github.com/philfanzhou/OpenAgent/issues/278) | 通过宿主已订阅的源导出，按轮次及调用 ID 配对和收尾。单测仅监听宿主实际订阅的源，并验证审计源均在宿主订阅列表内。实测原生、外部 MCP、平台工具、同 ID 并发轮次、取消和异常。校验孤立结果不生成记录，平台工具每次调用只显示一条，属性名与脱敏规则兼容审计网关。 |
+| **5 · 审计导出告警与补传** | 待开发。Engine/Hosting、Collector 和部署配置。现有 PR #313 面向 `main`，涉及 OTLP 信号、认证和关联。 [相关 PR #313](https://github.com/philfanzhou/OpenAgent/pull/313) | 先验证 trace 导出失败的限频告警与计数，再配置持久队列、重试、容量与队列监控。使用 traces 专用端点，保留网关协议和认证契约。测试环境模拟网关离线、产生会话和工具记录、重启 Collector、恢复网关，逐条核对补传与归属。上线前确认数据目录访问权限、容量和保留期。同步清理无效环境变量和无来源订阅。回退时让 Engine 和 Router 重新直连原网关。 |
+
+### 第 2 项实施与验收
+
+1. 复用 `Backend/tests/OpenAgent.Engine.Tests/Hosting/OtlpLogExportIntegrationTests.cs` 的接收端和现有 SSE 测试夹具，用真实聊天 HTTP 路由、生产宿主的 tracing 注册和 fake runtime。解析收到的 OTLP traces，断言 `OpenAgent.ConversationRun` 来自 `OpenAgent.Engine`，携带会话和用户标签，与聊天 HTTP span 同属一个 TraceId，且该 HTTP span 是其直接父级。
+2. 在测试工作区临时将生产者换回事故时的裸 `new Activity()`，确认上一步因为收不到有效的生产者 span 失败。撤回实验性改动后重新跑通。
+3. 让 `Backend/src/OpenAgent.Application/Observability/AuditActivityEnrichment.cs` 的 `Publish` 报告身份写入结果。`RuntimeAgentExecutor` 仅在宿主配置了 traces 导出且写入失败时，记录有固定 EventId 的限频 Warning。验证健康轮次、未配置导出、无 Activity、裸 Activity 及连续失败，确认失败告警不影响聊天响应。实际导出由接收端测试判定。
+4. 发真实工具桥请求，验证 `/runtime-tools` 的 HTTP span 有会话 ID 与工具名。为已通过归属校验的续播请求补会话标签，验证 `GET /api/v1/agent/conversations/{conversationId}/stream` 实际导出该标签。跨服务父子关系由第 11 项验收。
+5. 运行 Application、Engine 的相关测试及架构门禁，记录命令、结果和反例。回退以本项 PR 为单位。涉及生产的审计与 Auto 检查在部署后单独记录。
+
+### 其余任务与前置条件
+
+| 附件项 | 状态与主责范围 | 实施与验收 |
+|---|---|---|
+| 1 · Pi 运行时 | 待调研。Runtime、Engine 的运行时配置和 Chat 选择入口。上线前完成第 2、3 项及第 4 项归档故障验收。 | 固定 Pi 和适配器版本，先验证握手、取消、续聊与工具桥。允许用户选择运行时，默认仍为 OpenCode。用同一套 Agent 验证两种运行时的聊天、工具、文件和审计，再验已有会话切换后保留会话 ID、历史及附件，且不重放历史工具。 |
+| 4 · 自动归档故障隔离 | 部分合入。Capabilities/Files、Runtime 和 Engine.Tests。#320 已隔离部分保存和恢复失败，`FileExchangeContext.SaveOutputsAsync` 仍需验证对象存储写入故障与独立时间预算。 [PR #320](https://github.com/philfanzhou/OpenAgent/pull/320) | 用真实 S3 兼容存储注入写入失败、超时及恢复，验证 SSE 正常结束、正文持久化、失败附件无下载链接、显式发布明确失败且恢复后可重试。另验用户取消语义。 |
+| 6 · ACL 数据不可用 | 待开发。Router/Security、Agent 列表和选择入口。PR #308 未涉及 Router 文件。 [Issue #265](https://github.com/philfanzhou/OpenAgent/issues/265) · [PR #308](https://github.com/philfanzhou/OpenAgent/pull/308) | 区分无 ACL、拒绝和读取故障。故障时使用有效快照，缺快照时明确返回 503。验证冷缓存、短暂故障、快照过期和撤权，核对列表、显式选择、Auto 候选与 fallback 的权限一致性。 |
+| 7 · Engine 直连授权 | 待核对。部署入口、Router 与 Engine.Host。先复核 PR #308 的执行授权覆盖，以及生产允许直连的端点。 [Issue #265](https://github.com/philfanzhou/OpenAgent/issues/265) · [PR #308](https://github.com/philfanzhou/OpenAgent/pull/308) | 明确 Agent 授权规则由谁执行。用同一身份验证 Router 和获准的直连入口，允许与拒绝结果一致，文件分享和服务间接口继续可用。 |
+| 8 · `intern-decision` 稳定与安全 | 待开发。Router/Providers、Agent 选择及部署配置。调整默认地址前先设置并验证目标环境的显式配置。 | 复用受控 HTTP handler，收敛超时，添加有界熔断，保护日志与授权候选。用本地假服务验证重定向、故障、恢复、超时与取消，验证 Auto 正常选路及故障时的授权回退。 |
+| 9 · Router 容器降权 | 待开发。Router 镜像、生产与预览 Compose。第 13 项的 Router 子项归此交付。 | 验证非 root、能力移除、提权限制和只读根文件系统。按需配置可写路径，实测健康、转发、Auto 与 SSE。 |
+| 10 · 文件容量与保留 | 先度量，待业务和运维确认保留及删除策略。Capabilities/Files、Framework 与对象存储。 [历史 Issue #185](https://github.com/philfanzhou/OpenAgent/issues/185) | 先量化新增量、占用量、恢复耗时和查询上限。规则确认后验证过期无引用文件可清理，已发布文件、有效分享及续聊素材仍可访问。 |
+| 11 · 跨组件追踪关联 | 待验证。Router 转发、Engine.Host、Runtime 工具桥。先确认审计网关的归集规则，第 2 项负责续播会话标签。 [相关 Issue #267](https://github.com/philfanzhou/OpenAgent/issues/267) | 用 OTLP 记录实际父子关系再补上下文传播和追踪 ID 校验。真实链路验证 Router、Engine 和桥属于同一 trace，并发及连续轮次归属正确，现有审计标签兼容。 |
+| 12 · Router 运行问题 | 待拆分。Router 限流、SSE 转发、实例隔离、Router 与 Engine 的角色解析。 | 分别验证各入口限流不影响正常轮询及上传，有心跳的 SSE 可完成，单次故障不误摘除实例，持续故障可隔离并恢复。角色规则先对照实际 IdP 声明，再验证两端对同一令牌的结果。 |
+| 13 · Redis 与 Keycloak 配置 | 待安排维护窗口。基础设施 Compose。Router 降权归第 9 项，无效 OTLP 环境变量归第 5 项。 | 明确所有 Redis 客户端和备份恢复步骤，再统一切换认证、收紧网络暴露与注册表地址范围。Keycloak 管理员凭据由部署配置提供。切换后验证内部连接、路由、权限及 Auto。 |
+
+### 验收记录
+
+下表记录当前交付状态。上面的计划表保留邮件核对时的起点。
+
+| 邮件条目 | 本地验证 | 待验收或待决定 |
+|---|---|---|
+| 1 · Pi | 真实适配器 0.1.8 通过建会、关闭、平台历史重放、图片输入、HTTP MCP 调用、流式正文和取消。真实 OpenCode 和 Pi 连接同一个回环模型，已验证在同一个 Engine 会话切换后保留历史及 Agent，旧工具调用未重复执行。试点镜像已本地构建并核对版本。 | 试点环境待验收实际模型、文件交付、压缩后续聊及审计结果。 |
+| 2、3、5、11 · 审计 | 本地 OTLP 检查 Router 到 Engine 和对话轮次的父子关系、聊天、续播、原生工具、外部 MCP、工具桥和导出失败告警及计数。Collector 在网关离线时接收两条测试记录，重建后补传成功。 | 在真实审计台核对平台工具去重、脱敏和会话归集。Collector 切换前由运维确定队列容量与保留期。 |
+| 4 · 自动归档 | 隔离 SeaweedFS 的真实 S3 拒绝写入时，SSE 正常结束且正文持久化，文件保持未关联。恢复写权限后存储对象读取成功。独立时限和调用者取消均有回归。 | 部署后随业务链路验收。 |
+| 6、7、8、9、12、13 · Router 与部署 | ACL 快照和熔断由本地测试验证。Nginx、Router 和 Redis 容器用同一身份验证两个公开入口均执行 Agent ACL，分享仍可访问；另实测 Auto 和 SSE 转发。Router 实际转发测试覆盖空闲连接释放、心跳保活、31 MiB 上传、会话轮询及分类限流。容器 UID 非 0、有效 capabilities 为 0、禁止提权且根目录只读。Redis 拒绝未认证请求、接受认证 PING 且无宿主端口。 | 生产入口授权、实际 IdP 声明、决策服务合同、Redis 切换及 Keycloak 现有账号轮换，需要对应环境和维护窗口。 |
+| 10 · 文件保留 | 25 个历史成品仅查询 8 个候选并读取 2 个对象。记录上传数量、字节数和恢复耗时。容量盘点查询已在 PostgreSQL 验证消息、有效分享、续聊、无引用成品和其他资产。 [容量与保留盘点](../database/tables/FileAssets.md#容量与保留盘点) | 实际存量占用由对象存储观测。删除对象需先确定保留期限、引用标准和清理规则。 |
+
+每个 PR 记录负责人、基线、改动范围、本地验证命令、结果和回退方式。涉及 Engine、Runtime 或 Router 的发布在获准的环境执行附件附 A 的回归。发送一条含工具调用的消息，确认审计库收到新会话与工具记录并在审计台可见，再新建 Auto 会话验证实际路由。生产验收结果在发布后单独登记。 [部署与回退](../operations/deployment.md)
 
 ## 已完成基线
 
@@ -51,7 +106,9 @@
 - [ ] **ACP-R03 验证与交付**：真实进程/本地模型/平台 C# 工具、取消、历史续聊、HTTP/SSE；补齐配置、镜像与文档；已移除 MAF 回归快照，补充免 Docker 本机组合、前端默认模型选择、真实 Skill/MCP 原生调用与真实 Anthropic 兼容模型验收。
 - [ ] **ACP-R04 运行时延迟优化**（工作区与原生 session 复用已本地验证，待 [PR #297](https://github.com/philfanzhou/OpenAgent/pull/297) 评审）：进程与工作区统一由 `OpenCodeProcessKeeper` 创建、复用和回收；同一归属/配置/Skill 内容复用固定 cwd，检查点一致时通过 `session/resume` 延续原生历史，每轮轮换工具 bearer；平台提交成功后才确认可复用。默认空闲保留 300 秒、最多 16 个空闲会话，可设 0 关闭。保留已有并行准备、Skill/配置缓存与共享 MCP 桥。实现与本地验证见 [OpenCode 运行时](../integrations/opencode-runtime.md)；版本/压缩/工具 schema 变化、取消或提交失败均重建/回收；简要说明见 [简要调研](architecture/acp-latency.md)。
 - [ ] **ACP-R05 OpenCode 进程环境隔离跟进**（N02 实现待评审；最终多租户隔离待 N16.2 部署验收）：实测 Windows + OpenCode 1.19.3 下子进程无视平台设置的 HOME/USERPROFILE，扫描并加载宿主用户 `.claude/skills`、`.agents/skills`（26 个技能进入上下文）。需上游确认 homedir 解析机制或平台侧进一步收紧；同项跟进空闲进程持续外呼与 CPU 空转（当前按时限与数量上限保活）。证据为 PR #243 的实测结论。
-- [ ] **ACP-R06 镜像版本锁定与发布流水线**（待评审）：`Backend/opencode.version` 作为内嵌 OpenCode 版本的单一事实源（当前 1.19.3），`scripts/build-images.*` 读取并经 `OPENCODE_VERSION` 注入 Engine 构建、附带版本 label；`v*.*.*` 标签触发 Release 工作流，先以 `--target runtime-tests` 真实进程回归门禁，再把 engine/router/chat 推送 GHCR（Engine 标签带 `-oc<版本>` 后缀）并附 Compose 部署包制品。负责人：ZCode；实现 PR：[#247](https://github.com/philfanzhou/OpenAgent/pull/247)。验收：部署脚本测试 12/12 通过（WSL）；WSL Docker runtime-tests 以钉住 1.19.3 实测通过，镜像 label 核对一致；远端打 tag 的首次发布待验收。
+- [ ] **ACP-R06 镜像版本锁定与发布流水线**（待评审）：`Backend/opencode.version` 作为内嵌 OpenCode 版本的单一事实源（当前 2.4.3），`scripts/build-images.*` 读取并经 `OPENCODE_VERSION` 注入 Engine 构建、附带版本 label；`v*.*.*` 标签触发 Release 工作流，先以 `--target runtime-tests` 真实进程回归门禁，再把 engine/router/chat 推送 GHCR（Engine 标签带 `-oc<版本>` 后缀）并附 Compose 部署包制品。负责人：ZCode；实现 PR：[#247](https://github.com/philfanzhou/OpenAgent/pull/247)。验收：部署脚本测试 12/12 通过（WSL）；WSL Docker runtime-tests 以钉住 1.19.3 实测通过，镜像 label 核对一致；远端打 tag 的首次发布待验收。
+
+- [ ] **ACP-R07 压缩审计与原生会话持久恢复**（本地实现，未合并/部署）：基线 `dev@8a8172df`，分支 `codex/remove-platform-model-compaction`，负责人 Codex。范围：Contracts 压缩事件、Application 持锁审计、Runtime/OpenCode 标准事件与 v1 原生导出适配、Engine SSE/状态卷、Chat 时间线。平台摘要客户端/策略/手动接口已删除；展示摘要不充当恢复快照。验收与降级规则见 [会话文档](../modules/conversation.md#上下文压缩)。真实 1.19.3 + 本地确定性模型已验证自动压缩后跨进程恢复、缺失/拒绝恢复时回放及取消作废；正式环境、共享存储与 Windows 卷权限待验收。回退必须保留数据库会话记录及状态卷。
 
 本轮已按评审意见移除 MAF 推理栈（Application 内 Microsoft.Agents.AI 全系引用、进程内推理循环与平台侧 MCP 工具代理，原 A09 的 Application 部分），并支持外部 MCP server 经 ACP session/new 透传、Skill 工作区物化。Runtime 由独立设置页管理，聊天顶部选择已保存的 Runtime 和模型连接；已移除 Agent 编辑器中的 OpenCode 配置，补充实际 ACP 握手身份的展示与持久化。不代表 A02 的并发容量/隔离攻击验证、A04 Worker、A05 分布式 RunGrant、A06 事件重放或 A08 人工审批已完成；原任务保留未完成状态，具体验收边界以实测记录为准。
 
@@ -95,9 +152,9 @@
 
 以下任务不涉及要移除的执行路径，可独立推进；目标目录不表示已经存在。
 
-- [ ] **S02 / T11** — Host/Extensions 端点归 Endpoints 对应域与 Admin/{Agents,Models,Mcp,Rag,Skills}；流式 writer/headers/heartbeat/payload 归 Streaming（负责人：zzyyu；状态：待评审；实现 PR：[#301](https://github.com/philfanzhou/OpenAgent/pull/301)；验收证据：路由/认证矩阵由 `MapAgentEndpoints_PreservesBusinessRouteContract` 逐条锁定并通过；SSE headers/心跳/done 终态测试通过；全量构建 0 警告 0 错误，测试 968 通过 / 0 失败 / 28 既有环境依赖跳过；RAG 端点按范围限制原文留在门面文件）
+- [x] **S02 / T11** — Host/Extensions 端点归 Endpoints 对应域与 Admin/{Agents,Models,Mcp,Rag,Skills}；流式 writer/headers/heartbeat/payload 归 Streaming（负责人：zzyyu；已合并；实现 PR：[#301](https://github.com/philfanzhou/OpenAgent/pull/301)；验收证据：路由/认证矩阵由 `MapAgentEndpoints_PreservesBusinessRouteContract` 逐条锁定并通过；SSE headers/心跳/done 终态测试通过；全量构建 0 警告 0 错误，测试 968 通过 / 0 失败 / 28 既有环境依赖跳过；RAG 端点按范围限制原文留在门面文件）
   依赖与验收：协调 I03；保留 Map* 汇总、认证、Development-only 管理映射及 HTTP/SSE 顺序与 done
-- [ ] **S03 / T12** — Host/Skills/SkillPackageManagementService 归 Engine/Management/Skills；Contracts 提供纯命令/结果，Host 只映射 HTTP
+- [ ] **S03 / T12** — Host/Skills/SkillPackageManagementService 归 Engine/Management/Skills；Contracts 提供纯命令/结果，Host 只映射 HTTP（负责人：zzyyu；状态：待评审；实现 PR：[#303](https://github.com/philfanzhou/OpenAgent/pull/303)；验收证据：服务实现与包解析代码逐字搬运；SkillPackageManagementServiceTests 10 项（上传/安装/更新/删除/版本冲突/失败清理）与 AgentSkillPackageArchiveTests 9 项通过；全量构建 0 警告 0 错误，测试 971 通过 / 0 失败）
   依赖与验收：依赖 S02；Engine internal 实现；验证上传更新删除、绑定、版本冲突与失败清理
 - [x] **S04 / T13** — Host/Files 的 S3FileObjectStore、S3Presigner、存储 Options/Validator 归 Framework/ObjectStorage；健康检查归 Host/Health（负责人：zzyyu；已合并；实现 PR：[#299](https://github.com/philfanzhou/OpenAgent/pull/299)；验收证据：实现代码逐字搬运，对象键/元数据/限制/错误信封不变并由迁移后 4 个单测覆盖；全量构建 0 警告 0 错误，测试 968 通过 / 0 失败 / 28 既有环境依赖跳过；本机无 Docker，真实 MinIO 往返待部署环境验证；主干不存在 S3Presigner，无可迁移对象；CI 全绿）
   依赖与验收：可独立推进；AWSSDK.S3 同迁、Host 注册门面保留且不双注册；上传下载、签名、校验与 readiness 一致
@@ -141,3 +198,30 @@
 - 范围：Runtime/OpenCode、Runtime.Tests、Engine 开发/镜像配置与 Data Protection 卷挂载。底层原生工具默认拒绝、宿主显式授权原生执行、显式 Skill 路径/名称授权、关闭外部/祖先扫描、私有 profile/tmp、链接拒绝与 Skill 副本、非 root 服务身份。N02 不修改 SDK、依赖白名单或 RAG；Runner 移除随最新 dev 合入。
 - 对外行为：开发配置保留显式允许 read/edit/write/bash，Node/Python 实际执行走 OpenCode，Runner 不作为方案或兜底；已有 Unix workspace 需服务账户独占（0700），已有密钥卷需迁移权限。保持 KeepAliveSeconds=0，不启用整个 Worker/RunGrant 架构。
 - 验收与反例：[运行时验证和支持模式](../integrations/opencode-runtime.md#n02宿主继承缓解与受支持模式)；部署与回退：[服务身份及密钥卷](../operations/deployment.md#opencode-服务身份与已有密钥卷)。标准 Docker 测试/发布镜像已在本机构建；Windows、实际部署与未来多租户隔离未验收，不能把 N02 缓解标成 A02/A04 全部完成。N03/N04 采用文档中的干净服务身份模式，压测数据只适用于该模式。
+
+## OpenCode 文件收发闭环
+
+方案见 [OpenCode 文件收发](opencode-file-exchange.md)。
+
+- [x] **FX01 原文件输入与历史导入**。已合入 `dev`，见 [#304](https://github.com/philfanzhou/OpenAgent/pull/304)。
+- [ ] **FX02 本地产物导出登记**。待合入 `dev`，含输出快照、同轮重试和限额。
+- [ ] **FX03 消息发布与下载恢复**。待合入 `dev`，含成功、失败、取消的已发布附件。
+- [ ] **FX04 端到端验收与启用文档**。待合入 `dev`，含断线重试、XLSX/PNG 交付和冷启动恢复测试。
+
+## 压测问题修复（LT）
+
+来源：2026-11-26 基于 `dev@9099f7f3` 的隔离压测，工具见 [#321](https://github.com/philfanzhou/OpenAgent/pull/321) 与 [压测工具](../operations/load-testing.md)。负责人：zzyyu；每个工作包一个 PR，自 LT02 起依次堆叠。对比数据来自同一台 WSL2 主机（20 vCPU / 15.5 GB）上的固定评分卡，只适用于该主机。
+
+- [x] **LT01 OpenCode 后台依赖安装空操作**（实现 PR：[#323](https://github.com/philfanzhou/OpenAgent/pull/323)；待合入 `dev`）。`OpenCodeConfigDependencies` 在 XDG 配置目录、`OPENCODE_CONFIG_DIR` 与工作区 `.opencode` 预置空壳，使上游无开关的后台 `@opencode-ai/plugin` 安装成为空操作。验收证据：保活进程空闲 15 秒 CPU 1148% → 15.3%，每会话落盘 244 MB → 7 MB，追问 4 并发吞吐 1.00 → 1.43 轮/秒；对应 ACP-R05 提到的空闲进程 CPU 空转与外呼现象，是否仍有其他外呼未验证。
+- [x] **LT02 压缩摘要直接读会话数据库**（实现 PR：[#325](https://github.com/philfanzhou/OpenAgent/pull/325)，堆叠在 LT01 上；待合入 `dev`。[#324](https://github.com/philfanzhou/OpenAgent/pull/324) 是同一问题的另一方案（订阅 OpenCode 事件流），代码上互斥，需选定其一）。原方案「按上下文占用比例决定是否导出」不成立：实测压缩发生在同一轮的提示词处理中途，而 `usage_update` 只在整轮结束后上报一次、报的是压缩之后回落的占用。改为 Engine 以只读连接直接查询原生会话数据库，导出命令只作回退。验收证据：新会话首轮 p50 4158 → 3220 ms，追问 p50 2255 → 1402 ms（收尾 872 → 29 ms），追问 4 并发 p50 2660 → 1455 ms、吞吐 1.43 → 2.61 轮/秒，新会话 8 并发 p50 7302 → 5759 ms；Linux `runtime-tests` 真实进程套件通过，含按真实 `export` 调用次数断言的用例。
+- [x] **LT03 会话状态瘦身与回收**（实现 PR：[#326](https://github.com/philfanzhou/OpenAgent/pull/326)，堆叠在 LT02 上；待合入 `dev`）。进程销毁时已提交的主目录只保留原生数据库与工作区，同一归属目录不再累积旧主目录；新增随宿主启动的回收器，回收无进程使用的残留、失效目录和超过 `SessionStateRetentionDays`（默认 14 天）的已提交状态。验收证据：进程回收后每会话落盘 6380 KB → 852 KB，延迟与吞吐持平；403 个真实会话目录中回拨 15 天的 201 个在重启 21 秒后被精确回收，其余 202 个全部保留。未做：会话删除时立即释放其原生状态（目前靠保留期回收）。
+- [x] **LT04 有界排队**（后端 [#300](https://github.com/philfanzhou/OpenAgent/pull/300)、前端 [OpenAgent.Chat#1](https://github.com/philfanzhou/OpenAgent.Chat/pull/1)）。进程内准入默认并发 8、等待队列 16，队列满返回 429 加 `Retry-After` 并提示用户，排队超时 120 秒。验收证据：40 个请求同时到达时 16 个得到 429、24 个全部完成；新会话 8 并发与追问 4 并发的吞吐与 `dev` 持平。客户端断开时取消未开始的轮次在 LT05（#327）。**仍未解决**：保活相关默认值（300 秒 / 16 个空闲会话）没有按内存标定，16 GB 主机上默认配置仍会失败；16 GB 主机实测空闲上限 8、4 稳定，与 #302 记录的选择不同，需单独确认。
+- [x] **LT05 取消语义**（实现 PR：[#327](https://github.com/philfanzhou/OpenAgent/pull/327)，堆叠在 LT03 上；待合入 `dev`）。显式取消（新轮次取代、删除会话、宿主排空）不再给仍在监听的客户端发超时错误帧，改为带 `status:"Cancelled"` 的 `done`；最后一个订阅者离开且轮次尚未开始产出时，2 秒重连窗口后取消该轮。验收证据：调用取消接口的 8 个请求，收到 error 帧 8 → 0，done 状态 `error` → `Cancelled`；并发上限 1、8 个客户端 1 秒后断开时，Engine 事后替它们执行的轮次 8 → 1，写入的会话目录 8 → 1，事后库中无停在 Running 的会话。未做：Engine 崩溃后停在 Running 的会话对账（需要跨租户的系统级写入路径，另立任务）。
+- [x] **LT06 Router 失败帧、运行时指标与负载值**（实现 PR：[#328](https://github.com/philfanzhou/OpenAgent/pull/328)，堆叠在 LT05 上；待合入 `dev`）。Router 流式转发失败统一写 SSE（Engine 的 `/chat/stream` 只有 SSE，原 NDJSON 分支协议不符）；OpenCode 经 `IRuntimeLoadSource` 暴露在跑/排队/名额/保活进程数，心跳负载值取名额饱和度与 Engine 进程压力的较大者，GC 项按相邻心跳采样计算；新增 `openagent_engine_runtime_*` 指标并订阅 `System.Runtime`、Npgsql、ACP 的 Meter。验收证据：并发上限 2、12 并发时，心跳负载值由始终 0 变为 100，`/metrics` 在跑/排队为 2/10；`/metrics` 新增 .NET 运行时 34 个、Npgsql 30 个、ACP 22 个序列。Router 失败帧的 NDJSON 分支在实测中没有自然触发（Engine 停机时 Router 先返回 503 ProblemDetails），由单元测试覆盖。
+
+## N03 / P1 — 并发容量、排队与取消（ACP-R04、A02）
+
+- 负责人：Codex；状态：待评审（实现与本机/容器验证完成）；初始基线 `origin/dev@768a8c1e`，已改基 `origin/dev@d38a3513`，2026-11-27 再变基到 `dev@3ce714a9`；实现分支 `codex/n03-admission`，实现 PR：[#300](https://github.com/philfanzhou/OpenAgent/pull/300)；工作台部分在 [OpenAgent.Chat#1](https://github.com/philfanzhou/OpenAgent.Chat/pull/1)。任务输入来自 2026-10-28 非 RAG 拆解，只补充本任务，不覆盖其他会话的规划文件。
+- 拥有范围：Application/Execution 的授权后有界准入、Conversation 的消息体外路由读取、Contracts 状态/错误及会话元数据契约、Framework 元数据投影、Host SSE 与共享异常映射、前端 chat 等待状态及对应测试。共享边界：Runtime/OpenCodeRuntime 仅保留并收紧最后活跃进程门的等待时限，Dockerfile 仅新增显式 capacity-tests 目标；保活池与默认值由 N04 负责，SDK/架构白名单/RAG 不变，Runner 沿用已合入 dev 的移除结果。
+- 对外行为：Host/租户活跃与等待上限、排队/执行分开计时；队列满流前 429 + 重试信息，排队超时 503 或流内 error/done；兼容 execution_status 附加事件。排队取消无准备资源，执行取消在进程/工具/锁回收后归还名额，成功终态仍在保存后发送。
+- 验收证据与回退：[N03 运行时说明](../integrations/opencode-runtime.md#n03并发准入排队与取消)。采用 N02 非 root 干净服务身份；生产容量、多租户 OS 隔离、Windows/外部服务商仍不在本机基线结论内。构建、默认测试、前端与真实 1/2/4/8 阶梯结果分别记录，达到资源阈值停止。2026-11-27 按压测数据调整默认值：并发 8、队列 16、排队超时 120 秒，队列满返回 429 并给用户提示；保活默认值不在本任务范围。

@@ -20,7 +20,6 @@ public static class ApplicationServiceExtensions
         services.AddHttpContextAccessor();
         return services
             .AddSecurityServices(configuration)
-            .AddModelProviderServices(configuration)
             .AddToolingServices(configuration)
             .AddBuiltinCapabilityServices()
             .AddConversationServices(configuration)
@@ -28,7 +27,7 @@ public static class ApplicationServiceExtensions
             .AddMcpServices()
             .AddSkillServices()
             .AddRagServices()
-            .AddRuntimeServices();
+            .AddRuntimeServices(configuration);
     }
 
     private sealed class ApplicationRegistration;

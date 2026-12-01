@@ -2,6 +2,7 @@ using OpenAgent.Engine.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging.Abstractions;
 using OpenAgent.Contracts.Requests;
+using OpenAgent.Contracts.Conversation;
 using OpenAgent.Engine.Host.Streaming;
 using Xunit;
 
@@ -76,9 +77,50 @@ public class AgentStreamWriterTests
         string payload = await ReadBodyAsync(context);
         Assert.Contains("event: runtime", payload, StringComparison.Ordinal);
         Assert.Contains("\"agentVersion\":\"1.2.3\"", payload, StringComparison.Ordinal);
+        Assert.Contains("event: compaction", payload, StringComparison.Ordinal);
+        Assert.Contains("\"runtimeCompactionId\":\"compact-1\"", payload, StringComparison.Ordinal);
         Assert.Contains("event: tool_result", payload, StringComparison.Ordinal);
         Assert.Contains("\"toolCallId\":\"call-1\"", payload, StringComparison.Ordinal);
         Assert.Contains("\"content\":\"sunny\"", payload, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task WriteSseStreamAsync_PreStreamRejection_DoesNotCommitSseOrConversation()
+    {
+        DefaultHttpContext context = new();
+        context.Response.Body = new MemoryStream();
+        await Assert.ThrowsAsync<OpenAgent.Contracts.Runtime.RuntimeAdmissionException>(() => AgentStreamWriter.WriteSseStreamAsync(
+            context, Rejected(), "trace", "conversation", NullLogger.Instance, default));
+        Assert.Equal(0, context.Response.Body.Length);
+        Assert.Null(context.Response.ContentType);
+    }
+
+    [Fact]
+    public async Task WriteSseStreamAsync_QueueStatus_WritesAdditionalEventWithoutContent()
+    {
+        DefaultHttpContext context = new();
+        context.Response.Body = new MemoryStream();
+        await AgentStreamWriter.WriteSseStreamAsync(context, Status(), "trace", "conversation", NullLogger.Instance, default);
+        string body = await ReadBodyAsync(context);
+        Assert.Contains("event: execution_status", body);
+        Assert.Contains("\"status\":\"queued\"", body);
+        Assert.Contains("\"status\":\"started\"", body);
+        Assert.Contains("\"queueMilliseconds\":42", body);
+        Assert.DoesNotContain("event: content", body);
+    }
+
+    private static async IAsyncEnumerable<AgentStreamEvent> Status()
+    {
+        yield return new AgentStreamEvent { Type = AgentStreamEventType.ExecutionStatus, Status = "queued" };
+        await Task.Yield();
+        yield return new AgentStreamEvent { Type = AgentStreamEventType.ExecutionStatus, Status = "started", QueueMilliseconds = 42 };
+    }
+
+    private static async IAsyncEnumerable<AgentStreamEvent> Rejected()
+    {
+        await Task.Yield();
+        await Task.FromException(new OpenAgent.Contracts.Runtime.RuntimeAdmissionException(AgentErrorCode.RuntimeQueueFull, "busy", 1));
+        yield break;
     }
 
     private static async IAsyncEnumerable<AgentStreamEvent> ToolResultEvents()
@@ -87,6 +129,15 @@ public class AgentStreamWriterTests
         {
             Type = AgentStreamEventType.RuntimeStarted,
             Runtime = new("OpenCode", "saved-runtime", "Local runtime", "opencode", "1.2.3")
+        };
+        yield return new AgentStreamEvent
+        {
+            Type = AgentStreamEventType.Compaction,
+            Compaction = new ContextSummary
+            {
+                CompressionId = "audit-1", Strategy = "runtime", Trigger = "Runtime", Status = "Succeeded",
+                IsRuntimeEvent = true, RuntimeCompactionId = "compact-1", Summary = "retained"
+            }
         };
         yield return new AgentStreamEvent
         {

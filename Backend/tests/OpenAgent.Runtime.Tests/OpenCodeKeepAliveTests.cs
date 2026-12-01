@@ -5,6 +5,7 @@ using OpenAgent.Contracts.Runtime;
 using OpenAgent.Contracts.Security;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
 namespace OpenAgent.Runtime.Tests;
@@ -13,6 +14,168 @@ namespace OpenAgent.Runtime.Tests;
 [Collection(RealOpenCodeCollection.Name)]
 public sealed class OpenCodeKeepAliveTests
 {
+    [OpenCodeTheory]
+    [InlineData("missing")]
+    [InlineData("rejected")]
+    [InlineData("newer")]
+    public async Task UnusableNativeSession_ReplaysPlatformHistory(string nativeState)
+    {
+        string durable = Path.Combine(Path.GetTempPath(), "acp-native-fallback-" + Guid.NewGuid().ToString("N"));
+        int round = 0;
+        try
+        {
+            await using ModelFixture model = await ModelFixture.StartAsync((context, request) =>
+            {
+                if (round == 2) Assert.Contains("openagent://conversation/history", request.GetRawText());
+                return ModelFixture.TextAsync(context, "answer");
+            });
+            for (round = 1; round <= 2; round++)
+            {
+                await using RuntimeFixture runtime = new(model.Endpoint, config => config["OpenCode:SessionStateRoot"] = durable);
+                await runtime.CollectAsync(runtime.Request with
+                {
+                    HistoryCheckpoint = "checkpoint-" + (round - 1),
+                    CommitAsync = _ => Task.FromResult<string?>("checkpoint-" + round),
+                    Messages = round == 1 ? [new("user", "first")]
+                        : [new("user", "first"), new("assistant", "answer"), new("user", "continue")]
+                });
+                if (round != 1) continue;
+                string manifest = Assert.Single(Directory.GetFiles(durable, "committed-session.json", SearchOption.AllDirectories));
+                if (nativeState == "missing")
+                {
+                    File.Delete(manifest);
+                }
+                else
+                {
+                    var state = JsonSerializer.Deserialize<OpenCodeSessionState.Snapshot>(await File.ReadAllTextAsync(manifest))!;
+                    Assert.NotNull(state.RuntimeMajor);
+                    var modified = nativeState == "newer" ? state with { RuntimeMajor = int.MaxValue }
+                        : state with { SessionId = "ses_missing" };
+                    await File.WriteAllTextAsync(manifest, JsonSerializer.Serialize(modified));
+                }
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(durable)) Directory.Delete(durable, recursive: true);
+        }
+    }
+
+    [OpenCodeTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AutoCompaction_AfterColdRestart_RetainsNativeCompressedContext(bool shared)
+    {
+        string durable = Path.Combine(Path.GetTempPath(), "acp-auto-compaction-" + Guid.NewGuid().ToString("N"));
+        int round = 0;
+        int summaries = 0;
+        int generations = 0;
+        List<AgentStreamEvent> compactions = [];
+        try
+        {
+            await using ModelFixture model = await ModelFixture.StartAsync(async (context, request) =>
+            {
+                int generation = ++generations;
+                if (ModelFixture.CompactionSummary(request, "retained-summary-native") is { } summary)
+                {
+                    summaries++;
+                    await ModelFixture.TextAsync(context, summary);
+                    return;
+                }
+                if (round == 3)
+                {
+                    Assert.Contains("retained-summary-native", request.GetRawText());
+                    Assert.DoesNotContain("openagent://conversation/history", request.GetRawText());
+                }
+                context.Response.ContentType = "text/event-stream";
+                await context.Response.WriteAsync("data: " + JsonSerializer.Serialize(new
+                {
+                    id = "local", @object = "chat.completion.chunk", created = 1, model = "fixture",
+                    choices = new[] { new { index = 0, delta = new { role = "assistant", content = "answer-" + round }, finish_reason = "stop" } },
+                    usage = new { prompt_tokens = generation == 1 ? 95000 : 100, completion_tokens = 10, total_tokens = generation == 1 ? 95010 : 110 }
+                }) + "\n\ndata: [DONE]\n\n");
+            });
+            for (round = 1; round <= 3; round++)
+            {
+                await using RuntimeFixture runtime = new(model.Endpoint, config =>
+                {
+                    config["OpenCode:SessionStateRoot"] = durable;
+                    config["OpenCode:SharedSessionsPerProcess"] = shared ? "2" : "1";
+                });
+                List<AgentStreamEvent> events = await runtime.CollectAsync(runtime.Request with
+                {
+                    HistoryCheckpoint = "checkpoint-" + (round - 1),
+                    CommitAsync = _ => Task.FromResult<string?>("checkpoint-" + round),
+                    Messages = [new("user", round == 1 ? new string('h', 256 * 1024) + " first question" : "continue")]
+                });
+                Assert.Empty(Directory.GetFiles(durable, "compaction-export-*", SearchOption.AllDirectories));
+                compactions.AddRange(events.Where(item => item.Type == AgentStreamEventType.Compaction));
+                Assert.EndsWith("answer-" + round, Text(events));
+            }
+            Assert.True(summaries > 0);
+            Assert.Contains("retained-summary-native",
+                Assert.Single(compactions, item => item.Compaction?.Status == "Succeeded").Compaction?.Summary);
+        }
+        finally
+        {
+            if (Directory.Exists(durable)) Directory.Delete(durable, recursive: true);
+        }
+    }
+
+    [OpenCodeFact]
+    public async Task CommittedSession_AfterEngineAndProcessRestart_RestoresNativeHistory()
+    {
+        string durable = Path.Combine(Path.GetTempPath(), "acp-durable-restart-" + Guid.NewGuid().ToString("N"));
+        int round = 0;
+        try
+        {
+            await using ModelFixture model = await ModelFixture.StartAsync((context, request) =>
+            {
+                if (round == 2)
+                {
+                    Assert.Contains("native-answer-first", request.GetRawText());
+                    Assert.DoesNotContain("openagent://conversation/history", request.GetRawText());
+                }
+                return ModelFixture.TextAsync(context, round == 1 ? "native-answer-first" : "native-answer-second");
+            });
+            for (round = 1; round <= 2; round++)
+            {
+                // New DI container, process keeper and harness process on every turn.
+                await using RuntimeFixture runtime = new(model.Endpoint, config => config["OpenCode:SessionStateRoot"] = durable);
+                List<AgentStreamEvent> events = await runtime.CollectAsync(runtime.Request with
+                {
+                    HistoryCheckpoint = round == 1 ? "initial" : "committed-first",
+                    CommitAsync = _ => Task.FromResult<string?>(round == 1 ? "committed-first" : "committed-second"),
+                    Messages = round == 1 ? [new("user", "first question")]
+                        : [new("user", "first question"), new("assistant", "native-answer-first"), new("user", "follow up")]
+                });
+                Assert.Equal(round == 1 ? "native-answer-first" : "native-answer-second", Text(events));
+                Assert.Equal(0, runtime.Keeper.KeptCount);
+                Assert.Single(Directory.GetFiles(durable, "committed-session.json", SearchOption.AllDirectories));
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(durable)) Directory.Delete(durable, recursive: true);
+        }
+    }
+
+    [OpenCodeFact]
+    public async Task KeptAliveProcess_DoesNotRunBackgroundConfigDependencyInstall()
+    {
+        await using ModelFixture model = await ModelFixture.StartAsync((context, _) => ModelFixture.TextAsync(context, "answer"));
+        await using RuntimeFixture runtime = new(model.Endpoint, config => config["OpenCode:KeepAliveSeconds"] = "300");
+        await runtime.CollectAsync(runtime.Request);
+        string home = Assert.Single(Directory.GetDirectories(runtime.Root, "p-*", SearchOption.AllDirectories));
+
+        // 未处理时 npm 缓存从进程启动起开始下载，node_modules 在启动后约 18–49 秒写入。
+        await Task.Delay(TimeSpan.FromSeconds(30));
+
+        Assert.Equal(1, runtime.Keeper.KeptCount);
+        Assert.Empty(Directory.GetDirectories(home, "_cacache", SearchOption.AllDirectories));
+        Assert.Empty(Directory.GetDirectories(home, "@opencode-ai", SearchOption.AllDirectories));
+    }
+
     [Fact]
     public void Identity_IsStableAndSensitiveToLaunchDifferences()
     {
@@ -245,7 +408,9 @@ public sealed class OpenCodeKeepAliveTests
         });
         using CancellationTokenSource cancel = new(TimeSpan.FromSeconds(30));
         Task<List<AgentStreamEvent>> followUp = runtime.CollectAsync(runtime.Request with { HistoryCheckpoint = "committed" }, cancel.Token);
-        await started.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        Task first = await Task.WhenAny(started.Task, followUp).WaitAsync(TimeSpan.FromSeconds(20));
+        if (first == followUp) await followUp;
+        await started.Task;
         cancel.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => followUp.WaitAsync(TimeSpan.FromSeconds(15)));
         Assert.Equal(1, runtime.Keeper.ReusedCount);
@@ -253,8 +418,10 @@ public sealed class OpenCodeKeepAliveTests
         runtime.AssertWorkspacesReleased();
     }
 
-    [OpenCodeFact]
-    public async Task CommittedFollowUp_ResumesNativeHistoryAndUsesCurrentToolClosure()
+    [OpenCodeTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CommittedFollowUp_ResumesNativeHistoryAndUsesCurrentToolClosure(bool shared)
     {
         int turn = 0;
         List<int> invoked = [];
@@ -281,7 +448,11 @@ public sealed class OpenCodeKeepAliveTests
                 tool_calls = new[] { new { index = 0, id = "echo-" + turn, type = "function", function = new { name, arguments = "{}" } } }
             }, "tool_calls");
         });
-        await using RuntimeFixture runtime = new(model.Endpoint, settings => settings["OpenCode:KeepAliveSeconds"] = "120");
+        await using RuntimeFixture runtime = new(model.Endpoint, settings =>
+        {
+            settings["OpenCode:KeepAliveSeconds"] = "120";
+            settings["OpenCode:SharedSessionsPerProcess"] = shared ? "2" : "1";
+        });
         string checkpoint = "empty";
         for (turn = 1; turn <= 2; turn++)
         {
@@ -301,7 +472,8 @@ public sealed class OpenCodeKeepAliveTests
             Assert.Equal("answer-" + current, Text(events));
         }
         Assert.Equal([1, 2], invoked);
-        Assert.Equal(1, runtime.Keeper.ReusedCount);
+        Assert.Equal(shared ? 0 : 1, runtime.Keeper.ReusedCount);
+        Assert.Equal(1, runtime.Provider.GetRequiredService<OpenCodeTurnGate>().KeptProcesses);
     }
 
     [OpenCodeFact]

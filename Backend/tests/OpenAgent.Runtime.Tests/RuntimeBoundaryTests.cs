@@ -93,6 +93,38 @@ public sealed class RuntimeBoundaryTests
     }
 
     [Fact]
+    public void Launch_SeedsConfigDependencyStubsInBothConfigDirectories()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "acp-launch-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            RuntimeInvocation request = new(new AgentRuntimeProfile
+            {
+                AgentId = "agent",
+                Config = new AgentConfig(),
+                Model = new LlmConfig { ModelId = "chosen", ApiKey = "selected-secret", Endpoint = "https://example.test/v1", ContextTokens = 100000 }
+            }, new TurnContext { TenantId = "tenant", ConversationId = "c", UserId = "u", TraceId = "t" }, "", [new("user", "hello")], []);
+            var launch = OpenCodeProcess.Create(new OpenCodeLaunchSpec("opencode", ["acp"]), request, [], root);
+            // OpenCode 对 XDG 配置目录和 OPENCODE_CONFIG_DIR 各做一次后台依赖安装，两处都要预置空壳。
+            foreach (string directory in new[]
+                     {
+                         Path.Combine(launch.Environment!["XDG_CONFIG_HOME"], "opencode"), launch.Environment["OPENCODE_CONFIG_DIR"]
+                     })
+            {
+                Assert.Empty(Directory.GetFileSystemEntries(Path.Combine(directory, "node_modules")));
+                using JsonDocument lockFile = JsonDocument.Parse(File.ReadAllText(Path.Combine(directory, "package-lock.json")));
+                Assert.True(lockFile.RootElement.GetProperty("packages").GetProperty("").GetProperty("dependencies")
+                    .TryGetProperty(OpenCodeConfigDependencies.PackageName, out _));
+            }
+            Assert.Empty(Directory.GetDirectories(root, "@opencode-ai", SearchOption.AllDirectories));
+        }
+        finally
+        {
+            Directory.Delete(root, true);
+        }
+    }
+
+    [Fact]
     public void Launch_PassesThroughNodeTlsOverridesOnlyWhenHostSetsThem()
     {
         string root = Path.Combine(Path.GetTempPath(), "acp-launch-" + Guid.NewGuid().ToString("N"));
@@ -116,6 +148,40 @@ public sealed class RuntimeBoundaryTests
         finally
         {
             Environment.SetEnvironmentVariable("NODE_TLS_REJECT_UNAUTHORIZED", previous);
+            Directory.Delete(root, true);
+        }
+    }
+
+    [Fact]
+    public void Launch_PassesThroughJavaScriptCoreTuningOnlyWhenHostSetsThem()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "acp-launch-" + Guid.NewGuid().ToString("N"));
+        // 上游不认识的选项不会改变引擎行为，只用来验证按前缀透传，避免影响并行运行的其他用例。
+        const string name = "BUN_JSC_OpenAgentProbe";
+        string? previous = Environment.GetEnvironmentVariable(name);
+        try
+        {
+            RuntimeInvocation request = new(new AgentRuntimeProfile
+            {
+                AgentId = "agent",
+                Config = new AgentConfig(),
+                Model = new LlmConfig { ModelId = "chosen", ApiKey = "selected-secret", Endpoint = "https://example.test/v1", ContextTokens = 100000 }
+            }, new TurnContext { TenantId = "tenant", ConversationId = "c", UserId = "u", TraceId = "t" }, "", [new("user", "hello")], []);
+            OpenCodeLaunchSpec launch = new("opencode", ["acp"]);
+            Environment.SetEnvironmentVariable(name, null);
+            var withoutTuning = OpenCodeProcess.Create(launch, request, [], root);
+            Assert.False(withoutTuning.Environment!.ContainsKey(name));
+            string identity = OpenCodeProcess.Identity(launch, request, []);
+
+            Environment.SetEnvironmentVariable(name, "1");
+            var withTuning = OpenCodeProcess.Create(launch, request, [], root);
+            Assert.Equal("1", withTuning.Environment![name]);
+            // 运行时参数参与复用身份：改动后不会复用按旧参数启动的空闲进程。
+            Assert.NotEqual(identity, OpenCodeProcess.Identity(launch, request, []));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(name, previous);
             Directory.Delete(root, true);
         }
     }
@@ -206,6 +272,21 @@ public sealed class RuntimeBoundaryTests
     }
 
     [Fact]
+    public void Mapper_UsesToolContentWhenRawOutputOnlyContainsMetadata()
+    {
+        AcpEventMapper mapper = new("openagent_");
+        _ = Assert.Single(mapper.Map(new ToolCall("id", "Echo") { Name = "openagent_echo" }));
+        AgentStreamEvent result = Assert.Single(mapper.Map(new ToolCallUpdate("id")
+        {
+            Status = "completed",
+            Content = new ToolCallContent[] { new ToolContent(new TextContent("tool output")) },
+            RawOutput = JsonSerializer.SerializeToElement(new { metadata = new { truncated = false } })
+        }));
+        Assert.Equal("echo", result.ToolName);
+        Assert.Equal("tool output", result.Content);
+    }
+
+    [Fact]
     public async Task Bridge_RequiresItsOwnBearerTokenAndRevokesAccessOnCancellation()
     {
         int calls = 0;
@@ -216,7 +297,7 @@ public sealed class RuntimeBoundaryTests
             return Task.FromResult("桥接结果");
         });
         await using RuntimeToolBridge bridge = new();
-        await using RuntimeToolLease lease = await bridge.RegisterAsync([tool], turn.Token);
+        await using RuntimeToolLease lease = await bridge.RegisterAsync([tool], turn.Token, "conv-test", "user-test", "tester", "cs-bot");
         using HttpClient anonymous = new();
         Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync(lease.Server.Url)).StatusCode);
         anonymous.DefaultRequestHeaders.Add("Authorization", "Bearer wrong-token");
@@ -244,8 +325,8 @@ public sealed class RuntimeBoundaryTests
         RuntimeTool second = new("beta", "second turn tool", """{"type":"object"}""", (_, _) => Task.FromResult("第二轮结果"));
         RuntimeTool failing = new("boom", "throws server paths", """{"type":"object"}""", (_, _) => throw new InvalidOperationException("D:/must-not-leak"));
         await using RuntimeToolBridge bridge = new();
-        await using RuntimeToolLease one = await bridge.RegisterAsync([first, failing], CancellationToken.None);
-        await using RuntimeToolLease two = await bridge.RegisterAsync([second], CancellationToken.None);
+        await using RuntimeToolLease one = await bridge.RegisterAsync([first, failing], CancellationToken.None, "conv-1", "user-1", "tester", "agent-1");
+        await using RuntimeToolLease two = await bridge.RegisterAsync([second], CancellationToken.None, "conv-2", "user-2", "tester", "agent-2");
         // 共享端点：两轮拿到同一 URL，只有 bearer 不同。
         Assert.Equal(one.Server.Url, two.Server.Url);
         Assert.NotEqual(Assert.Single(one.Server.Headers!).Value, Assert.Single(two.Server.Headers!).Value);
@@ -303,7 +384,7 @@ public sealed class RuntimeBoundaryTests
                 .Features.Get<IServerAddressesFeature>()!.Addresses.Single();
             RuntimeToolBridge bridge = app.Services.GetRequiredService<RuntimeToolBridge>();
             using CancellationTokenSource turn = new();
-            await using RuntimeToolLease lease = await bridge.RegisterAsync([tool], turn.Token);
+            await using RuntimeToolLease lease = await bridge.RegisterAsync([tool], turn.Token, "conv-test", "user-test", "tester", "cs-bot");
             Assert.Equal(hostAddress + RuntimeToolBridge.BridgePath, lease.Server.Url);
             using HttpClient anonymous = new();
             Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync(lease.Server.Url)).StatusCode);

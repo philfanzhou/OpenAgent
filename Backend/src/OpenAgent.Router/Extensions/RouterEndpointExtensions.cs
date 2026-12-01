@@ -11,10 +11,10 @@ public static class RouterEndpointExtensions
 {
     public static IEndpointRouteBuilder MapRouterEndpoints(this IEndpointRouteBuilder app)
     {
-        var httpClient = new HttpMessageInvoker(HttpClientSecurity.CreateSocketsHttpHandler(
-            app.ServiceProvider.GetRequiredService<IConfiguration>(),
-            TimeSpan.FromSeconds(15)));
+        var configuration = app.ServiceProvider.GetRequiredService<IConfiguration>();
+        HttpMessageInvoker httpClient = ForwardingContextBuilder.CreateClient(configuration);
         var requestConfig = new ForwarderRequestConfig { ActivityTimeout = TimeSpan.FromSeconds(100) };
+        ForwarderRequestConfig streamingRequestConfig = AgentForwarder.CreateStreamingRequestConfig(configuration);
 
         app.MapPost("/api/v1/agent/chat/{*action}", (
             string? action,
@@ -93,8 +93,27 @@ public static class RouterEndpointExtensions
                     requireAuthentication: true))
             .WithName("RouterGetOrDeleteConversation")
             .WithTags("Conversations");
+        app.MapGet(
+            "/api/v1/agent/conversations/{conversationId}/stream",
+            (
+                HttpContext context,
+                IHttpForwarder forwarder,
+                IAgentUserContext userContext,
+                IRouteTable routeTable,
+                ILogger<Program> logger) =>
+                GatewayProxyHandler.HandleAsync(
+                    context,
+                    forwarder,
+                    userContext,
+                    routeTable,
+                    logger,
+                    httpClient,
+                    streamingRequestConfig,
+                    requireAuthentication: true))
+            .WithName("RouterResumeConversationStream")
+            .WithTags("Conversations");
         app.MapPost(
-            "/api/v1/agent/conversations/{conversationId}/compact",
+            "/api/v1/agent/conversations/{conversationId}/cancel",
             (
                 HttpContext context,
                 IHttpForwarder forwarder,
@@ -110,7 +129,7 @@ public static class RouterEndpointExtensions
                     httpClient,
                     requestConfig,
                     requireAuthentication: true))
-            .WithName("RouterCompactConversation")
+            .WithName("RouterCancelConversation")
             .WithTags("Conversations");
         app.MapGet(
             "/api/v1/agent/conversations/{conversationId}/llm-interactions",
@@ -148,6 +167,12 @@ public static class RouterEndpointExtensions
                 requireAuthentication: true))
             .WithName("RouterCurrentUser")
             .WithTags("Agent Catalog");
+        app.MapGet("/api/v1/agent/runtimes", (
+            HttpContext context, IHttpForwarder forwarder, IAgentUserContext userContext,
+            IRouteTable routeTable, ILogger<Program> logger) =>
+            GatewayProxyHandler.HandleAsync(context, forwarder, userContext, routeTable, logger,
+                httpClient, requestConfig, requireAuthentication: true))
+            .WithName("RouterAvailableAgentRuntimes");
         // File assets are owned by Engine, but clients use the Router as their
         // single API origin. Preserve multipart request bodies and binary
         // responses by forwarding every file method through YARP.
@@ -174,9 +199,9 @@ public static class RouterEndpointExtensions
         IHostEnvironment environment = app.ServiceProvider.GetRequiredService<IHostEnvironment>();
         if (environment.IsDevelopment())
         {
-            // Basic authentication is a local-development convenience and does not
-            // establish a production authorization boundary. Keep both the login
-            // endpoint and the management proxy unreachable outside Development.
+            // The management proxy forwards to Engine management endpoints and does
+            // not establish a production authorization boundary. Keep it
+            // unreachable outside Development.
             app.MapMethods(
                 "/api/v1/admin/{**path}",
                 [HttpMethods.Get, HttpMethods.Post, HttpMethods.Put, HttpMethods.Delete, HttpMethods.Patch],

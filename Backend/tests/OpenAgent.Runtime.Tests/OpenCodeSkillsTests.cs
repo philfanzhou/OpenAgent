@@ -23,6 +23,27 @@ public sealed class OpenCodeSkillsTests : IDisposable
         Assert.Contains("Writes reports", File.ReadAllText(entry), StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void Materialize_SeedsConfigDependencyStubOnlyWhenWorkspaceHasOpenCodeDirectory(int skillCount)
+    {
+        string workspace = Path.Combine(_root, "ws-config-deps");
+        Directory.CreateDirectory(workspace);
+        RuntimeSkill[] skills = skillCount == 0 ? [] : [new RuntimeSkill("report-writer", CreatePackage("report-writer"))];
+
+        OpenCodeSkills.Materialize(workspace, skills);
+
+        string modules = Path.Combine(workspace, ".opencode", "node_modules");
+        if (skillCount == 0)
+        {
+            Assert.False(Directory.Exists(Path.Combine(workspace, ".opencode")));
+            return;
+        }
+        // 工作区出现 .opencode 后 OpenCode 会对它做后台依赖安装，空壳让安装成为空操作。
+        Assert.Empty(Directory.GetFileSystemEntries(modules));
+    }
+
     [Fact]
     public void Materialize_MultipleSkills_KeepSeparateEntries()
     {
@@ -38,6 +59,26 @@ public sealed class OpenCodeSkillsTests : IDisposable
     }
 
     [Fact]
+    public void Materialize_RematerializeIntoReusedWorkspace_IsIdempotentAndRefreshesContent()
+    {
+        // A persisted process keeps its home across idle recycling; the next turn
+        // rematerializes the same packages into the existing workspace. This must
+        // not throw (the old overwrite:false copy failed with IOException) and must
+        // pick up package content changes.
+        string package = CreatePackage("reuse-skill");
+        string workspace = Path.Combine(_root, "ws-reuse");
+        Directory.CreateDirectory(workspace);
+        OpenCodeSkills.Materialize(workspace, [new("reuse-skill", package)]);
+        File.WriteAllText(Path.Combine(package, "SKILL.md"), "updated body");
+
+        OpenCodeSkills.Materialize(workspace, [new("reuse-skill", package)]);
+
+        Assert.Contains("updated body",
+            File.ReadAllText(Path.Combine(workspace, ".opencode", "skills", "reuse-skill", "SKILL.md")),
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Materialize_WorkspaceMutationDoesNotModifyCachedPackage()
     {
         string package = CreatePackage("safe");
@@ -47,6 +88,23 @@ public sealed class OpenCodeSkillsTests : IDisposable
         Assert.Contains("Writes reports", File.ReadAllText(Path.Combine(package, "SKILL.md")));
     }
 
+    [OpenCodeUnixFact]
+    public void Materialize_DestinationReplacedByLink_RejectsInsteadOfWritingThrough()
+    {
+        // A harness-controlled workspace file must not be followed by the overwrite copy.
+        string package = CreatePackage("safe");
+        string outside = CreatePackage("outside-target");
+        string workspace = Path.Combine(_root, "ws-link-target");
+        OpenCodeSkills.Materialize(workspace, [new("safe", package)]);
+        string destination = Path.Combine(workspace, ".opencode", "skills", "safe", "SKILL.md");
+        File.Delete(destination);
+        File.CreateSymbolicLink(destination, Path.Combine(outside, "SKILL.md"));
+
+        Assert.Throws<IOException>(() =>
+            OpenCodeSkills.Materialize(workspace, [new("safe", package)]));
+        // The linked target outside the workspace stays untouched.
+        Assert.Contains("Writes reports", File.ReadAllText(Path.Combine(outside, "SKILL.md")));
+    }
     [OpenCodeUnixTheory]
     [InlineData(false)]
     [InlineData(true)]
@@ -178,3 +236,4 @@ public sealed class AcpSessionMcpTests
         Assert.Empty(AcpSessionMcp.Map([]));
     }
 }
+

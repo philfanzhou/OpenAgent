@@ -138,6 +138,7 @@ public sealed class AcpSession : IAsyncDisposable
     private static bool ContainsOption(JsonElement choices, string? id)
         => choices.EnumerateArray().Any(x => x.TryGetProperty("options", out JsonElement group) ? ContainsOption(group, id) : x.GetProperty("value").GetString() == id);
     internal TimeSpan CancelGrace => _client.Connection.Options.CancelGracePeriod;
+    internal bool IsolateFailures => _client.Connection.Options.IsolateSessionFailures;
     internal Task AbortAsync() => _client.Connection.DisposeAsync().AsTask();
     public async ValueTask DisposeAsync()
     {
@@ -194,7 +195,7 @@ public sealed class AcpPromptTurn(AcpSession session) : IAsyncDisposable
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            await session.AbortAsync().ConfigureAwait(false);
+            if (!session.IsolateFailures) await session.AbortAsync().ConfigureAwait(false);
             throw new AcpCancellationUnconfirmedException();
         }
     }
