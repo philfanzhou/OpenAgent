@@ -57,7 +57,7 @@ Capabilities 不依赖 MCP/模型 SDK 或 Application。Application 的 Executio
 
 ## 前端修改入口
 
-下表以 `Frontend/OpenAgent.Chat/src/` 为根。feature 仅依赖本域与 shared，shared 不引用 feature/app，跨域协作由 app 或参数/回调完成。
+下表以 [OpenAgent.Chat 的 src](https://github.com/philfanzhou/OpenAgent.Chat/tree/main/src) 为根。feature 仅依赖本域与 shared，shared 不引用 feature/app，跨域协作由 app 或参数/回调完成。
 
 | 目录 | 当前职责 |
 |---|---|
@@ -85,7 +85,7 @@ dotnet build Backend/OpenAgent.sln
 dotnet test Backend/OpenAgent.sln --no-build
 # 只检查后端边界
 dotnet test Backend/tests/OpenAgent.Architecture.Tests/OpenAgent.Architecture.Tests.csproj
-# 在 Frontend/OpenAgent.Chat 下执行
+# 在独立的 OpenAgent.Chat 仓库根目录执行
 pnpm check
 ```
 

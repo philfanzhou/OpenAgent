@@ -4,7 +4,7 @@
 
 ## 启动与停止
 
-在仓库根目录执行：
+先把 [OpenAgent.Chat](https://github.com/philfanzhou/OpenAgent.Chat) clone 到 OpenAgent 的同级目录。也可通过 `--chat-dir PATH` 指定已有 checkout。然后在 OpenAgent 根目录执行：
 
 ```sh
 python3 scripts/local-preview.py up --opencode /absolute/path/to/opencode

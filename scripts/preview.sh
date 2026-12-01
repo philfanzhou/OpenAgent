@@ -18,6 +18,8 @@ PREVIEW_DIR=".preview"
 LOCK_FILE="$PREVIEW_DIR/lock"
 ALLOC_FILE="$PREVIEW_DIR/allocations"
 COMPOSE_FILE="deploy/openagent/preview.compose.yml"
+OPENAGENT_CHAT_REF="$(cat deploy/openagent/chat-image)"
+export OPENAGENT_CHAT_REF
 
 # 端口区间（避开主实例 engine 5208 / router 5001 / chat 8081）
 ENGINE_BASE=5210

@@ -68,14 +68,14 @@ Nginx Compose 仅直接引用入口文件中的字段；默认值集中在其 .e
 ## 镜像构建与 OpenCode
 
 ```bash
-scripts/build-images.sh               # 构建 Engine、Router、Chat
+scripts/build-images.sh               # 构建 Engine、Router，并拉取锁定的 Chat 镜像
 scripts/build-images.sh ./dist/images # 额外导出一个 openagent-images.tar
 ```
 
 Engine 的 OpenCode 版本从 `Backend/opencode.version` 读取并经 `OPENCODE_VERSION` 构建参数传入，
 保留平台版本 label。升级版本先修改锁文件，并运行 Engine Dockerfile 的 `runtime-tests` 真实进程门禁。
 从 1.x 升到 2.x 前，在停写后备份 `OpenCode:SessionStateRoot`。使用同一状态卷的 Engine 应统一 OpenCode 大版本。2.x 可迁移旧版原生数据库，回退时使用升级前备份的原生状态。运行时检测到检查点由更高的大版本写入、平台检查点已推进或原生恢复被拒绝时，会回放平台历史重建会话。
-Chat 源码位于 `Frontend/OpenAgent.Chat/`，镜像不携带部署地址：在登录页连接设置中填写实际 Router/Engine 地址。
+Chat 源码位于 [OpenAgent.Chat](https://github.com/philfanzhou/OpenAgent.Chat)。`deploy/openagent/chat-image` 锁定经过验证的镜像摘要，镜像不携带部署地址：在登录页连接设置中填写实际 Router/Engine 地址。
 Windows 在 WSL 中执行同一套 Bash 脚本，不再维护重复 PowerShell 实现或跨宿主 Docker 模式分支。
 发布仓库中的镜像须先拉取/导入并 retag 为上述固定本地名称；入口镜像也需提前准备。版本规则与发版步骤见[版本与发布](releases.md)。
 

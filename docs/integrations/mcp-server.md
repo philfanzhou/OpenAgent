@@ -59,4 +59,4 @@ harness（OpenCode）原生连接外部 MCP server
 - Framework: `Backend/src/OpenAgent.Framework/Configuration/McpConfigRepository.cs`
 - Application: `Backend/src/OpenAgent.Application/Capabilities/Mcp/McpFeatureFactory.cs`
 - 设置页诊断：`Backend/src/OpenAgent.Engine.Host/Endpoints/Admin/Mcp/`
-- 前端：`Frontend/OpenAgent.Chat/src/features/mcp/`
+- 前端：[OpenAgent.Chat 的 MCP 模块](https://github.com/philfanzhou/OpenAgent.Chat/tree/main/src/features/mcp)

@@ -37,9 +37,6 @@ class DeploymentFixture(unittest.TestCase):
             target = self.checkout / 'Backend/src' / ('OpenAgent.' + name)
             target.mkdir(parents=True)
             shutil.copyfile(ROOT / 'Backend/src' / target.name / 'Dockerfile', target / 'Dockerfile')
-        target = self.checkout / 'Frontend/OpenAgent.Chat'
-        target.mkdir(parents=True)
-        shutil.copyfile(ROOT / 'Frontend/OpenAgent.Chat/Dockerfile', target / 'Dockerfile')
         shutil.copyfile(ROOT / 'Backend/opencode.version', self.checkout / 'Backend/opencode.version')
         subprocess.run([str(self.checkout / 'scripts/deploy.sh'), 'init'], check=True, capture_output=True)
         certs = self.tmp / 'nginx/certs'
@@ -184,7 +181,10 @@ if args[0] == 'compose':
         self.assertEqual(result.returncode, 0, result.stderr)
         builds = [call for call in calls if call[0] == 'build']
         self.assertEqual({call[call.index('--tag') + 1] for call in builds},
-                         {'openagent-engine:latest', 'openagent-router:latest', 'openagent-chat:latest'})
+                         {'openagent-engine:latest', 'openagent-router:latest'})
+        chat_image = (self.tmp / 'openagent/chat-image').read_text().strip()
+        self.assertIn(['pull', chat_image], calls)
+        self.assertIn(['tag', chat_image, 'openagent-chat:latest'], calls)
         for call in builds:
             self.assertTrue((self.checkout / call[call.index('--file') + 1]).is_file())
         self.assertEqual(calls[-1][-3:], ['openagent-engine:latest', 'openagent-router:latest', 'openagent-chat:latest'])
