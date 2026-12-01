@@ -103,7 +103,7 @@ internal sealed class IdempotencyMiddleware(
                 tenantId,
                 Activity.Current?.Id ?? context.TraceIdentifier);
             RouterMeter.RecordCacheHit("idempotency");
-            await ReplayAsync(context, acquisition.Response).ConfigureAwait(false);
+            await acquisition.Response.ReplayAsync(context).ConfigureAwait(false);
             return;
         }
 
@@ -177,16 +177,6 @@ internal sealed class IdempotencyMiddleware(
 
             await ReleaseSafelyAsync(store, storageKey, requestDigest, ownerToken).ConfigureAwait(false);
         }
-    }
-
-    private static async Task ReplayAsync(HttpContext context, CachedResponse response)
-    {
-        context.Response.StatusCode = response.StatusCode;
-        context.Response.ContentType = response.ContentType;
-        context.Response.ContentLength = response.Body.Length;
-        await context.Response.Body.WriteAsync(
-            response.Body,
-            context.RequestAborted).ConfigureAwait(false);
     }
 
     private static async Task WriteProblemAsync(

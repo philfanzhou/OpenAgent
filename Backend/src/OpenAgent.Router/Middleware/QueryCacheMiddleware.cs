@@ -60,7 +60,7 @@ internal sealed class QueryCacheMiddleware(
                     context.Request.Headers["X-Conversation-Id"].FirstOrDefault(),
                     Activity.Current?.Id ?? context.TraceIdentifier);
                 RouterMeter.RecordCacheHit("query");
-                await ReplayAsync(context, cached).ConfigureAwait(false);
+                await cached.ReplayAsync(context).ConfigureAwait(false);
                 return;
             }
         }
@@ -121,15 +121,5 @@ internal sealed class QueryCacheMiddleware(
         return json.RootElement.TryGetProperty("message", out JsonElement message)
             ? message.GetString() ?? string.Empty
             : string.Empty;
-    }
-
-    private static async Task ReplayAsync(HttpContext context, CachedResponse response)
-    {
-        context.Response.StatusCode = response.StatusCode;
-        context.Response.ContentType = response.ContentType;
-        context.Response.ContentLength = response.Body.Length;
-        await context.Response.Body.WriteAsync(
-            response.Body,
-            context.RequestAborted).ConfigureAwait(false);
     }
 }
