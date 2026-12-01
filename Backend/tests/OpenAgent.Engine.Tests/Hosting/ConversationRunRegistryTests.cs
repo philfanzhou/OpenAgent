@@ -410,8 +410,11 @@ public sealed class ConversationRunRegistryTests
         }
     }
 
-    [Fact]
-    public async Task ReadAsync_LastSubscriberLeavesBeforeStart_CancelsTheRunAfterTheGracePeriod()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("queued")]
+    [InlineData("started")]
+    public async Task ReadAsync_LastSubscriberLeavesBeforeStart_CancelsTheRunAfterTheGracePeriod(string? admissionStatus)
     {
         var producerObservedCancellation = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var registry = new ConversationRunRegistry(Producer) { AbandonGrace = TimeSpan.FromMilliseconds(50) };
@@ -420,13 +423,18 @@ public sealed class ConversationRunRegistryTests
             ConversationRun run = registry.Start(CreateRequest("abandoned"), CreateUser("tenant-1"));
             using var leaving = new CancellationTokenSource();
             await using IAsyncEnumerator<AgentStreamEvent> reader = ReadAsync(run, leaving.Token).GetAsyncEnumerator();
+            if (admissionStatus is not null)
+            {
+                Assert.True(await reader.MoveNextAsync());
+                Assert.Equal(admissionStatus, reader.Current.Status);
+            }
             leaving.Cancel();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => reader.MoveNextAsync().AsTask());
 
             // 没有人会再等这一轮：宽限期过后取消，把准入名额、会话锁和进程让出来。
             Assert.True(await producerObservedCancellation.Task.WaitAsync(TimeSpan.FromSeconds(5)));
-            Assert.Equal("Cancelled", run.CompletionStatus);
             await run.Completion;
+            Assert.Equal("Cancelled", run.CompletionStatus);
         }
 
         async IAsyncEnumerable<AgentStreamEvent> Producer(
@@ -436,6 +444,8 @@ public sealed class ConversationRunRegistryTests
         {
             try
             {
+                if (admissionStatus is not null)
+                    yield return new AgentStreamEvent { Type = AgentStreamEventType.ExecutionStatus, Status = admissionStatus };
                 await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
             }
             finally

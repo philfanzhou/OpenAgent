@@ -174,6 +174,21 @@ Redis 行为细节见 [Redis 集成](../integrations/redis-engine.md)。
 
 **降低单进程内存（可选）。** 显式设置在 Engine 环境中的 `BUN_JSC_*` 参数会透传给 OpenCode，并参与独占与共享进程的启动身份。使用随仓库提供的 Compose 部署时，可将变量设在 `deploy/openagent/engine/.env`。OpenCode 1.19.3 使用 Bun。2026-11-30 的 WSL2 独占模式对照中，21 轮后空闲进程 RSS 为 526 MB，设置 `BUN_JSC_useDFGJIT=0` 后为 473 MB（约 −10%，追问 p50 接近基线）。设置 `BUN_JSC_useJIT=0` 后为 326 MB（约 −38%），冷启动整轮从 3.9 秒升至 7.1 秒，追问 p50 从 1.41 秒升至 1.63 秒。共享进程可同时使用这些参数，实际收益取决于 OpenCode 版本、并发与负载。升级运行时后重新测量。原对照中 `BUN_JSC_forceRAMSize`、`BUN_JSC_gcMaxHeapSize` 和 `BUN_GC_TIMER_INTERVAL` 等选项的变化在波动范围内。
 
+进程内准入（`RuntimeAdmission`，Engine；队列满返回 429，详见 [OpenCode 运行时](../integrations/opencode-runtime.md#n03并发准入排队与取消)）：
+
+| 变量 | 默认 | 作用 / 缺失影响 |
+|---|---|---|
+| `RuntimeAdmission__MaxConcurrentTurns` | `8`（1..128） | 整个进程同时执行的轮次上限；与 `OpenCode__MaxConcurrentTurns` 保持一致 |
+| `RuntimeAdmission__MaxQueuedTurns` | `16`（0..4096） | 整个进程的等待队列上限，超出立即返回 429；0 表示不排队 |
+| `RuntimeAdmission__MaxConcurrentPerTenant` | `8`（1..进程上限） | 单个租户同时执行的轮次上限；多租户部署可调低以保证公平 |
+| `RuntimeAdmission__MaxQueuedPerTenant` | `16`（0..进程队列上限） | 单个租户的等待队列上限 |
+| `RuntimeAdmission__QueueTimeoutSeconds` | `120`（1..3600） | 排队最长等待时间，超时按错误收尾 |
+| `RuntimeAdmission__ExecutionTimeoutSeconds` | `1800`（1..86400） | 从获准执行到持久化结束的时限，与所选 Runtime 的时限取较小值 |
+| `RuntimeAdmission__RetryAfterSeconds` | `1`（1..3600） | 429 与排队超时提示的重试间隔（秒）；不自动重试 |
+
+两级上限需成组调整：租户限额不能高于进程限额，否则启动校验失败。
+
+
 ### 5.7 文件资产 / 对象存储（Engine）
 
 实现：`Backend/src/OpenAgent.Capabilities/Extensions/FileAssetServiceExtensions.cs` 等。

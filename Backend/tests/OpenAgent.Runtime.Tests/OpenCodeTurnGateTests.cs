@@ -1,6 +1,8 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using OpenAgent.Runtime.OpenCode;
+using OpenAgent.Contracts.Requests;
+using OpenAgent.Contracts.Runtime;
 using Xunit;
 
 namespace OpenAgent.Runtime.Tests;
@@ -8,11 +10,11 @@ namespace OpenAgent.Runtime.Tests;
 /// <summary>并发闸门的名额与计数：在跑、排队数随进入、离开和取消增减。</summary>
 public sealed class OpenCodeTurnGateTests
 {
-    private static async Task<(OpenCodeTurnGate Gate, OpenCodeProcessKeeper Keeper)> GateAsync(int capacity)
+    private static async Task<(OpenCodeTurnGate Gate, OpenCodeProcessKeeper Keeper)> GateAsync(int capacity, int timeoutSeconds = 30)
     {
         OpenCodeProcessKeeper keeper = new(
             Options.Create(new OpenCodeOptions { KeepAliveSeconds = 0 }), NullLogger<OpenCodeProcessKeeper>.Instance);
-        return (new OpenCodeTurnGate(Options.Create(new OpenCodeOptions { MaxConcurrentTurns = capacity }), keeper), keeper);
+        return (new OpenCodeTurnGate(Options.Create(new OpenCodeOptions { MaxConcurrentTurns = capacity, RequestTimeoutSeconds = timeoutSeconds }), keeper), keeper);
     }
 
     [Fact]
@@ -36,6 +38,25 @@ public sealed class OpenCodeTurnGateTests
             Assert.Equal(0, gate.QueuedTurns);
             queued.Dispose();
             Assert.Equal(0, gate.ActiveTurns);
+        }
+    }
+
+    [Fact]
+    public async Task EnterAsync_TimedOutWaiterLeavesTheActiveSlotAndLoadCountersIntact()
+    {
+        var (gate, keeper) = await GateAsync(1, timeoutSeconds: 1);
+        await using (keeper)
+        using (gate)
+        {
+            using (await gate.EnterAsync(CancellationToken.None))
+            {
+                var error = await Assert.ThrowsAsync<RuntimeAdmissionException>(() => gate.EnterAsync(CancellationToken.None));
+                Assert.Equal(AgentErrorCode.RuntimeQueueTimeout, error.ErrorCode);
+                Assert.Equal(0, gate.QueuedTurns);
+                Assert.Equal(1, gate.ActiveTurns);
+            }
+            using var next = await gate.EnterAsync(CancellationToken.None);
+            Assert.Equal(1, gate.ActiveTurns);
         }
     }
 

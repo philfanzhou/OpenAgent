@@ -19,6 +19,7 @@ internal sealed class ConversationRun
     private readonly List<AgentStreamEvent> _events = [];
     private readonly HashSet<Subscription> _subscribers = [];
     private readonly TaskCompletionSource<bool> _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private bool _producedRuntimeEvent;
     private bool _completed;
     private Exception? _failure;
     private bool _cancellationRequested;
@@ -114,7 +115,7 @@ internal sealed class ConversationRun
         lock (_gate)
         {
             if (!_subscribers.Remove(subscription) || _subscribers.Count > 0
-                || _completed || _events.Count > 0 || _cancellationRequested) return;
+                || _completed || _producedRuntimeEvent || _cancellationRequested) return;
             version = ++_subscriptionVersion;
         }
         _ = CancelIfAbandonedAsync(version);
@@ -126,7 +127,7 @@ internal sealed class ConversationRun
         lock (_gate)
         {
             // A reconnect, even one that has already disconnected again, invalidates this timer.
-            if (_completed || _events.Count > 0 || _cancellationRequested || version != _subscriptionVersion) return;
+            if (_completed || _producedRuntimeEvent || _cancellationRequested || version != _subscriptionVersion) return;
             _cancellationRequested = true;
         }
         CancelExecution();
@@ -201,6 +202,8 @@ internal sealed class ConversationRun
                 return;
             }
 
+            // Admission notifications are replayable, but do not count as runtime output.
+            _producedRuntimeEvent |= item.Type != AgentStreamEventType.ExecutionStatus;
             _events.Add(item);
             foreach (Subscription subscriber in _subscribers)
             {

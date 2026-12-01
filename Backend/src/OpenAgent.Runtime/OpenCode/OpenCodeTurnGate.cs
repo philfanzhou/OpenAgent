@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Options;
 using OpenAgent.Contracts.Runtime;
+using OpenAgent.Contracts.Requests;
 
 namespace OpenAgent.Runtime.OpenCode;
 
@@ -13,6 +14,7 @@ internal sealed class OpenCodeTurnGate : IRuntimeLoadSource, IDisposable
     private readonly OpenCodeProcessKeeper _keeper;
     private readonly OpenCodeSharedProcessKeeper? _sharedKeeper;
     private readonly int _capacity;
+    private readonly TimeSpan _waitTimeout;
     private int _active;
     private int _queued;
 
@@ -20,6 +22,7 @@ internal sealed class OpenCodeTurnGate : IRuntimeLoadSource, IDisposable
         OpenCodeSharedProcessKeeper? sharedKeeper = null)
     {
         _capacity = options.Value.MaxConcurrentTurns;
+        _waitTimeout = TimeSpan.FromSeconds(options.Value.RequestTimeoutSeconds);
         _slots = new SemaphoreSlim(_capacity, _capacity);
         _keeper = keeper;
         _sharedKeeper = sharedKeeper;
@@ -36,14 +39,15 @@ internal sealed class OpenCodeTurnGate : IRuntimeLoadSource, IDisposable
         Interlocked.Increment(ref _queued);
         try
         {
-            await _slots.WaitAsync(cancellationToken).ConfigureAwait(false);
+            if (!await _slots.WaitAsync(_waitTimeout, cancellationToken).ConfigureAwait(false))
+            {
+                throw new RuntimeAdmissionException(AgentErrorCode.RuntimeQueueTimeout, "OpenCode process capacity wait timed out.", 1);
+            }
         }
-        catch
+        finally
         {
             Interlocked.Decrement(ref _queued);
-            throw;
         }
-        Interlocked.Decrement(ref _queued);
         Interlocked.Increment(ref _active);
         return new Slot(this);
     }
