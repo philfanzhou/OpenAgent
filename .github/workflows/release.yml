@@ -1,7 +1,7 @@
 name: Release
 
 # 发布流水线：v*.*.* 标签触发。先校验版本号，再以 Engine 镜像的 runtime-tests 目标跑真实 OpenCode 回归，
-# 通过后把四个镜像推送到 GHCR、上传 Compose 部署包，最后创建 GitHub Release 并附上部署包。
+# 通过后把 Engine 和 Router 镜像推送到 GHCR、上传 Compose 部署包，最后创建 GitHub Release 并附上部署包。
 # 带 "-" 的标签（如 v1.0.0-rc1）按预发布处理：Release 标记为 Pre-release，latest 不动。
 # Engine 镜像行为依赖内嵌的 OpenCode 版本，版本标签带 -oc<版本> 后缀以区分不同 OpenCode 基线。
 
@@ -83,8 +83,6 @@ jobs:
             dockerfile: Backend/src/OpenAgent.Engine.Host/Dockerfile
           - name: router
             dockerfile: Backend/src/OpenAgent.Router/Dockerfile
-          - name: chat
-            dockerfile: Frontend/OpenAgent.Chat/Dockerfile
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -181,7 +179,7 @@ jobs:
           - 镜像标签：
             - ghcr.io/${owner}/openagent-engine:${platform_version}-oc${OPENCODE_VERSION}
             - ghcr.io/${owner}/openagent-router:${platform_version}
-            - ghcr.io/${owner}/openagent-chat:${platform_version}
+            - $(cat deploy/openagent/chat-image)
 
           使用方式见 docs/operations/deployment.md。将上面的三个发布镜像分别 retag 为固定本地名称
           openagent-engine:latest、openagent-router:latest、openagent-chat:latest，并准备 nginx:latest。

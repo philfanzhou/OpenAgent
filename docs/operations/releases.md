@@ -3,7 +3,7 @@
 ## 分支规则
 
 - `main` 是发布分支，受保护：只能通过 PR 合并，禁止直接推送、强推和删除，对管理员同样生效。
-- 合入 `main` 前 CI 的两项检查（`Backend build and test`、`Frontend build and test`）必须通过，且分支要与 `main` 保持最新。
+- 合入 `main` 前 CI 的两项检查（`Backend build and test`、`Frontend build and test`）必须通过，且分支要与 `main` 保持最新。拆分后的前端检查验证平台实际引用的 Chat 镜像，前端源码测试在 OpenAgent.Chat 仓库执行。
 - `main` 上的 PR 目前不要求审批，作者可以自己合并；未解决的评论会阻止合并。
 - `dev` 是日常集成分支，不受保护：可以直接推送，PR 也不必等 CI 通过就能合并。CI 仍会在 PR 和推送时运行，结果仅供参考。
 
@@ -13,7 +13,7 @@
 
 | 示例 | 含义 |
 |---|---|
-| `v0.1.0` | 正式版：Release 正常发布，三个镜像的 `latest` 指向这个版本 |
+| `v0.1.0` | 正式版：Release 正常发布，Engine 和 Router 的 `latest` 指向这个版本 |
 | `v0.1.0-rc.1` | 预发布版：Release 标记为 Pre-release，`latest` 不动 |
 
 - 版本号只以 git 标签为准。`Backend/opencode.version` 是 Engine 镜像内嵌的 OpenCode 版本，不是平台版本号。
@@ -35,7 +35,7 @@ git push origin v0.1.0-rc.1
 
 1. 校验版本号。
 2. OpenCode 真实进程回归门禁（Engine 镜像的 `runtime-tests` 目标）。
-3. 推送 Engine、Router、Chat 三个镜像到 GHCR。
+3. 推送 Engine 和 Router 镜像到 GHCR。Chat 由独立仓库构建，部署包记录配套的镜像摘要。
 4. 打包 Compose 部署包。
 5. 创建 GitHub Release，附上 `openagent-compose-bundle-v<版本号>.tar.gz` 和它的 `.sha256` 文件。
 
@@ -50,12 +50,11 @@ git push origin v0.1.0-rc.1
 |---|---|---|
 | `ghcr.io/philfanzhou/openagent-engine:<版本号>-oc<OpenCode 版本>` | 有 | 有 |
 | `ghcr.io/philfanzhou/openagent-router:<版本号>` | 有 | 有 |
-| `ghcr.io/philfanzhou/openagent-chat:<版本号>` | 有 | 有 |
-| 以上三个镜像的 `latest` | 更新 | 不更新 |
+| Engine 和 Router 的 `latest` | 更新 | 不更新 |
 
 ## 部署指定版本
 
-部署包里的 `RELEASE.md` 列出了这个版本的镜像标签。把三个发布镜像拉取或导入后 retag 为固定本地名称
+部署包里的 `RELEASE.md` 列出了后端版本标签和与之配套的 Chat 镜像，Chat 版本取自 `deploy/openagent/chat-image`。把三个发布镜像拉取或导入后 retag 为固定本地名称
 （`openagent-engine:latest` 等），再按[部署指南](deployment.md)操作。
 回滚就是换成旧版本的镜像标签和部署包，重新部署一次。
 
