@@ -50,16 +50,8 @@ public sealed class InMemoryConversationStore : IConversationStore
     }
 
     public Task<ConversationRecord?> GetRecordAsync(
-        string tenantId, string conversationId, CancellationToken cancellationToken = default)
-    {
-        ConversationRecord? record = GetOwnedRecord(tenantId, conversationId);
-        if (record == null)
-        {
-            return Task.FromResult<ConversationRecord?>(null);
-        }
-
-        return Task.FromResult<ConversationRecord?>(record);
-    }
+        string tenantId, string conversationId, CancellationToken cancellationToken = default) =>
+        Task.FromResult(GetOwnedRecord(tenantId, conversationId));
 
     public Task<bool> CreateAsync(ConversationRecord record, CancellationToken cancellationToken = default)
     {
@@ -92,14 +84,14 @@ public sealed class InMemoryConversationStore : IConversationStore
                 return Task.FromResult(AppendResult.Conflict($"Version conflict: expected {expectedVersion}, actual {record.Version}"));
             }
 
-            var existingKeys = new HashSet<string>(
+            var seenKeys = new HashSet<string>(
                 record.Messages
                     .Where(m => m.IdempotencyKey != null)
                     .Select(m => m.IdempotencyKey!),
                 StringComparer.OrdinalIgnoreCase);
 
             var deduplicated = messages.Where(m =>
-                m.IdempotencyKey == null || !existingKeys.Contains(m.IdempotencyKey)).ToList();
+                m.IdempotencyKey == null || seenKeys.Add(m.IdempotencyKey)).ToList();
 
             var skippedCount = messages.Count - deduplicated.Count;
 
@@ -136,51 +128,39 @@ public sealed class InMemoryConversationStore : IConversationStore
     }
 
     public Task<IReadOnlyList<ConversationRecord>> ListConversationsAsync(
-        string tenantId, int skip, int take, CancellationToken cancellationToken = default)
-    {
-        if (!HasCurrentTenant(tenantId))
-        {
-            return Task.FromResult<IReadOnlyList<ConversationRecord>>(Array.Empty<ConversationRecord>());
-        }
-
-        var records = _store.Values
-            .Where(r => string.Equals(r.TenantId, tenantId, StringComparison.Ordinal))
-            .Where(r => !r.IsDeletedByUser)
-            .Where(r => string.Equals(r.UserId, _currentUser.UserId, StringComparison.Ordinal))
-            .Where(r => r.Type == ConversationType.User)
-            .OrderByDescending(r => r.LastMessageAt)
-            .Skip(skip)
-            .Take(take)
-            .Select(r => StripMessages(r))
-            .ToList()
-            .AsReadOnly();
-
-        return Task.FromResult<IReadOnlyList<ConversationRecord>>(records);
-    }
+        string tenantId, int skip, int take, CancellationToken cancellationToken = default) =>
+        Task.FromResult(QueryConversationHeaders(tenantId, skip, take));
 
     public Task<IReadOnlyList<ConversationRecord>> SearchConversationsAsync(
-        string tenantId, string keyword, int skip, int take, CancellationToken cancellationToken = default)
+        string tenantId, string keyword, int skip, int take, CancellationToken cancellationToken = default) =>
+        Task.FromResult(QueryConversationHeaders(tenantId, skip, take, r =>
+            (r.Title != null && r.Title.Contains(keyword, StringComparison.OrdinalIgnoreCase))
+            || r.Messages.Any(m => m.Content != null && m.Content.Contains(keyword, StringComparison.OrdinalIgnoreCase))));
+
+    private IReadOnlyList<ConversationRecord> QueryConversationHeaders(
+        string tenantId, int skip, int take, Func<ConversationRecord, bool>? matches = null)
     {
         if (!HasCurrentTenant(tenantId))
         {
-            return Task.FromResult<IReadOnlyList<ConversationRecord>>(Array.Empty<ConversationRecord>());
+            return Array.Empty<ConversationRecord>();
         }
 
-        var records = _store.Values
+        var visible = _store.Values
             .Where(r => string.Equals(r.TenantId, tenantId, StringComparison.Ordinal))
             .Where(r => !r.IsDeletedByUser)
             .Where(r => string.Equals(r.UserId, _currentUser.UserId, StringComparison.Ordinal))
-            .Where(r => r.Type == ConversationType.User)
-            .Where(r => r.Title != null && r.Title.Contains(keyword, StringComparison.OrdinalIgnoreCase)
-                        || r.Messages.Any(m => m.Content != null && m.Content.Contains(keyword, StringComparison.OrdinalIgnoreCase)))
-            .OrderByDescending(r => r.LastMessageAt)
+            .Where(r => r.Type == ConversationType.User);
+        if (matches != null)
+        {
+            visible = visible.Where(matches);
+        }
+
+        return visible.OrderByDescending(r => r.LastMessageAt)
             .Skip(skip)
             .Take(take)
-            .Select(r => StripMessages(r))
+            .Select(r => r with { Messages = [], ContextSummaries = [] })
             .ToList()
             .AsReadOnly();
-
-        return Task.FromResult<IReadOnlyList<ConversationRecord>>(records);
     }
 
     public Task<bool> SoftDeleteAsync(
@@ -236,12 +216,6 @@ public sealed class InMemoryConversationStore : IConversationStore
         && string.Equals(record.UserId, _currentUser.UserId, StringComparison.Ordinal)
             ? record
             : null;
-
-    private static ConversationRecord StripMessages(ConversationRecord r) => r with
-    {
-        Messages = [],
-        ContextSummaries = []
-    };
 
     private static string BuildKey(string tenantId, string conversationId) => $"{tenantId}:{conversationId}";
 }

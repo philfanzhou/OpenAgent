@@ -136,6 +136,26 @@ public class InMemoryConversationStoreTests
     }
 
     [Fact]
+    public async Task AppendMessagesAsync_RepeatedKeyInSameBatch_KeepsFirstMessageAndAllUnkeyedMessages()
+    {
+        var store = new InMemoryConversationStore(UserContext());
+        await store.CreateAsync(CreateRecord());
+
+        var result = await store.AppendMessagesAsync("t1", "c1", 1,
+        [
+            CreateMessage("first", 1, idempotencyKey: "key"),
+            CreateMessage("repeated", 2, idempotencyKey: "KEY"),
+            CreateMessage("unkeyed-1", 3),
+            CreateMessage("unkeyed-2", 4)
+        ]);
+
+        Assert.Equal(1, result.SkippedDuplicateCount);
+        Assert.Equal(3, result.NewMessageCount);
+        var messages = await store.GetMessagesAsync("t1", "c1", 10);
+        Assert.Equal(new[] { "first", "unkeyed-1", "unkeyed-2" }, messages.Select(m => m.MessageId));
+    }
+
+    [Fact]
     public async Task GetMessagesAsync_ReturnsLastNMessages()
     {
         var store = new InMemoryConversationStore(UserContext());
