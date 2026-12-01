@@ -36,7 +36,7 @@ Provider 与内容：模型连接按 ApiFormat、Endpoint 与模型配置交给 
 | Tooling/Discovery/CapabilityToolFactory.cs | 平台工具适配与授权筛选 |
 | Capabilities/Mcp/McpFeatureFactory.cs、Capabilities/Skill/SkillFeatureFactory.cs | 能力定义贡献 |
 | Conversation/History/PlatformChatHistory.cs | 平台历史 |
-| Mapping/AgentMessageAdapter.cs、AgentResponseAdapter.cs | 内容、usage 与流式转换 |
+| Mapping/AgentMessageAdapter.cs | 平台历史消息与附件的读写转换 |
 
 ## Host HTTP 端点
 
