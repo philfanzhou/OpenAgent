@@ -7,9 +7,10 @@ using OpenAgent.Runtime.Acp.Protocol;
 
 namespace OpenAgent.Runtime.OpenCode;
 
-/// <summary>独占的进程与工作区；创建、复用和销毁始终使用同一个生命周期。</summary>
+/// <summary>进程句柄和当前会话的工作区及检查点。</summary>
 internal sealed class OpenCodeAgentProcess(
-    AcpProcess process, AcpClient client, InitializeResponse initialized, string key, string home)
+    AcpProcess process, AcpClient client, InitializeResponse initialized, string key, string home,
+    OpenCodeSessionState.Snapshot? restored = null, string? sessionHome = null)
 {
     internal AcpProcess Process { get; } = process;
     internal AcpClient Client { get; } = client;
@@ -17,14 +18,21 @@ internal sealed class OpenCodeAgentProcess(
     internal string Key { get; } = key;
     internal string Owner { get; } = Path.GetDirectoryName(home)!;
     internal string Home { get; } = home;
-    internal string Workspace { get; } = Path.Combine(home, "workspace");
+    internal string SessionHome { get; } = sessionHome ?? home;
+    internal string Workspace { get; } = Path.Combine(sessionHome ?? home, "workspace");
+    internal string? SharedKey { get; init; }
     internal DateTimeOffset IdleDeadline;
     internal int Sessions;
-    internal string? SessionId;
-    internal string? HistoryCheckpoint;
-    internal string? ToolSchema;
+    internal string? SessionId = restored?.SessionId;
+    internal string? HistoryCheckpoint = restored?.Checkpoint;
+    internal int? HistoryRuntimeMajor = restored?.RuntimeMajor;
+    internal string? ToolSchema = restored?.ToolSchema;
     internal bool Persisted;
-    internal HashSet<string> ReportedCompactions { get; set; } = [];
+    internal FileStream? OwnerLease { get; init; }
+    internal string? Generation { get; init; }
+    internal HashSet<string> ReportedCompactions { get; } = (restored?.ReportedCompactions ?? []).ToHashSet(StringComparer.Ordinal);
+    internal int? RuntimeMajor { get; } = Version.TryParse(initialized?.AgentInfo?.Version, out Version? version) ? version.Major : null;
+    internal bool CanResumeSession => Initialized.AgentCapabilities?.SessionCapabilities is { Resume: not null, Close: not null };
     internal bool IsAlive => !Process.Exit.IsCompleted && !Client.Connection.Completion.IsCompleted;
 }
 
@@ -59,37 +67,42 @@ internal sealed class OpenCodeProcessKeeper : IAsyncDisposable
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             _kept.Remove(parent, out cached);
-            if (cached is not null && cached.Key == key && cached.IsAlive && DateTimeOffset.UtcNow < cached.IdleDeadline)
-            {
-                _reused++;
-                return cached;
-            }
         }
         if (cached is not null)
         {
-            await DestroyAsync(cached.Client, cached.Process, cached.Home, cached.Persisted).ConfigureAwait(false);
+            if (cached.Key == key && cached.IsAlive && DateTimeOffset.UtcNow < cached.IdleDeadline && OwnsHome(cached))
+            {
+                lock (_gate) { _reused++; }
+                return cached;
+            }
+            await DestroyAsync(cached, holdsSessionLease: true).ConfigureAwait(false);
         }
 
         string home = Path.Combine(parent, restored?.Home ?? "p-" + Guid.NewGuid().ToString("N"));
+        string generation = Guid.NewGuid().ToString("N");
         AcpProcess? process = null;
         AcpClient? client = null;
         try
         {
+            OpenCodeWorkspace.RemoveUnusedHomes(parent, home, _logger);
             string workspace = Path.Combine(home, "workspace");
             OpenCodeWorkspace.CreatePrivateDirectory(home);
             OpenCodeWorkspace.CreatePrivateDirectory(workspace);
             // 工作区持有独立副本：平台的 Skill 缓存租约在轮次结束后即可释放。
             OpenCodeSkills.Materialize(workspace, invocation.Skills, ct);
-            process = AcpProcess.Start(OpenCodeProcess.Create(launch, invocation, _options.AllowedNativeTools, home));
-            client = new AcpClient(process.Transport, options: new()
+            AcpProcessOptions start = OpenCodeProcess.Create(launch, invocation, _options.AllowedNativeTools, home);
+            // Another Engine may restore the same home while this process is idle.
+            FileInfo ownership = new(Path.Combine(home, OpenCodeWorkspace.ProcessOwnershipFile));
+            if (ownership.Exists || ownership.LinkTarget is not null) OpenCodeWorkspace.RejectLink(ownership);
+            File.WriteAllText(ownership.FullName, generation);
+            (process, client, InitializeResponse initialized) = await OpenCodeProcess.StartAsync(start, new()
             {
                 RequestTimeout = TimeSpan.FromSeconds(_options.RequestTimeoutSeconds)
-            });
-            InitializeResponse initialized = await client.InitializeAsync(new("OpenAgent", "1"), ct).ConfigureAwait(false);
-            return new OpenCodeAgentProcess(process, client, initialized, key, home)
+            }, _logger, ct).ConfigureAwait(false);
+            return new OpenCodeAgentProcess(process, client, initialized, key, home, restored)
             {
-                SessionId = restored?.SessionId, HistoryCheckpoint = restored?.Checkpoint, ToolSchema = restored?.ToolSchema,
-                ReportedCompactions = (restored?.ReportedCompactions ?? []).ToHashSet(StringComparer.Ordinal)
+                OwnerLease = OpenCodeOwnerLease.Pin(parent),
+                Generation = generation
             };
         }
         catch
@@ -98,6 +111,16 @@ internal sealed class OpenCodeProcessKeeper : IAsyncDisposable
             await DestroyAsync(client, process, home, restored is not null).ConfigureAwait(false);
             throw;
         }
+    }
+
+    internal async Task RetireOwnerAsync(string owner)
+    {
+        OpenCodeAgentProcess? process;
+        lock (_gate)
+        {
+            _kept.Remove(owner, out process);
+        }
+        if (process is not null) await DestroyAsync(process, holdsSessionLease: true).ConfigureAwait(false);
     }
 
     internal async ValueTask ReleaseAsync(OpenCodeAgentProcess process, bool healthy)
@@ -121,7 +144,7 @@ internal sealed class OpenCodeProcessKeeper : IAsyncDisposable
         }
         if (retired is not null)
         {
-            await DestroyAsync(retired.Client, retired.Process, retired.Home, retired.Persisted).ConfigureAwait(false);
+            await DestroyAsync(retired, holdsSessionLease: ReferenceEquals(retired, process)).ConfigureAwait(false);
         }
     }
 
@@ -143,7 +166,7 @@ internal sealed class OpenCodeProcessKeeper : IAsyncDisposable
                 }
                 foreach (OpenCodeAgentProcess process in expired)
                 {
-                    await DestroyAsync(process.Client, process.Process, process.Home, process.Persisted).ConfigureAwait(false);
+                    await DestroyAsync(process).ConfigureAwait(false);
                 }
             }
         }
@@ -152,18 +175,53 @@ internal sealed class OpenCodeProcessKeeper : IAsyncDisposable
         }
     }
 
-    private async Task DestroyAsync(AcpClient? client, AcpProcess? process, string home, bool preserveState = false)
+    private static bool OwnsHome(OpenCodeAgentProcess agent)
     {
-        foreach (IAsyncDisposable? resource in new IAsyncDisposable?[] { client, process })
+        try
         {
-            if (resource is null)
-            {
-                continue;
-            }
-            try { await resource.DisposeAsync().ConfigureAwait(false); }
-            catch (Exception error) { OpenCodeLog.CleanupFailure(_logger, resource.GetType().Name, error.GetType().Name); }
+            FileInfo ownership = new(Path.Combine(agent.Home, OpenCodeWorkspace.ProcessOwnershipFile));
+            if (agent.Generation is null || !ownership.Exists || ownership.LinkTarget is not null) return false;
+            return File.ReadAllText(ownership.FullName) == agent.Generation;
         }
-        if (preserveState) return;
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    private async Task DestroyAsync(OpenCodeAgentProcess agent, bool holdsSessionLease = false)
+    {
+        using FileStream? lease = agent.OwnerLease;
+        // An eviction can run while a different owner is releasing its turn. Never wait for
+        // that owner's lock here. The turn holding that lock can reuse or replace the home.
+        await using OpenCodeSessionState? borrowed = holdsSessionLease ? null : TryLockForCleanup(agent.Owner);
+        bool canClean = (holdsSessionLease || borrowed is not null) && OwnsHome(agent);
+        await DestroyAsync(agent.Client, agent.Process, agent.Home, agent.Persisted, canClean).ConfigureAwait(false);
+    }
+
+    private OpenCodeSessionState? TryLockForCleanup(string owner)
+    {
+        try
+        {
+            return OpenCodeSessionState.TryAcquire(owner);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            OpenCodeLog.CleanupFailure(_logger, "workspace", error.GetType().Name);
+            return null;
+        }
+    }
+
+    private async Task DestroyAsync(AcpClient? client, AcpProcess? process, string home, bool preserveState = false, bool canClean = true)
+    {
+        await OpenCodeProcess.StopAsync(client, process, _logger).ConfigureAwait(false);
+        if (!canClean) return;
+        if (preserveState)
+        {
+            // 已提交的原生会话状态留在主目录里；进程运行期目录不再需要，随进程一并回收。
+            OpenCodeWorkspace.ReleaseRuntimeState(home, _logger);
+            return;
+        }
         for (int attempt = 0; attempt < 3; attempt++)
         {
             try
@@ -199,7 +257,7 @@ internal sealed class OpenCodeProcessKeeper : IAsyncDisposable
         await _sweep.ConfigureAwait(false);
         foreach (OpenCodeAgentProcess process in remaining)
         {
-            await DestroyAsync(process.Client, process.Process, process.Home, process.Persisted).ConfigureAwait(false);
+            await DestroyAsync(process).ConfigureAwait(false);
         }
         _stopping.Dispose();
     }

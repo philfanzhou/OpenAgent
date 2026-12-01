@@ -185,6 +185,80 @@ public sealed class LifecycleTests
         await Assert.ThrowsAnyAsync<IOException>(() => turn.Completion);
         Assert.Contains("buffer", client.Connection.Failure!.Message);
     }
+    [Fact]
+    public async Task SharedConnection_UnconfirmedCancellationPreservesSibling()
+    {
+        var (a, b) = DuplexTransport.Pair();
+        TaskCompletionSource entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<PromptResponse> finish = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using AcpAgentHost host = new(b, Handlers with
+        {
+            Prompt = (request, _, _) =>
+            {
+                if (((TextContent)request.Prompt[0]).Text != "wait") return Task.FromResult(new PromptResponse("end_turn"));
+                entered.TrySetResult();
+                return finish.Task;
+            }
+        });
+        await using AcpClient client = new(a, options: new()
+        {
+            CancelGracePeriod = TimeSpan.FromMilliseconds(30),
+            IsolateSessionFailures = true
+        });
+        await client.InitializeAsync();
+        await using AcpSession stuck = await client.NewSessionAsync(new(Path.GetTempPath(), []));
+        await using AcpSession sibling = await client.NewSessionAsync(new(Path.GetTempPath(), []));
+        using CancellationTokenSource cancellation = new();
+        await using AcpPromptTurn first = await stuck.StartPromptAsync([new TextContent("wait")], cancellation.Token);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            cancellation.Cancel();
+            await Assert.ThrowsAsync<AcpCancellationUnconfirmedException>(() => first.Completion);
+            Assert.False(client.Connection.Completion.IsCompleted);
+            await using AcpPromptTurn second = await sibling.StartPromptAsync([new TextContent("continue")]);
+            Assert.Equal("end_turn", (await second.Completion).StopReason);
+        }
+        finally
+        {
+            finish.TrySetResult(new("end_turn"));
+        }
+    }
+
+    [Fact]
+    public async Task SharedConnection_SlowConsumerDoesNotFailSibling()
+    {
+        var (a, b) = DuplexTransport.Pair();
+        await using AcpAgentHost host = new(b, Handlers with
+        {
+            Prompt = async (request, context, ct) =>
+            {
+                if (((TextContent)request.Prompt[0]).Text == "burst")
+                {
+                    for (int i = 0; i < 3; i++)
+                    {
+                        await context.UpdateAsync(request.SessionId, new AgentMessageChunk(new TextContent("x")), ct);
+                    }
+                }
+                return new("end_turn");
+            }
+        });
+        await using AcpClient client = new(a, options: new() { MaxQueuedUpdates = 1, IsolateSessionFailures = true });
+        await client.InitializeAsync();
+        await using AcpSession slow = await client.NewSessionAsync(new(Path.GetTempPath(), []));
+        await using AcpSession sibling = await client.NewSessionAsync(new(Path.GetTempPath(), []));
+        await using AcpPromptTurn first = await slow.StartPromptAsync([new TextContent("burst")]);
+        await first.Completion;
+        await using (var reader = slow.ReadUpdatesAsync().GetAsyncEnumerator())
+        {
+            Assert.True(await reader.MoveNextAsync());
+            await Assert.ThrowsAsync<IOException>(async () => await reader.MoveNextAsync());
+        }
+        await using AcpPromptTurn second = await sibling.StartPromptAsync([new TextContent("continue")]);
+        Assert.Equal("end_turn", (await second.Completion).StopReason);
+        Assert.False(client.Connection.Completion.IsCompleted);
+    }
+
     [Theory]
     [InlineData("{\"name\":\"ok\"}", true)]
     [InlineData("{}", false)]

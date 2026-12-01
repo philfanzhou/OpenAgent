@@ -2,11 +2,15 @@ namespace OpenAgent.Contracts.Conversation;
 
 public interface IConversationStore
 {
-    /// <summary>Reads routing/ownership fields without fetching messages or warming a full-history cache.</summary>
-    Task<ConversationMetadata?> GetMetadataAsync(
+    /// <summary>Reads the routing and ownership fields. Stores can override this to avoid loading history.</summary>
+    async Task<ConversationMetadata?> GetMetadataAsync(
         string tenantId,
         string conversationId,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default)
+    {
+        var record = await GetRecordAsync(tenantId, conversationId, cancellationToken).ConfigureAwait(false);
+        return record is null ? null : new ConversationMetadata(record.UserId, record.AgentId, record.IsDeletedByUser);
+    }
 
     /// <summary>
     /// 获取会话的最近 N 条消息，按 Sequence 升序返回。

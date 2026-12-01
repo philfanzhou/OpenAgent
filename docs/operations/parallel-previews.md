@@ -37,6 +37,6 @@ wsl -e bash -lc 'cd /mnt/d/Code/Agent.Matrix && bash scripts/preview.sh cleanup'
 
 ## 注意
 
-- 每个预览都会重新构建 engine/router/chat 镜像（对应其 worktree 代码），dotnet 构建较慢属正常。
+- 每个预览都从当前 worktree 构建 Engine 和 Router，Chat 使用 `deploy/openagent/chat-image` 锁定的独立镜像。在 Chat 登录页选择该实例输出的 Router 或 Engine 地址。
 - 并行建议不超过 2~3 个（每个含 3 个容器）。
 - 共享同一个 postgres 库：若某 worktree 改动 EF 模型/迁移，会影响共享 schema，需谨慎。

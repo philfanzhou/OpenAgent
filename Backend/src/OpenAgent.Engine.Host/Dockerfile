@@ -2,8 +2,18 @@
 # latest 仅保留给手动 docker build 的临时构建，升级版本需先通过 --target runtime-tests 真实进程回归。
 FROM node:22-bookworm-slim AS opencode
 ARG OPENCODE_VERSION=latest
-RUN npm install --prefix /opt/opencode --ignore-scripts --no-audit --no-fund opencode-ai@${OPENCODE_VERSION} \
-    && node -e 'const fs=require("fs"); const pkg="opencode-linux-"+process.arch+(process.arch==="x64"?"-baseline":"")+"/bin/opencode"; fs.copyFileSync(require.resolve(pkg,{paths:["/opt/opencode"]}),"/opencode"); fs.chmodSync("/opencode",0o755)'
+ARG TARGETARCH
+RUN case "${TARGETARCH}" in \
+      amd64) architecture=x64-baseline ;; \
+      arm64) architecture=arm64 ;; \
+      *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac \
+    && case "${OPENCODE_VERSION}" in \
+      1.*) package="opencode-linux-${architecture}" ;; \
+      *) package="@opencode/cli-linux-${architecture}" ;; \
+    esac \
+    && npm install --prefix /opt/opencode --ignore-scripts --no-audit --no-fund "${package}@${OPENCODE_VERSION}" \
+    && install -m 755 "/opt/opencode/node_modules/${package}/bin/opencode" /opencode
 
 FROM node:22-bookworm-slim AS pi
 RUN npm install --prefix /opt/pi --ignore-scripts --no-audit --no-fund \
@@ -19,11 +29,21 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY Backend/ Backend/
-RUN dotnet restore Backend/OpenAgent.sln
-RUN dotnet publish Backend/src/OpenAgent.Engine.Host/OpenAgent.Engine.Host.csproj \
-    --configuration Release \
-    --no-restore \
-    --output /app/publish
+# 不带 RID 的 publish 会把 SkiaSharp 全平台原生库与 Windows PDB（约 490MB）一并复制进输出，
+# 因此按 BuildKit 的目标平台选择 RID；其余架构没有 .NET 运行时，直接失败。
+ARG TARGETARCH
+RUN case "${TARGETARCH}" in \
+      amd64) rid=linux-x64 ;; \
+      arm64) rid=linux-arm64 ;; \
+      *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac \
+    && dotnet restore Backend/OpenAgent.sln --runtime "${rid}" \
+    && dotnet publish Backend/src/OpenAgent.Engine.Host/OpenAgent.Engine.Host.csproj \
+        --configuration Release \
+        --runtime "${rid}" \
+        --self-contained false \
+        --no-restore \
+        --output /app/publish
 
 # 显式目标：真实 Linux OpenCode + 本地模型/工具链路，不使用外部模型账户。
 FROM build AS runtime-tests

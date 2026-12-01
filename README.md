@@ -1,6 +1,6 @@
 # OpenAgent
 
-OpenAgent 是基于 .NET 10 与 ASP.NET Core 的多服务 Agent 平台：后端服务位于 `Backend/`，Chat 工作台前端位于 `Frontend/OpenAgent.Chat/`。平台通过独立的单包 ACP SDK 驱动 [OpenCode](docs/integrations/opencode-runtime.md) 执行聊天推理，围绕会话提供 Skill、MCP、RAG、代码执行等能力集成，并配套认证、多租户、网关路由与容器化部署方案。
+OpenAgent 是基于 .NET 10 与 ASP.NET Core 的多服务 Agent 平台：后端服务位于 `Backend/`，Chat 工作台前端位于 [OpenAgent.Chat](https://github.com/philfanzhou/OpenAgent.Chat)。平台通过独立的单包 ACP SDK 驱动 [OpenCode](docs/integrations/opencode-runtime.md) 执行聊天推理，围绕会话提供 Skill、MCP、RAG、代码执行等能力集成，并配套认证、多租户、网关路由与容器化部署方案。
 
 ## 功能特性
 
@@ -85,7 +85,6 @@ Backend/
 ├── src/                后端源码（见上方项目表）
 ├── tests/              各模块测试 + 架构测试
 └── OpenAgent.sln
-Frontend/OpenAgent.Chat/  Vue 3 Chat 工作台
 docs/                     功能域、集成、数据库、API 与排障文档
 deploy/
 ├── infrastructure/       PostgreSQL、Redis、MinIO、Keycloak 编排
@@ -113,12 +112,13 @@ dotnet test Backend/OpenAgent.sln
 ### 前端本地开发
 
 ```bash
-cd Frontend/OpenAgent.Chat
+git clone https://github.com/philfanzhou/OpenAgent.Chat.git ../OpenAgent.Chat
+cd ../OpenAgent.Chat
 pnpm install
 pnpm dev
 ```
 
-登录页默认连接 Router `http://localhost:5001`。Development 模式可填写任意非空账号密码建立 Basic 联调身份；Production 使用企业 IdP 的 OIDC，详见 [Chat README](Frontend/OpenAgent.Chat/README.md)。
+登录页默认连接 Router `http://localhost:5001`。Development 模式可填写任意非空账号密码建立 Basic 联调身份；Production 使用企业 IdP 的 OIDC，详见 [Chat README](https://github.com/philfanzhou/OpenAgent.Chat#readme)。
 
 ### 本地部署
 

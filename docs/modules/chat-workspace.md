@@ -1,6 +1,6 @@
 # Chat 工作台
 
-`Frontend/OpenAgent.Chat` 是面向开发、联调和平台管理的 Vue 单页工作台。浏览器可选择通过 OpenAgent Router 访问，也可在开发联调时直连单个 Engine。
+[OpenAgent.Chat](https://github.com/philfanzhou/OpenAgent.Chat) 是面向开发、联调和平台管理的 Vue 单页工作台。浏览器可选择通过 OpenAgent Router 访问，也可在开发联调时直连单个 Engine。
 
 ```text
 Browser -> OpenAgent.Router -> Engine or third-party Agent Provider
@@ -21,7 +21,7 @@ Browser ---------------------> Engine
 
 Token 仅取服务端 Provider usage。流式生成期间等待 `done` 事件更新当前响应；历史恢复后从消息中的 `tokenUsage` 重建。Provider 未返回、请求失败/取消或旧历史缺少 usage 时显示“暂不可用”，不以正文长度估算；会话累计只按唯一 `messageId` 计算，避免重试、切换和重复加载造成二次累计。
 
-前端请求统一由 `Frontend/OpenAgent.Chat/src/api.ts` 根据当前模式发送到 Router 或 Engine。Router 模式聚合各 Provider 的可见 Agent、支持 `Auto` 意图选择并转发聊天；Engine 模式直接使用 Engine Agent 目录，要求显式选择 Agent。Router 地址、Engine 地址与当前模式分别持久化，切换时互不覆盖。
+前端请求统一由 [OpenAgent.Chat 的 API 层](https://github.com/philfanzhou/OpenAgent.Chat/blob/main/src/api.ts) 根据当前模式发送到 Router 或 Engine。Router 模式聚合各 Provider 的可见 Agent、支持 `Auto` 意图选择并转发聊天；Engine 模式直接使用 Engine Agent 目录，要求显式选择 Agent。Router 地址、Engine 地址与当前模式分别持久化，切换时互不覆盖。
 
 ## Router 接口
 
@@ -43,7 +43,7 @@ Router 是浏览器流量的信任边界。转发前会清除客户端提交的 
 
 ## 会话恢复
 
-`ConversationRunRegistry` 在 Engine 内以独立 DI scope 和取消令牌执行流式轮次。浏览器刷新、断网或退出登录只断开订阅，不取消服务端生成；“停止”与删除会话显式取消执行，并在释放执行资源、持久化状态后返回。读取、重连、停止和删除均校验租户与用户归属。
+`ConversationRunRegistry` 在 Engine 内以独立 DI scope 和取消令牌执行流式轮次。浏览器刷新、断网或退出登录只断开订阅，不取消已经开始产出的服务端生成；“停止”与删除会话显式取消执行，并在释放执行资源、持久化状态后返回。显式取消不是执行失败：仍在监听的客户端收到带 `status:"Cancelled"` 的 `done` 事件，不再收到超时错误帧。轮次尚未发布任何事件、且所有订阅者都离开时，从最近一次断开起留出 2 秒重连窗口，首个 SSE 帧写入失败也会触发这个窗口。超过窗口仍无人接入就取消轮次，把准入名额、会话锁和进程让给还在排队的请求；被取消的会话照常落为 Cancelled。读取、重连、停止和删除均校验租户与用户归属。
 
 独立 scope 通过 `ICurrentUserContextInitializer` 初始化可信用户快照，使 PostgreSQL 会话存储继续按原用户／租户授权，不依赖已经结束的 `HttpContext`。普通 HTTP scope 仍从当前请求惰性解析身份。浏览器 API 层将后端数字 `ConversationStatus`（0–3）归一化为状态名后再进行重连与重试判断。
 
@@ -59,8 +59,10 @@ Router 是浏览器流量的信任边界。转发前会清除客户端提交的 
 
 ## 本地运行
 
+以下命令从 OpenAgent 仓库根目录执行，两个仓库 clone 在同一父目录下。
+
 ```bash
-cd Frontend/OpenAgent.Chat
+cd ../OpenAgent.Chat
 pnpm install
 pnpm dev
 ```
@@ -73,7 +75,7 @@ pnpm dev
 dotnet build Backend/OpenAgent.sln -c Release --no-restore
 dotnet test Backend/OpenAgent.sln -c Release --no-build
 
-cd Frontend/OpenAgent.Chat
+cd ../OpenAgent.Chat
 pnpm test
 pnpm build
 ```
@@ -85,11 +87,11 @@ pnpm build
 ```sh
 dotnet test Backend/tests/OpenAgent.Engine.Tests/OpenAgent.Engine.Tests.csproj --filter 'FullyQualifiedName~ConversationRunRegistryTests|FullyQualifiedName~ConversationRecoveryEndpointTests|FullyQualifiedName~ConversationOwnershipEndpointTests|FullyQualifiedName~ConversationRouteTests|FullyQualifiedName~HostingTests.MapAgentEndpoints|FullyQualifiedName~AgentStreamWriterTests|FullyQualifiedName~SseToolStreamingTests|FullyQualifiedName~ExecutionUserContextTests|FullyQualifiedName~AgentUserContextMiddlewareTests'
 dotnet test Backend/tests/OpenAgent.Router.Tests/OpenAgent.Router.Tests.csproj --filter FullyQualifiedName~ConversationRecoveryProxyTests
-cd Frontend/OpenAgent.Chat
+cd ../OpenAgent.Chat
 pnpm exec vitest run src/composables/useChatStreaming.test.ts src/composables/useConversationState.test.ts src/composables/useConversationStreams.test.ts src/composables/useAuthentication.test.ts src/api.test.ts src/moduleBoundaries.test.ts
 pnpm build
 ```
 
-本地已覆盖订阅断开不取消生成、事件重放、显式停止与删除等待收尾、跨租户／用户拒绝访问，以及恢复读取与持久化并发。浏览器使用真实聊天组件及受控数据验证了重试保留草稿、刷新后重连、完成结果恢复和 375px 重试按钮布局；未进行真实模型推理或外部身份提供方登录的端到端验证。
+本地已覆盖订阅断开不取消已开始的生成、未开始即无人订阅时延迟取消、重连窗口内重新订阅不取消、显式取消以带状态的 `done` 收尾、事件重放、显式停止与删除等待收尾、跨租户／用户拒绝访问，以及恢复读取与持久化并发。浏览器使用真实聊天组件及受控数据验证了重试保留草稿、刷新后重连、完成结果恢复和 375px 重试按钮布局；未进行真实模型推理或外部身份提供方登录的端到端验证。
 
 在 Linux amd64 远端隔离 Docker 栈中，已用真实 OpenCode 1.19.3、PostgreSQL、Engine、Router 和 Chat 完成部署验收。浏览器覆盖失败重试且保留草稿、生成中刷新、退出后重新登录续接、退出期间已完成结果恢复与再次刷新；模型端计数证明重连场景各只触发一次模型请求，失败后手动重试共两次。API 另覆盖跨用户拒绝重连／取消、并发提交返回 409、完成后重连返回 204、显式停止先持久化 Cancelled 再返回。模型响应来自独立确定性端点，不使用外部付费模型，也未验收 OIDC 身份提供方。

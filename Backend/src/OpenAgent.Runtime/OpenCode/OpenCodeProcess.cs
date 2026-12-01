@@ -1,14 +1,19 @@
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Unicode;
+using Microsoft.Extensions.Logging;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Requests;
 using OpenAgent.Contracts.Runtime;
 using OpenAgent.Contracts.Security;
+using OpenAgent.Runtime.Acp.Client;
 using OpenAgent.Runtime.Acp.Processes;
+using OpenAgent.Runtime.Acp.Protocol;
+using OpenAgent.Runtime.Acp.Rpc;
 
 namespace OpenAgent.Runtime.OpenCode;
 
@@ -113,7 +118,7 @@ internal static class OpenCodeProcess
         throw new AgentException(
             AgentErrorCode.DependencyUnavailable,
             $"OpenCode executable '{name}' was not found on PATH or in npm install roots. "
-            + "Install opencode (npm install -g opencode-ai) or set OpenCode:Executable to an absolute path.");
+            + "Install opencode (npm install -g @opencode/cli) or set OpenCode:Executable to an absolute path.");
     }
 
     private static IEnumerable<string> WindowsCandidates(string dir, string name)
@@ -125,6 +130,13 @@ internal static class OpenCodeProcess
             : name;
         // npm 自定义全局前缀（如 D:\nodejs）会把前缀目录放进 PATH，
         // 包体与平台二进制位于其 node_modules 下，无法靠扩展名规则命中。
+        yield return Path.Combine(dir, "node_modules", "@opencode", "cli", "bin", stem + ".exe");
+        if (RuntimeInformation.OSArchitecture == Architecture.Arm64)
+        {
+            yield return Path.Combine(dir, "node_modules", "@opencode", "cli-windows-arm64", "bin", stem + ".exe");
+        }
+        yield return Path.Combine(dir, "node_modules", "@opencode", "cli-windows-x64-baseline", "bin", stem + ".exe");
+        yield return Path.Combine(dir, "node_modules", "@opencode", "cli-windows-x64", "bin", stem + ".exe");
         yield return Path.Combine(dir, "node_modules", "opencode-ai", "bin", stem + ".exe");
         yield return Path.Combine(dir, "node_modules", "opencode-windows-x64", "bin", stem + ".exe");
         yield return Path.Combine(dir, "node_modules", "opencode-windows-x64-baseline", "bin", stem + ".exe");
@@ -134,6 +146,7 @@ internal static class OpenCodeProcess
     {
         yield return Path.Combine(dir, name);
         // 前缀 bin 目录不在 PATH 时（nvm、项目内 tools 目录），按 node_modules 布局探测。
+        yield return Path.Combine(dir, "node_modules", "@opencode", "cli", "bin", name + ".exe");
         yield return Path.Combine(dir, "node_modules", "opencode-ai", "bin", name);
         yield return Path.Combine(dir, "node_modules", ".bin", name);
     }
@@ -194,6 +207,34 @@ internal static class OpenCodeProcess
         return string.Join(';', kept);
     }
 
+    internal static async Task<(AcpProcess Process, AcpClient Client, InitializeResponse Initialized)> StartAsync(
+        AcpProcessOptions start, AcpConnectionOptions options, ILogger logger, CancellationToken ct)
+    {
+        AcpProcess process = AcpProcess.Start(start);
+        AcpClient? client = null;
+        try
+        {
+            client = new AcpClient(process.Transport, options: options);
+            InitializeResponse initialized = await client.InitializeAsync(new("OpenAgent", "1"), ct).ConfigureAwait(false);
+            return (process, client, initialized);
+        }
+        catch
+        {
+            await StopAsync(client, process, logger).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    internal static async Task StopAsync(AcpClient? client, AcpProcess? process, ILogger logger)
+    {
+        foreach (IAsyncDisposable? resource in new IAsyncDisposable?[] { client, process })
+        {
+            if (resource is null) continue;
+            try { await resource.DisposeAsync().ConfigureAwait(false); }
+            catch (Exception error) { OpenCodeLog.CleanupFailure(logger, resource.GetType().Name, error.GetType().Name); }
+        }
+    }
+
     internal static AcpProcessOptions Create(
         OpenCodeLaunchSpec launch, RuntimeInvocation invocation, IReadOnlyList<string> allowedNativeTools, string home)
     {
@@ -217,7 +258,7 @@ internal static class OpenCodeProcess
     }
 
     // These are process-private storage paths, not an OS identity or sandbox boundary.
-    private static readonly Dictionary<string, string> StateVariables = new()
+    internal static readonly Dictionary<string, string> StateVariables = new()
     {
         ["HOME"] = "home", ["USERPROFILE"] = "home",
         ["APPDATA"] = "config", ["LOCALAPPDATA"] = "data",
@@ -235,6 +276,9 @@ internal static class OpenCodeProcess
     /// </summary>
     private static readonly string[] HostPassthroughVariables =
         ["PATH", "PATHEXT", "COMSPEC", "SystemRoot", "WINDIR", "NODE_TLS_REJECT_UNAUTHORIZED", "NODE_EXTRA_CA_CERTS"];
+
+    /// <summary>Forward the host's explicit JavaScriptCore options and include them in the launch identity.</summary>
+    private const string RuntimeTuningPrefix = "BUN_JSC_";
 
     /// <summary>
     /// 进程复用身份：实际可执行文件、参数与除进程私有状态目录外的受控环境（含模型端点、
@@ -278,21 +322,19 @@ internal static class OpenCodeProcess
             permission[server + "_*"] = "allow";
             permission["mcp_" + server + "_*"] = "allow";
         }
-        // skill 经工作区物化后由原生 skill 工具按需加载，SKILL.md 内容不再注入提示词。
-        if ((invocation.Skills?.Count ?? 0) > 0)
+        // Native tools remain opt-in. Managed skills are authorized by name even when the host enables the skill tool.
+        foreach (string tool in allowedNativeTools)
+        {
+            permission[tool] = "allow";
+        }
+        if (invocation.Skills is { Count: > 0 } || permission.ContainsKey("skill"))
         {
             JsonObject skills = new() { ["*"] = "deny" };
-            foreach (RuntimeSkill skill in invocation.Skills!)
+            foreach (RuntimeSkill skill in invocation.Skills ?? [])
             {
                 skills[skill.Name] = "allow";
             }
             permission["skill"] = skills;
-        }
-        // 宿主显式放行的原生工具（如 read/edit/write）：与 "*": "deny" 并存，只有放行项
-        // 可用；把对应主机访问面交给 harness 进程是宿主的知情选择，默认不放开。
-        foreach (string tool in allowedNativeTools)
-        {
-            permission[tool] = "allow";
         }
         JsonObject config = new()
         {
@@ -349,6 +391,13 @@ internal static class OpenCodeProcess
             if (Environment.GetEnvironmentVariable(name) is { } value)
             {
                 environment[name] = name == "PATH" ? FilterWindowsStoreAliases(value) : value;
+            }
+        }
+        foreach (System.Collections.DictionaryEntry entry in Environment.GetEnvironmentVariables())
+        {
+            if (entry.Key is string name && entry.Value is string value && name.StartsWith(RuntimeTuningPrefix, StringComparison.Ordinal))
+            {
+                environment[name] = value;
             }
         }
         environment["OPENAGENT_MODEL_API_KEY"] = model.ApiKey;

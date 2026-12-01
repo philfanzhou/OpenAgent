@@ -107,9 +107,7 @@ services:
       retries: 30
 
   chat:
-    build:
-      context: ../..
-      dockerfile: Frontend/OpenAgent.Chat/Dockerfile
+    image: ${OPENAGENT_CHAT_REF:?Use scripts/preview.sh or set OPENAGENT_CHAT_REF from deploy/openagent/chat-image}
     # WSL 空闲关机后，下次启动 Docker 时自动拉回预览。
     restart: unless-stopped
     depends_on:

@@ -38,6 +38,21 @@ public sealed class OpenCodeSessionStateTests : IDisposable
         Assert.Throws<IOException>(() => new OpenCodeSessionState(_root));
     }
 
+    [Fact]
+    public async Task AcquireAsync_WaitsUntilCurrentLeaseIsReleased()
+    {
+        OpenCodeWorkspace.CreatePrivateDirectory(_root);
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(5));
+        Task<OpenCodeSessionState> waiting;
+        await using (OpenCodeSessionState first = new(_root))
+        {
+            waiting = OpenCodeSessionState.AcquireAsync(_root, timeout.Token);
+            Assert.False(waiting.IsCompleted);
+        }
+
+        await using OpenCodeSessionState next = await waiting;
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true);

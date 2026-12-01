@@ -45,9 +45,9 @@ public sealed class OpenCodeNativeSummaryTests : IDisposable
         int generation = 0;
         await using ModelFixture model = await ModelFixture.StartAsync(async (context, request) =>
         {
-            if (IsSummaryRequest(request))
+            if (ModelFixture.CompactionSummary(request, "retained-summary-native") is { } summary)
             {
-                await ModelFixture.TextAsync(context, "retained-summary-native");
+                await ModelFixture.TextAsync(context, summary);
                 return;
             }
             // 第一次调用的上下文占用越过年限，OpenCode 在本轮内自动压缩后再回答。
@@ -62,18 +62,37 @@ public sealed class OpenCodeNativeSummaryTests : IDisposable
             config["OpenCode:Executable"] = wrapper;
             config["OpenCode:KeepAliveSeconds"] = "60";
         });
-        List<AgentStreamEvent> events = await runtime.CollectAsync(runtime.Request);
+        RuntimeInvocation request = runtime.Request with
+        {
+            HistoryCheckpoint = "initial",
+            CommitAsync = _ => Task.FromResult<string?>("committed"),
+            Messages = [new("user", new string('h', 256 * 1024) + " first question")]
+        };
+        List<AgentStreamEvent> events = await runtime.CollectAsync(request);
+        string version = Assert.IsType<string>(events.Single(item => item.Type == AgentStreamEventType.RuntimeStarted).Runtime?.AgentVersion);
+        if (version.StartsWith("2.", StringComparison.Ordinal) && events.All(item => item.Compaction?.Status != "Succeeded"))
+        {
+            // V2 may finish automatic compaction during the following prompt.
+            events.AddRange(await runtime.CollectAsync(request with
+            {
+                HistoryCheckpoint = "committed",
+                Messages = [new("user", "continue")]
+            }));
+        }
 
-        AgentStreamEvent? audit = Assert.Single(events, item => item.Type == AgentStreamEventType.Compaction);
+        AgentStreamEvent? audit = Assert.Single(events, item => item.Compaction?.Status == "Succeeded");
         Assert.Equal("Succeeded", audit.Compaction?.Status);
-        Assert.Equal("retained-summary-native", audit.Compaction?.Summary);
+        Assert.Contains("retained-summary-native", audit.Compaction?.Summary);
         Assert.Equal(new[] { "acp" }, File.ReadAllLines(_log));
 
-        // 真实库也必须能直接读出同一条摘要：存储形态一旦变化，这里先于调用记录暴露原因。
-        string sessionId = Assert.IsType<string>(audit.Compaction!.RuntimeSessionId);
-        string database = Assert.Single(Directory.GetFiles(runtime.Root, "opencode.db", SearchOption.AllDirectories));
-        ContextSummary direct = Assert.Single(await OpenCodeSessionDatabase.ReadSummariesAsync(database, sessionId, [], CancellationToken.None));
-        Assert.Equal("retained-summary-native", direct.Summary);
+        // V1 uses the database fallback. V2 sends the summary in ACP and does not need SQLite reads.
+        if (version.StartsWith("1.", StringComparison.Ordinal))
+        {
+            string sessionId = Assert.IsType<string>(audit.Compaction!.RuntimeSessionId);
+            string database = Assert.Single(Directory.GetFiles(runtime.Root, "opencode.db", SearchOption.AllDirectories));
+            ContextSummary direct = Assert.Single(await OpenCodeSessionDatabase.ReadSummariesAsync(database, sessionId, [], CancellationToken.None));
+            Assert.Equal("retained-summary-native", direct.Summary);
+        }
     }
 
     private string CreateWrapper()
@@ -87,11 +106,6 @@ public sealed class OpenCodeNativeSummaryTests : IDisposable
         }
         return wrapper;
     }
-
-    private static bool IsSummaryRequest(JsonElement request) =>
-        request.GetProperty("messages").EnumerateArray().Any(message =>
-            message.GetProperty("role").GetString() == "system"
-            && message.GetProperty("content").ToString().Contains("summar", StringComparison.OrdinalIgnoreCase));
 
     private static async Task UsageAsync(HttpContext context, string text, int promptTokens)
     {

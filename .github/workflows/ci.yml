@@ -42,35 +42,19 @@ jobs:
         run: dotnet test Backend/OpenAgent.sln --configuration Release --no-build --no-restore --nologo --verbosity normal
 
   frontend:
+    # Keep the required check name while validating the artifact consumed by this repository.
     name: Frontend build and test
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-
-    defaults:
-      run:
-        working-directory: Frontend/OpenAgent.Chat
-
+    timeout-minutes: 5
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Set up pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 11.21.0
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: Frontend/OpenAgent.Chat/pnpm-lock.yaml
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Run tests
-        run: pnpm test
-
-      - name: Build application
-        run: pnpm build
+      - uses: actions/checkout@v4
+      - name: Verify pinned Chat preview image
+        env:
+          OPENAGENT_REDIS_PASSWORD: preview-test
+        run: |
+          export OPENAGENT_CHAT_REF="$(cat deploy/openagent/chat-image)"
+          [[ "$OPENAGENT_CHAT_REF" =~ ^ghcr\.io/philfanzhou/openagent\.chat@sha256:[[:xdigit:]]{64}$ ]]
+          docker compose -f deploy/openagent/preview.compose.yml config --images | grep -Fx "$OPENAGENT_CHAT_REF"
+          docker run --detach --name chat --health-interval=1s --publish 127.0.0.1:8090:80 "$OPENAGENT_CHAT_REF"
+          timeout 40 bash -c 'until [[ $(docker inspect -f "{{.State.Health.Status}}" chat) == healthy ]]; do sleep 1; done'
+          curl -fsS http://127.0.0.1:8090/ | grep -F 'id="app"'
