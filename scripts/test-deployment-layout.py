@@ -71,6 +71,8 @@ class DeploymentLayoutTests(DeploymentFixture):
         self.assertEqual(app['volumes']['engine-data-protection']['name'], 'openagent-app_engine-data-protection')
         mount = app['services']['engine']['volumes'][0]
         self.assertEqual(mount['target'], '/home/app/.aspnet/DataProtection-Keys')
+        self.assertTrue(any(volume['source'] == 'engine-sessions' and volume['target'] == '/home/app/openagent-sessions'
+                            for volume in app['services']['engine']['volumes']))
         nginx_service = nginx['services']['nginx']
         self.assertEqual(nginx_service['volumes'][1]['source'], str(self.tmp / 'nginx/certs'))
         changed = self.config('nginx', {'OPENAGENT_CHAT_PORT': '18081', 'OPENAGENT_ROUTER_PORT': '18082',

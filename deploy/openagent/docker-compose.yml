@@ -10,6 +10,7 @@ services:
       - infrastructure
     volumes:
       - engine-data-protection:/home/app/.aspnet/DataProtection-Keys
+      - engine-sessions:/home/app/openagent-sessions
     healthcheck:
       test: ["CMD-SHELL", "curl --fail --silent http://localhost:5208/health >/dev/null"]
       interval: 5s
@@ -55,3 +56,4 @@ networks:
 
 volumes:
   engine-data-protection:
+  engine-sessions:
