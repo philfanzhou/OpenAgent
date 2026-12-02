@@ -130,6 +130,7 @@ internal sealed class OpenCodeSharedProcessKeeper : IAsyncDisposable
         OpenCodeSessionState? databaseLease = null;
         AcpProcess? process = null;
         AcpClient? client = null;
+        OpenCodeAgentProcess? agent = null;
         bool started = false;
         try
         {
@@ -142,7 +143,12 @@ internal sealed class OpenCodeSharedProcessKeeper : IAsyncDisposable
                     MaxSessions = _options.SharedSessionsPerProcess,
                     IsolateSessionFailures = true
                 }, _logger, startup.Token).ConfigureAwait(false);
-            OpenCodeAgentProcess agent = new(process, client, initialized, string.Empty, home);
+            agent = new OpenCodeAgentProcess(process, client, initialized, string.Empty, home)
+            {
+                // 共享进程下内存限额不可归因单任务：OpenCodeRuntime 在 MemoryLimitMegabytes>0 时不走共享池，
+                // 此处仅 CPU 限速（防干扰性目的，按进程限已足够）会生效。
+                Cgroup = OpenCodeCgroupController.TryCreate(_options, process.Id, process.Kill, _logger)
+            };
             if (!agent.CanResumeSession) return null;
             using CancellationTokenSource prune = CancellationTokenSource.CreateLinkedTokenSource(startup.Token);
             prune.CancelAfter(TimeSpan.FromSeconds(2));
@@ -162,6 +168,7 @@ internal sealed class OpenCodeSharedProcessKeeper : IAsyncDisposable
                 try
                 {
                     await OpenCodeProcess.StopAsync(client, process, _logger).ConfigureAwait(false);
+                    agent?.Cgroup?.Dispose();
                 }
                 finally
                 {
@@ -235,6 +242,8 @@ internal sealed class OpenCodeSharedProcessKeeper : IAsyncDisposable
             await using (worker.DatabaseLease)
             {
                 await OpenCodeProcess.StopAsync(worker.Agent.Client, worker.Agent.Process, _logger).ConfigureAwait(false);
+                // 进程树已停止后回收 cgroup 子组（组内无残留进程才能移除）。
+                worker.Agent.Cgroup?.Dispose();
                 OpenCodeWorkspace.ReleaseRuntimeState(entry.Home, _logger);
             }
         }

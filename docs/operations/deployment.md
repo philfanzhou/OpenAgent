@@ -85,6 +85,19 @@ Windows 在 WSL 中执行同一套 Bash 脚本，不再维护重复 PowerShell �
 
 自动保存的成品会占用 S3 空间，包括未发布的成品和内容发生变化后的历史版本。当前没有文件资产自动清理任务，运维侧按对象存储的容量和增长量做规划。
 
+### 单任务 CPU/内存资源隔离（#349）
+
+Engine 支持按执行进程树配置 cgroup v2 资源约束：`OpenCode__CpuQuotaCores`（超额先限速，任务在额度内继续执行）、`OpenCode__MemoryLimitMegabytes`（超限终止该进程树并归因到对应轮次，用户收到"本次任务使用的内存超过上限，已停止"）。两者默认 `0` 即关闭。整机内存紧张（可用余量低于 `RuntimeAdmission__MemoryPressureHeadroomPercent`，默认 10%）时，准入层把新轮次排队等待，压力解除后自动放行，不影响在跑轮次。
+
+启用前提是 cgroup v2 委托：Engine 容器以非 root 运行，标准容器内 `/sys/fs/cgroup` 通常只读，限额会自动降级关闭并记录一次 Warning（行为与未配置一致）。要真正生效：
+
+- systemd 部署：给 Engine 服务单元加 `Delegate=yes`（或 `CPUAccounting=yes MemoryAccounting=yes` + 委托子树），使服务账户可在自身 cgroup 下建组；
+- Docker/Kubernetes：`--cgroupns=private` 并把 `/sys/fs/cgroup` 以可写方式委托给容器内运行用户（如 hostPath 指向系统上 chown 给该 UID 的目录）。K8s 上更常见的替代是直接用容器级 `resources.limits` 约束整个 Engine Pod——那约束不了 Engine 内单任务的相互隔离，仅约束整机用量。
+
+可选 `OpenCode__CgroupRoot` 显式指定委托根目录（绝对路径）；未设置时按 `/proc/self/cgroup` 自动定位。配置 `MemoryLimitMegabytes>0` 时共享进程池自动禁用（进程级限额无法归因到单个任务），行为与取舍见 [OpenCode 运行时](../integrations/opencode-runtime.md#资源隔离349)。
+
+容器内验证真实 cgroup 用例：`docker build --target runtime-cgroup-tests`（需按上述方式委托），目录不可写时用例自动 Skip 不失败。
+
 ## 证书、数据卷与迁移
 
 Nginx 默认证书放在 `deploy/nginx/certs/tls.crt` 和 `tls.key`。

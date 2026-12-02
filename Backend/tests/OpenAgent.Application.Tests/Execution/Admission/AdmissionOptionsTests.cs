@@ -24,6 +24,9 @@ public sealed class AdmissionOptionsTests
         Assert.Equal(8, options.MaxConcurrentTurns);
         Assert.Equal(8, options.MaxConcurrentPerTenant);
         Assert.Equal(120, options.QueueTimeoutSeconds);
+        // #349：内存压力准入默认可用余量阈值 10%，采样缓存 2 秒。
+        Assert.Equal(10, options.MemoryPressureHeadroomPercent);
+        Assert.Equal(2, options.MemoryPressureSamplingSeconds);
     }
 
     [Theory]
@@ -35,6 +38,10 @@ public sealed class AdmissionOptionsTests
     [InlineData("QueueTimeoutSeconds", "0")]
     [InlineData("ExecutionTimeoutSeconds", "0")]
     [InlineData("RetryAfterSeconds", "0")]
+    [InlineData("MemoryPressureHeadroomPercent", "0")]
+    [InlineData("MemoryPressureHeadroomPercent", "51")]
+    [InlineData("MemoryPressureSamplingSeconds", "0")]
+    [InlineData("MemoryPressureSamplingSeconds", "61")]
     public void Bind_InvalidAdmissionLimits_RejectsConfiguration(string field, string value)
     {
         IConfiguration config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["RuntimeAdmission:" + field] = value }).Build();

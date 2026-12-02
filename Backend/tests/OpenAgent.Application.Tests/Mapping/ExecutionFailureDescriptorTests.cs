@@ -170,4 +170,38 @@ public class ExecutionFailureDescriptorTests
         Assert.Contains("新会话", error.Detail);
         Assert.Equal("LlmContextOverflow", error.Code);
     }
+
+    [Fact]
+    public void Describe_MemoryLimitExceeded_UsesIssueWordingAndCarriesCode()
+    {
+        // #349：内存超限终止的持久化文案，标题映射 + Runtime 侧固定中文模板（Issue 原文）。
+        var exception = new AgentException(
+            AgentErrorCode.RuntimeMemoryLimitExceeded,
+            "本次任务使用的内存超过上限，已停止；请缩减任务规模，或联系管理员调整内存限额配置。",
+            "cgroup-oom");
+
+        var error = ExecutionFailureDescriptor.Describe(exception, "trace-10");
+
+        Assert.NotNull(error);
+        Assert.Equal("任务内存超限", error!.Title);
+        Assert.Contains("本次任务使用的内存超过上限，已停止", error.Detail);
+        Assert.Equal("RuntimeMemoryLimitExceeded", error.Code);
+        Assert.Equal("trace-10", error.TraceId);
+    }
+
+    [Fact]
+    public void Describe_CpuTimeLimitExceeded_UsesIssueWordingAndCarriesCode()
+    {
+        var exception = new AgentException(
+            AgentErrorCode.RuntimeCpuTimeLimitExceeded,
+            "本次任务达到最长运行时间，已停止；请稍后重试，或联系管理员调整超时配置。",
+            "turn-deadline");
+
+        var error = ExecutionFailureDescriptor.Describe(exception, "trace-11");
+
+        Assert.NotNull(error);
+        Assert.Equal("任务达到最长运行时间", error!.Title);
+        Assert.Contains("本次任务达到最长运行时间，已停止", error.Detail);
+        Assert.Equal("RuntimeCpuTimeLimitExceeded", error.Code);
+    }
 }

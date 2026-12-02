@@ -42,6 +42,9 @@ public static class ExecutionFailureDescriptor
         [AgentErrorCode.RuntimeQueueFull] = "运行时繁忙",
         [AgentErrorCode.RuntimeQueueTimeout] = "排队等待超时",
         [AgentErrorCode.RuntimeExecutionTimeout] = "执行超时",
+        // #349：AgentException.Message 由 OpenCode 侧保证为固定中文模板（Issue 文案原文）。
+        [AgentErrorCode.RuntimeMemoryLimitExceeded] = "任务内存超限",
+        [AgentErrorCode.RuntimeCpuTimeLimitExceeded] = "任务达到最长运行时间",
     };
 
     /// <summary>

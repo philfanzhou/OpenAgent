@@ -170,6 +170,45 @@ internal sealed class OpenCodeLinuxFactAttribute : OpenCodeFactAttribute
     }
 }
 
+/// <summary>
+/// #349：需要 cgroup v2 委托（服务/测试用户可写）的真实资源约束用例。
+/// 探测失败（只读挂载、未委托、非 Linux）直接 Skip，不让用例失败。
+/// </summary>
+internal sealed class OpenCodeCgroupFactAttribute : FactAttribute
+{
+    public OpenCodeCgroupFactAttribute()
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            Skip = "Linux cgroup v2 delegation required.";
+            return;
+        }
+        try
+        {
+            string? unified = File.ReadLines("/proc/self/cgroup")
+                .FirstOrDefault(line => line.StartsWith("0::/", StringComparison.Ordinal));
+            if (unified is null)
+            {
+                Skip = "No unified cgroup v2 hierarchy.";
+                return;
+            }
+            string root = ResolveTestRoot(unified);
+            string probe = Path.Combine(root, "openagent-probe-" + Guid.NewGuid().ToString("N")[..8]);
+            Directory.CreateDirectory(probe);
+            File.WriteAllText(Path.Combine(probe, "cpu.max"), "1000 100000");
+            Directory.Delete(probe);
+        }
+        catch (Exception)
+        {
+            Skip = "cgroup v2 root is not delegated/writable for the test user.";
+        }
+    }
+
+    internal static string ResolveTestRoot(string unified) =>
+        Environment.GetEnvironmentVariable("OPENAGENT_TEST_CGROUP_ROOT")
+        ?? Path.GetFullPath(Path.Combine("/sys/fs/cgroup", unified[4..].Trim().TrimStart('/')));
+}
+
 internal sealed class OpenCodeLinuxTheoryAttribute : TheoryAttribute
 {
     public OpenCodeLinuxTheoryAttribute()

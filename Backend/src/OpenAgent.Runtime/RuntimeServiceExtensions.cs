@@ -49,6 +49,10 @@ public static class RuntimeServiceExtensions
                 && options.MaxSharedProcesses is >= 1 and <= 128
                 && options.MaxSessionsPerProcess is > 0 and <= 10000
                 && options.AllowedNativeTools is not null
+                // #349 资源限额：0=关闭；CPU 配额折算后不得低于最小微秒配额，内存限额须为正 MB 上限。
+                && options.CpuQuotaCores is >= 0 and <= 64
+                && options.MemoryLimitMegabytes is >= 0 and <= 1048576
+                && (options.CgroupRoot is null || Path.IsPathFullyQualified(options.CgroupRoot))
                 // OpenCode 在 JSON 解析前展开 {file:...}/{env:...} 宏，白名单条目带花括号
                 // 会变成宿主文件/环境读取，必须拒绝。
                 && options.AllowedNativeTools.All(tool => !tool.Contains('{') && !tool.Contains('}')),

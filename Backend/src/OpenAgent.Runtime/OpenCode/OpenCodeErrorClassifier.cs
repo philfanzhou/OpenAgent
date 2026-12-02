@@ -98,9 +98,23 @@ internal static class OpenCodeErrorClassifier
             : null;
     }
 
+    /// <summary>
+    /// #349：进程树因 memory.max 限额被 OOM 终止。与 provider/运行时故障无关，不得走
+    /// 通用 DependencyUnavailable 分类；诊断字段仅携带纯文本标记，不引用任何原文。
+    /// </summary>
+    internal static AgentException MemoryLimitExceeded() => new(
+        AgentErrorCode.RuntimeMemoryLimitExceeded,
+        "本次任务使用的内存超过上限，已停止；请缩减任务规模，或联系管理员调整内存限额配置。",
+        "cgroup-oom");
+
+    /// <summary>#349：达到轮次执行时限（CPU 限额下任务在额度内继续跑，时限到达才停止）。</summary>
+    internal static AgentException CpuTimeLimitExceeded() => new(
+        AgentErrorCode.RuntimeCpuTimeLimitExceeded,
+        "本次任务达到最长运行时间，已停止；请稍后重试，或联系管理员调整超时配置。",
+        "turn-deadline");
+
     public static AgentException Classify(Exception error)
-    {
-        AcpRpcException? rpc = FindAcpRpcException(error);
+    {        AcpRpcException? rpc = FindAcpRpcException(error);
         if (rpc is not null)
         {
             string message = BuildClassificationText(rpc);
