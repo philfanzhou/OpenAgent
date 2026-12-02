@@ -24,8 +24,12 @@ internal static class RuntimeServiceExtensions
                 && limits.MaxQueuedPerTenant >= 0 && limits.MaxQueuedPerTenant <= limits.MaxQueuedTurns
                 && limits.QueueTimeoutSeconds is > 0 and <= 3600
                 && limits.ExecutionTimeoutSeconds is > 0 and <= 86400
-                && limits.RetryAfterSeconds is > 0 and <= 3600, "Invalid runtime admission limits.")
+                && limits.RetryAfterSeconds is > 0 and <= 3600
+                && limits.MemoryPressureHeadroomPercent is >= 1 and <= 50
+                && limits.MemoryPressureSamplingSeconds is >= 1 and <= 60, "Invalid runtime admission limits.")
             .ValidateOnStart();
+        // 内存压力准入（#349）：高压时新轮次排队而非执行；采样失败按无压力处理。
+        services.TryAddSingleton<IMemoryLoadSource, SystemMemoryLoadSource>();
         services.TryAddSingleton<TurnAdmission>();
         services.TryAddScoped<AgentRuntimeResolver>();
         services.TryAddScoped<IAgentRuntimeResolver>(provider => provider.GetRequiredService<AgentRuntimeResolver>());

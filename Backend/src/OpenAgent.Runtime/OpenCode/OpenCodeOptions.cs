@@ -49,4 +49,24 @@ public sealed class OpenCodeOptions
     /// 由宿主配置自担；条目参与进程复用身份，改动后不会复用旧权限进程。
     /// </summary>
     public string[] AllowedNativeTools { get; set; } = [];
+
+    /// <summary>
+    /// 每个执行进程（含其子进程树）的 CPU 配额核数（#349）：超额先被 cgroup 限速，任务在
+    /// 额度内继续执行；达到轮次时限时由既有超时路径停止。0（默认）= 关闭。
+    /// 仅 Linux cgroup v2 委托可写时生效，探测失败降级关闭并告警一次。
+    /// </summary>
+    public double CpuQuotaCores { get; set; }
+
+    /// <summary>
+    /// 每个执行进程树的内存上限（MB，#349）：超限的进程组被终止并归因到该轮，用户收到
+    /// "本次任务使用的内存超过上限，已停止"。0（默认）= 关闭。大于 0 时共享进程池对该租户
+    /// 禁用（进程级限额无法归因到单任务，避免甲超限连坐乙）。仅 Linux cgroup v2 可写时生效。
+    /// </summary>
+    public int MemoryLimitMegabytes { get; set; }
+
+    /// <summary>
+    /// 可选的 cgroup v2 委托根目录（绝对路径）；未设置时按 /proc/self/cgroup 自动定位引擎
+    /// 所在 cgroup。运维必须确保该目录对服务账户可写（cgroup 委托），否则限额降级关闭。
+    /// </summary>
+    public string? CgroupRoot { get; set; }
 }

@@ -84,7 +84,9 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
                     catch (Exception) when (deadline.IsCancellationRequested)
                     {
                         cancellationToken.ThrowIfCancellationRequested();
-                        throw new AgentException(AgentErrorCode.LlmTimeout, "本轮执行超过时间限制：请稍后重试；若持续超时请联系管理员调整超时配置。");
+                        // 轮次执行时限（#349 CPU 时限）：CPU 配额只保证超额先限速、任务在额度内继续跑，
+                        // 达到时限仍由这里停止，用户文案使用 Issue #349 约定原文。
+                        throw OpenCodeErrorClassifier.CpuTimeLimitExceeded();
                     }
                     catch (AgentException)
                     {
@@ -142,6 +144,7 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
             + "/" + await OpenCodeSkills.FingerprintAsync(invocation.Skills, cancellationToken).ConfigureAwait(false);
         string leaseKey = owner + "/" + launchKey;
         string? sharedKey = durable && invocation.CommitAsync is not null && settings.SharedSessionsPerProcess > 1
+            && settings.MemoryLimitMegabytes == 0
             && !string.IsNullOrWhiteSpace(invocation.Turn.TenantId) && !string.IsNullOrWhiteSpace(invocation.Turn.UserId)
             && settings.AllowedNativeTools.Length == 0 && invocation.McpServers is not { Count: > 0 }
             ? Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new[]
@@ -176,7 +179,7 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
                 previousNativeSession = restored?.SessionId;
                 string sessionHome = Path.Combine(parent, restored?.Home ?? "p-" + Guid.NewGuid().ToString("N"));
                 agent = new OpenCodeAgentProcess(process.Process, process.Client, process.Initialized,
-                    leaseKey, process.Home, restored, sessionHome) { SharedKey = sharedKey };
+                    leaseKey, process.Home, restored, sessionHome) { SharedKey = sharedKey, Cgroup = process.Cgroup };
                 OpenCodeWorkspace.RemoveUnusedHomes(parent, sessionHome, logger);
                 OpenCodeWorkspace.CreatePrivateDirectory(sessionHome);
                 OpenCodeWorkspace.CreatePrivateDirectory(agent.Workspace);
@@ -292,7 +295,20 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
                     await session.DisposeAsync().ConfigureAwait(false);
                     closed = true;
                 }
-                if (!await next.ConfigureAwait(false))
+                // #349：cgroup 监控发现 oom_kill 后已终止该进程树，更新流在此断开。
+                // 前置归因到本轮（内存超限），不落入通用"运行时异常退出"分类；
+                // 此 catch 体内没有 yield，符合迭代器 try/catch 约束。
+                bool available;
+                try
+                {
+                    available = await next.ConfigureAwait(false);
+                }
+                catch (Exception error) when (agent.Cgroup is { OomKilled: true }
+                    && error is IOException or ObjectDisposedException or JsonException)
+                {
+                    throw OpenCodeErrorClassifier.MemoryLimitExceeded();
+                }
+                if (!available)
                 {
                     break;
                 }
@@ -340,6 +356,11 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
             }
             if (completionFailure is not null)
             {
+                // #349：轮次以进程树被 OOM 终止收尾时，同样前置归因（完成任务的异常路径）。
+                if (agent.Cgroup is { OomKilled: true } && completionFailure is IOException or ObjectDisposedException or JsonException)
+                {
+                    throw OpenCodeErrorClassifier.MemoryLimitExceeded();
+                }
                 ExceptionDispatchInfo.Capture(completionFailure).Throw();
             }
             PromptResponse result = await turn.Completion.ConfigureAwait(false);
@@ -657,6 +678,15 @@ internal static partial class OpenCodeLog
     [LoggerMessage(EventId = 4505, Level = LogLevel.Warning,
         Message = "OpenCode session state sweep failed: error={ErrorType}")]
     internal static partial void SessionStateSweepFailed(ILogger logger, string errorType);
+
+    // #349：限额已配置但 cgroup 不可写（未委托/只读挂载）时降级关闭，只告警一次进程启动。
+    [LoggerMessage(EventId = 4506, Level = LogLevel.Warning,
+        Message = "OpenCode cgroup limits unavailable, degraded to off: root={Root} reason={Reason}")]
+    internal static partial void CgroupUnavailable(ILogger logger, string root, string reason);
+
+    [LoggerMessage(EventId = 4507, Level = LogLevel.Warning,
+        Message = "OpenCode process group exceeded its memory limit and was terminated: directory={Directory}")]
+    internal static partial void CgroupOomTermination(ILogger logger, string directory);
 
     // 由 OpenCode:LogUsageUpdates 显式开启；只记录类型化的 usage_update 值，不落对话报文。
     [LoggerMessage(EventId = 4500, Level = LogLevel.Information, Message = "OpenCode usage update: used={Used} size={Size}")]

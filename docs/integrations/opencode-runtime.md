@@ -94,7 +94,9 @@ Runtime 在独立设置页保存 ID、名称、Provider 和单轮时限，存入
     "MaxSharedProcesses": 4,
     "MaxSessionsPerProcess": 64,
     "SessionStateRetentionDays": 14,
-    "AllowedNativeTools": []
+    "AllowedNativeTools": [],
+    "CpuQuotaCores": 0,
+    "MemoryLimitMegabytes": 0
   }
 }
 ```
@@ -130,9 +132,23 @@ Runtime 在独立设置页保存 ID、名称、Provider 和单轮时限，存入
 
 宿主将 `OpenCode__SharedSessionsPerProcess` 设为 `4` 可启用共享进程。默认值 `1` 使用独占模式。共享限于同租户、同用户、同 Agent 且启动配置与 Skill 内容一致的会话。配置了原生工具或外部 MCP 的请求，以及使用自定义上下文而无可提交检查点的请求，继续使用独占进程。每个会话使用自己的工作区、ACP session、检查点和按轮发放的工具凭据。
 
-`MaxSharedProcesses` 单独限制共享池内正在启动、运行、空闲和回收中的进程数，默认 4。满时先回收最久未用的空闲实例，其余请求等待名额并支持取消。一个共享身份同时使用一个共享实例；其并发轮次同时受 `SharedSessionsPerProcess` 和全局 `MaxConcurrentTurns` 限制。空闲进程受 `KeepAliveSeconds` 管理，Linux cgroup v2 达到可见有限额的 80% 时提前回收共享空闲进程。已运行轮次继续执行，达到累计轮次上限或发生失败的实例停止接收新轮次，待已有轮次退出后回收。进程级断连仍会影响该实例的全部会话。
+`MaxSharedProcesses` 单独限制共享池内正在启动、运行、空闲和回收中的进程数，默认 4。满时先回收最久未用的空闲实例，其余请求等待名额并支持取消。一个共享身份同时使用一个共享实例；其并发轮次同时受 `SharedSessionsPerProcess` 和全局 `MaxConcurrentTurns` 限制。空闲进程受 `KeepAliveSeconds` 管理，Linux cgroup v2 达到可见有限额的 80% 时提前回收共享空闲进程。已运行轮次继续执行，达到累计轮次上限或发生失败的实例停止接收新轮次，待已有轮次退出后回收。进程级断连仍会影响该实例的全部会话。**配置 `MemoryLimitMegabytes > 0` 时共享池自动禁用**（见下节：进程级内存限额无法归因到单个任务，超限终止会连坐同进程的其他会话）；CPU 配额是限速性质的防干扰约束，与共享池兼容，不参与该判定。
 
 已提交的共享原生数据库存入 `SessionStateRoot/.shared`，每个会话的工作区和检查点仍在其原有的独立归属目录中。共享实例退出后，下一次使用同一数据卷可以恢复原生会话。新开启共享时，已有可用独占检查点的会话继续沿用原生状态。关闭共享、原生状态不可用或其他 Engine 正持有同一共享数据库时，可以使用独占进程和平台历史继续。会话检查点按既有保留期回收。共享实例启动时尝试清理共用数据库内已过期的原生记录；共享组的全部记录过期后，回收器可直接删除整个空闲数据库目录。
+
+### 资源隔离（#349）
+
+单任务 CPU/内存资源隔离分三层，全部默认关闭（未配置时执行路径与现状完全一致）：
+
+- **CPU 限速**：`OpenCode__CpuQuotaCores`（0=关，建议按 `核数 / MaxConcurrentTurns` 量级配置）。每个执行进程（含其子进程树，含放行的原生 bash 等子进程）在启动时迁入委托根下的子 cgroup，写 `cpu.max` 限速——甲的重任务超额先被限速，在额度内继续执行，不抢占乙的执行。CPU 时限不改既有 deadline 逻辑：达到轮次时限（`TurnTimeoutSeconds` / Runtime 的 `TurnTimeoutSeconds` 取小）仍由超时路径停止，错误码为 `RuntimeCpuTimeLimitExceeded`（8205），用户文案"本次任务达到最长运行时间，已停止"。
+- **内存限额**：`OpenCode__MemoryLimitMegabytes`（0=关）。写 `memory.max` 限制进程树总量；控制器每秒读 `memory.events`，发现 `oom_kill` 增量即终止整棵进程树并归因到当轮，错误码 `RuntimeMemoryLimitExceeded`（8204），用户文案"本次任务使用的内存超过上限，已停止"。轮次回执沿用 `state="failed"`，失败原因经 `MessageErrorMetadata.Code` 持久化（SSE error 事件与会话消息同文案）。
+- **整机内存压力准入**：`RuntimeAdmission__MemoryPressureHeadroomPercent`（默认 10）与 `MemoryPressureSamplingSeconds`（默认 2）。优先采样引擎自身 cgroup 的可见限额（与共享池回收同一口径），无限额时退回 `/proc/meminfo` 的 `MemAvailable`。可用余量低于阈值时新轮次进入排队等待（不 429、不终止在跑轮次），压力解除后自动放行；采样失败一律按无压力处理。
+
+**cgroup 可用性与降级**：写 cgroup 需要运维委托（systemd `Delegate=yes`，或容器 `--cgroupns=private` + 可写 `/sys/fs/cgroup`）。`OpenCode__CgroupRoot` 可显式指定委托根（绝对路径），未设置时按 `/proc/self/cgroup` 自动定位。委托根不存在或建组/写入被拒绝时，限额对当次进程启动降级关闭并记录一次 Warning（EventId 4506），不影响执行。非 Linux 平台一律关闭。部署要求见[部署指南](../operations/deployment.md#单任务-cpu内存资源隔离349)。
+
+**共享进程池与内存限额的互斥**：`memory.max` 是进程级约束，共享进程内多个会话共享同一限额，OOM 终止无法归因到单个任务且会连坐同进程的其他在跑轮次（其表现为既有"会话级隔离失败"路径：连接断开、可重试的 `DependencyUnavailable`，进程 drain 后回收）。因此 `MemoryLimitMegabytes > 0` 时同租户/用户/Agent 不再走共享池，改用独占进程——独占进程按会话归属创建，限额与轮次一一对应。若确需共享池，保持 `MemoryLimitMegabytes=0`，用 CPU 配额做防干扰保护并依赖 `MaxSessionsPerProcess` 控制会话/内存累积。
+
+**已验证与待验证**：控制器逻辑（建组、限额写入、`memory.events` 增量判定、回收）由内存假文件系统单测覆盖；Linux 真实 cgroup 交互用例 `OpenCodeCgroupLinuxTests` 需要委托环境（`OpenCodeCgroupFact` 探测不可写时 Skip），经 Engine Dockerfile 的 `runtime-cgroup-tests` 目标执行。真实 OOM 归因（限额压到触发 oom_kill 的端到端路径）与双用户干扰压测基线需要 Linux 容器环境，尚未在本机验证。
 
 ## 兼容组件与后续范围
 

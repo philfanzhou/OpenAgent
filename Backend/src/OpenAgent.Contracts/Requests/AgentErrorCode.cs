@@ -59,6 +59,10 @@ public enum AgentErrorCode : int
     RuntimeQueueTimeout = 8202,
     RuntimeExecutionTimeout = 8203,
 
+    // 单任务资源隔离（#349）：任务进程组超出内存限额被终止，或达到执行时限被停止。
+    RuntimeMemoryLimitExceeded = 8204,
+    RuntimeCpuTimeLimitExceeded = 8205,
+
     InternalError = 9001,
     PipelineExecutionFailed = 9002,
     ConfigurationError = 9003,

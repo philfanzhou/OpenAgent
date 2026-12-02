@@ -165,6 +165,9 @@ Redis 行为细节见 [Redis 集成](../integrations/redis-engine.md)。
 | `OpenCode__MaxSessionsPerProcess` | `64` | 单进程会话数上限 |
 | `OpenCode__SessionStateRetentionDays` | `14`（0..3650） | 已提交原生会话状态的保留天数，自最后一次成功提交起算，超期且无进程在用即回收；0 表示不按时间回收，大于 0 时必须长于 `KeepAliveSeconds` |
 | `OpenCode__AllowedNativeTools__0..n` | 空（Development json：`read,edit,write,bash`） | 放行给模型的 OpenCode 原生工具名。平台已无独立代码执行沙箱：需要模型执行代码时须在此放行（如 `bash`），放行即把对应主机读写/执行面交给 harness 进程 |
+| `OpenCode__CpuQuotaCores` | `0`（0..64） | #349 单任务 CPU 配额（核数）：超额先限速，任务在额度内继续执行；仅 Linux cgroup v2 委托可写时生效，探测失败降级关闭 |
+| `OpenCode__MemoryLimitMegabytes` | `0`（0..1048576） | #349 单任务内存上限（MB）：超限终止该进程树并归因到当轮（错误码 8204）；大于 0 时共享进程池自动禁用 |
+| `OpenCode__CgroupRoot` | 空（按 `/proc/self/cgroup` 自动定位） | #349 可选的 cgroup v2 委托根目录（绝对路径）；须由运维委托给服务账户可写 |
 
 宿主会向 OpenCode 子进程白名单透传 `NODE_TLS_REJECT_UNAUTHORIZED`、`NODE_EXTRA_CA_CERTS`（自签模型端点场景）及 `PATH`/`PATHEXT`/`COMSPEC`/`SystemRoot`/`WINDIR`，以及宿主显式设置的 `BUN_JSC_*`（JavaScriptCore 运行时参数，见下方「降低单进程内存」）。`OPENAGENT_MODEL_API_KEY`、`OPENCODE_CONFIG_CONTENT` 等由代码注入子进程，不是用户配置项。详见 [OpenCode 运行时](../integrations/opencode-runtime.md)。
 
@@ -185,6 +188,8 @@ Redis 行为细节见 [Redis 集成](../integrations/redis-engine.md)。
 | `RuntimeAdmission__QueueTimeoutSeconds` | `120`（1..3600） | 排队最长等待时间，超时按错误收尾 |
 | `RuntimeAdmission__ExecutionTimeoutSeconds` | `1800`（1..86400） | 从获准执行到持久化结束的时限，与所选 Runtime 的时限取较小值 |
 | `RuntimeAdmission__RetryAfterSeconds` | `1`（1..3600） | 429 与排队超时提示的重试间隔（秒）；不自动重试 |
+| `RuntimeAdmission__MemoryPressureHeadroomPercent` | `10`（1..50） | #349 整机内存压力阈值（可用余量百分比）：低于时新轮次排队等待（不 429、不终止在跑），压力解除自动放行；优先采样引擎 cgroup，兜底 /proc/meminfo |
+| `RuntimeAdmission__MemoryPressureSamplingSeconds` | `2`（1..60） | #349 内存压力采样的缓存秒数 |
 
 两级上限需成组调整：租户限额不能高于进程限额，否则启动校验失败。
 

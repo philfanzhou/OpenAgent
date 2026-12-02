@@ -5,22 +5,38 @@ using OpenAgent.Contracts.Runtime;
 
 namespace OpenAgent.Application.Execution.Admission;
 
-/// <summary>FIFO among eligible tenants; a saturated tenant cannot block other tenants.</summary>
-internal sealed class TurnAdmission(IOptions<AdmissionOptions> options)
+/// <summary>
+/// FIFO among eligible tenants; a saturated tenant cannot block other tenants.
+/// 内存高压（#349，注入 <see cref="IMemoryLoadSource"/> 时启用）：即使有空闲名额，新轮次也先
+/// 进入排队等待（不拒绝、不终止在跑轮次），采样确认压力解除后由清扫任务自动放行。
+/// </summary>
+internal sealed class TurnAdmission : IDisposable
 {
-    private readonly AdmissionOptions _limits = options.Value;
+    private readonly AdmissionOptions _limits;
+    private readonly IMemoryLoadSource? _memory;
     private readonly object _gate = new();
     private readonly LinkedList<AdmissionTicket> _waiting = new();
     private readonly Dictionary<string, int> _activeTenants = new(StringComparer.Ordinal);
+    private readonly CancellationTokenSource _stopping = new();
+    private readonly Task _pressureSweep;
     private int _active;
+
+    public TurnAdmission(IOptions<AdmissionOptions> options, IMemoryLoadSource? memory = null)
+    {
+        _limits = options.Value;
+        _memory = memory;
+        _pressureSweep = memory is null ? Task.CompletedTask : SweepPressureReliefAsync();
+    }
 
     internal AdmissionTicket Enter(string tenant, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         AdmissionTicket ticket = new(this, tenant);
+        // 文件采样在锁外执行；压力只影响"是否立即执行"，不改变排队/拒绝语义。
+        bool pressure = _memory is not null && _memory.IsUnderPressure();
         lock (_gate)
         {
-            if (_active < _limits.MaxConcurrentTurns && ActiveFor(tenant) < _limits.MaxConcurrentPerTenant)
+            if (!pressure && _active < _limits.MaxConcurrentTurns && ActiveFor(tenant) < _limits.MaxConcurrentPerTenant)
             {
                 Start(ticket);
             }
@@ -65,6 +81,8 @@ internal sealed class TurnAdmission(IOptions<AdmissionOptions> options)
 
     internal void End(AdmissionTicket ticket, bool timeout = false, CancellationToken ct = default)
     {
+        // 采样在锁外执行；高压期间不放行新的等待者，在跑轮次照常收尾并归还容量。
+        bool pressure = _memory is not null && _memory.IsUnderPressure();
         lock (_gate)
         {
             if (ticket.Ended)
@@ -102,20 +120,67 @@ internal sealed class TurnAdmission(IOptions<AdmissionOptions> options)
                 AdmissionMetrics.Active.Add(-1);
                 AdmissionMetrics.ExecutionTime.Record(Stopwatch.GetElapsedTime(ticket.StartedAt).TotalSeconds);
             }
-            LinkedListNode<AdmissionTicket>? next = _waiting.First;
-            while (_active < _limits.MaxConcurrentTurns && next is not null)
+            if (!pressure)
             {
-                LinkedListNode<AdmissionTicket> current = next;
-                next = next.Next;
-                if (ActiveFor(current.Value.Tenant) >= _limits.MaxConcurrentPerTenant)
+                StartEligibleLocked();
+            }
+        }
+    }
+
+    /// <summary>按 FIFO 放行等待中的可执行轮次（容量与租户配额允许时）。</summary>
+    private void StartEligibleLocked()
+    {
+        LinkedListNode<AdmissionTicket>? next = _waiting.First;
+        while (_active < _limits.MaxConcurrentTurns && next is not null)
+        {
+            LinkedListNode<AdmissionTicket> current = next;
+            next = next.Next;
+            if (ActiveFor(current.Value.Tenant) >= _limits.MaxConcurrentPerTenant)
+            {
+                continue;
+            }
+            _waiting.Remove(current);
+            current.Value.Node = null;
+            AdmissionMetrics.Waiting.Add(-1);
+            Start(current.Value);
+        }
+    }
+
+    /// <summary>
+    /// 内存压力放行清扫：因压力排队的轮次没有任何执行事件可触发解除，按采样间隔轮询，
+    /// 压力解除即放行全部可执行等待者。已获准执行的轮次不受影响。
+    /// </summary>
+    private async Task SweepPressureReliefAsync()
+    {
+        using PeriodicTimer timer = new(TimeSpan.FromSeconds(Math.Clamp(_limits.MemoryPressureSamplingSeconds, 1, 5)));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(_stopping.Token).ConfigureAwait(false))
+            {
+                if (_memory is null || _memory.IsUnderPressure())
                 {
                     continue;
                 }
-                _waiting.Remove(current);
-                current.Value.Node = null;
-                AdmissionMetrics.Waiting.Add(-1);
-                Start(current.Value);
+                lock (_gate)
+                {
+                    if (_waiting.Count > 0)
+                    {
+                        StartEligibleLocked();
+                    }
+                }
             }
         }
+        catch (OperationCanceledException) when (_stopping.IsCancellationRequested) { }
+    }
+
+    public void Dispose()
+    {
+        _stopping.Cancel();
+        try
+        {
+            _pressureSweep.Wait(TimeSpan.FromSeconds(5));
+        }
+        catch (AggregateException) { }
+        _stopping.Dispose();
     }
 }

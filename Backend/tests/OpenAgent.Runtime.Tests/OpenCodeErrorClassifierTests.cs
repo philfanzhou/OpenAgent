@@ -177,5 +177,29 @@ public sealed class OpenCodeErrorClassifierTests
         Assert.Equal("Exception", classified.Details);
     }
 
+    // #349：资源约束终止原因走专用工厂（前置分类），不进入通用 Classify 的
+    // IOException→DependencyUnavailable 路径；消息为 Issue #349 约定原文。
+    [Fact]
+    public void MemoryLimitExceeded_UsesIssueWordingAndDedicatedCode()
+    {
+        AgentException classified = OpenCodeErrorClassifier.MemoryLimitExceeded();
+
+        Assert.Equal(AgentErrorCode.RuntimeMemoryLimitExceeded, classified.ErrorCode);
+        Assert.Contains("本次任务使用的内存超过上限，已停止", classified.Message);
+        Assert.Null(classified.InnerException);
+        Assert.Equal("cgroup-oom", classified.Details);
+    }
+
+    [Fact]
+    public void CpuTimeLimitExceeded_UsesIssueWordingAndDedicatedCode()
+    {
+        AgentException classified = OpenCodeErrorClassifier.CpuTimeLimitExceeded();
+
+        Assert.Equal(AgentErrorCode.RuntimeCpuTimeLimitExceeded, classified.ErrorCode);
+        Assert.Contains("本次任务达到最长运行时间，已停止", classified.Message);
+        Assert.Null(classified.InnerException);
+        Assert.Equal("turn-deadline", classified.Details);
+    }
+
     private static AcpRpcException Rpc(string message) => new(-32603, message, JsonDocument.Parse("{}").RootElement);
 }

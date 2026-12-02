@@ -37,4 +37,14 @@ public sealed class AdmissionOptions
 
     /// <summary>队列满或排队超时时提示的重试间隔（秒），随 Retry-After 返回；服务端不会自动重试。</summary>
     public int RetryAfterSeconds { get; set; } = 1;
+
+    /// <summary>
+    /// 内存压力判定阈值（可用余量百分比，#349）：整机可用内存（或引擎所在 cgroup 的
+    /// 剩余额度）低于该比例时视为高压，新轮次进入排队等待，压力解除后自动放行。
+    /// 默认 10；已获准执行的轮次不受影响。
+    /// </summary>
+    public int MemoryPressureHeadroomPercent { get; set; } = 10;
+
+    /// <summary>内存压力采样的缓存秒数：高压状态在同一窗口内复用，避免逐请求读 /proc。</summary>
+    public int MemoryPressureSamplingSeconds { get; set; } = 2;
 }

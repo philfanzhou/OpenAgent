@@ -67,6 +67,14 @@ ENV OPENAGENT_TEST_OPENCODE=/usr/local/bin/opencode \
     OPENAGENT_CAPACITY_OUTPUT=/tmp/openagent-capacity.json
 CMD ["dotnet", "test", "Backend/tests/OpenAgent.Engine.Tests", "--no-build", "--nologo", "--filter", "FullyQualifiedName~OpenCodeCapacityTests"]
 
+# 显式目标（#349）：需要 cgroup v2 委托的资源约束真实用例。构建期 /sys/fs/cgroup 通常
+# 只读，探测放到运行时：用例按自身 cgroup 路径定位委托根（可用 OPENAGENT_TEST_CGROUP_ROOT
+# 显式指向 /sys/fs/cgroup 下的委托目录），不可写时按 OpenCodeCgroupFact 探测结果 Skip。
+# docker run 需 --cgroupns=private 并将该 cgroup 目录委托给容器内 APP_UID。
+FROM runtime-tests AS runtime-cgroup-tests
+ENV OPENAGENT_TEST_OPENCODE=/usr/local/bin/opencode
+CMD ["dotnet", "test", "Backend/tests/OpenAgent.Runtime.Tests", "--no-build", "--nologo", "--filter", "FullyQualifiedName~OpenCodeCgroup"]
+
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime-base
 ARG OPENCODE_VERSION=latest
 WORKDIR /app

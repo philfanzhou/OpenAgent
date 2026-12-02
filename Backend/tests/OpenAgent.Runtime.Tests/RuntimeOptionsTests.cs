@@ -68,4 +68,34 @@ public sealed class RuntimeOptionsTests
         }
         Assert.Equal(expected, provider.GetRequiredService<IOptions<OpenCodeOptions>>().Value.SessionStateRetentionDays);
     }
+
+    [Fact]
+    public void Bind_ResourceIsolationOptions_DefaultOff()
+    {
+        ServiceCollection services = new();
+        services.AddOpenCodeRuntime(new ConfigurationBuilder().Build());
+        using ServiceProvider provider = services.BuildServiceProvider();
+        OpenCodeOptions options = provider.GetRequiredService<IOptions<OpenCodeOptions>>().Value;
+
+        // 默认关闭：不配置任何限额时执行路径与现状完全一致。
+        Assert.Equal(0, options.CpuQuotaCores);
+        Assert.Equal(0, options.MemoryLimitMegabytes);
+        Assert.Null(options.CgroupRoot);
+    }
+
+    [Theory]
+    [InlineData("CpuQuotaCores", "-0.1")]
+    [InlineData("CpuQuotaCores", "65")]
+    [InlineData("MemoryLimitMegabytes", "-1")]
+    [InlineData("MemoryLimitMegabytes", "1048577")]
+    [InlineData("CgroupRoot", "relative/path")]
+    public void Bind_InvalidResourceIsolationOptions_RejectsConfiguration(string field, string value)
+    {
+        Dictionary<string, string?> settings = new() { ["OpenCode:" + field] = value };
+        ServiceCollection services = new();
+        services.AddOpenCodeRuntime(new ConfigurationBuilder().AddInMemoryCollection(settings).Build());
+        using ServiceProvider provider = services.BuildServiceProvider();
+
+        Assert.Throws<OptionsValidationException>(() => provider.GetRequiredService<IOptions<OpenCodeOptions>>().Value);
+    }
 }

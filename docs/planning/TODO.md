@@ -64,6 +64,12 @@
 
 每个 PR 记录负责人、基线、改动范围、本地验证命令、结果和回退方式。涉及 Engine、Runtime 或 Router 的发布在获准的环境执行附件附 A 的回归。发送一条含工具调用的消息，确认审计库收到新会话与工具记录并在审计台可见，再新建 Auto 会话验证实际路由。生产验收结果在发布后单独登记。 [部署与回退](../operations/deployment.md)
 
+## 单任务资源隔离（#349）
+
+- [ ] **RI01 CPU/内存限额与压力准入**（本地实现，待验收）。负责人：agent-5；基线 `dev@0aa57cd5`，分支 `feat/349-task-resource-isolation`。范围：错误码 `RuntimeMemoryLimitExceeded`(8204)/`RuntimeCpuTimeLimitExceeded`(8205) + `ExecutionFailureDescriptor` 文案与持久化链路；`IMemoryLoadSource`（Contracts）+ `SystemMemoryLoadSource`（cgroup 优先、/proc/meminfo 兜底、TTL 缓存）+ `TurnAdmission` 压力排队与放行清扫；`OpenCodeCgroupController`（Runtime，cpu.max/memory.max/memory.events，1s OOM 监控、终止并归因）；`AcpProcess.Kill/Id`；`MemoryLimitMegabytes>0` 禁用共享池；Engine Dockerfile `runtime-cgroup-tests` 目标。设计取舍：CPU 时限复用既有轮次 deadline（新 8205 文案对齐 Issue 原文，8203 保留为 Host 准入时限）；共享池 OOM 连坐以"会话级隔离失败"表达。行为、配置与部署要求见 [OpenCode 运行时](../integrations/opencode-runtime.md#资源隔离349) 与 [部署指南](../operations/deployment.md#单任务-cpu内存资源隔离349)。
+  验收证据：本机全量测试除 4 项已知环境失败（RuntimeBoundary/ContextOverflow/TurnAuditExport×2）外全绿；新增单测覆盖控制器（假文件系统）、采样/准入、错误码文案、共享池互斥与选项校验；架构门禁通过。
+  待验收：Linux 委托环境真实 cgroup 用例（`OpenCodeCgroupLinuxTests`，本机 Windows 不可写自动 Skip）、真实 OOM 归因端到端与双用户干扰压测基线。
+
 ## 工具审批闭环（#334）
 
 - [ ] **TA01 平台工具审批最小闭环**（本地实现，待验收）。负责人：agent-3；基线 `dev@c6f8c730`，分支 `feat/334-tool-approvals`。承接 #282/#283：`send_email` 打通通用工具审批，A08 的最小子集。

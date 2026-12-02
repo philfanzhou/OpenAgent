@@ -233,6 +233,28 @@ public sealed class OpenCodeSharedSessionsTests
         Assert.Equal(0, runtime.Keeper.KeptCount);
     }
 
+    [OpenCodeFact]
+    public async Task MemoryLimitConfigured_KeepsExclusiveProcessesBecausePoolLimitsCannotAttributeOneTask()
+    {
+        // #349：memory.max 是进程级限额，共享进程内多任务无法归因到单个任务；配置限额后
+        // 同一身份不再走共享池。CPU 配额（限速性质）与共享池兼容，不参与该判定。
+        await using ModelFixture model = await ModelFixture.StartAsync((context, _) => ModelFixture.TextAsync(context, "answer"));
+        await using RuntimeFixture runtime = new(model.Endpoint, config =>
+        {
+            config["OpenCode:SharedSessionsPerProcess"] = "2";
+            config["OpenCode:MemoryLimitMegabytes"] = "1024";
+        });
+        RuntimeInvocation request = runtime.Request with
+        {
+            HistoryCheckpoint = "initial",
+            CommitAsync = _ => Task.FromResult<string?>("committed")
+        };
+        await runtime.CollectAsync(request);
+        await runtime.CollectAsync(request);
+
+        Assert.Equal(0, runtime.Provider.GetRequiredService<OpenCodeSharedProcessKeeper>().KeptCount);
+    }
+
     private static string Text(IEnumerable<AgentStreamEvent> events) =>
         string.Concat(events.Where(item => item.Type == AgentStreamEventType.Content).Select(item => item.Content));
 }

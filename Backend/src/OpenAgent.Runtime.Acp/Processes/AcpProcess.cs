@@ -47,6 +47,9 @@ public sealed class AcpProcess : IAsyncDisposable
     {
         get;
     }
+    /// <summary>子进程 PID；宿主用于把进程树迁入资源约束组（如 Linux cgroup）。</summary>
+    public int Id => _process.Id;
+
     private AcpProcess(Process process, AcpProcessOptions options)
     {
         _process = process;
@@ -132,6 +135,27 @@ public sealed class AcpProcess : IAsyncDisposable
         await _stderr.ConfigureAwait(false);
         return _process.ExitCode;
     }
+    /// <summary>
+    /// 立即终止整个进程树，不等待优雅关闭。供资源约束监控在进程组超限（如 cgroup OOM）
+    /// 时使用；正常关闭仍走 <see cref="DisposeAsync"/>。
+    /// </summary>
+    public void Kill()
+    {
+        lock (_gate)
+        {
+            try
+            {
+                if (!_process.HasExited)
+                {
+                    _process.Kill(entireProcessTree: true);
+                }
+            }
+            catch (Exception error) when (error is InvalidOperationException or IOException or System.ComponentModel.Win32Exception)
+            {
+            }
+        }
+    }
+
     public ValueTask DisposeAsync()
     {
         lock (_gate)

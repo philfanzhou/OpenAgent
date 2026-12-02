@@ -30,6 +30,8 @@ internal sealed class OpenCodeAgentProcess(
     internal bool Persisted;
     internal FileStream? OwnerLease { get; init; }
     internal string? Generation { get; init; }
+    /// <summary>进程树的 cgroup 资源约束句柄（#349）；未启用或降级关闭时为 null。</summary>
+    internal OpenCodeCgroupController? Cgroup { get; set; }
     internal HashSet<string> ReportedCompactions { get; } = (restored?.ReportedCompactions ?? []).ToHashSet(StringComparer.Ordinal);
     internal int? RuntimeMajor { get; } = Version.TryParse(initialized?.AgentInfo?.Version, out Version? version) ? version.Major : null;
     internal bool CanResumeSession => Initialized.AgentCapabilities?.SessionCapabilities is { Resume: not null, Close: not null };
@@ -102,7 +104,8 @@ internal sealed class OpenCodeProcessKeeper : IAsyncDisposable
             return new OpenCodeAgentProcess(process, client, initialized, key, home, restored)
             {
                 OwnerLease = OpenCodeOwnerLease.Pin(parent),
-                Generation = generation
+                Generation = generation,
+                Cgroup = OpenCodeCgroupController.TryCreate(_options, process.Id, process.Kill, _logger)
             };
         }
         catch
@@ -196,7 +199,7 @@ internal sealed class OpenCodeProcessKeeper : IAsyncDisposable
         // that owner's lock here. The turn holding that lock can reuse or replace the home.
         await using OpenCodeSessionState? borrowed = holdsSessionLease ? null : TryLockForCleanup(agent.Owner);
         bool canClean = (holdsSessionLease || borrowed is not null) && OwnsHome(agent);
-        await DestroyAsync(agent.Client, agent.Process, agent.Home, agent.Persisted, canClean).ConfigureAwait(false);
+        await DestroyAsync(agent.Client, agent.Process, agent.Home, agent.Persisted, canClean, agent.Cgroup).ConfigureAwait(false);
     }
 
     private OpenCodeSessionState? TryLockForCleanup(string owner)
@@ -212,9 +215,12 @@ internal sealed class OpenCodeProcessKeeper : IAsyncDisposable
         }
     }
 
-    private async Task DestroyAsync(AcpClient? client, AcpProcess? process, string home, bool preserveState = false, bool canClean = true)
+    private async Task DestroyAsync(AcpClient? client, AcpProcess? process, string home,
+        bool preserveState = false, bool canClean = true, OpenCodeCgroupController? cgroup = null)
     {
         await OpenCodeProcess.StopAsync(client, process, _logger).ConfigureAwait(false);
+        // 进程树已停止后回收 cgroup 子组（组内无残留进程才能移除）。
+        cgroup?.Dispose();
         if (!canClean) return;
         if (preserveState)
         {
