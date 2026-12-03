@@ -22,11 +22,6 @@ public class AgentConfig
     /// API 响应必须脱敏 ApiKey；为空时模型仍按请求的 llmProfileId 解析。
     /// </summary>
     public OpenCodeConfig OpenCode { get; set; } = new();
-
-    /// <summary>Documented default turn limit; also the fallback when MaxTurns is unset.</summary>
-    public const int DefaultMaxTurns = 50;
-
-    public int MaxTurns { get; set; } = DefaultMaxTurns;
 }
 
 /// <summary>OpenCode 运行时的 Agent 级配置；Model 为空表示未设置内嵌模型。</summary>

@@ -28,7 +28,6 @@ RuntimePreparation
 - **并发控制**：能力源显式声明 `ReadOnly` 的工具可并发；其余工具由每轮共享信号量串行化，排队等待计入单次调用超时。
 - **Schema 硬化**：内置工具 schema 全部封闭（`additionalProperties:false`、参数带 type、required 引用校验）；非法 schema 生产降级 + Error 日志、Development 直接抛错；`BuiltInToolSchemaTests` 在 CI 兜底。
 - **计划工具**：`update_plan`（对标 Claude Code TodoWrite / Codex update_plan）：全量重发步骤列表，≤1 个 in_progress；结果快照落进会话时间线，SSE 附加 `plan_updated` 事件。
-- **最大轮次控制**：默认 50 轮（`AgentConfig.MaxTurns`，fallback 同为 `DefaultMaxTurns=50`）。
 
 工具路由：`search_knowledge_base`→RAG，`load_skill`/`read_skill_resource`/`read_skill_file`→Skill 能力。代码执行不再由平台工具提供：独立 Runner 沙箱已移除，模型经宿主放行的 OpenCode 原生工具（如 `bash`，见 [OpenCode 运行时](../integrations/opencode-runtime.md)）执行代码。
 

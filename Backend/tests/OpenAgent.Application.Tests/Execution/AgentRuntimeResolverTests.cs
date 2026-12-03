@@ -14,8 +14,7 @@ public sealed class AgentRuntimeResolverTests
     {
         AgentConfig config = new()
         {
-            ContextPolicy = new ContextPolicy { PreserveRecentTurns = 4 },
-            MaxTurns = 8
+            ContextPolicy = new ContextPolicy { PreserveRecentTurns = 4 }
         };
         AgentRuntimeResolver resolver = CreateResolver(config, Profile());
 
@@ -38,17 +37,6 @@ public sealed class AgentRuntimeResolverTests
             () => resolver.ResolveAsync("agent-1", "missing", User(), CancellationToken.None));
 
         Assert.Contains("missing", exception.Message, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public async Task ResolveAsync_InvalidMaxTurns_Throws()
-    {
-        AgentRuntimeResolver resolver = CreateResolver(new AgentConfig { MaxTurns = -1 }, Profile());
-
-        InvalidOperationException exception = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => resolver.ResolveAsync("agent-1", "profile-1", User(), CancellationToken.None));
-
-        Assert.Contains("MaxTurns", exception.Message, StringComparison.Ordinal);
     }
 
     [Fact]

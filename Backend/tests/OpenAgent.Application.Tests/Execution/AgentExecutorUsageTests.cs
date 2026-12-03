@@ -321,7 +321,6 @@ public class AgentExecutorUsageTests
     internal static TestRuntime CreateRuntime(
         IAgentRuntimeDriver driver,
         OpenAgent.Contracts.Capabilities.ICapabilitySource? extraSource = null,
-        int maxTurns = 2,
         Action<IServiceCollection>? configure = null)
     {
         var services = new ServiceCollection();
@@ -340,7 +339,7 @@ public class AgentExecutorUsageTests
         }
         services.RemoveAll<IAgentRuntimeResolver>();
         services.RemoveAll<AgentRuntimeResolver>();
-        services.AddSingleton<IAgentRuntimeResolver>(new StaticRuntimeResolver(maxTurns));
+        services.AddSingleton<IAgentRuntimeResolver>(new StaticRuntimeResolver());
         configure?.Invoke(services);
 
         ServiceProvider serviceProvider = services.BuildServiceProvider(
@@ -362,7 +361,7 @@ public class AgentExecutorUsageTests
         public bool IsInRole(string role) => false;
     }
 
-    private sealed class StaticRuntimeResolver(int maxTurns) : IAgentRuntimeResolver
+    private sealed class StaticRuntimeResolver : IAgentRuntimeResolver
     {
         public Task<AgentRuntimeProfile> ResolveAsync(
             string agentId,
@@ -372,7 +371,7 @@ public class AgentExecutorUsageTests
             Task.FromResult(new AgentRuntimeProfile
             {
                 AgentId = agentId,
-                Config = new AgentConfig { MaxTurns = maxTurns },
+                Config = new AgentConfig(),
                 Model = new LlmConfig { ModelId = "configured-model" }
             });
     }
