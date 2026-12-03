@@ -85,6 +85,9 @@ public sealed class RuntimeBoundaryTests
             Assert.Equal("deny", config.RootElement.GetProperty("permission").GetProperty("*").GetString());
             Assert.Equal("allow", config.RootElement.GetProperty("permission").GetProperty("openagent_*").GetString());
             Assert.Equal("openagent/chosen", config.RootElement.GetProperty("model").GetString());
+            Assert.False(config.RootElement.GetProperty("agent").GetProperty("openagent").TryGetProperty("prompt", out _));
+            string instructionsPath = Assert.Single(config.RootElement.GetProperty("instructions").EnumerateArray()).GetString()!;
+            Assert.Equal(request.Instructions, File.ReadAllText(instructionsPath));
         }
         finally
         {

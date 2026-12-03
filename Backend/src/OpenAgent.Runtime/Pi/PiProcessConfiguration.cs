@@ -61,17 +61,19 @@ internal static class PiProcessConfiguration
             }
         });
         await File.WriteAllTextAsync(Path.Combine(directory, "models.json"), modelConfig, ct).ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(invocation.Instructions))
+        {
+            await File.WriteAllTextAsync(Path.Combine(directory, "APPEND_SYSTEM.md"), invocation.Instructions, ct).ConfigureAwait(false);
+        }
         string extensionDir = Path.Combine(directory, "extensions");
         OpenCodeWorkspace.CreatePrivateDirectory(extensionDir);
         string extension = $$"""
             export default function (pi) {
               const allowed = new Set({{JsonSerializer.Serialize(options.AllowedNativeTools)}});
-              const instructions = {{JsonSerializer.Serialize(invocation.Instructions)}};
               pi.on('tool_call', (event) => {
                 if (allowed.has(event.toolName) || event.toolName === 'tool_search' || event.toolName.startsWith('mcp__')) return;
                 return {block: true, reason: 'Tool is not enabled by the OpenAgent host'};
               });
-              pi.on('before_agent_start', (event) => ({systemPrompt: event.systemPrompt + '\n' + instructions}));
             }
             """;
         await File.WriteAllTextAsync(Path.Combine(extensionDir, "openagent.ts"), extension, ct).ConfigureAwait(false);

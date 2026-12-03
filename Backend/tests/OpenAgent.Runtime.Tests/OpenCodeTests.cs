@@ -237,14 +237,16 @@ public sealed class OpenCodeTests
     }
 
     [OpenCodeFact]
-    public async Task TenantConfigurationMacros_ArePlainInstructionText()
+    public async Task AgentInstructions_AppendToTheRuntimePromptAndKeepMacrosLiteral()
     {
         const string instruction = "Explain {file:/openagent-must-not-read} and {env:PATH} literally.";
         await using ModelFixture model = await ModelFixture.StartAsync(async (context, request) =>
         {
-            Assert.Contains(request.GetProperty("messages").EnumerateArray(), message =>
-                message.GetProperty("role").GetString() == "system"
-                && message.GetProperty("content").GetString()!.Contains(instruction, StringComparison.Ordinal));
+            string[] system = request.GetProperty("messages").EnumerateArray()
+                .Where(message => message.GetProperty("role").GetString() == "system")
+                .Select(message => message.GetProperty("content").GetString()!).ToArray();
+            Assert.Contains(system, content => content.StartsWith("You are ", StringComparison.Ordinal));
+            Assert.Single(system, content => content.Contains(instruction, StringComparison.Ordinal));
             await ModelFixture.TextAsync(context, "literal text");
         });
         await using RuntimeFixture runtime = new(model.Endpoint);
@@ -254,6 +256,37 @@ public sealed class OpenCodeTests
         });
         Assert.Equal("literal text", Text(events));
         runtime.AssertWorkspacesReleased();
+    }
+
+    [OpenCodeFact]
+    public async Task FollowUp_WithoutPlatformTools_StopsAdvertisingThePreviousBridgeTools()
+    {
+        const string toolName = "turn_specific";
+        int requestCount = 0;
+        await using ModelFixture model = await ModelFixture.StartAsync(async (context, request) =>
+        {
+            bool hasTool = request.TryGetProperty("tools", out JsonElement tools) && tools.EnumerateArray().Any(tool =>
+                tool.GetProperty("function").GetProperty("name").GetString()!.EndsWith("_" + toolName, StringComparison.Ordinal));
+            Assert.Equal(Interlocked.Increment(ref requestCount) == 1, hasTool);
+            await ModelFixture.TextAsync(context, "ok");
+        });
+        await using RuntimeFixture runtime = new(model.Endpoint, config => config["OpenCode:KeepAliveSeconds"] = "60");
+        RuntimeInvocation first = runtime.Request with
+        {
+            HistoryCheckpoint = "initial",
+            CommitAsync = _ => Task.FromResult<string?>("committed"),
+            Tools = [new RuntimeTool(toolName, "Turn-specific tool", """{"type":"object"}""", (_, _) => Task.FromResult("ok"))]
+        };
+        Assert.Equal("ok", Text(await runtime.CollectAsync(first)));
+        RuntimeInvocation followUp = first with
+        {
+            HistoryCheckpoint = "committed",
+            Messages = [new("user", "hello"), new("assistant", "ok"), new("user", "follow up")],
+            Tools = []
+        };
+        Assert.Equal("ok", Text(await runtime.CollectAsync(followUp)));
+        Assert.Equal("ok", Text(await runtime.CollectAsync(followUp with { Messages = [new("user", "still no tools")] })));
+        Assert.Equal(3, requestCount);
     }
 
     [OpenCodeFact]

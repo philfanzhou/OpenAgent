@@ -20,7 +20,10 @@ public sealed class PiRuntimeTests
         {
             Assert.Contains("Earlier platform question", request.GetRawText());
             Assert.Contains("Continue the platform conversation", request.GetRawText());
-            Assert.Contains("Platform agent instructions", request.GetRawText());
+            string system = Assert.Single(request.GetProperty("messages").EnumerateArray(),
+                message => message.GetProperty("role").GetString() == "system").GetProperty("content").GetString()!;
+            Assert.Contains("running inside pi", system);
+            Assert.Contains("Platform agent instructions", system);
             JsonElement image = Assert.Single(request.GetProperty("messages").EnumerateArray()
                 .Where(message => message.GetProperty("content").ValueKind == JsonValueKind.Array)
                 .SelectMany(message => message.GetProperty("content").EnumerateArray())
@@ -72,8 +75,13 @@ public sealed class PiRuntimeTests
     {
         TaskCompletionSource started = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        await using ModelFixture model = await ModelFixture.StartAsync(async (context, _) =>
+        await using ModelFixture model = await ModelFixture.StartAsync(async (context, request) =>
         {
+            if (request.TryGetProperty("tools", out JsonElement tools))
+            {
+                Assert.DoesNotContain(tools.EnumerateArray(), tool =>
+                    tool.GetProperty("function").GetProperty("name").GetString() == "tool_search");
+            }
             started.TrySetResult();
             try { await Task.Delay(Timeout.InfiniteTimeSpan, context.RequestAborted); }
             finally { stopped.TrySetResult(); }
