@@ -322,7 +322,7 @@ public partial class ConfigurationEndpointTests
         {
             Client.Dispose();
             await app.DisposeAsync();
-            repository.VerifyNoOtherCalls();
+            Repository.VerifyNoOtherCalls();
         }
     }
 

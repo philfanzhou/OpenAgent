@@ -236,6 +236,7 @@ public sealed class RuntimeBoundaryTests
                     new("openagent-docs", "https://reserved.example.test/mcp", "http")
                 ]);
             var launch = OpenCodeProcess.Create(new OpenCodeLaunchSpec("opencode", ["acp"]), request, [], root);
+            Assert.NotNull(launch.Environment);
             using JsonDocument config = JsonDocument.Parse(launch.Environment["OPENCODE_CONFIG_CONTENT"]);
             JsonElement permission = config.RootElement.GetProperty("permission");
             // OpenCode 把服务器名中 [A-Za-z0-9_-] 以外的字符换成 "_" 再拼工具名；通配用归一后的名称才匹配得上。

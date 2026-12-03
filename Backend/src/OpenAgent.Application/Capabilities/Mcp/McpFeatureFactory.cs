@@ -58,14 +58,14 @@ internal sealed class McpFeatureFactory(
         foreach (McpServerConfig server in configured)
         {
             string name = string.IsNullOrWhiteSpace(server.Name) ? server.Url : server.Name;
-            if (!seen.Add(name))
-            {
-                continue;
-            }
             if (!string.IsNullOrEmpty(server.TenantId)
                 && !string.Equals(server.TenantId, user.TenantId, StringComparison.Ordinal))
             {
                 Skipped(agentId, user.TenantId, name, "TenantMismatch");
+                continue;
+            }
+            if (!seen.Add(name))
+            {
                 continue;
             }
             if (!await authorization.IsAvailableAsync(

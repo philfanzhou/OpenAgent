@@ -42,7 +42,7 @@ harness 用服务器名拼工具名：OpenCode 是 `{server}_{tool}`，Pi 是 `m
 - ACP 条目与 OpenCode 的 `permission` 放行通配使用同一个归一名称。此前通配直接用原始名称，这类 server 连接成功，但工具被默认 deny 过滤，没有任何报错。
 - 归一后重名只保留首次出现的一个：OpenCode 取后者且不连接前者，Pi 给后者加 `_2`。保留名直接不透传。两种情况各记一条告警（EventId 4508）。
 
-存量不合规名称用下面的查询列出。名称是主键，改名等于新建 server 并重新绑定 Agent：
+存量不合规名称用下面的查询列出。保存入口对它们同样返回 400，包括只改 URL 或类型的编辑；名称是主键，改名等于新建 server 并重新绑定 Agent：
 
 ```sql
 SELECT "TenantId", "Name" FROM openagent.mcp_configurations
@@ -69,6 +69,8 @@ WHERE "Name" !~ '^[A-Za-z0-9_-]+$' OR "Name" ~* '^openagent([_-]|$)';
 2026-11-10：Engine 测试 259 通过、1 项既有 OpenCode 环境门控跳过；前端 `pnpm check` 的 195 项测试、类型检查与生产构建通过，包含设置重置时关闭编辑窗口、清除 MCP 诊断的回归。`ConfigurationEndpointTests.Mcp.cs` 使用真实 Kestrel 与官方 MCP SDK，覆盖 HTTP/SSE、目录分页、完整 Schema、空目录、握手/目录失败、错误脱敏、协议版本、认证、超时与取消。
 
 实际浏览器使用隔离 PostgreSQL 和本地 MCP 服务验证了草稿测试不保存、已保存配置行测试、分页工具及输入/输出 Schema、零工具成功、HTTP 503 与目录读取失败；375px 下长工具名换行且无诊断窗口横向溢出。服务端记录只有握手通知与 `tools/list`，没有 `tools/call`。该验证不包含生产 MCP 或 OpenCode 聊天调用。
+
+2026-12-03（名称规则与运行时归一）：Windows 本机，OpenCode 2.4.3 临时安装。单元与端点测试覆盖规则边界（32/33 字符、保留名、归一结果）、ACP 条目与 `permission` 通配同名、归一后重名只留首个并告警、保留名不透传，以及保存入口拒绝会被 harness 改写的名称。真实进程接回环 MCP 桩验证：名为 `verification`、`verification.tools`、`天气服务` 的 server，模型看到的工具名分别是 `verification_verify`、`verification_tools_verify`、`_____verify`，调用到达 server；名为 `openagent` 的 server 不透传，平台工具 `openagent_fixture_echo` 照常可见可调用。Pi 的行为取自适配器 0.1.8 的源码与探针，`PiRuntimeTests` 未回归 [待确认]；Linux 容器的 `runtime-tests` 与存量不合规名称的真实数据未验证 [待确认]。
 
 ## Limits
 - 当前 server 定义仅 URL/类型，鉴权头为后续项；凭据由 harness 进程直接持有

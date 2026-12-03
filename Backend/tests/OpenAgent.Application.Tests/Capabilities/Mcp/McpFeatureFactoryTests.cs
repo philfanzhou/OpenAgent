@@ -101,6 +101,28 @@ public sealed class McpFeatureFactoryTests
         Assert.Empty(feature.McpServers);
     }
 
+    // 租户过滤先于去重：外来的同名条目不能挤掉本租户的那个。
+    [Fact]
+    public async Task CreateAsync_ForeignServerBeforeSameNameOwnTenant_ExposesTheOwnTenantServer()
+    {
+        McpFeatureFactory factory = CreateFactory(new AllowAllAgentAuthorizationService());
+
+        AgentFeature feature = await factory.CreateAsync(AgentId, new AgentConfig
+        {
+            Mcp = new McpConfig
+            {
+                Servers =
+                [
+                    new McpServerConfig { Name = "shared", Url = "http://foreign.test", TenantId = "tenant-2" },
+                    new McpServerConfig { Name = "shared", Url = "http://own.test", TenantId = "tenant-1" }
+                ]
+            }
+        }, User, CancellationToken.None);
+
+        var server = Assert.Single(feature.McpServers);
+        Assert.Equal("http://own.test", server.Url);
+    }
+
     [Fact]
     public async Task CreateAsync_UnauthorizedServer_IsNotExposed()
     {
