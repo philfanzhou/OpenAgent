@@ -2,7 +2,6 @@ using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Mvc;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Security;
-using OpenAgent.Engine.Host.Security;
 using OpenAgent.Engine.Hosting.Errors;
 
 namespace OpenAgent.Engine.Host.Endpoints.Admin.Roles;
@@ -13,15 +12,7 @@ internal static class RoleAccessEndpoints
     {
         RouteGroupBuilder group = endpoints.MapGroup("/api/v1/admin/role-access")
             .RequireAuthorization().WithTags("Agent Role Access")
-            .AddEndpointFilter((invocation, next) =>
-            {
-                HttpContext context = invocation.HttpContext;
-                context.Response.Headers.CacheControl = "no-store";
-                return RoleAccessIdentity.CanManage(context.User)
-                    ? next(invocation)
-                    : ValueTask.FromResult<object?>(TypedResults.Problem(AgentProblemDetails.PermissionDenied(
-                        "Agent role management requires the Admin role or agent.roles.manage scope.", context)));
-            });
+            .AddEndpointFilter<RoleAccessAdminFilter>();
 
         group.MapGet("/configuration", GetConfigurationAsync);
         group.MapGet("/users", GetUsersAsync);

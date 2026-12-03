@@ -11,6 +11,7 @@ using OpenAgent.Engine.Host.Endpoints.Provider;
 using OpenAgent.Engine.Host.Middleware;
 using OpenAgent.Engine.Host.Security;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Options;
 
 namespace OpenAgent.Engine.Host.Extensions;
 
@@ -35,7 +36,11 @@ internal static class EndpointExtensions
             return TypedResults.Ok(configured);
         }).WithName("AvailableAgentRuntimes").WithTags("Agent");
 
-        group.MapGet("/me", async (HttpContext context, [FromServices] IRoleAccessStore roles, CancellationToken cancellationToken) =>
+        group.MapGet("/me", async (
+            HttpContext context,
+            [FromServices] IRoleAccessStore roles,
+            [FromServices] IOptions<RoleAccessOptions> roleAccess,
+            CancellationToken cancellationToken) =>
         {
             context.Response.Headers.CacheControl = "no-store";
             IAgentUserContext user = context.GetAgentRequest().User;
@@ -46,7 +51,8 @@ internal static class EndpointExtensions
             }
             return TypedResults.Ok(new MeResponse
             {
-                CanManageAgentRoles = RoleAccessIdentity.CanManage(context.User),
+                CanManageAgentRoles = roleAccess.Value.CanManage(user),
+                SsoIdentity = user.SsoIdentity,
                 UserId = user.UserId,
                 Username = user.Username,
                 Email = user.Email,

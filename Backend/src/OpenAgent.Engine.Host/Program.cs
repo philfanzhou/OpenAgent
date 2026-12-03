@@ -35,6 +35,7 @@ builder.Services.AddAgentHost(builder.Configuration, options =>
 builder.Services.AddAgentApplication(builder.Configuration);
 builder.Services.AddOpenCodeRuntime(builder.Configuration);
 builder.Services.AddOpenAgentFramework(builder.Configuration);
+builder.Services.AddRoleAccessAdministration(builder.Configuration);
 // 文件对象存储：本地磁盘缺省已由 AddFileAssetServices 注册；配置对象存储时替换为 S3。
 builder.Services.AddFileAssetObjectStorage(builder.Configuration);
 
