@@ -235,6 +235,7 @@ public sealed class RuntimeBoundaryTests
                 [
                     new("Docs", "https://docs.example.test/mcp", "http"),
                     new("mcp.server", "https://dotted.example.test/mcp", "http"),
+                    new("mcp_server", "https://configured.example.test/mcp", "http"),
                     new("天气服务", "https://weather.example.test/mcp", "http"),
                     new("openagent-docs", "https://reserved.example.test/mcp", "http")
                 ]);
@@ -242,11 +243,12 @@ public sealed class RuntimeBoundaryTests
             Assert.NotNull(launch.Environment);
             using JsonDocument config = JsonDocument.Parse(launch.Environment["OPENCODE_CONFIG_CONTENT"]);
             JsonElement permission = config.RootElement.GetProperty("permission");
-            foreach (string server in new[] { "docs", "mcp_server", "____" })
+            foreach (string server in new[] { "Docs", "mcp_server", "mcp_server-2", "____" })
             {
                 Assert.Equal("allow", permission.GetProperty(server + "_*").GetString());
                 Assert.Equal("allow", permission.GetProperty("mcp_" + server + "_*").GetString());
             }
+            Assert.False(permission.TryGetProperty("docs_*", out _));
             Assert.Throws<KeyNotFoundException>(() => permission.GetProperty("mcp.server_*"));
             Assert.Throws<KeyNotFoundException>(() => permission.GetProperty("天气服务_*"));
             Assert.Throws<KeyNotFoundException>(() => permission.GetProperty("openagent-docs_*"));

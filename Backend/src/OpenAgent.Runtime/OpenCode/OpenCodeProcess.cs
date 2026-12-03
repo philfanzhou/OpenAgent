@@ -332,11 +332,11 @@ internal static class OpenCodeProcess
         // 原生工具默认全拒绝：只放行平台桥工具（openagent_*）与按 Agent 配置
         // 透传的外部 MCP server 工具（harness 以 server 名作为工具名前缀）。
         JsonObject permission = new() { ["*"] = "deny", ["openagent_*"] = "allow" };
-        // OpenCode 把服务器名中 [A-Za-z0-9_-] 以外的字符换成 "_" 再拼工具名，通配必须用归一后的名称。
-        foreach (string server in AcpSessionMcp.Names(invocation.McpServers).Select(name => name.ToLowerInvariant()).Distinct())
+        // 权限通配与 ACP 注册使用相同的名称（含大小写与冲突后缀）。
+        foreach (var server in AcpSessionMcp.MapForOpenCode(invocation.McpServers))
         {
-            permission[server + "_*"] = "allow";
-            permission["mcp_" + server + "_*"] = "allow";
+            permission[server.Name + "_*"] = "allow";
+            permission["mcp_" + server.Name + "_*"] = "allow";
         }
         // Native tools remain opt-in. Managed skills are authorized by name even when the host enables the skill tool.
         foreach (string tool in allowedNativeTools)

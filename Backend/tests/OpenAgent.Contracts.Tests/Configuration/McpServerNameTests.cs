@@ -21,6 +21,7 @@ public class McpServerNameTests
     [InlineData("mcp.server", false)]
     [InlineData("my server", false)]
     [InlineData("天气服务", false)]
+    [InlineData("local-tools\n", false)]
     [InlineData("", false)]
     [InlineData(null, false)]
     public void IsValid_AcceptsOnlyNamesEveryHarnessKeepsUnchanged(string? name, bool expected)
@@ -34,6 +35,7 @@ public class McpServerNameTests
     [InlineData("my server", "my_server")]
     [InlineData("天气服务", "____")]
     [InlineData("a~b+c@d:e", "a_b_c_d_e")]
+    [InlineData("local-tools\n", "local-tools_")]
     [InlineData("", "server")]
     public void RuntimeName_ReplacesEachCharacterOutsideTheHarnessAlphabet(string stored, string expected)
     {

@@ -442,6 +442,7 @@ public sealed class OpenCodeTests
     [InlineData("verification", "verification_verify")]
     [InlineData("verification.tools", "verification_tools_verify")]
     [InlineData("天气服务", "_____verify")]
+    [InlineData("My_MCP-2", "My_MCP-2_verify")]
     public async Task ExternalMcp_ToolsAreExposedUnderTheHarnessToolName(string serverName, string toolName)
     {
         await using VerifyMcp mcp = await VerifyMcp.StartAsync();
@@ -467,6 +468,36 @@ public sealed class OpenCodeTests
         Assert.Equal("MCP verified", Text(events));
         Assert.Equal(1, mcp.Calls);
         runtime.AssertWorkspacesReleased();
+    }
+
+    [OpenCodeFact]
+    public async Task ExternalMcpWithCollidingNames_BothServersCanCallTheirOwnTools()
+    {
+        await using VerifyMcp canonical = await VerifyMcp.StartAsync();
+        await using VerifyMcp legacy = await VerifyMcp.StartAsync();
+        string[] names = ["mcp_server_verify", "mcp_server-2_verify"];
+        int step = 0;
+        await using ModelFixture model = await ModelFixture.StartAsync(async (context, request) =>
+        {
+            if (step < names.Length)
+            {
+                string name = names[step++];
+                ModelFixture.FindTool(request, name);
+                await ModelFixture.ChunkAsync(context, ToolCall(name, $"call-{step}"), "tool_calls");
+                return;
+            }
+            await ModelFixture.TextAsync(context, "Both servers verified");
+        });
+        await using RuntimeFixture runtime = new(model.Endpoint);
+
+        List<AgentStreamEvent> events = await runtime.CollectAsync(runtime.Request with
+        {
+            McpServers = [new("mcp.server", legacy.Endpoint, "http"), new("mcp_server", canonical.Endpoint, "http")]
+        });
+
+        Assert.Equal("Both servers verified", Text(events));
+        Assert.Equal(1, canonical.Calls);
+        Assert.Equal(1, legacy.Calls);
     }
 
     [OpenCodeFact]
@@ -500,10 +531,10 @@ public sealed class OpenCodeTests
         runtime.AssertWorkspacesReleased();
     }
 
-    private static object ToolCall(string name) => new
+    private static object ToolCall(string name, string id = "call-1") => new
     {
         role = "assistant",
-        tool_calls = new[] { new { index = 0, id = "call-1", type = "function", function = new { name, arguments = "{}" } } }
+        tool_calls = new[] { new { index = 0, id, type = "function", function = new { name, arguments = "{}" } } }
     };
 
     private static string Text(IEnumerable<AgentStreamEvent> events) =>

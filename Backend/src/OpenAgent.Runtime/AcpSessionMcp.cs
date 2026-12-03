@@ -8,24 +8,45 @@ namespace OpenAgent.Runtime;
 internal static class AcpSessionMcp
 {
     /// <summary>名称按 harness 拼工具名的规则归一；保留名会顶掉平台工具桥，不透传。</summary>
-    internal static McpServer[] Map(IReadOnlyList<RuntimeMcpServer>? servers)
+    internal static McpServer[] Map(IReadOnlyList<RuntimeMcpServer>? servers) =>
+        Candidates(servers).Select(entry => Create(entry.Server, entry.Name)).ToArray();
+
+    // OpenCode registers servers by name before discovering tools. Pi already allocates unique namespaces.
+    internal static McpServer[] MapForOpenCode(IReadOnlyList<RuntimeMcpServer>? servers)
     {
-        if (servers is null || servers.Count == 0)
+        var entries = Candidates(servers).ToArray();
+        HashSet<string> names = entries.Select(entry => entry.Name).ToHashSet(StringComparer.Ordinal);
+        foreach (var group in Enumerable.Range(0, entries.Length).GroupBy(index => entries[index].Name, StringComparer.Ordinal))
         {
-            return [];
-        }
-        return servers
-            .Select(server => new McpServer(McpServerName.RuntimeName(server.Name))
+            // Keep the original spelling if it already matches the namespace, regardless of binding order.
+            int suffix = 2;
+            foreach (int index in group
+                .OrderBy(index => entries[index].Server.Name != group.Key)
+                .ThenBy(index => entries[index].Server.Name, StringComparer.Ordinal)
+                .Skip(1))
             {
-                Type = server.Type,
-                Url = server.Url,
-                Headers = []
-            })
-            .Where(server => !McpServerName.IsReserved(server.Name))
-            .ToArray();
+                string alias;
+                do
+                {
+                    alias = FormattableString.Invariant($"{group.Key}-{suffix++}");
+                }
+                while (!names.Add(alias));
+                entries[index].Name = alias;
+            }
+        }
+
+        return entries.Select(entry => Create(entry.Server, entry.Name)).ToArray();
     }
 
-    /// <summary>与 <see cref="Map"/> 送出的条目相同的 harness 侧名称，供驱动生成工具权限。</summary>
-    internal static IEnumerable<string> Names(IReadOnlyList<RuntimeMcpServer>? servers) =>
-        Map(servers).Select(server => server.Name);
+    private static IEnumerable<(RuntimeMcpServer Server, string Name)> Candidates(IReadOnlyList<RuntimeMcpServer>? servers) =>
+        (servers ?? [])
+            .Select(server => (Server: server, Name: McpServerName.RuntimeName(server.Name)))
+            .Where(entry => !McpServerName.IsReserved(entry.Name));
+
+    private static McpServer Create(RuntimeMcpServer server, string name) => new(name)
+    {
+        Type = server.Type,
+        Url = server.Url,
+        Headers = []
+    };
 }

@@ -80,9 +80,9 @@
 ## MCP 透传服务器名
 
 - [ ] **MCP01 名称规则与运行时归一**（本地实现，待验收）。负责人：zzyyu；基线 `dev@cbb39360`，分支 `fix/mcp-server-runtime-name`。起因：harness 用服务器名拼工具名并把 `[A-Za-z0-9_-]` 以外的字符换成 `_`，OpenCode 的 `permission` 放行通配却用原始名称，这类 server 连接成功但工具被默认 deny 静默过滤。
-  范围：Contracts `McpServerName`（规则与归一的单一来源）；Runtime `AcpSessionMcp` 归一并剔除保留名 `openagent`，OpenCode 的 `permission` 通配改用归一名称；`PUT /api/v1/admin/mcp/{id}` 对不合规名称返回 400；前端 OpenAgent.Chat 新建时校验并提示。规则与存量名称查询见 [MCP 集成](../integrations/mcp-server.md#名称规则)。
-  验收证据：新增单测、端点测试与真实 OpenCode 进程用例通过（`verification.tools`、`天气服务` 的工具按 harness 名称暴露并可调用）；前端 `pnpm check` 通过。
-  待验收：`PiRuntimeTests` 真实适配器回归、Linux 容器的 `runtime-tests`、存量不合规名称的处置（名称是主键，改名等于新建 server 并重新绑定 Agent）。
+  范围：Contracts `McpServerName` 定义校验和归一规则；Runtime `AcpSessionMcp` 跳过保留名，为 OpenCode 中归一后同名的服务器分配唯一后缀，并在 ACP 注册和权限通配中保留名称大小写。管理 API 对不合规名称返回 400，前端新建时校验并提示。规则与存量名称查询见 [MCP 集成](../integrations/mcp-server.md#名称规则)。
+  验收证据：名称校验、权限和入口测试通过。真实 OpenCode 用例覆盖大写名称、归一冲突及保留名，Pi ACP 平台工具桥与取消测试通过。存量查询通过隔离 PostgreSQL 验证。前端 `pnpm check` 通过。
+  待验收：Linux 容器的 `runtime-tests`、存量不合规名称的处置（名称是主键，改名等于新建 server 并重新绑定 Agent）。
 
 ## 已完成基线
 

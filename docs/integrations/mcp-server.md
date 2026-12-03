@@ -30,18 +30,19 @@ harness（OpenCode）原生连接外部 MCP server
 
 ## 名称规则
 
-harness 用服务器名拼工具名（OpenCode `{server}_{tool}`，Pi `mcp__{server}__{tool}`），只保留 `[A-Za-z0-9_-]`，其他字符逐个换成 `_`。OpenCode 的 `permission` 放行通配此前直接用原始名称，这类 server 连接成功但工具被默认 deny 过滤。因此保存入口 `PUT /api/v1/admin/mcp/{id}` 要求名称：
+harness 用服务器名拼工具名（OpenCode `{server}_{tool}`，Pi `mcp__{server}__{tool}`）。OpenCode 此前按原始名称的小写形式生成 `permission` 通配，导致含大写字母或需要归一的服务器即使连接成功，工具也可能被过滤。
 
-- 只含字母、数字、`_`、`-`，长度 1–32（为工具名留出空间）。
-- 不得是 `openagent`，也不得以 `openagent_` 或 `openagent-` 开头（不区分大小写）：`openagent` 是平台工具桥自己的 server 名，同名的外部 server 在 OpenCode 下会顶掉整座桥。
+保存入口 `PUT /api/v1/admin/mcp/{id}` 对不合规名称返回 400。有效名称长度为 1–32，只含 ASCII 字母、数字、`_` 和 `-`。平台工具桥占用 `openagent`，名称不得等于 `openagent` 或以 `openagent_`、`openagent-` 开头，检查时忽略大小写。规则实现在 `Backend/src/OpenAgent.Contracts/Configuration/McpServerName.cs`。
 
-不合规返回 400。规则实现在 `Backend/src/OpenAgent.Contracts/Configuration/McpServerName.cs`。
+运行时按原绑定解析存量配置，将名称中的非法字符逐个替换成 `_`，并跳过归一后的保留名。OpenCode 中若两个服务器归一后同名，优先保留原本已使用该拼写的服务器，其他服务器依原始名称的序号排序取得 `-2`、`-3` 等未占用的后缀。例如同时绑定 `mcp_server` 和 `mcp.server` 时，后者使用 `mcp_server-2`。ACP 注册和 OpenCode 权限通配使用相同的名称与大小写。Pi 由适配器分配唯一工具命名空间。
 
-规则生效前保存的名称不做迁移：运行时由 `Backend/src/OpenAgent.Runtime/AcpSessionMcp.cs` 按同一规则归一，ACP 条目与 `permission` 通配使用同一个名称，保留名不透传。这些配置无法再保存（包括只改 URL），名称是主键，改名等于新建 server 并重新绑定 Agent。存量不合规名称用下面的查询列出：
+已有数据库 ID 和 Agent 绑定保留原值。名称不合规的配置无法保存修改，包括只改 URL。需要改名时，用合规名称新建配置并为 Agent 重新绑定。部署前可查询受影响的存量配置。
 
 ```sql
 SELECT "TenantId", "Name" FROM openagent.mcp_configurations
-WHERE "Name" !~ '^[A-Za-z0-9_-]+$' OR "Name" ~* '^openagent([_-]|$)';
+WHERE char_length("Name") NOT BETWEEN 1 AND 32
+   OR "Name" COLLATE "C" ~ '[^A-Za-z0-9_-]'
+   OR "Name" COLLATE "C" ~* '^openagent([_-]|$)';
 ```
 
 ## Current Status
@@ -65,7 +66,7 @@ WHERE "Name" !~ '^[A-Za-z0-9_-]+$' OR "Name" ~* '^openagent([_-]|$)';
 
 实际浏览器使用隔离 PostgreSQL 和本地 MCP 服务验证了草稿测试不保存、已保存配置行测试、分页工具及输入/输出 Schema、零工具成功、HTTP 503 与目录读取失败；375px 下长工具名换行且无诊断窗口横向溢出。服务端记录只有握手通知与 `tools/list`，没有 `tools/call`。该验证不包含生产 MCP 或 OpenCode 聊天调用。
 
-2026-12-03（名称规则与运行时归一）：Windows 本机，OpenCode 2.4.3 临时安装。单元与端点测试覆盖规则边界、归一结果、保留名不透传和保存入口的拒绝。真实进程接回环 MCP 桩验证：名为 `verification`、`verification.tools`、`天气服务` 的 server，模型看到的工具名分别是 `verification_verify`、`verification_tools_verify`、`_____verify`，调用到达 server；名为 `openagent` 的 server 不透传，平台工具照常可见可调用。`PiRuntimeTests` 未回归 [待确认]；Linux 容器的 `runtime-tests` 与存量不合规名称的真实数据未验证 [待确认]。
+2026-12-03（名称规则与运行时归一）：单元与端点测试覆盖名称校验、冲突后缀、保留名、大小写和末尾换行。macOS 上的 OpenCode 2.4.3 和 1.19.3 通过回环 MCP 测试，大小写混合名称可调用，同时绑定的同名服务器各自收到一次调用，保留名不会覆盖平台工具。Pi ACP 0.1.8 的平台工具桥及取消测试通过。存量查询在隔离的 PostgreSQL 17 上用合成数据验证，含 33 字符和末尾换行的记录均被查出。生产存量数据待盘点。
 
 ## Limits
 - 当前 server 定义仅 URL/类型，鉴权头为后续项；凭据由 harness 进程直接持有

@@ -260,4 +260,20 @@ public sealed class AcpSessionMcpTests
     {
         Assert.Empty(AcpSessionMcp.Map([new RuntimeMcpServer(name, Endpoint, "http")]));
     }
+
+    [Fact]
+    public void MapForOpenCode_NormalizedCollisions_PreserveOriginalNamesAndSkipOccupiedSuffixes()
+    {
+        RuntimeMcpServer[] servers =
+        [
+            new("mcp.server", Endpoint, "http"),
+            new("mcp_server", Endpoint, "http"),
+            new("mcp server", Endpoint, "http"),
+            new("mcp_server-2", Endpoint, "http")
+        ];
+        string[] expected = ["mcp_server-4", "mcp_server", "mcp_server-3", "mcp_server-2"];
+
+        Assert.Equal(expected, AcpSessionMcp.MapForOpenCode(servers).Select(server => server.Name));
+        Assert.Equal(expected.Reverse(), AcpSessionMcp.MapForOpenCode(servers.Reverse().ToArray()).Select(server => server.Name));
+    }
 }

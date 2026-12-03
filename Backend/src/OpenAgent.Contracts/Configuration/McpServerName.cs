@@ -15,9 +15,10 @@ public static class McpServerName
     public const string ReservedPrefix = "openagent";
 
     public static readonly string Requirements =
-        $"MCP name must be 1-{MaxLength} characters of letters, digits, '_' or '-', and must not be or start with the reserved name '{ReservedPrefix}'.";
+        $"MCP name must be 1-{MaxLength} characters of letters, digits, '_' or '-'. "
+        + $"It cannot be '{ReservedPrefix}' or start with '{ReservedPrefix}_' or '{ReservedPrefix}-'.";
 
-    private static readonly Regex Pattern = new("^[A-Za-z0-9_-]+$", RegexOptions.Compiled);
+    private static readonly Regex Pattern = new(@"\A[A-Za-z0-9_-]+\z", RegexOptions.Compiled);
 
     public static bool IsValid(string? name) =>
         !string.IsNullOrEmpty(name)

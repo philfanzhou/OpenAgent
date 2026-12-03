@@ -234,6 +234,7 @@ public partial class ConfigurationEndpointTests
     [InlineData("mcp.server")]
     [InlineData("my server")]
     [InlineData("天气服务")]
+    [InlineData("local-tools\n")]
     [InlineData("openagent")]
     [InlineData("openagent-docs")]
     [InlineData("012345678901234567890123456789012")]
