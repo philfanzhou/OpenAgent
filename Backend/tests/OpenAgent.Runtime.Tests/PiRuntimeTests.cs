@@ -13,7 +13,7 @@ public sealed class PiRuntimeTests
     private const string PixelPng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOoZ/gPAAKAAX8wLww/AAAAAElFTkSuQmCC";
 
     [PiAdapterFact]
-    public async Task Pi_StreamsAnAnswerFromCommittedPlatformHistoryAndCallsRealMcpBridge()
+    public async Task Pi_StreamsFromCommittedHistoryAndReadsSkillThroughTheBridge()
     {
         int calls = 0;
         await using ModelFixture model = await ModelFixture.StartAsync(async (context, request) =>
@@ -24,6 +24,9 @@ public sealed class PiRuntimeTests
                 message => message.GetProperty("role").GetString() == "system").GetProperty("content").GetString()!;
             Assert.Contains("running inside pi", system);
             Assert.Contains("Platform agent instructions", system);
+            string[] tools = ToolNames(request);
+            Assert.Contains("tool_search", tools);
+            Assert.DoesNotContain(tools, name => name is "read" or "bash" or "edit" or "write");
             JsonElement image = Assert.Single(request.GetProperty("messages").EnumerateArray()
                 .Where(message => message.GetProperty("content").ValueKind == JsonValueKind.Array)
                 .SelectMany(message => message.GetProperty("content").EnumerateArray())
@@ -32,14 +35,16 @@ public sealed class PiRuntimeTests
             int results = request.GetProperty("messages").EnumerateArray().Count(item => item.GetProperty("role").GetString() == "tool");
             if (results < 2)
             {
-                string name = results == 0 ? "tool_search" : "mcp__openagent__fixture_echo";
-                string arguments = results == 0 ? "{\"query\":\"echo isolated fixture marker\"}" : "{}";
+                string name = results == 0 ? "tool_search" : "mcp__openagent__read_skill_file";
+                string arguments = results == 0
+                    ? """{"query":"report-writer templates"}"""
+                    : """{"skill":"report-writer","path":"SKILL.md"}""";
                 await ModelFixture.ChunkAsync(context, new { role = "assistant", tool_calls = new[] {
                     new { index = 0, id = "fixture-" + results, type = "function", function = new { name, arguments } }
                 } }, "tool_calls");
                 return;
             }
-            Assert.Contains("authorized-bridge-result", request.GetRawText());
+            Assert.Contains("authorized-skill-instructions", request.GetRawText());
             await ModelFixture.TextAsync(context, "Pi answered from history.");
         });
         await using RuntimeToolBridge bridge = new();
@@ -55,11 +60,15 @@ public sealed class PiRuntimeTests
         }, new TurnContext { TenantId = "tenant", UserId = "user", ConversationId = "same-conversation", TraceId = "fixture-trace" },
             "Platform agent instructions", [new("user", "Earlier platform question"), new("assistant", "Earlier answer"),
                 new("user", "Continue the platform conversation", [new("image/png", Convert.FromBase64String(PixelPng))])],
-            [new RuntimeTool("fixture_echo", "Echo isolated fixture marker", "{\"type\":\"object\"}", (_, _) =>
-            {
-                Interlocked.Increment(ref calls);
-                return Task.FromResult("authorized-bridge-result");
-            })]);
+            [new RuntimeTool("read_skill_file", "Read an enabled skill. report-writer writes reports from templates.",
+                """{"type":"object","properties":{"skill":{"type":"string"},"path":{"type":"string"}},"required":["skill","path"]}""",
+                (arguments, _) =>
+                {
+                    Assert.Equal("report-writer", arguments["skill"]?.ToString());
+                    Assert.Equal("SKILL.md", arguments["path"]?.ToString());
+                    Interlocked.Increment(ref calls);
+                    return Task.FromResult("authorized-skill-instructions");
+                })]);
 
         List<AgentStreamEvent> events = [];
         await foreach (AgentStreamEvent item in runtime.RunAsync(invocation))
@@ -77,11 +86,10 @@ public sealed class PiRuntimeTests
         TaskCompletionSource stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
         await using ModelFixture model = await ModelFixture.StartAsync(async (context, request) =>
         {
-            if (request.TryGetProperty("tools", out JsonElement tools))
-            {
-                Assert.DoesNotContain(tools.EnumerateArray(), tool =>
-                    tool.GetProperty("function").GetProperty("name").GetString() == "tool_search");
-            }
+            Assert.Equal("read", Assert.Single(ToolNames(request)));
+            string system = Assert.Single(request.GetProperty("messages").EnumerateArray(),
+                message => message.GetProperty("role").GetString() == "system").GetProperty("content").GetString()!;
+            Assert.DoesNotContain("tool_search", system);
             started.TrySetResult();
             try { await Task.Delay(Timeout.InfiniteTimeSpan, context.RequestAborted); }
             finally { stopped.TrySetResult(); }
@@ -89,7 +97,8 @@ public sealed class PiRuntimeTests
         await using RuntimeToolBridge bridge = new();
         PiRuntime runtime = new(new PiOptions
         {
-            Enabled = true, Executable = Environment.GetEnvironmentVariable("OPENAGENT_TEST_PI_ACP")!, AllowedTenants = ["tenant"]
+            Enabled = true, Executable = Environment.GetEnvironmentVariable("OPENAGENT_TEST_PI_ACP")!, AllowedTenants = ["tenant"],
+            AllowedNativeTools = ["read"]
         }, bridge, NullLogger<PiRuntime>.Instance);
         RuntimeInvocation invocation = new(new AgentRuntimeProfile
         {
@@ -111,6 +120,10 @@ public sealed class PiRuntimeTests
             await foreach (AgentStreamEvent _ in runtime.RunAsync(invocation, cancellation.Token)) { }
         }
     }
+
+    private static string[] ToolNames(JsonElement request) => request.TryGetProperty("tools", out JsonElement tools)
+        ? tools.EnumerateArray().Select(tool => tool.GetProperty("function").GetProperty("name").GetString()!).ToArray()
+        : [];
 
     private sealed class PiAdapterFactAttribute : FactAttribute
     {

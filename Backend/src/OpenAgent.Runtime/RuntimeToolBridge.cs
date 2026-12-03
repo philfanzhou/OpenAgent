@@ -38,14 +38,6 @@ internal sealed class RuntimeToolBridge : IAsyncDisposable
     private WebApplication? _mounted;
     private string? _endpoint;
 
-    internal async Task<RuntimeToolLease?> RegisterAsync(
-        RuntimeInvocation invocation, CancellationToken ct, bool replacePreviousCatalog = false)
-    {
-        if (invocation.Tools.Count == 0 && !replacePreviousCatalog) return null;
-        return await RegisterAsync(invocation.Tools, ct, invocation.Turn.ConversationId ?? string.Empty,
-            invocation.Turn.UserId, invocation.Username ?? string.Empty, invocation.Turn.AgentId ?? string.Empty).ConfigureAwait(false);
-    }
-
     /// <summary>注册本轮工具集并返回携带独立 bearer 的 MCP server 定义；释放租约即吊销该 bearer。</summary>
     internal async Task<RuntimeToolLease> RegisterAsync(
         IReadOnlyList<RuntimeTool> definitions,

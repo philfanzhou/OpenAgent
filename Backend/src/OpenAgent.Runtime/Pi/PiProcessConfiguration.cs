@@ -67,12 +67,26 @@ internal static class PiProcessConfiguration
         }
         string extensionDir = Path.Combine(directory, "extensions");
         OpenCodeWorkspace.CreatePrivateDirectory(extensionDir);
+        bool hasMcpTools = invocation.Tools.Count > 0 || invocation.McpServers is { Count: > 0 };
         string extension = $$"""
             export default function (pi) {
               const allowed = new Set({{JsonSerializer.Serialize(options.AllowedNativeTools)}});
-              pi.on('tool_call', (event) => {
-                if (allowed.has(event.toolName) || event.toolName === 'tool_search' || event.toolName.startsWith('mcp__')) return;
-                return {block: true, reason: 'Tool is not enabled by the OpenAgent host'};
+              const hasMcpTools = {{JsonSerializer.Serialize(hasMcpTools)}};
+              const canUse = name => allowed.has(name) ||
+                (hasMcpTools && (name === 'tool_search' || name.startsWith('mcp__')));
+              pi.on('before_agent_start', () => {
+                pi.setActiveTools(pi.getActiveTools().filter(canUse));
+              });
+              if (!hasMcpTools) {
+                // Pi still advertises a registered empty bridge in its MCP prompt section.
+                pi.on('context_with_system', ({messages}) => {
+                  for (const message of messages) {
+                    if (message.role === 'system' && message.sections) delete message.sections.mcp_servers;
+                  }
+                });
+              }
+              pi.on('tool_call', event => {
+                if (!canUse(event.toolName)) return {block: true, reason: 'Tool is not enabled by the OpenAgent host'};
               });
             }
             """;

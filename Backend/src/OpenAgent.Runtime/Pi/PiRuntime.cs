@@ -72,8 +72,9 @@ internal sealed class PiRuntime(PiOptions options, RuntimeToolBridge bridge, ILo
                 || initialize.AgentCapabilities?.SessionCapabilities?.AdditionalDirectories is null)
                 throw new AgentException(AgentErrorCode.ConfigurationError, "The supported Pi ACP adapter is openma-pi-acp 0.1.8.");
 
-            await using RuntimeToolLease? tools = await bridge.RegisterAsync(invocation, ct).ConfigureAwait(false);
-            McpServer[] servers = AcpSessionMcp.Map(invocation.McpServers, tools?.Server);
+            await using RuntimeToolLease tools = await bridge.RegisterAsync(invocation.Tools, ct, invocation.Turn.ConversationId ?? string.Empty,
+                invocation.Turn.UserId, invocation.Username ?? string.Empty, invocation.Profile.AgentId).ConfigureAwait(false);
+            McpServer[] servers = [tools.Server, .. AcpSessionMcp.Map(invocation.McpServers)];
             await using AcpSession session = await client.NewSessionAsync(new(workspace, servers, AdditionalDirectories: []), ct).ConfigureAwait(false);
             yield return new AgentStreamEvent
             {
@@ -113,7 +114,7 @@ internal sealed class PiRuntime(PiOptions options, RuntimeToolBridge bridge, ILo
                 throw new OperationCanceledException("Pi prompt was cancelled.", ct);
             if (result.StopReason != "end_turn")
                 throw new AgentException(AgentErrorCode.PipelineExecutionFailed, "Pi did not complete the prompt.");
-            if (tools is not null) await tools.DisposeAsync().ConfigureAwait(false);
+            await tools.DisposeAsync().ConfigureAwait(false);
             if (files?.SaveOutputsAsync is { } saveOutputs)
                 await saveOutputs(ct).ConfigureAwait(false);
         }

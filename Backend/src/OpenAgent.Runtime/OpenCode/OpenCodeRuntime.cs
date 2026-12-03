@@ -192,13 +192,14 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
             }
             agent.Persisted = false;
             processAt = clock.ElapsedMilliseconds;
+            // 宿主共享桥只按本轮 bearer 注册/吊销工具集，不再每轮启动站点；端点长期存活，
+            // 保活复用也不会给 harness 留下死端点。
+            tools = await bridge.RegisterAsync(invocation.Tools, cancellationToken, invocation.Turn.ConversationId ?? string.Empty, invocation.Turn.UserId, invocation.Username ?? string.Empty, invocation.Turn.AgentId ?? string.Empty).ConfigureAwait(false);
+            // 平台自有工具经桥；外部 MCP server 按 Agent 配置直接透传给 harness 原生连接。
+            McpServer[] sessionServers = [tools.Server, .. AcpSessionMcp.Map(invocation.McpServers)];
             string schema = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
                 invocation.Tools.OrderBy(tool => tool.Name, StringComparer.Ordinal)
                     .Select(tool => new { tool.Name, tool.Description, tool.ParametersJsonSchema }))));
-            // OpenCode retains discovered MCP tools for a workspace. Replace the catalog once when its last tool is removed.
-            bool replacePreviousCatalog = invocation.Tools.Count == 0 && agent.ToolSchema is not null && agent.ToolSchema != schema;
-            tools = await bridge.RegisterAsync(invocation, cancellationToken, replacePreviousCatalog).ConfigureAwait(false);
-            McpServer[] sessionServers = AcpSessionMcp.Map(invocation.McpServers, tools?.Server);
             InitializeResponse initialized = agent.Initialized;
             if (shared is null) agent.Sessions++;
             // An older runtime can find the same native session ID but miss turns committed by the newer runtime.
@@ -373,7 +374,7 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
                 throw new AgentException(AgentErrorCode.PipelineExecutionFailed, "OpenCode did not complete the prompt.");
             }
             // 提交平台数据前关闭本轮工具入口；保存期间也不能接受迟到的工具调用。
-            if (tools is not null) await tools.DisposeAsync().ConfigureAwait(false);
+            await tools.DisposeAsync().ConfigureAwait(false);
             if (files is not null)
             {
                 if (files.SaveOutputsAsync is not null)

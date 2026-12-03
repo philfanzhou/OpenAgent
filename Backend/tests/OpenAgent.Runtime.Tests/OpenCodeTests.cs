@@ -259,37 +259,6 @@ public sealed class OpenCodeTests
     }
 
     [OpenCodeFact]
-    public async Task FollowUp_WithoutPlatformTools_StopsAdvertisingThePreviousBridgeTools()
-    {
-        const string toolName = "turn_specific";
-        int requestCount = 0;
-        await using ModelFixture model = await ModelFixture.StartAsync(async (context, request) =>
-        {
-            bool hasTool = request.TryGetProperty("tools", out JsonElement tools) && tools.EnumerateArray().Any(tool =>
-                tool.GetProperty("function").GetProperty("name").GetString()!.EndsWith("_" + toolName, StringComparison.Ordinal));
-            Assert.Equal(Interlocked.Increment(ref requestCount) == 1, hasTool);
-            await ModelFixture.TextAsync(context, "ok");
-        });
-        await using RuntimeFixture runtime = new(model.Endpoint, config => config["OpenCode:KeepAliveSeconds"] = "60");
-        RuntimeInvocation first = runtime.Request with
-        {
-            HistoryCheckpoint = "initial",
-            CommitAsync = _ => Task.FromResult<string?>("committed"),
-            Tools = [new RuntimeTool(toolName, "Turn-specific tool", """{"type":"object"}""", (_, _) => Task.FromResult("ok"))]
-        };
-        Assert.Equal("ok", Text(await runtime.CollectAsync(first)));
-        RuntimeInvocation followUp = first with
-        {
-            HistoryCheckpoint = "committed",
-            Messages = [new("user", "hello"), new("assistant", "ok"), new("user", "follow up")],
-            Tools = []
-        };
-        Assert.Equal("ok", Text(await runtime.CollectAsync(followUp)));
-        Assert.Equal("ok", Text(await runtime.CollectAsync(followUp with { Messages = [new("user", "still no tools")] })));
-        Assert.Equal(3, requestCount);
-    }
-
-    [OpenCodeFact]
     public async Task ProviderError_FileCleanupAlsoFails_PreservesClassifiedErrorAndRetiresWorkspace()
     {
         await using ModelFixture model = await ModelFixture.StartAsync(async (context, request) =>
