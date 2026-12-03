@@ -379,11 +379,7 @@ internal static class OpenCodeProcess
                     },
                     ["models"] = new JsonObject
                     {
-                        [model.ModelId] = new JsonObject
-                        {
-                            ["name"] = model.ModelId,
-                            ["limit"] = new JsonObject { ["context"] = contextTokens, ["output"] = Math.Max(1, Math.Min(16384, contextTokens / 4)) }
-                        }
+                        [model.ModelId] = BuildModelEntry(model, contextTokens)
                     }
                 }
             }
@@ -433,5 +429,31 @@ internal static class OpenCodeProcess
         environment["OPENCODE_DISABLE_MODELS_FETCH"] = "true";
         environment["OPENCODE_DISABLE_LSP_DOWNLOAD"] = "true";
         return environment;
+    }
+
+    /// <summary>
+    /// OpenCode 对未声明能力的自定义模型默认 input.image=false：图片部分在发给模型前
+    /// 就被 harness 丢弃（模型会回答"当前模型不支持图像输入"，而图片其实一直在平台侧
+    /// 正常准备）。多模态连接必须显式声明图片输入能力；文本连接保持默认声明。
+    /// </summary>
+    private static JsonObject BuildModelEntry(LlmConfig model, int contextTokens)
+    {
+        JsonObject entry = new()
+        {
+            ["name"] = model.ModelId,
+            ["limit"] = new JsonObject { ["context"] = contextTokens, ["output"] = Math.Max(1, Math.Min(16384, contextTokens / 4)) }
+        };
+        if (model.Modality == ModelModality.Multimodal)
+        {
+            // attachment 与 modalities.input 是 OpenCode 的两道能力门（未声明均默认 false）。
+            entry["attachment"] = true;
+            entry["modalities"] = new JsonObject
+            {
+                ["input"] = new JsonArray("text", "image"),
+                ["output"] = new JsonArray("text"),
+            };
+        }
+
+        return entry;
     }
 }

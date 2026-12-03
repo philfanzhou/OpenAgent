@@ -96,6 +96,60 @@ public sealed class RuntimeBoundaryTests
     }
 
     [Fact]
+    public void Launch_MultimodalModel_DeclaresImageInputCapabilities()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "acp-launch-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            RuntimeInvocation request = new(new AgentRuntimeProfile
+            {
+                AgentId = "agent",
+                Config = new AgentConfig(),
+                Model = new LlmConfig { ModelId = "qwen", ApiKey = "k", Endpoint = "https://example.test/v1", ContextTokens = 100000, Modality = ModelModality.Multimodal }
+            }, new TurnContext { TenantId = "tenant", ConversationId = "c", UserId = "u", TraceId = "t" }, "i", [new("user", "hello")], []);
+            var launch = OpenCodeProcess.Create(new OpenCodeLaunchSpec("opencode", ["acp"]), request, [], root);
+
+            using JsonDocument config = JsonDocument.Parse(launch.Environment["OPENCODE_CONFIG_CONTENT"]);
+            JsonElement entry = config.RootElement.GetProperty("provider").GetProperty("openagent").GetProperty("models").GetProperty("qwen");
+            // OpenCode 对未声明能力的自定义模型默认 input.image=false，图片部分会被 harness
+            // 丢弃——多模态连接必须显式声明 attachment 与 input 模态。
+            Assert.True(entry.GetProperty("attachment").GetBoolean());
+            Assert.Contains(entry.GetProperty("modalities").GetProperty("input").EnumerateArray(),
+                value => value.GetString() == "image");
+        }
+        finally
+        {
+            try { Directory.Delete(root, true); } catch { /* Windows ACL 差异下清理失败不影响断言 */ }
+        }
+    }
+
+    [Fact]
+    public void Launch_TextModel_LeavesCapabilityDefaults()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "acp-launch-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            RuntimeInvocation request = new(new AgentRuntimeProfile
+            {
+                AgentId = "agent",
+                Config = new AgentConfig(),
+                Model = new LlmConfig { ModelId = "chosen", ApiKey = "selected-secret", Endpoint = "https://example.test/v1", ContextTokens = 100000 }
+            }, new TurnContext { TenantId = "tenant", ConversationId = "c", UserId = "u", TraceId = "t" }, "i", [new("user", "hello")], []);
+            var launch = OpenCodeProcess.Create(new OpenCodeLaunchSpec("opencode", ["acp"]), request, [], root);
+
+            using JsonDocument config = JsonDocument.Parse(launch.Environment["OPENCODE_CONFIG_CONTENT"]);
+            JsonElement entry = config.RootElement.GetProperty("provider").GetProperty("openagent").GetProperty("models").GetProperty("chosen");
+            // 文本模型保持默认（不声明能力），图片由平台侧按文本模式跳过。
+            Assert.False(entry.TryGetProperty("attachment", out _));
+            Assert.False(entry.TryGetProperty("modalities", out _));
+        }
+        finally
+        {
+            try { Directory.Delete(root, true); } catch { /* Windows ACL 差异下清理失败不影响断言 */ }
+        }
+    }
+
+    [Fact]
     public void Launch_SeedsConfigDependencyStubsInBothConfigDirectories()
     {
         string root = Path.Combine(Path.GetTempPath(), "acp-launch-" + Guid.NewGuid().ToString("N"));
