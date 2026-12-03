@@ -317,7 +317,9 @@ internal static class OpenCodeProcess
         // 原生工具默认全拒绝：只放行平台桥工具（openagent_*）与按 Agent 配置
         // 透传的外部 MCP server 工具（harness 以 server 名作为工具名前缀）。
         JsonObject permission = new() { ["*"] = "deny", ["openagent_*"] = "allow" };
-        foreach (string server in (invocation.McpServers ?? []).Select(server => server.Name.ToLowerInvariant()).Distinct())
+        // OpenCode 把服务器名中 [A-Za-z0-9_-] 以外的字符换成 "_" 再拼工具名，权限通配必须用同一个
+        // 归一后的名称，否则透传 server 的工具会被默认 deny 静默过滤。
+        foreach (string server in AcpSessionMcp.Names(invocation.McpServers).Select(name => name.ToLowerInvariant()))
         {
             permission[server + "_*"] = "allow";
             permission["mcp_" + server + "_*"] = "allow";

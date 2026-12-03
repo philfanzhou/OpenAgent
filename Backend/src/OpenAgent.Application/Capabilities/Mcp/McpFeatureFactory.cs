@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using OpenAgent.Contracts.Capabilities;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Security;
@@ -14,10 +15,13 @@ namespace OpenAgent.Application.Capabilities.Mcp;
 /// 限流由 harness 直接持有（见 docs/integrations/opencode-runtime.md）。
 /// 租户注册表（IMcpConfigRepository）是唯一定义来源；内联 Servers 仅为
 /// 存量 Agent 配置保留。
+/// 被跳过的 server 不影响其余 server 透传，但会记一条带原因的告警：
+/// 否则绑定已保存而模型看不到工具，服务端没有任何可定位的线索。
 /// </summary>
 internal sealed class McpFeatureFactory(
     AgentAuthorizationGate authorization,
-    IMcpConfigRepository? repository = null) : IAgentFeatureFactory
+    IMcpConfigRepository? repository = null,
+    ILogger<McpFeatureFactory>? logger = null) : IAgentFeatureFactory
 {
     public async Task<AgentFeature> CreateAsync(
         string agentId,
@@ -27,14 +31,21 @@ internal sealed class McpFeatureFactory(
     {
         List<RuntimeMcpServer> servers = [];
         HashSet<string> seen = new(StringComparer.OrdinalIgnoreCase);
-        IEnumerable<Contracts.Configuration.McpServerConfig> configured;
+        IEnumerable<McpServerConfig> configured;
         if (repository is not null && !string.IsNullOrWhiteSpace(user.TenantId) && config.Mcp.EnabledServerIds.Count > 0)
         {
-            List<Contracts.Configuration.McpServerConfig> persisted = [];
+            List<McpServerConfig> persisted = [];
             foreach (string id in config.Mcp.EnabledServerIds)
             {
                 McpServerConfig? saved = await repository.GetAsync(user.TenantId, id, cancellationToken).ConfigureAwait(false);
-                if (saved is not null) persisted.Add(saved);
+                if (saved is not null)
+                {
+                    persisted.Add(saved);
+                }
+                else
+                {
+                    Skipped(agentId, user.TenantId, id, "NotFound");
+                }
             }
             configured = persisted;
         }
@@ -44,13 +55,17 @@ internal sealed class McpFeatureFactory(
             configured = config.Mcp.Servers;
         }
         // 空 TenantId 的存量 profile 视为全局可用，与 AgentAuthorizationGate 对 LLM profile 的约定一致。
-        foreach (Contracts.Configuration.McpServerConfig server in configured.Where(server =>
-            string.IsNullOrEmpty(server.TenantId)
-            || string.Equals(server.TenantId, user.TenantId, StringComparison.Ordinal)))
+        foreach (McpServerConfig server in configured)
         {
             string name = string.IsNullOrWhiteSpace(server.Name) ? server.Url : server.Name;
             if (!seen.Add(name))
             {
+                continue;
+            }
+            if (!string.IsNullOrEmpty(server.TenantId)
+                && !string.Equals(server.TenantId, user.TenantId, StringComparison.Ordinal))
+            {
+                Skipped(agentId, user.TenantId, name, "TenantMismatch");
                 continue;
             }
             if (!await authorization.IsAvailableAsync(
@@ -60,6 +75,7 @@ internal sealed class McpFeatureFactory(
                     user,
                     cancellationToken).ConfigureAwait(false))
             {
+                Skipped(agentId, user.TenantId, name, "Unauthorized");
                 continue;
             }
             servers.Add(new RuntimeMcpServer(
@@ -69,4 +85,20 @@ internal sealed class McpFeatureFactory(
         }
         return new AgentFeature { McpServers = servers };
     }
+
+    private void Skipped(string agentId, string? tenantId, string server, string reason)
+    {
+        if (logger is not null)
+        {
+            McpLog.ServerSkipped(logger, agentId, tenantId, server, reason);
+        }
+    }
+}
+
+/// <summary>MCP 透传域源生成日志。</summary>
+internal static partial class McpLog
+{
+    [LoggerMessage(EventId = 2311, Level = LogLevel.Warning,
+        Message = "External MCP server was skipped for this turn. AgentId={AgentId}, TenantId={TenantId}, Server={Server}, Reason={Reason}")]
+    internal static partial void ServerSkipped(ILogger logger, string agentId, string? tenantId, string server, string reason);
 }

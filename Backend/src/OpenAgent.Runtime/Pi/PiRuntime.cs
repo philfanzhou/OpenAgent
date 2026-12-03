@@ -74,7 +74,7 @@ internal sealed class PiRuntime(PiOptions options, RuntimeToolBridge bridge, ILo
 
             await using RuntimeToolLease tools = await bridge.RegisterAsync(invocation.Tools, ct, invocation.Turn.ConversationId ?? string.Empty,
                 invocation.Turn.UserId, invocation.Username ?? string.Empty, invocation.Profile.AgentId).ConfigureAwait(false);
-            McpServer[] servers = [tools.Server, .. AcpSessionMcp.Map(invocation.McpServers)];
+            McpServer[] servers = [tools.Server, .. AcpSessionMcp.Map(invocation.McpServers, logger, invocation.Turn.TraceId)];
             await using AcpSession session = await client.NewSessionAsync(new(workspace, servers, AdditionalDirectories: []), ct).ConfigureAwait(false);
             yield return new AgentStreamEvent
             {

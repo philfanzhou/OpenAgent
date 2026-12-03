@@ -2,7 +2,9 @@ using OpenAgent.Contracts.Capabilities;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Security;
 using OpenAgent.Application.Capabilities.Mcp;
+using Microsoft.Extensions.Logging;
 using OpenAgent.Application.Tooling.Abstractions;
+using OpenAgent.Application.Tests.TestDoubles;
 using OpenAgent.Contracts.Requests;
 using OpenAgent.Capabilities.Security;
 using Xunit;
@@ -115,10 +117,69 @@ public sealed class McpFeatureFactoryTests
         Assert.Empty(feature.McpServers);
     }
 
+    // 跳过 server 只影响该 server，但必须留下可定位的原因，否则绑定已保存而模型看不到工具。
+    [Theory]
+    [InlineData("NotFound")]
+    [InlineData("TenantMismatch")]
+    [InlineData("Unauthorized")]
+    public async Task CreateAsync_SkippedServer_LogsTheReason(string reason)
+    {
+        CapturingLogger<McpFeatureFactory> logger = new();
+        AgentConfig config = new();
+        IAgentAuthorizationService authorization = new AllowAllAgentAuthorizationService();
+        IMcpConfigRepository? repository = null;
+        string server;
+        switch (reason)
+        {
+            case "NotFound":
+                // 注册表里没有的 id 不报错，Agent 其余部分照常执行。
+                repository = new StubRepository();
+                config.Mcp.EnabledServerIds.Add("missing");
+                server = "missing";
+                break;
+            case "TenantMismatch":
+                config.Mcp.Servers.Add(new McpServerConfig { Name = "foreign", Url = "http://foreign.test", TenantId = "tenant-2" });
+                server = "foreign";
+                break;
+            default:
+                authorization = new DenyMcpAuthorizationService();
+                config.Mcp.Servers.Add(new McpServerConfig { Name = "secret", Url = "http://secret.test", TenantId = "tenant-1" });
+                server = "secret";
+                break;
+        }
+        McpFeatureFactory factory = CreateFactory(authorization, repository, logger);
+
+        AgentFeature feature = await factory.CreateAsync(AgentId, config, User, CancellationToken.None);
+
+        Assert.Empty(feature.McpServers);
+        (LogLevel level, EventId eventId, string message) entry = Assert.Single(logger.Entries);
+        Assert.Equal(LogLevel.Warning, entry.level);
+        Assert.Equal(new EventId(2311), entry.eventId);
+        Assert.Contains($"AgentId={AgentId}", entry.message);
+        Assert.Contains($"Server={server}", entry.message);
+        Assert.Contains($"Reason={reason}", entry.message);
+    }
+
+    [Fact]
+    public async Task CreateAsync_AuthorizedServer_LogsNothing()
+    {
+        CapturingLogger<McpFeatureFactory> logger = new();
+        McpFeatureFactory factory = CreateFactory(new AllowAllAgentAuthorizationService(),
+            new StubRepository(new McpServerConfig { Name = "published", Url = "http://published.test/mcp", Type = McpServerType.Http, TenantId = "tenant-1" }),
+            logger);
+
+        AgentFeature feature = await factory.CreateAsync(AgentId, new AgentConfig { Mcp = new() { EnabledServerIds = ["published"] } },
+            User, CancellationToken.None);
+
+        Assert.Single(feature.McpServers);
+        Assert.Empty(logger.Entries);
+    }
+
     private static McpFeatureFactory CreateFactory(
         IAgentAuthorizationService authorization,
-        IMcpConfigRepository? repository = null) =>
-        new(new AgentAuthorizationGate(authorization), repository);
+        IMcpConfigRepository? repository = null,
+        ILogger<McpFeatureFactory>? logger = null) =>
+        new(new AgentAuthorizationGate(authorization), repository, logger);
 
     private sealed class StubRepository(params McpServerConfig[] servers) : IMcpConfigRepository
     {

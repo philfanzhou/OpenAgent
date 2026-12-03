@@ -217,6 +217,48 @@ public sealed class RuntimeBoundaryTests
     }
 
     [Fact]
+    public void Launch_McpPermissionsFollowTheToolNamesTheHarnessBuilds()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "acp-launch-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            RuntimeInvocation request = new(new AgentRuntimeProfile
+            {
+                AgentId = "agent",
+                Config = new AgentConfig(),
+                Model = new LlmConfig { ModelId = "chosen", ApiKey = "key", Endpoint = "https://example.test/v1", ContextTokens = 100000 }
+            }, new TurnContext { TenantId = "tenant", ConversationId = "c", UserId = "u", TraceId = "t" }, "", [new("user", "hello")], [],
+                McpServers:
+                [
+                    new("Docs", "https://docs.example.test/mcp", "http"),
+                    new("mcp.server", "https://dotted.example.test/mcp", "http"),
+                    new("天气服务", "https://weather.example.test/mcp", "http"),
+                    new("openagent-docs", "https://reserved.example.test/mcp", "http")
+                ]);
+            var launch = OpenCodeProcess.Create(new OpenCodeLaunchSpec("opencode", ["acp"]), request, [], root);
+            using JsonDocument config = JsonDocument.Parse(launch.Environment["OPENCODE_CONFIG_CONTENT"]);
+            JsonElement permission = config.RootElement.GetProperty("permission");
+            // OpenCode 把服务器名中 [A-Za-z0-9_-] 以外的字符换成 "_" 再拼工具名；通配用归一后的名称才匹配得上。
+            foreach (string server in new[] { "docs", "mcp_server", "____" })
+            {
+                Assert.Equal("allow", permission.GetProperty(server + "_*").GetString());
+                Assert.Equal("allow", permission.GetProperty("mcp_" + server + "_*").GetString());
+            }
+            // 原始名称的通配匹配不到任何工具，等于没放行。
+            Assert.Throws<KeyNotFoundException>(() => permission.GetProperty("mcp.server_*"));
+            Assert.Throws<KeyNotFoundException>(() => permission.GetProperty("天气服务_*"));
+            // 保留名不会被透传，也不获得自己的放行规则。
+            Assert.Throws<KeyNotFoundException>(() => permission.GetProperty("openagent-docs_*"));
+            Assert.Equal("deny", permission.GetProperty("*").GetString());
+            Assert.Equal("allow", permission.GetProperty("openagent_*").GetString());
+        }
+        finally
+        {
+            Directory.Delete(root, true);
+        }
+    }
+
+    [Fact]
     public void PathFilter_RemovesWindowsStoreAliasDirectoryOnly()
     {
         if (!OperatingSystem.IsWindows())

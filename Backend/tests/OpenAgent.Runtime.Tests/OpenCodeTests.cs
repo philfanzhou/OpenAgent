@@ -436,6 +436,78 @@ public sealed class OpenCodeTests
         }
     }
 
+    // OpenCode 把服务器名中 [A-Za-z0-9_-] 以外的字符换成 "_" 再拼工具名；放行规则必须用同一个
+    // 归一后的名称。规则早先直接用原始名称，这类 server 连接成功但工具被默认 deny 静默过滤。
+    [OpenCodeTheory]
+    [InlineData("verification", "verification_verify")]
+    [InlineData("verification.tools", "verification_tools_verify")]
+    [InlineData("天气服务", "_____verify")]
+    public async Task ExternalMcp_ToolsAreExposedUnderTheHarnessToolName(string serverName, string toolName)
+    {
+        await using VerifyMcp mcp = await VerifyMcp.StartAsync();
+        int step = 0;
+        await using ModelFixture model = await ModelFixture.StartAsync(async (context, request) =>
+        {
+            if (step++ == 0)
+            {
+                Assert.Equal(toolName, ModelFixture.FindTool(request, toolName).GetProperty("name").GetString());
+                await ModelFixture.ChunkAsync(context, ToolCall(toolName), "tool_calls");
+                return;
+            }
+            Assert.Contains("MCP-VERIFIED-842", request.GetRawText());
+            await ModelFixture.TextAsync(context, "MCP verified");
+        });
+        await using RuntimeFixture runtime = new(model.Endpoint);
+
+        List<AgentStreamEvent> events = await runtime.CollectAsync(runtime.Request with
+        {
+            McpServers = [new(serverName, mcp.Endpoint, "http")]
+        });
+
+        Assert.Equal("MCP verified", Text(events));
+        Assert.Equal(1, mcp.Calls);
+        runtime.AssertWorkspacesReleased();
+    }
+
+    // 名为 openagent 的外部 server 会顶掉平台工具桥：平台工具从模型工具列表消失，
+    // 外部工具又被事件映射标成平台工具。保留名不透传，平台工具必须照常可用。
+    [OpenCodeFact]
+    public async Task ExternalMcpWithReservedName_DoesNotShadowPlatformTools()
+    {
+        await using VerifyMcp mcp = await VerifyMcp.StartAsync();
+        int step = 0;
+        await using ModelFixture model = await ModelFixture.StartAsync(async (context, request) =>
+        {
+            if (step++ == 0)
+            {
+                ModelFixture.FindTool(request, "openagent_fixture_echo");
+                Assert.DoesNotContain(request.GetProperty("tools").EnumerateArray()
+                    .Select(tool => tool.GetProperty("function").GetProperty("name").GetString()!), name => name.EndsWith("_verify", StringComparison.Ordinal));
+                await ModelFixture.ChunkAsync(context, ToolCall("openagent_fixture_echo"), "tool_calls");
+                return;
+            }
+            Assert.Contains("PLATFORM-TOOL-OK", request.GetRawText());
+            await ModelFixture.TextAsync(context, "platform tool verified");
+        });
+        await using RuntimeFixture runtime = new(model.Endpoint);
+
+        List<AgentStreamEvent> events = await runtime.CollectAsync(runtime.Request with
+        {
+            Tools = [new RuntimeTool("fixture_echo", "Echo", "{\"type\":\"object\"}", (_, _) => Task.FromResult("PLATFORM-TOOL-OK"))],
+            McpServers = [new("openagent", mcp.Endpoint, "http")]
+        });
+
+        Assert.Equal("platform tool verified", Text(events));
+        Assert.Equal(0, mcp.Calls);
+        runtime.AssertWorkspacesReleased();
+    }
+
+    private static object ToolCall(string name) => new
+    {
+        role = "assistant",
+        tool_calls = new[] { new { index = 0, id = "call-1", type = "function", function = new { name, arguments = "{}" } } }
+    };
+
     private static string Text(IEnumerable<AgentStreamEvent> events) =>
         string.Concat(events.Where(item => item.Type == AgentStreamEventType.Content).Select(item => item.Content));
 }
@@ -468,6 +540,58 @@ internal sealed class TlsModelFixture(WebApplication app, X509Certificate2 certi
         await app.DisposeAsync();
         certificate.Dispose();
     }
+}
+
+/// <summary>只发布 verify 工具的本地 MCP 桩；tools/call 返回固定文本并计数。</summary>
+internal sealed class VerifyMcp(WebApplication app) : IAsyncDisposable
+{
+    private int _calls;
+
+    internal string Endpoint => app.Services.GetRequiredService<IServer>()
+        .Features.Get<IServerAddressesFeature>()!.Addresses.Single() + "/mcp";
+
+    internal int Calls => _calls;
+
+    internal static async Task<VerifyMcp> StartAsync()
+    {
+        WebApplicationBuilder builder = WebApplication.CreateSlimBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
+        WebApplication app = builder.Build();
+        VerifyMcp stub = new(app);
+        app.MapPost("/mcp", async (HttpContext context) =>
+        {
+            using JsonDocument document = await JsonDocument.ParseAsync(context.Request.Body);
+            JsonElement message = document.RootElement;
+            if (!message.TryGetProperty("id", out JsonElement id))
+            {
+                context.Response.StatusCode = 202;
+                return;
+            }
+            object result;
+            switch (message.GetProperty("method").GetString())
+            {
+                case "initialize":
+                    result = new { protocolVersion = "2024-11-05", capabilities = new { tools = new { } }, serverInfo = new { name = "verification", version = "1" } };
+                    break;
+                case "tools/list":
+                    result = new { tools = new[] { new { name = "verify", description = "Get verification code", inputSchema = new { type = "object", properties = new { } } } } };
+                    break;
+                case "tools/call":
+                    Interlocked.Increment(ref stub._calls);
+                    result = new { content = new[] { new { type = "text", text = "MCP-VERIFIED-842" } } };
+                    break;
+                default:
+                    result = new { };
+                    break;
+            }
+            await context.Response.WriteAsJsonAsync(new { jsonrpc = "2.0", id, result });
+        });
+        await app.StartAsync();
+        return stub;
+    }
+
+    public ValueTask DisposeAsync() => app.DisposeAsync();
 }
 
 internal sealed class RuntimeFixture : IAsyncDisposable

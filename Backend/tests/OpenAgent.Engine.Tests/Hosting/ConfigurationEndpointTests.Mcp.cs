@@ -230,6 +230,40 @@ public partial class ConfigurationEndpointTests
         await server.StalledRequestCancelled.Task.WaitAsync(TimeSpan.FromSeconds(5));
     }
 
+    // harness 用服务器名拼工具名并改写 [A-Za-z0-9_-] 以外的字符，保存时就拒绝会被改写的名称。
+    [Theory]
+    [InlineData("mcp.server")]
+    [InlineData("my server")]
+    [InlineData("天气服务")]
+    [InlineData("openagent")]
+    [InlineData("openagent-docs")]
+    [InlineData("012345678901234567890123456789012")]
+    public async Task McpSave_RejectsNamesTheHarnessWouldRewriteOrReserve(string name)
+    {
+        await using McpAdminHost admin = await McpAdminHost.StartAsync();
+
+        using HttpResponseMessage response = await admin.Client.PutAsJsonAsync(
+            $"/api/v1/admin/mcp/{Uri.EscapeDataString(name)}", new McpServerConfig { Name = name, Url = "https://example.test/mcp" });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("local-tools")]
+    [InlineData("My_MCP-2")]
+    public async Task McpSave_AcceptsNamesEveryHarnessKeepsUnchanged(string name)
+    {
+        await using McpAdminHost admin = await McpAdminHost.StartAsync();
+        admin.Repository.Setup(repository => repository.SaveAsync("tenant-a", It.IsAny<McpServerConfig>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+
+        McpServerConfig saved = await admin.SaveAsync(name);
+
+        Assert.Equal(name, saved.Name);
+        admin.Repository.Verify(repository => repository.SaveAsync("tenant-a",
+            It.Is<McpServerConfig>(server => server.Name == name && server.Url == "https://example.test/mcp"), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
     private static Tool CatalogTool() => new()
     {
         Name = "search", Title = "Search title", Description = "Search the catalog",
@@ -246,6 +280,7 @@ public partial class ConfigurationEndpointTests
     private sealed class McpAdminHost(WebApplication app, HttpClient client, Mock<IMcpConfigRepository> repository) : IAsyncDisposable
     {
         internal HttpClient Client { get; } = client;
+        internal Mock<IMcpConfigRepository> Repository { get; } = repository;
 
         internal static async Task<McpAdminHost> StartAsync()
         {
@@ -266,6 +301,14 @@ public partial class ConfigurationEndpointTests
             var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()), Timeout = TimeSpan.FromSeconds(30) };
             client.DefaultRequestHeaders.Add("X-Test-Tenant", "tenant-a");
             return new McpAdminHost(app, client, repository);
+        }
+
+        internal async Task<McpServerConfig> SaveAsync(string name)
+        {
+            using HttpResponseMessage response = await Client.PutAsJsonAsync(
+                $"/api/v1/admin/mcp/{Uri.EscapeDataString(name)}", new McpServerConfig { Name = name, Url = "https://example.test/mcp" });
+            response.EnsureSuccessStatusCode();
+            return (await response.Content.ReadFromJsonAsync<McpServerConfig>())!;
         }
 
         internal async Task<McpConnectionTestResult> TestAsync(McpServerConfig config)
