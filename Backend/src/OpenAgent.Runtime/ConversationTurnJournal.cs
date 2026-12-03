@@ -10,16 +10,18 @@ namespace OpenAgent.Runtime;
 /// <summary>Atomic receipt snapshots on the Engine session volume. The OS releases the writer lease on process exit.</summary>
 internal sealed class ConversationTurnJournal(IOptions<OpenCodeOptions> options) : IConversationTurnJournal
 {
-    private readonly string _root = Path.Combine(options.Value.SessionStateRoot, "turn-receipts");
+    private readonly string _sessionStateRoot = options.Value.SessionStateRoot;
 
     private string DirectoryFor(string tenant, string user, string conversation)
     {
         byte[] key = JsonSerializer.SerializeToUtf8Bytes(new[] { tenant, user, conversation });
-        return Path.Combine(_root, Convert.ToHexStringLower(SHA256.HashData(key)));
+        return Path.Combine(_sessionStateRoot, "turn-receipts", Convert.ToHexStringLower(SHA256.HashData(key)));
     }
 
     public IConversationTurnWriter Begin(TurnContext turn, string input)
     {
+        // The journal can write before the runtime first initializes the state root.
+        OpenCodeWorkspace.CreatePrivateDirectory(_sessionStateRoot);
         string directory = DirectoryFor(turn.TenantId, turn.UserId, turn.ConversationId!);
         OpenCodeWorkspace.CreatePrivateDirectory(directory);
         var snapshot = new ConversationTurn(Guid.NewGuid().ToString("N"), turn.TraceId, input,
