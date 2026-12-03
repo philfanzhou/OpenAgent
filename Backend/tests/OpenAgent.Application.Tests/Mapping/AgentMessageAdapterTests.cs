@@ -268,6 +268,73 @@ public sealed class AgentMessageAdapterTests
         Assert.DoesNotContain("Content is not included", descriptor.Text);
     }
 
+    [Fact]
+    public void AttachFile_TextOnlyModel_ImageGetsHonestNoticeInsteadOfToolSalvage()
+    {
+        var message = new ChatMessage(ChatRole.User, "看图");
+
+        AgentMessageAdapter.AttachFile(message, CreateAsset("picture.jpg", "image/jpeg", 5), inlineContent: null, textOnlyModel: true);
+
+        Assert.Empty(message.Contents.OfType<DataContent>());
+        TextContent descriptor = Assert.Single(
+            message.Contents.OfType<TextContent>(), content => content.Text.Contains("[File:"));
+        Assert.Contains("text-only", descriptor.Text);
+        Assert.Contains("was not sent to the model", descriptor.Text);
+        Assert.Contains("Content is not included", descriptor.Text);
+    }
+
+    [Fact]
+    public void CreateUser_TextOnlyModel_ImageNotInlinedWithHonestNotice()
+    {
+        ChatMessage message = AgentMessageAdapter.CreateUser(
+            "看图",
+            [CreateAsset("picture.png", "image/png", 2)],
+            inlineImages: null,
+            textOnlyModel: true);
+
+        Assert.Empty(message.Contents.OfType<DataContent>());
+        TextContent descriptor = Assert.Single(
+            message.Contents.OfType<TextContent>(),
+            content => content.Text.Contains("[File:", StringComparison.Ordinal));
+        Assert.Contains("text-only", descriptor.Text);
+        Assert.Contains("was not sent to the model", descriptor.Text);
+    }
+
+    [Fact]
+    public void CreateUser_TextOnlyModel_NonImageFilesKeepToolInstruction()
+    {
+        ChatMessage message = AgentMessageAdapter.CreateUser(
+            "总结附件",
+            [CreateAsset("notes.txt", "text/plain", 11)],
+            inlineImages: null,
+            textOnlyModel: true);
+
+        TextContent descriptor = Assert.Single(
+            message.Contents.OfType<TextContent>(),
+            content => content.Text.Contains("[File:", StringComparison.Ordinal));
+        Assert.Contains("read_file", descriptor.Text);
+        Assert.DoesNotContain("text-only", descriptor.Text);
+    }
+
+    [Fact]
+    public void CreateUser_MultimodalModel_ImageInstructionsUnchangedByTextOnlyFlag()
+    {
+        FileAsset asset = CreateAsset("chart.png", "image/png", 2);
+        ChatMessage message = AgentMessageAdapter.CreateUser(
+            "Describe this image",
+            [asset],
+            [new FileAssetContent { Asset = asset, Data = [0x89, 0x50] }],
+            textOnlyModel: false);
+
+        DataContent image = Assert.Single(message.Contents.OfType<DataContent>());
+        Assert.Equal("image/png", image.MediaType);
+        TextContent descriptor = Assert.Single(
+            message.Contents.OfType<TextContent>(),
+            content => content.Text.Contains("[File:", StringComparison.Ordinal));
+        Assert.Contains("Image content is attached", descriptor.Text);
+        Assert.DoesNotContain("text-only", descriptor.Text);
+    }
+
     private static FileAsset CreateAsset(string fileName, string mediaType, long length) => new()
     {
         FileId = "file-1",
