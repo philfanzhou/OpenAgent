@@ -77,6 +77,13 @@
   验收证据：Application.Tests 13 项（状态机转移/并发决策/超时/取消/清扫 + 端到端未批准不执行、批准执行一次、重复决策零二次执行、参数变化需新审批）；Engine.Tests 端点矩阵 3 项 + 路由契约更新；Capabilities.Tests Email 6 项；架构门禁通过。
   待验收：真实 OpenCode 进程 + SMTP 环境联调、前端审批卡片（OpenAgent.Chat 独立仓另行处理）、ACP `session/request_permission` 原生工具路径（A08 完整形态）、跨实例审批接管与 RunGrant（不在本闭环）。
 
+## MCP 透传服务器名
+
+- [ ] **MCP01 名称规则与运行时归一**（本地实现，待验收）。负责人：zzyyu；基线 `dev@cbb39360`，分支 `fix/mcp-server-runtime-name`。起因：harness 用服务器名拼工具名并把 `[A-Za-z0-9_-]` 以外的字符换成 `_`，OpenCode 的 `permission` 放行通配却用原始名称，这类 server 连接成功但工具被默认 deny 静默过滤。
+  范围：Contracts `McpServerName` 定义校验和归一规则；Runtime `AcpSessionMcp` 跳过保留名，为 OpenCode 中归一后同名的服务器分配唯一后缀，并在 ACP 注册和权限通配中保留名称大小写。管理 API 对不合规名称返回 400，前端新建时校验并提示。规则与存量名称查询见 [MCP 集成](../integrations/mcp-server.md#名称规则)。
+  验收证据：名称校验、权限和入口测试通过。真实 OpenCode 用例覆盖大写名称、归一冲突及保留名，Pi ACP 平台工具桥与取消测试通过。存量查询通过隔离 PostgreSQL 验证。前端 `pnpm check` 通过。
+  待验收：Linux 容器的 `runtime-tests`、存量不合规名称的处置（名称是主键，改名等于新建 server 并重新绑定 Agent）。
+
 ## 已完成基线
 
 - [x] **B01 Core 第一批边界**：功能归域、模块 DI、MCP/Skill 扩展接口、Runner 客户端及产物发布复用、测试目录与依赖门禁。证据：[PR #158](https://github.com/philfanzhou/OpenAgent/pull/158)。

@@ -76,6 +76,8 @@ internal static class McpConfigurationEndpoints
             return TypedResults.Problem(AgentProblemDetails.Invalid("MCP requires an id and name.", context));
         if (string.IsNullOrWhiteSpace(server.Url))
             return TypedResults.Problem(AgentProblemDetails.Invalid("MCP requires a URL.", context));
+        if (!McpServerName.IsValid(id))
+            return TypedResults.Problem(AgentProblemDetails.Invalid(McpServerName.Requirements, context));
         server.Name = id;
         McpServerConfig saved = await mcpProfiles
             .SaveAsync(server, RequireTenant(context), cancellationToken).ConfigureAwait(false);

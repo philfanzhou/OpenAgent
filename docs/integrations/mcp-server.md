@@ -9,7 +9,8 @@ harness（OpenCode）经 ACP `session/new` 原生完成。设置页另提供短�
 |-----------|-------------|
 | 配置目录 | MCP Server 在独立配置页维护，持久化到 PostgreSQL `openagent.mcp_configurations`，按 `(TenantId, Name)` 唯一 |
 | Agent 绑定 | Agent 只保存 `EnabledServerIds`；运行时按 ID 从租户注册表解析定义，内联 `Mcp.Servers` 仅作存量兼容 |
-| 运行时透传 | `McpFeatureFactory` 解析、去重并逐 server 授权后，定义随 ACP `session/new` 交给 harness 原生连接 |
+| 名称规则 | 保存时名称限定为 1–32 个字母、数字、`_` 或 `-`，且不得是 `openagent` 或以 `openagent_`、`openagent-` 开头，见 [名称规则](#名称规则) |
+| 运行时透传 | `McpFeatureFactory` 解析、去重并逐 server 授权后，名称按 harness 规则归一，定义随 ACP `session/new` 交给 harness 原生连接 |
 | 授权边界 | 平台只做 server 级可用性授权；透传 server 的凭据与限流由 harness 持有，工具调用不经平台桥 |
 | 故障隔离 | 解析失败或未授权的 server 被跳过，不影响其余 server 透传 |
 | 设置页诊断 | 测试已保存或编辑中的 HTTP/SSE 定义，显示连接结果、服务端信息与工具 Schema，不保存配置、不执行工具 |
@@ -25,6 +26,23 @@ McpFeatureFactory → RuntimeMcpServer[]（租户过滤、去重、逐 server �
         │ 随 ACP session/new 透传
         ▼
 harness（OpenCode）原生连接外部 MCP server
+```
+
+## 名称规则
+
+harness 用服务器名拼工具名（OpenCode `{server}_{tool}`，Pi `mcp__{server}__{tool}`）。OpenCode 此前按原始名称的小写形式生成 `permission` 通配，导致含大写字母或需要归一的服务器即使连接成功，工具也可能被过滤。
+
+保存入口 `PUT /api/v1/admin/mcp/{id}` 对不合规名称返回 400。有效名称长度为 1–32，只含 ASCII 字母、数字、`_` 和 `-`。平台工具桥占用 `openagent`，名称不得等于 `openagent` 或以 `openagent_`、`openagent-` 开头，检查时忽略大小写。规则实现在 `Backend/src/OpenAgent.Contracts/Configuration/McpServerName.cs`。
+
+运行时按原绑定解析存量配置，将名称中的非法字符逐个替换成 `_`，并跳过归一后的保留名。OpenCode 中若两个服务器归一后同名，优先保留原本已使用该拼写的服务器，其他服务器依原始名称的序号排序取得 `-2`、`-3` 等未占用的后缀。例如同时绑定 `mcp_server` 和 `mcp.server` 时，后者使用 `mcp_server-2`。ACP 注册和 OpenCode 权限通配使用相同的名称与大小写。Pi 由适配器分配唯一工具命名空间。
+
+已有数据库 ID 和 Agent 绑定保留原值。名称不合规的配置无法保存修改，包括只改 URL。需要改名时，用合规名称新建配置并为 Agent 重新绑定。部署前可查询受影响的存量配置。
+
+```sql
+SELECT "TenantId", "Name" FROM openagent.mcp_configurations
+WHERE char_length("Name") NOT BETWEEN 1 AND 32
+   OR "Name" COLLATE "C" ~ '[^A-Za-z0-9_-]'
+   OR "Name" COLLATE "C" ~* '^openagent([_-]|$)';
 ```
 
 ## Current Status
@@ -48,6 +66,8 @@ harness（OpenCode）原生连接外部 MCP server
 
 实际浏览器使用隔离 PostgreSQL 和本地 MCP 服务验证了草稿测试不保存、已保存配置行测试、分页工具及输入/输出 Schema、零工具成功、HTTP 503 与目录读取失败；375px 下长工具名换行且无诊断窗口横向溢出。服务端记录只有握手通知与 `tools/list`，没有 `tools/call`。该验证不包含生产 MCP 或 OpenCode 聊天调用。
 
+2026-12-03（名称规则与运行时归一）：单元与端点测试覆盖名称校验、冲突后缀、保留名、大小写和末尾换行。macOS 上的 OpenCode 2.4.3 和 1.19.3 通过回环 MCP 测试，大小写混合名称可调用，同时绑定的同名服务器各自收到一次调用，保留名不会覆盖平台工具。Pi ACP 0.1.8 的平台工具桥及取消测试通过。存量查询在隔离的 PostgreSQL 17 上用合成数据验证，含 33 字符和末尾换行的记录均被查出。生产存量数据待盘点。
+
 ## Limits
 - 当前 server 定义仅 URL/类型，鉴权头为后续项；凭据由 harness 进程直接持有
 - 逐调用授权、工具超时与结果预算只覆盖平台自有工具，不覆盖透传 server 的工具
@@ -55,8 +75,9 @@ harness（OpenCode）原生连接外部 MCP server
 - 仅远程 HTTP/SSE server；本地 Stdio 进程不在本集成范围
 
 ## Source
-- Contracts: `Backend/src/OpenAgent.Contracts/Configuration/IMcpConfigRepository.cs`
+- Contracts: `Backend/src/OpenAgent.Contracts/Configuration/IMcpConfigRepository.cs`、名称规则 `McpServerName.cs`
 - Framework: `Backend/src/OpenAgent.Framework/Configuration/McpConfigRepository.cs`
 - Application: `Backend/src/OpenAgent.Application/Capabilities/Mcp/McpFeatureFactory.cs`
+- Runtime: `Backend/src/OpenAgent.Runtime/AcpSessionMcp.cs`（名称归一，OpenCode 与 Pi 共用）
 - 设置页诊断：`Backend/src/OpenAgent.Engine.Host/Endpoints/Admin/Mcp/`
 - 前端：[OpenAgent.Chat 的 MCP 模块](https://github.com/philfanzhou/OpenAgent.Chat/tree/main/src/features/mcp)

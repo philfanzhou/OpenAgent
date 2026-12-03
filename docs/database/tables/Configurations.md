@@ -51,6 +51,6 @@ Agent 与 LLM 配置以 PostgreSQL 为事实源，共用 `OpenAgentDbContext`，
 
 ## Runtime 与本机持久化补充
 
-`runtime_configurations` 使用 `(TenantId, RuntimeId)` 复合主键及 `DefinitionJson jsonb`，保存 Runtime 名称、Provider 和 TurnTimeoutSeconds；资源绑定不在该记录中。`mcp_configurations` 使用 `(TenantId, Name)` 和 `DefinitionJson jsonb` 保存原有 MCP 定义。运行时读取始终按当前认证租户过滤。
+`runtime_configurations` 使用 `(TenantId, RuntimeId)` 复合主键及 `DefinitionJson jsonb`，保存 Runtime 名称、Provider 和 TurnTimeoutSeconds；资源绑定不在该记录中。`mcp_configurations` 使用 `(TenantId, Name)` 和 `DefinitionJson jsonb` 保存原有 MCP 定义。`Name` 由保存入口按[名称规则](../../integrations/mcp-server.md#名称规则)校验，库层没有对应约束，规则生效前的名称保持原样。运行时读取始终按当前认证租户过滤。
 
 `agent_configurations.OpenCodeJson jsonb NOT NULL DEFAULT '{}'` 持久化原有 Agent 内嵌模型连接，其中 API Key 由配置服务加密、读取时解密、管理端响应脱敏；原有 MCP/Skill 列和绑定不变。迁移为 `AddRuntimeProfilesAndDurableLocalConfiguration`。迁移历史表固定为 `public.__EFMigrationsHistory`。

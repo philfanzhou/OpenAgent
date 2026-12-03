@@ -438,6 +438,105 @@ public sealed class OpenCodeTests
         }
     }
 
+    [OpenCodeTheory]
+    [InlineData("verification", "verification_verify")]
+    [InlineData("verification.tools", "verification_tools_verify")]
+    [InlineData("天气服务", "_____verify")]
+    [InlineData("My_MCP-2", "My_MCP-2_verify")]
+    public async Task ExternalMcp_ToolsAreExposedUnderTheHarnessToolName(string serverName, string toolName)
+    {
+        await using VerifyMcp mcp = await VerifyMcp.StartAsync();
+        int step = 0;
+        await using ModelFixture model = await ModelFixture.StartAsync(async (context, request) =>
+        {
+            if (step++ == 0)
+            {
+                Assert.Equal(toolName, ModelFixture.FindTool(request, toolName).GetProperty("name").GetString());
+                await ModelFixture.ChunkAsync(context, ToolCall(toolName), "tool_calls");
+                return;
+            }
+            Assert.Contains("MCP-VERIFIED-842", request.GetRawText());
+            await ModelFixture.TextAsync(context, "MCP verified");
+        });
+        await using RuntimeFixture runtime = new(model.Endpoint);
+
+        List<AgentStreamEvent> events = await runtime.CollectAsync(runtime.Request with
+        {
+            McpServers = [new(serverName, mcp.Endpoint, "http")]
+        });
+
+        Assert.Equal("MCP verified", Text(events));
+        Assert.Equal(1, mcp.Calls);
+        runtime.AssertWorkspacesReleased();
+    }
+
+    [OpenCodeFact]
+    public async Task ExternalMcpWithCollidingNames_BothServersCanCallTheirOwnTools()
+    {
+        await using VerifyMcp canonical = await VerifyMcp.StartAsync();
+        await using VerifyMcp legacy = await VerifyMcp.StartAsync();
+        string[] names = ["mcp_server_verify", "mcp_server-2_verify"];
+        int step = 0;
+        await using ModelFixture model = await ModelFixture.StartAsync(async (context, request) =>
+        {
+            if (step < names.Length)
+            {
+                string name = names[step++];
+                ModelFixture.FindTool(request, name);
+                await ModelFixture.ChunkAsync(context, ToolCall(name, $"call-{step}"), "tool_calls");
+                return;
+            }
+            await ModelFixture.TextAsync(context, "Both servers verified");
+        });
+        await using RuntimeFixture runtime = new(model.Endpoint);
+
+        List<AgentStreamEvent> events = await runtime.CollectAsync(runtime.Request with
+        {
+            McpServers = [new("mcp.server", legacy.Endpoint, "http"), new("mcp_server", canonical.Endpoint, "http")]
+        });
+
+        Assert.Equal("Both servers verified", Text(events));
+        Assert.Equal(1, canonical.Calls);
+        Assert.Equal(1, legacy.Calls);
+    }
+
+    [OpenCodeFact]
+    public async Task ExternalMcpWithReservedName_DoesNotShadowPlatformTools()
+    {
+        await using VerifyMcp mcp = await VerifyMcp.StartAsync();
+        int step = 0;
+        await using ModelFixture model = await ModelFixture.StartAsync(async (context, request) =>
+        {
+            if (step++ == 0)
+            {
+                ModelFixture.FindTool(request, "openagent_fixture_echo");
+                Assert.DoesNotContain(request.GetProperty("tools").EnumerateArray()
+                    .Select(tool => tool.GetProperty("function").GetProperty("name").GetString()!), name => name.EndsWith("_verify", StringComparison.Ordinal));
+                await ModelFixture.ChunkAsync(context, ToolCall("openagent_fixture_echo"), "tool_calls");
+                return;
+            }
+            Assert.Contains("PLATFORM-TOOL-OK", request.GetRawText());
+            await ModelFixture.TextAsync(context, "platform tool verified");
+        });
+        await using RuntimeFixture runtime = new(model.Endpoint);
+
+        List<AgentStreamEvent> events = await runtime.CollectAsync(runtime.Request with
+        {
+            Tools = [new RuntimeTool("fixture_echo", "Echo", "{\"type\":\"object\"}", (_, _) => Task.FromResult("PLATFORM-TOOL-OK"))],
+            McpServers = [new("openagent", mcp.Endpoint, "http")]
+        });
+
+        Assert.Equal("platform tool verified", Text(events));
+        Assert.Equal(0, mcp.Calls);
+        runtime.AssertWorkspacesReleased();
+    }
+
+    private static object ToolCall(string name, string id = "call-1") => new
+    {
+        role = "assistant",
+        tool_calls = new[] { new { index = 0, id, type = "function", function = new { name, arguments = "{}" } } }
+    };
+
     private static string Text(IEnumerable<AgentStreamEvent> events) =>
         string.Concat(events.Where(item => item.Type == AgentStreamEventType.Content).Select(item => item.Content));
 }
@@ -470,6 +569,57 @@ internal sealed class TlsModelFixture(WebApplication app, X509Certificate2 certi
         await app.DisposeAsync();
         certificate.Dispose();
     }
+}
+
+internal sealed class VerifyMcp(WebApplication app) : IAsyncDisposable
+{
+    private int _calls;
+
+    internal string Endpoint => app.Services.GetRequiredService<IServer>()
+        .Features.Get<IServerAddressesFeature>()!.Addresses.Single() + "/mcp";
+
+    internal int Calls => _calls;
+
+    internal static async Task<VerifyMcp> StartAsync()
+    {
+        WebApplicationBuilder builder = WebApplication.CreateSlimBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
+        WebApplication app = builder.Build();
+        VerifyMcp stub = new(app);
+        app.MapPost("/mcp", async (HttpContext context) =>
+        {
+            using JsonDocument document = await JsonDocument.ParseAsync(context.Request.Body);
+            JsonElement message = document.RootElement;
+            if (!message.TryGetProperty("id", out JsonElement id))
+            {
+                context.Response.StatusCode = 202;
+                return;
+            }
+            object result;
+            switch (message.GetProperty("method").GetString())
+            {
+                case "initialize":
+                    result = new { protocolVersion = "2024-11-05", capabilities = new { tools = new { } }, serverInfo = new { name = "verification", version = "1" } };
+                    break;
+                case "tools/list":
+                    result = new { tools = new[] { new { name = "verify", description = "Get verification code", inputSchema = new { type = "object", properties = new { } } } } };
+                    break;
+                case "tools/call":
+                    Interlocked.Increment(ref stub._calls);
+                    result = new { content = new[] { new { type = "text", text = "MCP-VERIFIED-842" } } };
+                    break;
+                default:
+                    result = new { };
+                    break;
+            }
+            await context.Response.WriteAsJsonAsync(new { jsonrpc = "2.0", id, result });
+        });
+        await app.StartAsync();
+        return stub;
+    }
+
+    public ValueTask DisposeAsync() => app.DisposeAsync();
 }
 
 internal sealed class RuntimeFixture : IAsyncDisposable

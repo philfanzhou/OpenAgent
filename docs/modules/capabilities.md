@@ -85,6 +85,7 @@ harness 原生连接外部 MCP server
 ```
 
 - 配置目录：MCP Server 独立维护并持久化到 PostgreSQL 租户注册表（`openagent.mcp_configurations`），使用 Server 名称作为绑定 ID。
+- 名称：服务器名同时是 harness 拼工具名的前缀，保存时按 [MCP 名称规则](../integrations/mcp-server.md#名称规则) 校验。
 - Agent 绑定：Agent 只保存 `EnabledServerIds`；运行时按 ID 经 `IMcpConfigRepository` 解析定义，内联 `Mcp.Servers` 仅作存量兼容。
 - 权限：平台只对自有工具做逐调用授权；透传 server 的凭据与限流由 harness 持有。
 - 故障隔离：解析失败或未授权的 server 被跳过，不影响其余 server 透传。
