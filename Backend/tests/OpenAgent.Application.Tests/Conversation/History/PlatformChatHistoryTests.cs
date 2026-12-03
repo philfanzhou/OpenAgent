@@ -1,5 +1,6 @@
 using OpenAgent.Capabilities.Tests.TestDoubles;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using OpenAgent.Contracts.Configuration;
@@ -377,6 +378,129 @@ public sealed class PlatformChatHistoryTests
     }
 
     [Fact]
+    public async Task CreateUserMessageAsync_TextOnlyModel_LogsWarningAndTellsModelTheTruth()
+    {
+        RecordingFileAssetRepository repository = new();
+        RecordingFileObjectStore objects = new();
+        FileAsset asset = new()
+        {
+            FileId = "user-image",
+            TenantId = "tenant-a",
+            OwnerUserId = "user-a",
+            FileName = "photo.png",
+            MediaType = "image/png",
+            Length = 2,
+            Sha256 = "sha",
+            ObjectKey = $"files/tenants/{FileObjectTenantScope.CreatePartition("tenant-a")}/users/user-a/user-image",
+            Source = FileAssetSource.UserUpload,
+            State = FileAssetState.Ready,
+            CreatedAt = DateTimeOffset.UtcNow
+        };
+        repository.Assets[asset.FileId] = asset;
+        repository.References.Add("conversation-a:user-image");
+        FileAssetService service = new(
+            repository,
+            objects,
+            Options.Create(new FileAssetOptions
+            {
+                Enabled = true,
+                MaxFileSizeBytes = 1024,
+                MaxInlineImageBytes = 16,
+                MaxInlineImageCount = 1
+            }));
+        RecordingLogger logger = new();
+        PlatformChatHistory history = new(
+            new PlatformChatHistoryContext(
+                new ConversationContext("conversation-a", "tenant-a", "user-a", "agent-a", null, ConversationType.User),
+                "model-a",
+                "describe the image",
+                [asset],
+                SupportsMultimodal: false),
+            new FileAssetExecutionContext(),
+            conversationLock: null!,
+            store: null!,
+            logger,
+            service,
+            new NoopImageOptimizer(),
+            Options.Create(new FileAssetOptions()));
+
+        ChatMessage message = await history.CreateUserMessageAsync(CancellationToken.None);
+
+        Assert.Empty(message.Contents.OfType<DataContent>());
+        TextContent descriptor = Assert.Single(
+            message.Contents.OfType<TextContent>(),
+            content => content.Text.Contains("[File:", StringComparison.Ordinal));
+        // 模型收到的描述符必须如实说明图片没有发送，而不是引导它用工具兜底后
+        // 自我脑补"不支持图像输入"。
+        Assert.Contains("text-only", descriptor.Text);
+        Assert.Contains("was not sent to the model", descriptor.Text);
+        Assert.Contains(
+            logger.Warnings,
+            warning => warning.Contains("Image attachments skipped", StringComparison.Ordinal)
+                && warning.Contains("text-only", StringComparison.Ordinal)
+                && warning.Contains("ImageCount=1", StringComparison.Ordinal));
+        Assert.Equal(0, objects.ReadCount);
+    }
+
+    [Fact]
+    public async Task CreateUserMessageAsync_MultimodalOverSizeLimit_LogsAggregateWarning()
+    {
+        RecordingFileAssetRepository repository = new();
+        RecordingFileObjectStore objects = new();
+        FileAsset asset = new()
+        {
+            FileId = "user-image",
+            TenantId = "tenant-a",
+            OwnerUserId = "user-a",
+            FileName = "photo.png",
+            MediaType = "image/png",
+            Length = 64,
+            Sha256 = "sha",
+            ObjectKey = $"files/tenants/{FileObjectTenantScope.CreatePartition("tenant-a")}/users/user-a/user-image",
+            Source = FileAssetSource.UserUpload,
+            State = FileAssetState.Ready,
+            CreatedAt = DateTimeOffset.UtcNow
+        };
+        repository.Assets[asset.FileId] = asset;
+        repository.References.Add("conversation-a:user-image");
+        FileAssetService service = new(
+            repository,
+            objects,
+            Options.Create(new FileAssetOptions
+            {
+                Enabled = true,
+                MaxFileSizeBytes = 1024,
+                MaxInlineImageBytes = 16,
+                MaxInlineImageCount = 1
+            }));
+        RecordingLogger logger = new();
+        PlatformChatHistory history = new(
+            new PlatformChatHistoryContext(
+                new ConversationContext("conversation-a", "tenant-a", "user-a", "agent-a", null, ConversationType.User),
+                "model-a",
+                "describe the image",
+                [asset],
+                SupportsMultimodal: true),
+            new FileAssetExecutionContext(),
+            conversationLock: null!,
+            store: null!,
+            logger,
+            service,
+            new NoopImageOptimizer(),
+            Options.Create(new FileAssetOptions { MaxInlineImageBytes = 16, MaxInlineImageCount = 1 }));
+
+        ChatMessage message = await history.CreateUserMessageAsync(CancellationToken.None);
+
+        // 超过内联大小上限：不内联、不读对象存储，但必须留下可定位的告警。
+        Assert.Empty(message.Contents.OfType<DataContent>());
+        Assert.Equal(0, objects.ReadCount);
+        Assert.Contains(
+            logger.Warnings,
+            warning => warning.Contains("Image attachments skipped over inline limits", StringComparison.Ordinal)
+                && warning.Contains("OverSizeLimit=1", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task InlineReads_BothPaths_RouteThroughImageOptimizer()
     {
         RecordingFileAssetRepository repository = new();
@@ -441,8 +565,7 @@ public sealed class PlatformChatHistoryTests
         {
         }
 
-        public override byte[] Optimize(FileAsset asset, byte[] data) => data;
-    }
+        public override byte[] Optimize(FileAsset asset, byte[] data) => data;    }
 
     private sealed class RecordingImageOptimizer : InlineImageOptimizer
     {
@@ -458,6 +581,28 @@ public sealed class PlatformChatHistoryTests
         {
             _fileIds.Add(asset.FileId);
             return data;
+        }
+    }
+
+    private sealed class RecordingLogger : ILogger<PlatformChatHistory>
+    {
+        public List<string> Warnings { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => logLevel >= LogLevel.Warning;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            if (logLevel >= LogLevel.Warning)
+            {
+                Warnings.Add(formatter(state, exception));
+            }
         }
     }
 }
