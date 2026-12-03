@@ -239,16 +239,13 @@ public sealed class RuntimeBoundaryTests
             Assert.NotNull(launch.Environment);
             using JsonDocument config = JsonDocument.Parse(launch.Environment["OPENCODE_CONFIG_CONTENT"]);
             JsonElement permission = config.RootElement.GetProperty("permission");
-            // OpenCode 把服务器名中 [A-Za-z0-9_-] 以外的字符换成 "_" 再拼工具名；通配用归一后的名称才匹配得上。
             foreach (string server in new[] { "docs", "mcp_server", "____" })
             {
                 Assert.Equal("allow", permission.GetProperty(server + "_*").GetString());
                 Assert.Equal("allow", permission.GetProperty("mcp_" + server + "_*").GetString());
             }
-            // 原始名称的通配匹配不到任何工具，等于没放行。
             Assert.Throws<KeyNotFoundException>(() => permission.GetProperty("mcp.server_*"));
             Assert.Throws<KeyNotFoundException>(() => permission.GetProperty("天气服务_*"));
-            // 保留名不会被透传，也不获得自己的放行规则。
             Assert.Throws<KeyNotFoundException>(() => permission.GetProperty("openagent-docs_*"));
             Assert.Equal("deny", permission.GetProperty("*").GetString());
             Assert.Equal("allow", permission.GetProperty("openagent_*").GetString());

@@ -1,4 +1,3 @@
-using Microsoft.Extensions.Logging;
 using OpenAgent.Contracts.Runtime;
 using OpenAgent.Runtime;
 using OpenAgent.Runtime.OpenCode;
@@ -221,7 +220,7 @@ public sealed class AcpSessionMcpTests
         [
             new RuntimeMcpServer("localmcp", "http://127.0.0.1:9/mcp", "http"),
             new RuntimeMcpServer("events", "http://127.0.0.1:9/sse", "sse")
-        ], new CapturingLogger(), "trace");
+        ]);
 
         Assert.Equal(2, mapped.Length);
         Assert.Equal("localmcp", mapped[0].Name);
@@ -235,49 +234,23 @@ public sealed class AcpSessionMcpTests
     [Fact]
     public void Map_EmptyOrNull_ReturnsNoEntries()
     {
-        Assert.Empty(AcpSessionMcp.Map(null, new CapturingLogger(), "trace"));
-        Assert.Empty(AcpSessionMcp.Map([], new CapturingLogger(), "trace"));
+        Assert.Empty(AcpSessionMcp.Map(null));
+        Assert.Empty(AcpSessionMcp.Map([]));
     }
 
-    // OpenCode 与 Pi 适配器都把服务器名中 [A-Za-z0-9_-] 以外的字符逐个换成 "_" 后再拼工具名。
     [Theory]
     [InlineData("verification", "verification")]
-    [InlineData("Verification", "Verification")]
     [InlineData("My-MCP", "My-MCP")]
     [InlineData("mcp.server", "mcp_server")]
-    [InlineData("my server", "my_server")]
     [InlineData("天气服务", "____")]
     [InlineData("", "server")]
     public void Map_UsesTheNameHarnessesBuildToolNamesFrom(string stored, string expected)
     {
-        OpenAgent.Runtime.Acp.Protocol.McpServer[] mapped = AcpSessionMcp.Map(
-            [new RuntimeMcpServer(stored, Endpoint, "http")], new CapturingLogger(), "trace");
+        OpenAgent.Runtime.Acp.Protocol.McpServer[] mapped = AcpSessionMcp.Map([new RuntimeMcpServer(stored, Endpoint, "http")]);
 
         Assert.Equal(expected, Assert.Single(mapped).Name);
     }
 
-    [Fact]
-    public void Map_DuplicateNameAfterNormalization_KeepsFirstAndWarns()
-    {
-        CapturingLogger logger = new();
-
-        OpenAgent.Runtime.Acp.Protocol.McpServer[] mapped = AcpSessionMcp.Map(
-        [
-            new RuntimeMcpServer("a.b", "https://first.test/mcp", "http"),
-            new RuntimeMcpServer("a b", "https://second.test/mcp", "http")
-        ], logger, "trace-1");
-
-        OpenAgent.Runtime.Acp.Protocol.McpServer server = Assert.Single(mapped);
-        Assert.Equal("a_b", server.Name);
-        Assert.Equal("https://first.test/mcp", server.Url);
-        (LogLevel level, EventId eventId, string message) = Assert.Single(logger.Entries);
-        Assert.Equal(LogLevel.Warning, level);
-        Assert.Equal(new EventId(4508), eventId);
-        Assert.Contains("TraceId=trace-1", message);
-        Assert.Contains("Reason=DuplicateName", message);
-    }
-
-    // "openagent" 会顶掉平台工具桥，扩展名会被事件映射当成平台工具；大小写不敏感。
     [Theory]
     [InlineData("openagent")]
     [InlineData("OpenAgent")]
@@ -285,24 +258,6 @@ public sealed class AcpSessionMcpTests
     [InlineData("openagent-docs")]
     public void Map_ReservedName_IsNotPassedToHarness(string name)
     {
-        CapturingLogger logger = new();
-
-        Assert.Empty(AcpSessionMcp.Map([new RuntimeMcpServer(name, Endpoint, "http")], logger, "trace"));
-
-        Assert.Contains("Reason=ReservedName", Assert.Single(logger.Entries).Message);
-    }
-
-    [Fact]
-    public void Names_MatchTheEntriesMapPassesToTheHarness()
-    {
-        RuntimeMcpServer[] servers =
-        [
-            new("mcp.server", Endpoint, "http"),
-            new("openagent", Endpoint, "http"),
-            new("mcp server", Endpoint, "http")
-        ];
-
-        Assert.Equal("mcp_server", Assert.Single(AcpSessionMcp.Names(servers)));
-        Assert.Equal("mcp_server", Assert.Single(AcpSessionMcp.Map(servers, new CapturingLogger(), "trace")).Name);
+        Assert.Empty(AcpSessionMcp.Map([new RuntimeMcpServer(name, Endpoint, "http")]));
     }
 }

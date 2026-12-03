@@ -436,8 +436,6 @@ public sealed class OpenCodeTests
         }
     }
 
-    // OpenCode 把服务器名中 [A-Za-z0-9_-] 以外的字符换成 "_" 再拼工具名；放行规则必须用同一个
-    // 归一后的名称。规则早先直接用原始名称，这类 server 连接成功但工具被默认 deny 静默过滤。
     [OpenCodeTheory]
     [InlineData("verification", "verification_verify")]
     [InlineData("verification.tools", "verification_tools_verify")]
@@ -469,8 +467,6 @@ public sealed class OpenCodeTests
         runtime.AssertWorkspacesReleased();
     }
 
-    // 名为 openagent 的外部 server 会顶掉平台工具桥：平台工具从模型工具列表消失，
-    // 外部工具又被事件映射标成平台工具。保留名不透传，平台工具必须照常可用。
     [OpenCodeFact]
     public async Task ExternalMcpWithReservedName_DoesNotShadowPlatformTools()
     {
@@ -542,7 +538,6 @@ internal sealed class TlsModelFixture(WebApplication app, X509Certificate2 certi
     }
 }
 
-/// <summary>只发布 verify 工具的本地 MCP 桩；tools/call 返回固定文本并计数。</summary>
 internal sealed class VerifyMcp(WebApplication app) : IAsyncDisposable
 {
     private int _calls;

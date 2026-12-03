@@ -76,7 +76,6 @@ internal static class McpConfigurationEndpoints
             return TypedResults.Problem(AgentProblemDetails.Invalid("MCP requires an id and name.", context));
         if (string.IsNullOrWhiteSpace(server.Url))
             return TypedResults.Problem(AgentProblemDetails.Invalid("MCP requires a URL.", context));
-        // 名称会被 harness 直接用作工具名前缀，保存时就限定在它能原样保留的字符集内。
         if (!McpServerName.IsValid(id))
             return TypedResults.Problem(AgentProblemDetails.Invalid(McpServerName.Requirements, context));
         server.Name = id;

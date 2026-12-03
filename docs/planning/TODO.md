@@ -79,9 +79,9 @@
 
 ## MCP 透传服务器名
 
-- [ ] **MCP01 名称规则与运行时归一**（本地实现，待验收）。负责人：zzyyu；基线 `dev@cbb39360`，分支 `fix/mcp-server-runtime-name`。起因：OpenCode 与 Pi 都用服务器名拼工具名并把 `[A-Za-z0-9_-]` 以外的字符换成 `_`，OpenCode 的 `permission` 放行通配却用原始名称，名称含点号、空格或中文的 server 连接成功但工具被默认 deny 静默过滤（自透传合入 `fb4ca750` 起存在）。
-  范围：Contracts `McpServerName`（规则与 harness 侧归一的单一来源）；Runtime `AcpSessionMcp` 归一、去重并剔除保留名 `openagent`，OpenCode 与 Pi 共用，OpenCode 的 `permission` 通配改用归一名称；`PUT /api/v1/admin/mcp/{id}` 对不合规名称返回 400；`McpFeatureFactory` 与 `AcpSessionMcp` 跳过或舍弃条目时记录原因（EventId 2311/4508）；前端 OpenAgent.Chat 新建时校验并提示。规则与存量名称查询见 [MCP 集成](../integrations/mcp-server.md#名称规则)。
-  验收证据：Contracts、Runtime、Application、Engine 的新增单测与端点测试通过；真实 OpenCode 2.4.3（Windows 临时安装）下 `verification`、`verification.tools`、`天气服务` 的工具按 harness 实际名称暴露并可调用，`openagent` 不透传且平台工具不受影响；真实进程套件与基线 `cbb39360` 的失败集合逐项相同（24 项既有环境失败，见 PR）。前端 `pnpm check` 通过。
+- [ ] **MCP01 名称规则与运行时归一**（本地实现，待验收）。负责人：zzyyu；基线 `dev@cbb39360`，分支 `fix/mcp-server-runtime-name`。起因：harness 用服务器名拼工具名并把 `[A-Za-z0-9_-]` 以外的字符换成 `_`，OpenCode 的 `permission` 放行通配却用原始名称，这类 server 连接成功但工具被默认 deny 静默过滤。
+  范围：Contracts `McpServerName`（规则与归一的单一来源）；Runtime `AcpSessionMcp` 归一并剔除保留名 `openagent`，OpenCode 的 `permission` 通配改用归一名称；`PUT /api/v1/admin/mcp/{id}` 对不合规名称返回 400；前端 OpenAgent.Chat 新建时校验并提示。规则与存量名称查询见 [MCP 集成](../integrations/mcp-server.md#名称规则)。
+  验收证据：新增单测、端点测试与真实 OpenCode 进程用例通过（`verification.tools`、`天气服务` 的工具按 harness 名称暴露并可调用）；前端 `pnpm check` 通过。
   待验收：`PiRuntimeTests` 真实适配器回归、Linux 容器的 `runtime-tests`、存量不合规名称的处置（名称是主键，改名等于新建 server 并重新绑定 Agent）。
 
 ## 已完成基线

@@ -230,7 +230,6 @@ public partial class ConfigurationEndpointTests
         await server.StalledRequestCancelled.Task.WaitAsync(TimeSpan.FromSeconds(5));
     }
 
-    // harness 用服务器名拼工具名并改写 [A-Za-z0-9_-] 以外的字符，保存时就拒绝会被改写的名称。
     [Theory]
     [InlineData("mcp.server")]
     [InlineData("my server")]
