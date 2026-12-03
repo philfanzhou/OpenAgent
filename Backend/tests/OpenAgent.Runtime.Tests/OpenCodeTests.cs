@@ -232,7 +232,7 @@ public sealed class OpenCodeTests
         runtime.Request.Profile.Runtime = new RuntimeProfile { Id = "short", Name = "Short", TurnTimeoutSeconds = 2 };
         AgentException error = await Assert.ThrowsAsync<AgentException>(() =>
             runtime.CollectAsync(runtime.Request).WaitAsync(TimeSpan.FromSeconds(15)));
-        Assert.Equal(AgentErrorCode.LlmTimeout, error.ErrorCode);
+        Assert.Equal(AgentErrorCode.RuntimeCpuTimeLimitExceeded, error.ErrorCode);
         runtime.AssertWorkspacesReleased();
     }
 

@@ -144,7 +144,8 @@ public sealed class OpenCodeSseTests
             IConfiguration config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["OpenCode:Executable"] = Environment.GetEnvironmentVariable("OPENAGENT_TEST_OPENCODE"),
-                ["OpenCode:WorkspaceRoot"] = root,
+                ["OpenCode:WorkspaceRoot"] = Path.Combine(root, "workspace"),
+                ["OpenCode:SessionStateRoot"] = Path.Combine(root, "sessions"),
                 ["OpenCode:TurnTimeoutSeconds"] = "60"
             }).Build();
             // 摘要客户端替身：任何模型推理都说明默认入口走了错误路径。
