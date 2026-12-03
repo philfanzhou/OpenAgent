@@ -199,6 +199,59 @@ public sealed class OpenCodeKeepAliveTests
         RuntimeInvocation withServer = invocation with { McpServers = [new("extra", "http://127.0.0.1:9/mcp", "http")] };
         Assert.NotEqual(OpenCodeProcess.Identity(spec, withServer, []), OpenCodeProcess.Identity(spec,
             withServer with { McpServers = [new("extra", "http://127.0.0.1:10/mcp", "http")] }, []));
+
+        invocation.Profile.Model.Modality = ModelModality.Multimodal;
+        Assert.Equal(identity, OpenCodeProcess.Identity(spec, invocation, []));
+    }
+
+    [OpenCodeTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ChangedModelModality_RestartsProcessAndResumesCommittedSession(bool shared)
+    {
+        const string png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
+        bool followUp = false;
+        await using ModelFixture model = await ModelFixture.StartAsync((context, request) =>
+        {
+            string body = request.GetRawText();
+            if (followUp)
+            {
+                Assert.Contains("first-answer", body);
+                Assert.DoesNotContain("openagent://conversation/history", body);
+                Assert.Contains("data:image/png;base64,", body);
+            }
+            return ModelFixture.TextAsync(context, followUp ? "image-answer" : "first-answer");
+        });
+        await using RuntimeFixture runtime = new(model.Endpoint, settings =>
+        {
+            settings["OpenCode:KeepAliveSeconds"] = "120";
+            settings["OpenCode:SharedSessionsPerProcess"] = shared ? "2" : "1";
+        });
+        await runtime.CollectAsync(runtime.Request with
+        {
+            HistoryCheckpoint = "initial",
+            CommitAsync = _ => Task.FromResult<string?>("first")
+        });
+        string manifest = Assert.Single(Directory.GetFiles(runtime.Root, "committed-session.json", SearchOption.AllDirectories));
+        var before = JsonSerializer.Deserialize<OpenCodeSessionState.Snapshot>(await File.ReadAllTextAsync(manifest))!;
+        Assert.Equal(shared, before.SharedKey is not null);
+        string marker = Path.Combine(Path.GetDirectoryName(manifest)!, before.Home, "workspace", "marker.txt");
+        await File.WriteAllTextAsync(marker, "original workspace");
+
+        followUp = true;
+        runtime.Request.Profile.Model.Modality = ModelModality.Multimodal;
+        List<AgentStreamEvent> events = await runtime.CollectAsync(runtime.Request with
+        {
+            HistoryCheckpoint = "first",
+            CommitAsync = _ => Task.FromResult<string?>("second"),
+            Messages = [new("user", "hello"), new("assistant", "first-answer"),
+                new("user", "look at this", [new("image/png", Convert.FromBase64String(png))])]
+        });
+        var after = JsonSerializer.Deserialize<OpenCodeSessionState.Snapshot>(await File.ReadAllTextAsync(manifest))!;
+        Assert.Equal("image-answer", Text(events));
+        Assert.Equal(before.SessionId, after.SessionId);
+        Assert.Equal(before.SharedKey, after.SharedKey);
+        Assert.Equal("original workspace", await File.ReadAllTextAsync(marker));
     }
 
     [OpenCodeFact]

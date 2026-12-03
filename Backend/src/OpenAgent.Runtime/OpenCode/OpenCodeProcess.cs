@@ -293,12 +293,11 @@ internal static class OpenCodeProcess
     private const string RuntimeTuningPrefix = "BUN_JSC_";
 
     /// <summary>
-    /// 进程复用身份：实际可执行文件、参数与除进程私有状态目录外的受控环境（含模型端点、
-    /// 密钥、指令与工具放行策略，含宿主放行的原生工具）完全一致才允许复用；状态目录路径不参与身份。
+    /// 已提交会话和原生数据库的持久化身份。进程池另行核对输入模态。
     /// </summary>
     internal static string Identity(OpenCodeLaunchSpec launch, RuntimeInvocation invocation, IReadOnlyList<string> allowedNativeTools)
     {
-        // Keep the original identity format so committed native sessions survive the change in instruction transport.
+        // Keep the original config shape for committed sessions and shared database paths.
         Dictionary<string, string> environment = SharedEnvironment(invocation, allowedNativeTools, legacyIdentity: true);
         StringBuilder identity = new();
         identity.Append(launch.FileName).Append('\0');
@@ -351,6 +350,22 @@ internal static class OpenCodeProcess
             }
             permission["skill"] = skills;
         }
+        JsonObject providerModel = new()
+        {
+            ["name"] = model.ModelId,
+            ["limit"] = new JsonObject { ["context"] = contextTokens, ["output"] = Math.Max(1, Math.Min(16384, contextTokens / 4)) }
+        };
+        if (!legacyIdentity)
+        {
+            // OpenCode 1.x drops inline images unless the provider model declares image input.
+            providerModel["modalities"] = new JsonObject
+            {
+                ["input"] = model.Modality == ModelModality.Multimodal
+                    ? new JsonArray("text", "image")
+                    : new JsonArray("text"),
+                ["output"] = new JsonArray("text")
+            };
+        }
         JsonObject agent = new() { ["mode"] = "primary" };
         if (legacyIdentity) agent["prompt"] = invocation.Instructions;
         agent["temperature"] = model.Temperature;
@@ -379,21 +394,7 @@ internal static class OpenCodeProcess
                     },
                     ["models"] = new JsonObject
                     {
-                        [model.ModelId] = new JsonObject
-                        {
-                            ["name"] = model.ModelId,
-                            ["limit"] = new JsonObject { ["context"] = contextTokens, ["output"] = Math.Max(1, Math.Min(16384, contextTokens / 4)) },
-                            // OpenCode 按模型声明的能力决定是否把图片内容发给模型：未声明时 1.x 把自定义模型
-                            // 视为纯文本，会把内联图片块替换成 "does not support image input" 提示文字。
-                            // 与 Pi 的 models.json 一致，按 Profile 的 Modality 声明输入能力。
-                            ["modalities"] = new JsonObject
-                            {
-                                ["input"] = model.Modality == ModelModality.Multimodal
-                                    ? new JsonArray("text", "image")
-                                    : new JsonArray("text"),
-                                ["output"] = new JsonArray("text")
-                            }
-                        }
+                        [model.ModelId] = providerModel
                     }
                 }
             }

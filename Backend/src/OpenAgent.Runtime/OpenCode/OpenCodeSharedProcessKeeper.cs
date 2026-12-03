@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Runtime;
 using OpenAgent.Runtime.Acp.Client;
 using OpenAgent.Runtime.Acp.Processes;
@@ -43,6 +44,7 @@ internal sealed class OpenCodeSharedProcessKeeper : IAsyncDisposable
     {
         string root = Path.Combine(_options.SessionStateRoot, OpenCodeSharedSessionStore.RootName);
         string home = Path.Combine(root, key);
+        ModelModality modality = invocation.Profile.Model.Modality;
         while (true)
         {
             ct.ThrowIfCancellationRequested();
@@ -55,7 +57,8 @@ internal sealed class OpenCodeSharedProcessKeeper : IAsyncDisposable
                 DateTimeOffset now = DateTimeOffset.UtcNow;
                 if (_entries.TryGetValue(home, out Entry? entry))
                 {
-                    if (!entry.Draining && (entry.IsUnavailable
+                    // Drain the old worker before reopening the same native database with new modalities.
+                    if (!entry.Draining && (entry.Modality != modality || entry.IsUnavailable
                         || entry.Active == 0 && now >= entry.IdleDeadline))
                     {
                         DrainLocked(entry);
@@ -78,7 +81,7 @@ internal sealed class OpenCodeSharedProcessKeeper : IAsyncDisposable
                     }
                     else if (!full)
                     {
-                        acquired = new Entry(home, Task.Run(() => StartAsync(home, launch, invocation)));
+                        acquired = new Entry(home, modality, Task.Run(() => StartAsync(home, launch, invocation)));
                         _entries.Add(home, acquired);
                     }
                 }
@@ -317,9 +320,10 @@ internal sealed class OpenCodeSharedProcessKeeper : IAsyncDisposable
             ? keeper.ReleaseAsync(entry, healthy) : ValueTask.CompletedTask;
     }
 
-    internal sealed class Entry(string home, Task<Worker?> started)
+    internal sealed class Entry(string home, ModelModality modality, Task<Worker?> started)
     {
         internal string Home { get; } = home;
+        internal ModelModality Modality { get; } = modality;
         internal Task<Worker?> Started { get; } = started;
         internal bool IsReady => Started.IsCompletedSuccessfully && Started.Result is { IsAlive: true };
         internal bool IsUnavailable => Started.IsCompleted && !IsReady;
