@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Runtime;
 using OpenAgent.Runtime.Acp.Client;
 using OpenAgent.Runtime.Acp.Processes;
@@ -21,6 +22,7 @@ internal sealed class OpenCodeAgentProcess(
     internal string SessionHome { get; } = sessionHome ?? home;
     internal string Workspace { get; } = Path.Combine(sessionHome ?? home, "workspace");
     internal string? SharedKey { get; init; }
+    internal ModelModality Modality { get; init; }
     internal DateTimeOffset IdleDeadline;
     internal int Sessions;
     internal string? SessionId = restored?.SessionId;
@@ -72,7 +74,8 @@ internal sealed class OpenCodeProcessKeeper : IAsyncDisposable
         }
         if (cached is not null)
         {
-            if (cached.Key == key && cached.IsAlive && DateTimeOffset.UtcNow < cached.IdleDeadline && OwnsHome(cached))
+            if (cached.Key == key && cached.Modality == invocation.Profile.Model.Modality
+                && cached.IsAlive && DateTimeOffset.UtcNow < cached.IdleDeadline && OwnsHome(cached))
             {
                 lock (_gate) { _reused++; }
                 return cached;
@@ -103,6 +106,7 @@ internal sealed class OpenCodeProcessKeeper : IAsyncDisposable
             }, _logger, ct).ConfigureAwait(false);
             return new OpenCodeAgentProcess(process, client, initialized, key, home, restored)
             {
+                Modality = invocation.Profile.Model.Modality,
                 OwnerLease = OpenCodeOwnerLease.Pin(parent),
                 Generation = generation,
                 Cgroup = OpenCodeCgroupController.TryCreate(_options, process.Id, process.Kill, _logger)

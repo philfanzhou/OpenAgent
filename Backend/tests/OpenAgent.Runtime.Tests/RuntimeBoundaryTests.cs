@@ -219,6 +219,35 @@ public sealed class RuntimeBoundaryTests
         }
     }
 
+    [Theory]
+    [InlineData(ModelModality.Text)]
+    [InlineData(ModelModality.Multimodal)]
+    public void Launch_DeclaresModelInputModalitiesFromProfileModality(ModelModality modality)
+    {
+        string root = Path.Combine(Path.GetTempPath(), "acp-launch-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            RuntimeInvocation request = new(new AgentRuntimeProfile
+            {
+                AgentId = "agent",
+                Config = new AgentConfig(),
+                Model = new LlmConfig { ModelId = "chosen", ApiKey = "key", Endpoint = "https://example.test/v1", ContextTokens = 100000, Modality = modality }
+            }, new TurnContext { TenantId = "tenant", ConversationId = "c", UserId = "u", TraceId = "t" }, "", [new("user", "hello")], []);
+            var launch = OpenCodeProcess.Create(new OpenCodeLaunchSpec("opencode", ["acp"]), request, [], root);
+            using JsonDocument config = JsonDocument.Parse(launch.Environment!["OPENCODE_CONFIG_CONTENT"]);
+            JsonElement model = config.RootElement.GetProperty("provider").GetProperty("openagent").GetProperty("models").GetProperty("chosen");
+            // OpenCode 只把模型声明过的输入模态发给模型；未声明时 1.x 把自定义模型当作纯文本并丢弃内联图片。
+            string[] expectedInput = modality == ModelModality.Multimodal ? ["text", "image"] : ["text"];
+            string[] expectedOutput = ["text"];
+            Assert.Equal(expectedInput, model.GetProperty("modalities").GetProperty("input").EnumerateArray().Select(item => item.GetString()).ToArray());
+            Assert.Equal(expectedOutput, model.GetProperty("modalities").GetProperty("output").EnumerateArray().Select(item => item.GetString()).ToArray());
+        }
+        finally
+        {
+            Directory.Delete(root, true);
+        }
+    }
+
     [Fact]
     public void Launch_McpPermissionsFollowTheToolNamesTheHarnessBuilds()
     {
