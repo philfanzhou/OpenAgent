@@ -66,7 +66,17 @@ IAgentUserContext + AgentAuthorizationRequest
 - `Authorization:Mode` 在能力域注册时选择实现；Options 默认 `AllowAll`，Engine.Host 随仓库提供的 `appsettings.json` 显式配置为 `Claims`。
 - Claims 模式拒绝未认证身份；`Admin` 角色允许全部资源；其余身份按 `scope`、`scp`、`permissions` 声明中的空格分隔值匹配 `agent.admin`、`{resource}.{action}` 或 `agent.{action}`，角色和权限值不区分大小写。`AllowAll` 直接放行，不检查认证状态，不能视为认证保护。
 
-现状：已提供 Claims 授权与可替换的 `IAgentAuthorizationService`，尚无按资源 ID 的 RBAC/ABAC 规则库；Claims 模式按资源类型和动作判断，不检查具体 `ResourceId`，对象归属与租户隔离仍由入口和业务服务单独校验。需要资源级策略时通过 DI 替换 `IAgentAuthorizationService`；不新增 RunGrant 或审批机制。`ResourceId` 只能包含业务标识，不得包含 API key、token 等敏感信息。
+Claims 模式按资源类型和动作判断。平台托管的 Agent 另有按具体 Agent ID 的角色名单，其他资源继续使用各自的权限及归属规则。`ResourceId` 仅使用业务标识。
+
+### SSO 用户角色与 Agent 可见性
+
+1. 请目标用户用企业 SSO 打开一次 Chat 工作台。工作台读取 `GET /api/v1/agent/me` 时登记当前租户、JWT 的 `iss` 与 `sub`。用户名取 `preferred_username`，缺失时依次使用登录名声明或 `sub`。
+2. 用具有 `Admin` 角色或 `agent.roles.manage` scope 的 SSO 账号打开「设置 → 用户与角色」。在「角色权限」新增角色，再在「用户角色」按用户名或 `sub` 搜索并分配角色。同名时核对签发方和 SSO 用户 ID。改名后，原角色绑定随同一 SSO 身份保留。
+3. 在「角色权限」为 Agent 选择「当前租户所有用户」或「仅指定角色」，然后保存。受限模式留空时，目录对所有普通使用者隐藏该 Agent，新轮次也无法执行它。工作台用户刷新目录即可看到最新结果。
+
+每个 SSO 用户在当前租户可分配一个本地角色。本地角色只用于 Agent 名单，不授予管理权限；拥有管理权限的账号也要满足受限 Agent 的名单和既有执行授权。已有和新建 Agent 缺省沿用租户内可见性。未分配角色的用户、Basic 与 API Key 身份只适用未受本地名单限制的 Agent。需要自动路由的环境应保持内部调用所需的意图 Agent 对相应调用身份可用。
+
+Engine 的目录和新轮次从 PostgreSQL 读取规则。Router 使用带当前用户凭据的 Engine 目录，并继续应用已有的 Router ACL；外部供应方目录继续使用供应方及 Router 的规则。已开始的轮次与用户已有的会话历史仍按原有生命周期和归属规则处理。管理 API 位于 `/api/v1/admin/role-access`，Router 仅转发这一组角色管理路由到 Engine 的权限校验。数据模型与部署顺序见 [配置表](../database/tables/Configurations.md#角色与-agent-访问)。
 
 ## 租户校验（Tenant）
 

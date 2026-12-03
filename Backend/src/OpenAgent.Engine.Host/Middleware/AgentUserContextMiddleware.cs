@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using OpenAgent.Contracts.Requests;
+using OpenAgent.Engine.Host.Security;
 using OpenAgent.Contracts.Security;
 using OpenAgent.Engine.Hosting.Security;
 
@@ -83,6 +84,7 @@ internal sealed class AgentUserContextMiddleware
             Roles = roles.AsReadOnly(),
             Claims = claims.AsReadOnly(),
             Audience = ResolveAudience(context),
+            SsoIdentity = RoleAccessIdentity.Read(context.User),
             IsAuthenticated = context.User.Identity?.IsAuthenticated ?? false
         };
     }

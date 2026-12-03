@@ -1,4 +1,6 @@
 using OpenAgent.Engine.Hosting;
+using OpenAgent.Engine.Host.Security;
+using OpenAgent.Contracts.Security;
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using System.Text;
@@ -32,6 +34,34 @@ public class JwtBearerAuthenticationTests
         Assert.True(result.Succeeded);
         Assert.Equal("user-1", result.Principal?.FindFirst("sub")?.Value);
         Assert.Equal("tenant-1", result.Principal?.FindFirst("tid")?.Value);
+    }
+
+    [Theory]
+    [InlineData("roles", "Admin", true)]
+    [InlineData("scope", "openid agent.roles.manage", true)]
+    [InlineData("roles", "Finance", false)]
+    [InlineData("scope", "agent.roles.manager", false)]
+    public async Task AuthenticateAsync_RoleAccess_UsesVerifiedBearerClaims(string claimType, string value, bool canManage)
+    {
+        using ServiceProvider provider = CreateProvider();
+        var context = new DefaultHttpContext { RequestServices = provider };
+        context.Request.Headers.Authorization = $"Bearer {CreateToken(DateTime.UtcNow.AddMinutes(5), new Claim(claimType, value))}";
+
+        AuthenticateResult result = await context.AuthenticateAsync(JwtBearerDefaults.AuthenticationScheme);
+
+        ClaimsPrincipal principal = Assert.IsType<ClaimsPrincipal>(result.Principal);
+        Assert.Equal(new SsoIdentity(Issuer, "user-1"), RoleAccessIdentity.Read(principal));
+        Assert.Equal(canManage, RoleAccessIdentity.CanManage(principal));
+    }
+
+    [Fact]
+    public void RoleAccessIdentity_ApiKeyWithSsoClaims_IsNotAnSsoIdentity()
+    {
+        ClaimsPrincipal principal = new(new ClaimsIdentity(
+            [new Claim("iss", Issuer), new Claim("sub", "user-1"), new Claim("roles", "Admin")], "ApiKey"));
+
+        Assert.Null(RoleAccessIdentity.Read(principal));
+        Assert.False(RoleAccessIdentity.CanManage(principal));
     }
 
     [Fact]
@@ -79,7 +109,7 @@ public class JwtBearerAuthenticationTests
         return services.BuildServiceProvider();
     }
 
-    private static string CreateToken(DateTime expires)
+    private static string CreateToken(DateTime expires, params Claim[] additionalClaims)
     {
         var token = new JwtSecurityToken(
             issuer: Issuer,
@@ -87,7 +117,8 @@ public class JwtBearerAuthenticationTests
             claims:
             [
                 new Claim("sub", "user-1"),
-                new Claim("tid", "tenant-1")
+                new Claim("tid", "tenant-1"),
+                .. additionalClaims
             ],
             notBefore: DateTime.UtcNow.AddMinutes(-10),
             expires: expires,

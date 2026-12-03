@@ -3,6 +3,8 @@ namespace OpenAgent.Contracts.Responses;
 /// <summary>当前认证用户信息（GET /api/v1/agent/me）。</summary>
 public sealed class MeResponse
 {
+    public bool CanManageAgentRoles { get; init; }
+
     public required string UserId { get; init; }
 
     public string? Username { get; init; }
