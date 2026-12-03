@@ -31,6 +31,8 @@ public class AgentSkillsProviderFactoryTests
         Assert.True(File.Exists(Path.Combine(skill.Path, "SKILL.md")), "materialized package must contain SKILL.md");
 
         AIFunction reader = GetTool(runtime, "read_skill_file");
+        Assert.Contains(SkillName, reader.Description);
+        Assert.Contains("Writes reports from templates.", reader.Description);
         // AIFunctionFactory 会把返回值包装为 JsonElement（字符串结果为 String 元素）。
         JsonElement markdownElement = Assert.IsType<JsonElement>(await reader.InvokeAsync(new AIFunctionArguments
         {
@@ -122,6 +124,7 @@ public class AgentSkillsProviderFactoryTests
             TenantId = "tenant",
             Id = "skill-1",
             Name = SkillName,
+            Description = "Writes reports from templates.",
             Type = SkillTypes.AgentSkill,
             Enabled = true,
             ObjectKey = "files/tenants/" + FileObjectTenantScope.CreatePartition("tenant") + "/skill-packages/skill-1",
