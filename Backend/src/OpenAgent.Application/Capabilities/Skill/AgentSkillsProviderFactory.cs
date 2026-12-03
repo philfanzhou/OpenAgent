@@ -49,6 +49,7 @@ internal sealed class AgentSkillsProviderFactory(
         CancellationToken cancellationToken)
     {
         var skills = new List<RuntimeSkill>();
+        List<string> descriptions = [];
         List<SkillPackageCache.Lease> leases = [];
 
         IReadOnlyList<SkillInstanceConfig> instances = await ResolveInstancesAsync(
@@ -81,6 +82,9 @@ internal sealed class AgentSkillsProviderFactory(
                 cancellationToken).ConfigureAwait(false);
             leases.Add(lease);
             skills.Add(new RuntimeSkill(directoryName, lease.Path) { ContentHash = instance.Sha256 });
+            descriptions.Add(string.IsNullOrWhiteSpace(instance.Description)
+                ? directoryName
+                : directoryName + " — " + instance.Description.Trim());
         }
 
         if (skills.Count == 0)
@@ -94,19 +98,19 @@ internal sealed class AgentSkillsProviderFactory(
 
         Dictionary<string, string> roots = skills.ToDictionary(
             skill => skill.Name, skill => skill.Path, StringComparer.Ordinal);
-        List<AITool> tools = [CreateSkillFileReader(roots)];
+        List<AITool> tools = [CreateSkillFileReader(roots, descriptions)];
 
         return new AgentSkillsRuntime(skills, tools, leases);
     }
 
     /// <summary>
-    /// Skill 包内文件只经该工具暴露给模型：读取被限制在物化包目录内，
-    /// 不授予 harness 任何宿主文件系统访问。
+    /// 为已授权 Skill 提供限定在包目录内的读取能力。
     /// </summary>
-    private static AIFunction CreateSkillFileReader(Dictionary<string, string> roots) =>
+    private static AIFunction CreateSkillFileReader(Dictionary<string, string> roots, IReadOnlyList<string> descriptions) =>
         AIFunctionFactory.Create(new SkillFileTarget(roots).ReadAsync,
             name: "read_skill_file",
-            description: "Read a file bundled with an enabled agent skill. 'skill' is the skill name; 'path' is relative to the skill package root.");
+            description: "Read SKILL.md or a supporting file from an enabled skill by skill name and package-relative path."
+                + "\nEnabled skills:\n- " + string.Join("\n- ", descriptions));
 
     private sealed class SkillFileTarget(Dictionary<string, string> roots)
     {

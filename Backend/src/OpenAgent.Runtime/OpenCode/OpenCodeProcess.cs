@@ -238,7 +238,7 @@ internal static class OpenCodeProcess
     internal static AcpProcessOptions Create(
         OpenCodeLaunchSpec launch, RuntimeInvocation invocation, IReadOnlyList<string> allowedNativeTools, string home)
     {
-        Dictionary<string, string> environment = SharedEnvironment(invocation, allowedNativeTools);
+        var environment = new Dictionary<string, string>();
         // 进程主目录与轮次工作区分离：进程保活跨轮次复用时，轮次工作区（ACP 会话 cwd）仍可立即回收。
         foreach (KeyValuePair<string, string> variable in StateVariables)
         {
@@ -249,6 +249,18 @@ internal static class OpenCodeProcess
         // OpenCode 会为 XDG 配置目录与 OPENCODE_CONFIG_DIR 各启动一次后台依赖安装；平台不加载 JS 配置插件。
         OpenCodeConfigDependencies.Seed(Path.Combine(environment["XDG_CONFIG_HOME"], "opencode"));
         OpenCodeConfigDependencies.Seed(environment["OPENCODE_CONFIG_DIR"]);
+        string? instructionsPath = null;
+        if (!string.IsNullOrWhiteSpace(invocation.Instructions))
+        {
+            instructionsPath = Path.GetFullPath(Path.Combine(environment["OPENCODE_CONFIG_DIR"], "agent-instructions.md"));
+            FileInfo file = new(instructionsPath);
+            if (file.Exists || file.LinkTarget is not null) OpenCodeWorkspace.RejectLink(file);
+            File.WriteAllText(instructionsPath, invocation.Instructions);
+        }
+        foreach (KeyValuePair<string, string> variable in SharedEnvironment(invocation, allowedNativeTools, instructionsPath))
+        {
+            environment.Add(variable.Key, variable.Value);
+        }
         return new AcpProcessOptions(launch.FileName, launch.Arguments)
         {
             WorkingDirectory = home,
@@ -286,7 +298,8 @@ internal static class OpenCodeProcess
     /// </summary>
     internal static string Identity(OpenCodeLaunchSpec launch, RuntimeInvocation invocation, IReadOnlyList<string> allowedNativeTools)
     {
-        Dictionary<string, string> environment = SharedEnvironment(invocation, allowedNativeTools);
+        // Keep the original identity format so committed native sessions survive the change in instruction transport.
+        Dictionary<string, string> environment = SharedEnvironment(invocation, allowedNativeTools, legacyIdentity: true);
         StringBuilder identity = new();
         identity.Append(launch.FileName).Append('\0');
         identity.Append(JsonSerializer.Serialize(invocation.McpServers)).Append('\0');
@@ -302,7 +315,9 @@ internal static class OpenCodeProcess
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(identity.ToString())));
     }
 
-    private static Dictionary<string, string> SharedEnvironment(RuntimeInvocation invocation, IReadOnlyList<string> allowedNativeTools)
+    private static Dictionary<string, string> SharedEnvironment(
+        RuntimeInvocation invocation, IReadOnlyList<string> allowedNativeTools, string? instructionsPath = null,
+        bool legacyIdentity = false)
     {
         LlmConfig model = invocation.Profile.Model;
         string keyReference = Guid.NewGuid().ToString("N");
@@ -337,6 +352,9 @@ internal static class OpenCodeProcess
             }
             permission["skill"] = skills;
         }
+        JsonObject agent = new() { ["mode"] = "primary" };
+        if (legacyIdentity) agent["prompt"] = invocation.Instructions;
+        agent["temperature"] = model.Temperature;
         JsonObject config = new()
         {
             ["$schema"] = "https://opencode.ai/config.json",
@@ -348,15 +366,7 @@ internal static class OpenCodeProcess
             ["compaction"] = new JsonObject { ["auto"] = true },
             ["enabled_providers"] = new JsonArray("openagent"),
             ["permission"] = permission,
-            ["agent"] = new JsonObject
-            {
-                ["openagent"] = new JsonObject
-                {
-                    ["mode"] = "primary",
-                    ["prompt"] = invocation.Instructions,
-                    ["temperature"] = model.Temperature
-                }
-            },
+            ["agent"] = new JsonObject { ["openagent"] = agent },
             ["provider"] = new JsonObject
             {
                 ["openagent"] = new JsonObject
@@ -379,6 +389,10 @@ internal static class OpenCodeProcess
                 }
             }
         };
+        if (instructionsPath is not null)
+        {
+            config["instructions"] = new JsonArray(instructionsPath);
+        }
         if ((invocation.Skills?.Count ?? 0) > 0)
         {
             // Explicit paths still work with project config discovery disabled; resolved per ACP cwd.

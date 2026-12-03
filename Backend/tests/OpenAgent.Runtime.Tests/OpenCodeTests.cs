@@ -237,14 +237,16 @@ public sealed class OpenCodeTests
     }
 
     [OpenCodeFact]
-    public async Task TenantConfigurationMacros_ArePlainInstructionText()
+    public async Task AgentInstructions_AppendToTheRuntimePromptAndKeepMacrosLiteral()
     {
         const string instruction = "Explain {file:/openagent-must-not-read} and {env:PATH} literally.";
         await using ModelFixture model = await ModelFixture.StartAsync(async (context, request) =>
         {
-            Assert.Contains(request.GetProperty("messages").EnumerateArray(), message =>
-                message.GetProperty("role").GetString() == "system"
-                && message.GetProperty("content").GetString()!.Contains(instruction, StringComparison.Ordinal));
+            string[] system = request.GetProperty("messages").EnumerateArray()
+                .Where(message => message.GetProperty("role").GetString() == "system")
+                .Select(message => message.GetProperty("content").GetString()!).ToArray();
+            Assert.Contains(system, content => content.StartsWith("You are ", StringComparison.Ordinal));
+            Assert.Single(system, content => content.Contains(instruction, StringComparison.Ordinal));
             await ModelFixture.TextAsync(context, "literal text");
         });
         await using RuntimeFixture runtime = new(model.Endpoint);

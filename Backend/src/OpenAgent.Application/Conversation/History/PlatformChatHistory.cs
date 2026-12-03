@@ -168,10 +168,29 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
     /// </summary>
     internal async Task<ChatMessage> CreateUserMessageAsync(CancellationToken cancellationToken)
     {
-        List<FileAssetContent>? inlineImages = _files.Count == 0 || !_supportsMultimodal
-            ? null
-            : await ReadInlineImagesAsync(cancellationToken).ConfigureAwait(false);
-        return AgentMessageAdapter.CreateUser(_input, _files, inlineImages);
+        List<FileAssetContent>? inlineImages = null;
+        bool textOnlyModel = !_supportsMultimodal;
+        if (_files.Count != 0 && !textOnlyModel)
+        {
+            inlineImages = await ReadInlineImagesAsync(cancellationToken).ConfigureAwait(false);
+        }
+        else if (textOnlyModel)
+        {
+            int imageCount = _files.Count(file => IsImage(file.MediaType));
+            if (imageCount > 0)
+            {
+                // 模型连接的"模型能力"选成文本（新建连接的默认值）时图片被静默跳过，
+                // 模型只能看到文件描述符并自我脑补"不支持图像输入"。留一条告警供运维
+                // 定位配置问题，同时消息描述符会如实告知模型图片没有发送。
+                _logger.LogWarning(
+                    "Image attachments skipped because the model connection is text-only. ConversationId={ConversationId}, TraceId={TraceId}, ImageCount={ImageCount}",
+                    _conversation.ConversationId,
+                    _conversation.TraceId,
+                    imageCount);
+            }
+        }
+
+        return AgentMessageAdapter.CreateUser(_input, _files, inlineImages, textOnlyModel);
     }
 
     private async Task<List<FileAssetContent>?> ReadInlineImagesAsync(CancellationToken cancellationToken)
@@ -179,12 +198,24 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
         FileAssetScope scope = CreateFileScope();
         List<FileAssetContent>? inline = null;
         int inlineImageCount = 0;
+        int skippedByCountLimit = 0;
+        int skippedBySizeLimit = 0;
         foreach (FileAsset file in _files)
         {
-            if (inlineImageCount >= _maxInlineImageCount
-                || !IsImage(file.MediaType)
-                || file.Length > _maxInlineImageBytes)
+            if (!IsImage(file.MediaType))
             {
+                continue;
+            }
+
+            if (inlineImageCount >= _maxInlineImageCount)
+            {
+                skippedByCountLimit++;
+                continue;
+            }
+
+            if (file.Length > _maxInlineImageBytes)
+            {
+                skippedBySizeLimit++;
                 continue;
             }
 
@@ -216,6 +247,18 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
             {
                 // 内联读取失败时保留元数据描述符，模型仍可通过工具读取该文件。
             }
+        }
+
+        if (skippedByCountLimit > 0 || skippedBySizeLimit > 0)
+        {
+            _logger.LogWarning(
+                "Image attachments skipped over inline limits. ConversationId={ConversationId}, TraceId={TraceId}, OverCountLimit={SkippedByCountLimit}, OverSizeLimit={SkippedBySizeLimit}, MaxInlineImageCount={MaxInlineImageCount}, MaxInlineImageBytes={MaxInlineImageBytes}",
+                _conversation.ConversationId,
+                _conversation.TraceId,
+                skippedByCountLimit,
+                skippedBySizeLimit,
+                _maxInlineImageCount,
+                _maxInlineImageBytes);
         }
 
         return inline;
