@@ -107,7 +107,7 @@ public class PlanCapabilitySourceTests
         ],
         completion: "计划已更新，继续执行");
         await using AgentExecutorUsageTests.TestRuntime runtime =
-            AgentExecutorUsageTests.CreateRuntime(driver, maxTurns: 4);
+            AgentExecutorUsageTests.CreateRuntime(driver);
 
         List<AgentStreamEvent> events = [];
         await foreach (AgentStreamEvent streamEvent in runtime.Executor.ExecuteStreamingAsync(

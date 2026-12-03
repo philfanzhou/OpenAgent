@@ -77,7 +77,7 @@ internal sealed class AgentRuntimeResolver(
                 cancellationToken)
             .ConfigureAwait(false);
 
-        Validate(agentId, config, model);
+        Validate(agentId, model);
         return new AgentRuntimeProfile
         {
             AgentId = agentId,
@@ -112,7 +112,7 @@ internal sealed class AgentRuntimeResolver(
         Modality = profile.Modality
     };
 
-    private static void Validate(string agentId, AgentConfig config, LlmConfig model)
+    private static void Validate(string agentId, LlmConfig model)
     {
         if (string.IsNullOrWhiteSpace(model.ModelId))
         {
@@ -126,11 +126,6 @@ internal sealed class AgentRuntimeResolver(
         {
             throw new InvalidOperationException($"LLM context window must be greater than zero for agent '{agentId}'.");
         }
-        if (config.MaxTurns < 0)
-        {
-            throw new InvalidOperationException($"MaxTurns cannot be negative for agent '{agentId}'.");
-        }
-
     }
 
     private static void ValidateSkillTenant(

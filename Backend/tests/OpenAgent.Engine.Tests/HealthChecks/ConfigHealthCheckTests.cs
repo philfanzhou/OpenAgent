@@ -45,20 +45,6 @@ public class ConfigHealthCheckTests
     }
 
     [Theory]
-    [InlineData(-1, HealthStatus.Unhealthy)]
-    [InlineData(0, HealthStatus.Healthy)]
-    [InlineData(1, HealthStatus.Healthy)]
-    public async Task CheckHealthAsync_TurnLimit_RespectsRuntimeDefaultSemantics(int maxTurns, HealthStatus expected)
-    {
-        AgentConfigEntity agent = Agent("tenant-a", "a", AgentPublishStatus.Published);
-        agent.Config.MaxTurns = maxTurns;
-
-        HealthCheckResult result = await new ConfigHealthCheck(Repository(agent)).CheckHealthAsync(new HealthCheckContext());
-
-        Assert.Equal(expected, result.Status);
-    }
-
-    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task CheckHealthAsync_RepositoryFailure_DistinguishesFailureFromCancellation(bool cancelled)

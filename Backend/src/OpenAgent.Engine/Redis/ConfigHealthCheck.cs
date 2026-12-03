@@ -50,8 +50,7 @@ internal sealed class ConfigHealthCheck(IAgentConfigRepository repository) : IHe
     {
         if (string.IsNullOrWhiteSpace(agent.TenantId)
             || string.IsNullOrWhiteSpace(agent.AgentId)
-            || !string.Equals(agent.TenantId, agent.Config.TenantId, StringComparison.Ordinal)
-            || agent.Config.MaxTurns < 0)
+            || !string.Equals(agent.TenantId, agent.Config.TenantId, StringComparison.Ordinal))
         {
             return false;
         }

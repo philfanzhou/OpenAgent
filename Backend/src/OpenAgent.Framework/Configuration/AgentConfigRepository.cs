@@ -103,7 +103,6 @@ internal sealed class AgentConfigRepository(
         current.Description = entity.Description;
         current.Status = entity.Status;
         current.Instructions = entity.Config.Instructions;
-        current.MaxTurns = entity.Config.MaxTurns;
         current.ContextPolicyJson = entity.Config.ContextPolicy == null
             ? null : JsonSerializer.Serialize(entity.Config.ContextPolicy, JsonOptions);
         current.McpJson = JsonSerializer.Serialize(entity.Config.Mcp, JsonOptions);
@@ -144,7 +143,6 @@ internal sealed class AgentConfigRepository(
             {
                 TenantId = entity.TenantId,
                 Instructions = entity.Instructions,
-                MaxTurns = entity.MaxTurns,
                 ContextPolicy = entity.ContextPolicyJson == null ? null
                     : JsonSerializer.Deserialize<ContextPolicy>(entity.ContextPolicyJson, JsonOptions),
                 Mcp = JsonSerializer.Deserialize<McpConfig>(entity.McpJson, JsonOptions) ?? new(),

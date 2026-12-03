@@ -255,7 +255,7 @@ public sealed class SseToolStreamingTests
             builder.Services.RemoveAll<IAgentRuntimeResolver>();
             builder.Services.RemoveAll<AgentRuntimeResolver>();
             builder.Services.AddSingleton<IAgentRuntimeResolver>(
-                new StaticRuntimeResolver(agentConfig ?? new AgentConfig { MaxTurns = 4 }, model));
+                new StaticRuntimeResolver(agentConfig ?? new AgentConfig(), model));
             builder.Services.RemoveAll<IConversationStore>();
             builder.Services.AddSingleton<IConversationStore, InMemoryConversationStore>();
             builder.Services.RemoveAll<IFileAssetRepository>();
