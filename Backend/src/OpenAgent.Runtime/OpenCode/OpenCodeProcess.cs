@@ -382,7 +382,17 @@ internal static class OpenCodeProcess
                         [model.ModelId] = new JsonObject
                         {
                             ["name"] = model.ModelId,
-                            ["limit"] = new JsonObject { ["context"] = contextTokens, ["output"] = Math.Max(1, Math.Min(16384, contextTokens / 4)) }
+                            ["limit"] = new JsonObject { ["context"] = contextTokens, ["output"] = Math.Max(1, Math.Min(16384, contextTokens / 4)) },
+                            // OpenCode 按模型声明的能力决定是否把图片内容发给模型：未声明时 1.x 把自定义模型
+                            // 视为纯文本，会把内联图片块替换成 "does not support image input" 提示文字。
+                            // 与 Pi 的 models.json 一致，按 Profile 的 Modality 声明输入能力。
+                            ["modalities"] = new JsonObject
+                            {
+                                ["input"] = model.Modality == ModelModality.Multimodal
+                                    ? new JsonArray("text", "image")
+                                    : new JsonArray("text"),
+                                ["output"] = new JsonArray("text")
+                            }
                         }
                     }
                 }
