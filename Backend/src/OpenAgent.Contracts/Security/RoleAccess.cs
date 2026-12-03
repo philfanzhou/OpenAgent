@@ -28,7 +28,11 @@ public enum RoleAccessWriteResult
 
 public interface IRoleAccessStore
 {
-    Task RecordUserAsync(string tenantId, SsoIdentity identity, string username,
+    /// <summary>Registers the SSO user and returns whether they are the tenant's role administrator.</summary>
+    Task<bool> RegisterSsoUserAsync(string tenantId, SsoIdentity identity, string username,
+        CancellationToken cancellationToken = default);
+
+    Task<bool> IsAdministratorAsync(string tenantId, SsoIdentity identity,
         CancellationToken cancellationToken = default);
 
     Task<UserRolePage> ListUsersAsync(string tenantId, string? search, int skip, int take,

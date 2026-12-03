@@ -70,20 +70,13 @@ Claims 模式按资源类型和动作判断。平台托管的 Agent 另有按具
 
 ### SSO 用户角色与 Agent 可见性
 
-首位角色管理员由部署方在 Engine 的 `RoleAccess:BootstrapAdmins` 中指定。名单按租户、SSO 签发方 `iss` 与用户标识 `sub` 精确匹配，企业 SSO 只需提供这些身份信息。名单为空时，角色管理入口关闭，首位登录者也不会自动获得管理权限。
+每个租户首位成功登录工作台并完成登记的 SSO 用户自动成为该租户的角色管理员。工作台读取 `GET /api/v1/agent/me` 时，Engine 按当前认证租户、JWT 的 `iss` 与 `sub` 登记用户，并用 PostgreSQL 事务初始化角色管理员。同租户并发登记时仅一人获得权限，多实例和服务重启后继续使用已保存的管理员。已有部署在应用迁移后，以首位成功完成登记的 SSO 用户为准。
 
-1. 预定管理员先用企业 SSO 登录一次，在「设置 → 连接」查看当前租户、SSO 签发方和 SSO 用户 ID。相同字段也可从已认证的 `GET /api/v1/agent/me` 的 `tenantId` 与 `ssoIdentity` 读取。
-2. 由部署方用这三个实际值填写 Engine 的环境变量。Compose 部署将其写入 `deploy/openagent/engine/.env` 后重新创建 Engine 容器。所有 Engine 实例应使用相同名单，可以按索引添加多个管理员。
+1. 管理员打开「设置 → 用户与角色」，在「角色权限」创建第一个业务角色。
+2. 目标用户用企业 SSO 登录工作台后会出现在「用户角色」列表，管理员可按用户名或 SSO 用户 ID 搜索并分配角色。用户名取 `preferred_username`，缺失时依次使用登录名声明或 `sub`。改名后，同一 SSO 身份的绑定保持有效。
+3. 在「角色权限」为 Agent 选择「当前租户所有用户」或「仅指定角色」，然后保存。受限模式留空时，聊天目录隐藏该 Agent，用户也无法发起新轮次。工作台用户刷新目录即可看到最新结果。
 
-   ```dotenv
-   RoleAccess__BootstrapAdmins__0__TenantId=example-tenant
-   RoleAccess__BootstrapAdmins__0__Issuer=https://id.example.com/realms/company
-   RoleAccess__BootstrapAdmins__0__Subject=example-oidc-subject
-   ```
-3. 管理员刷新工作台，在「设置 → 用户与角色」创建第一个业务角色。目标用户登录工作台后会登记，管理员可在「用户角色」按用户名或 SSO 用户 ID 搜索并分配。用户名取 `preferred_username`，缺失时依次使用登录名声明或 `sub`。改名后，原角色绑定随同一 SSO 身份保留。
-4. 在「角色权限」为 Agent 选择「当前租户所有用户」或「仅指定角色」，然后保存。受限模式留空时，聊天目录隐藏该 Agent，用户也无法发起新轮次。工作台用户刷新目录即可看到最新结果。
-
-每个 SSO 用户在当前租户可分配一个本地角色，用来匹配 Agent 名单。管理权限由 Engine 的管理员名单授予。管理员使用受限 Agent 时也要满足对应名单和既有执行授权。已有和新建 Agent 缺省沿用租户内可见性。未分配角色的用户、Basic 与 API Key 身份只适用未受本地名单限制的 Agent。需要自动路由的环境应保持内部调用所需的意图 Agent 对相应调用身份可用。
+每个 SSO 用户在当前租户可分配一个本地业务角色，用来匹配 Agent 名单。角色管理员使用受限 Agent 时也要满足对应名单和既有执行授权。已有和新建 Agent 缺省沿用租户内可见性。未分配角色的用户、Basic 与 API Key 身份只适用未受本地名单限制的 Agent。需要自动路由的环境应保持内部调用所需的意图 Agent 对相应调用身份可用。
 
 Engine 的目录和新轮次从 PostgreSQL 读取规则。Router 使用带当前用户凭据的 Engine 目录，并继续应用已有的 Router ACL；外部供应方目录继续使用供应方及 Router 的规则。已开始的轮次与用户已有的会话历史仍按原有生命周期和归属规则处理。管理 API 位于 `/api/v1/admin/role-access`，Router 仅转发这一组角色管理路由到 Engine 的权限校验。数据模型与部署顺序见 [配置表](../database/tables/Configurations.md#角色与-agent-访问)。
 

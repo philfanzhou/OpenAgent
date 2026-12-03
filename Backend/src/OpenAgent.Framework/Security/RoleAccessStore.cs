@@ -1,4 +1,6 @@
+using System.Data;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
 using OpenAgent.Contracts.Security;
 using OpenAgent.Framework.Entities;
@@ -7,10 +9,12 @@ namespace OpenAgent.Framework.Security;
 
 internal sealed class RoleAccessStore(IDbContextFactory<OpenAgentDbContext> contexts) : IRoleAccessStore
 {
-    public async Task RecordUserAsync(
+    public async Task<bool> RegisterSsoUserAsync(
         string tenantId, SsoIdentity identity, string username, CancellationToken cancellationToken = default)
     {
         await using OpenAgentDbContext database = await contexts.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        await using IDbContextTransaction transaction = await database.Database
+            .BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
         await database.Database.ExecuteSqlInterpolatedAsync($"""
             INSERT INTO openagent.sso_user_roles ("TenantId", "Id", "Issuer", "Subject", "Username", "Revision")
             VALUES ({tenantId}, {Guid.NewGuid()}, {identity.Issuer}, {identity.Subject}, {username}, 0)
@@ -18,7 +22,35 @@ internal sealed class RoleAccessStore(IDbContextFactory<OpenAgentDbContext> cont
             SET "Username" = EXCLUDED."Username"
             WHERE sso_user_roles."Username" IS DISTINCT FROM EXCLUDED."Username"
             """, cancellationToken).ConfigureAwait(false);
+        await database.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO openagent.role_access_administrators ("TenantId", "UserId")
+            SELECT account."TenantId", account."Id"
+            FROM openagent.sso_user_roles AS account
+            WHERE account."TenantId" = {tenantId} AND account."Issuer" = {identity.Issuer}
+                AND account."Subject" = {identity.Subject}
+                AND NOT EXISTS (
+                    SELECT 1 FROM openagent.role_access_administrators WHERE "TenantId" = {tenantId})
+            ON CONFLICT ("TenantId") DO NOTHING
+            """, cancellationToken).ConfigureAwait(false);
+
+        // Read again after the insert so a concurrent winner is visible to this transaction.
+        bool isAdministrator = await IsAdministratorAsync(database, tenantId, identity, cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return isAdministrator;
     }
+
+    public async Task<bool> IsAdministratorAsync(
+        string tenantId, SsoIdentity identity, CancellationToken cancellationToken = default)
+    {
+        await using OpenAgentDbContext database = await contexts.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        return await IsAdministratorAsync(database, tenantId, identity, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static Task<bool> IsAdministratorAsync(
+        OpenAgentDbContext database, string tenantId, SsoIdentity identity, CancellationToken cancellationToken) =>
+        database.RoleAccessAdministrators.AnyAsync(admin => admin.TenantId == tenantId
+            && database.SsoUserRoles.Any(account => account.TenantId == admin.TenantId && account.Id == admin.UserId
+                && account.Issuer == identity.Issuer && account.Subject == identity.Subject), cancellationToken);
 
     public async Task<UserRolePage> ListUsersAsync(
         string tenantId, string? search, int skip, int take, CancellationToken cancellationToken = default)

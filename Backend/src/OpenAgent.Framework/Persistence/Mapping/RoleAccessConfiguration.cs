@@ -30,6 +30,14 @@ internal static class RoleAccessConfiguration
             entity.HasOne<AccessRoleEntity>().WithMany().HasForeignKey(item => new { item.TenantId, item.RoleId })
                 .OnDelete(DeleteBehavior.Restrict);
         });
+        modelBuilder.Entity<RoleAccessAdministratorEntity>(entity =>
+        {
+            entity.ToTable("role_access_administrators");
+            entity.HasKey(item => item.TenantId);
+            entity.Property(item => item.TenantId).HasMaxLength(256);
+            entity.HasOne<SsoUserRoleEntity>().WithMany().HasForeignKey(item => new { item.TenantId, item.UserId })
+                .OnDelete(DeleteBehavior.Restrict);
+        });
         modelBuilder.Entity<AgentRolePolicyEntity>(entity =>
         {
             entity.ToTable("agent_role_policies");

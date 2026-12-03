@@ -35,10 +35,11 @@ Agent 与 LLM 配置以 PostgreSQL 为事实源，共用 `OpenAgentDbContext`，
 |---|---|---|
 | `access_roles` | `(TenantId, Id)`；同租户大小写归一后的角色名唯一 | 管理员创建的租户本地角色 |
 | `sso_user_roles` | `(TenantId, Id)`；`(TenantId, Issuer, Subject)` 唯一；可空 RoleId 按租户引用角色 | 已登录的 SSO 用户、显示用户名、角色和并发修订号 |
+| `role_access_administrators` | `TenantId` 主键，与 UserId 共同引用租户内的 SSO 用户 | 首次登记赢得的角色管理权限，每租户一条 |
 | `agent_role_policies` | `(TenantId, AgentId)` 引用 Agent 配置；含 Restricted 和修订号 | 保存单个 Agent 的访问模式。缺少记录时按租户公开 |
 | `agent_role_permissions` | `(TenantId, AgentId, RoleId)`；共同租户约束策略与角色 | 枚举受限 Agent 允许的角色 |
 
-迁移 `AddAgentRoleAccess` 仅增加配置表。应用迁移后，再升级 Engine 和 Router，最后更新 Chat 并配置受限 Agent。角色策略保存按修订号并发校验，变更访问模式与角色名单在同一事务落库。若要退回旧版本，先保留表及其数据，旧 Engine 会忽略这些角色规则。管理员操作见 [SSO 用户角色与 Agent 可见性](../../modules/security.md#sso-用户角色与-agent-可见性)。
+迁移 `AddAgentRoleAccess` 建立角色和权限表，`AddRoleAccessAdministrator` 建立管理员表。用户登记和首次管理员写入使用同一个事务，按租户主键处理并发。应用迁移后，再升级 Engine 和 Router，最后更新 Chat 并配置受限 Agent。角色策略保存按修订号并发校验，变更访问模式与角色名单在同一事务落库。若要退回旧版本，先保留表及其数据，旧 Engine 会忽略这些角色规则。管理员操作见 [SSO 用户角色与 Agent 可见性](../../modules/security.md#sso-用户角色与-agent-可见性)。
 
 ## 种子数据
 

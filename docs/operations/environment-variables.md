@@ -140,7 +140,6 @@ Redis 行为细节见 [Redis 集成](../integrations/redis-engine.md)。
 | 变量 | 默认 | 作用 / 缺失影响 |
 |---|---|---|
 | `Authorization__Mode` | 代码 `AllowAll`；Engine.Host 生产 json `Claims`、Development json `AllowAll` | `Claims`：拒绝未认证、`Admin` 角色全通、按 scope/permissions 匹配；`AllowAll`：全放行。见 [权限文档](../modules/security.md) |
-| `RoleAccess__BootstrapAdmins__{n}__TenantId / Issuer / Subject` | 空名单 | Engine 角色管理入口的管理员身份，逐项匹配 SSO 会话身份。见 [首位角色管理员配置](../modules/security.md#sso-用户角色与-agent-可见性) |
 
 已认证用户访问 `/api/v1/agent`、`/api/v1/admin` 必须携带 `tenant_id`（或 `tid`）claim，缺失即 403；与 `X-Tenant-Id` 头冲突也 403。
 

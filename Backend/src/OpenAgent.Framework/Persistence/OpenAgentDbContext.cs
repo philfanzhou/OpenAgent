@@ -24,6 +24,7 @@ public sealed class OpenAgentDbContext(DbContextOptions<OpenAgentDbContext> opti
 
     internal DbSet<AccessRoleEntity> AccessRoles => Set<AccessRoleEntity>();
     internal DbSet<SsoUserRoleEntity> SsoUserRoles => Set<SsoUserRoleEntity>();
+    internal DbSet<RoleAccessAdministratorEntity> RoleAccessAdministrators => Set<RoleAccessAdministratorEntity>();
     internal DbSet<AgentRolePolicyEntity> AgentRolePolicies => Set<AgentRolePolicyEntity>();
     internal DbSet<AgentRolePermissionEntity> AgentRolePermissions => Set<AgentRolePermissionEntity>();
 

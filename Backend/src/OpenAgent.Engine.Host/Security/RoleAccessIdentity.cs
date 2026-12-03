@@ -9,14 +9,13 @@ internal static class RoleAccessIdentity
     internal static SsoIdentity? Read(ClaimsPrincipal principal)
     {
         ClaimsIdentity? identity = GetBearerIdentity(principal);
-        return Create(identity?.FindFirst("iss")?.Value, identity?.FindFirst("sub")?.Value);
-    }
-
-    internal static SsoIdentity? Create(string? issuer, string? subject) =>
-        issuer is { Length: <= 512 } && !string.IsNullOrWhiteSpace(issuer) && !issuer.Contains('\0')
+        string? issuer = identity?.FindFirst("iss")?.Value;
+        string? subject = identity?.FindFirst("sub")?.Value;
+        return issuer is { Length: <= 512 } && !string.IsNullOrWhiteSpace(issuer) && !issuer.Contains('\0')
             && subject is { Length: <= 255 } && !string.IsNullOrWhiteSpace(subject) && !subject.Contains('\0')
             ? new SsoIdentity(issuer, subject)
             : null;
+    }
 
     internal static string DisplayName(ClaimsPrincipal principal, SsoIdentity sso)
     {

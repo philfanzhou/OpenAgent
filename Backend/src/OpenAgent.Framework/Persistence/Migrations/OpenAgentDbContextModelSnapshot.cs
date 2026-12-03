@@ -652,6 +652,22 @@ namespace OpenAgent.Framework.Migrations
                     b.ToTable("message_file_references", "openagent");
                 });
 
+            modelBuilder.Entity("OpenAgent.Framework.Entities.RoleAccessAdministratorEntity", b =>
+                {
+                    b.Property<string>("TenantId")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("TenantId");
+
+                    b.HasIndex("TenantId", "UserId");
+
+                    b.ToTable("role_access_administrators", "openagent");
+                });
+
             modelBuilder.Entity("OpenAgent.Framework.Entities.RuntimeConfigurationEntity", b =>
                 {
                     b.Property<string>("TenantId")
@@ -994,6 +1010,15 @@ namespace OpenAgent.Framework.Migrations
                         .WithMany()
                         .HasForeignKey("MessageId")
                         .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("OpenAgent.Framework.Entities.RoleAccessAdministratorEntity", b =>
+                {
+                    b.HasOne("OpenAgent.Framework.Entities.SsoUserRoleEntity", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });
 

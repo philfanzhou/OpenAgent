@@ -1,19 +1,23 @@
-using Microsoft.Extensions.Options;
+using OpenAgent.Contracts.Security;
 using OpenAgent.Engine.Host.Middleware;
-using OpenAgent.Engine.Host.Security;
 using OpenAgent.Engine.Hosting.Errors;
 
 namespace OpenAgent.Engine.Host.Endpoints.Admin.Roles;
 
-internal sealed class RoleAccessAdminFilter(IOptions<RoleAccessOptions> options) : IEndpointFilter
+internal sealed class RoleAccessAdminFilter(IRoleAccessStore roles) : IEndpointFilter
 {
-    public ValueTask<object?> InvokeAsync(EndpointFilterInvocationContext invocation, EndpointFilterDelegate next)
+    public async ValueTask<object?> InvokeAsync(EndpointFilterInvocationContext invocation, EndpointFilterDelegate next)
     {
         HttpContext context = invocation.HttpContext;
         context.Response.Headers.CacheControl = "no-store";
-        return options.Value.CanManage(context.GetAgentRequest().User)
-            ? next(invocation)
-            : ValueTask.FromResult<object?>(TypedResults.Problem(AgentProblemDetails.PermissionDenied(
-                "Agent role management requires an administrator configured in OpenAgent.", context)));
+        IAgentUserContext user = context.GetAgentRequest().User;
+        if (user is { IsAuthenticated: true, TenantId: { } tenantId, SsoIdentity: { } identity }
+            && await roles.IsAdministratorAsync(tenantId, identity, context.RequestAborted).ConfigureAwait(false))
+        {
+            return await next(invocation).ConfigureAwait(false);
+        }
+
+        return TypedResults.Problem(AgentProblemDetails.PermissionDenied(
+            "Agent role management requires the tenant's role administrator.", context));
     }
 }

@@ -1,6 +1,5 @@
 using OpenAgent.Engine.Hosting;
 using OpenAgent.Engine.Host.Security;
-using OpenAgent.Engine.Host.Extensions;
 using OpenAgent.Engine.Host.Middleware;
 using OpenAgent.Contracts.Security;
 using System.IdentityModel.Tokens.Jwt;
@@ -12,7 +11,6 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using Microsoft.IdentityModel.Tokens;
 using Xunit;
@@ -40,48 +38,16 @@ public class JwtBearerAuthenticationTests
         Assert.Equal("tenant-1", result.Principal?.FindFirst("tid")?.Value);
     }
 
-    [Theory]
-    [InlineData("tenant-1", Issuer, "user-1", true)]
-    [InlineData("tenant-2", Issuer, "user-1", false)]
-    [InlineData("tenant-1", "https://other-issuer.example", "user-1", false)]
-    [InlineData("tenant-1", Issuer, "User-1", false)]
-    public async Task AuthenticateAsync_BootstrapAdmin_RequiresExactSsoIdentity(
-        string tenant, string issuer, string subject, bool canManage)
-    {
-        using ServiceProvider provider = CreateProvider(new Dictionary<string, string?>
-        {
-            ["RoleAccess:BootstrapAdmins:0:TenantId"] = tenant,
-            ["RoleAccess:BootstrapAdmins:0:Issuer"] = issuer,
-            ["RoleAccess:BootstrapAdmins:0:Subject"] = subject
-        });
-        AgentUserContext user = await AuthenticateRoleUserAsync(provider);
-        Assert.Empty(user.Roles);
-        Assert.Equal(new SsoIdentity(Issuer, "user-1"), user.SsoIdentity);
-
-        Assert.Equal(canManage, provider.GetRequiredService<IOptions<RoleAccessOptions>>().Value.CanManage(user));
-    }
-
     [Fact]
-    public async Task AuthenticateAsync_NoBootstrapAdmin_IgnoresSsoRolesAndScopes()
+    public async Task AuthenticateAsync_TokenWithoutRoles_ProvidesSsoIdentityForRegistration()
     {
         using ServiceProvider provider = CreateProvider();
-        AgentUserContext user = await AuthenticateRoleUserAsync(provider,
-            new Claim("roles", "Admin"), new Claim("scope", "openid agent.roles.manage"));
+        AgentUserContext user = await AuthenticateRoleUserAsync(provider, new Claim("scope", "openid"));
 
-        Assert.Contains("Admin", user.Roles);
-        Assert.False(provider.GetRequiredService<IOptions<RoleAccessOptions>>().Value.CanManage(user));
-    }
-
-    [Fact]
-    public void RoleAccessOptions_IncompleteBootstrapAdmin_FailsValidation()
-    {
-        using ServiceProvider provider = CreateProvider(new Dictionary<string, string?>
-        {
-            ["RoleAccess:BootstrapAdmins:0:TenantId"] = "tenant-1",
-            ["RoleAccess:BootstrapAdmins:0:Issuer"] = Issuer
-        });
-
-        Assert.Throws<OptionsValidationException>(() => provider.GetRequiredService<IOptions<RoleAccessOptions>>().Value);
+        Assert.True(user.IsAuthenticated);
+        Assert.Equal("tenant-1", user.TenantId);
+        Assert.Empty(user.Roles);
+        Assert.Equal(new SsoIdentity(Issuer, "user-1"), user.SsoIdentity);
     }
 
     [Fact]
@@ -121,9 +87,9 @@ public class JwtBearerAuthenticationTests
         return Assert.IsType<AgentUserContext>(context.GetAgentRequest().User);
     }
 
-    private static ServiceProvider CreateProvider(Dictionary<string, string?>? settings = null)
+    private static ServiceProvider CreateProvider()
     {
-        IConfigurationBuilder configurationBuilder = new ConfigurationBuilder()
+        IConfiguration configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["Authentication:Mode"] = "JwtBearer",
@@ -131,15 +97,9 @@ public class JwtBearerAuthenticationTests
                 ["Authentication:Audience"] = Audience,
                 ["Authentication:ClientId"] = "openagent-chat",
                 ["Authentication:ClockSkewSeconds"] = "0"
-            });
-        if (settings is not null)
-        {
-            configurationBuilder.AddInMemoryCollection(settings);
-        }
-        IConfiguration configuration = configurationBuilder.Build();
+            }).Build();
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddRoleAccessAdministration(configuration);
         services.AddAgentHost(configuration, options =>
         {
             options.EnableCors = false;
