@@ -10,7 +10,6 @@ internal sealed class AgentConfigurationEntity
     public string Description { get; set; } = string.Empty;
     public AgentPublishStatus Status { get; set; }
     public string Instructions { get; set; } = string.Empty;
-    public int MaxTurns { get; set; } = 50;
     public string? ContextPolicyJson { get; set; }
     public string McpJson { get; set; } = "{}";
     public string RagJson { get; set; } = "{}";

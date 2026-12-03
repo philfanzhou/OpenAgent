@@ -113,7 +113,7 @@ public class ToolConcurrencyTests
         invokeInParallel: true);
         var source = new ProbingCapabilitySource();
         await using AgentExecutorUsageTests.TestRuntime runtime =
-            AgentExecutorUsageTests.CreateRuntime(driver, source, maxTurns: 4);
+            AgentExecutorUsageTests.CreateRuntime(driver, source);
 
         List<AgentStreamEvent> events = [];
         await foreach (AgentStreamEvent streamEvent in runtime.Executor.ExecuteStreamingAsync(

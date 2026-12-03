@@ -30,7 +30,7 @@ public class ToolFailureIsolationTests
         ],
         completion: "工具持续失败，我改为直接回答");
         await using AgentExecutorUsageTests.TestRuntime runtime =
-            AgentExecutorUsageTests.CreateRuntime(driver, new ThrowingCapabilitySource(), maxTurns: 8);
+            AgentExecutorUsageTests.CreateRuntime(driver, new ThrowingCapabilitySource());
 
         List<AgentStreamEvent> events = [];
         await foreach (AgentStreamEvent streamEvent in runtime.Executor.ExecuteStreamingAsync(
@@ -96,7 +96,7 @@ public class ToolFailureIsolationTests
         ],
         completion: "请告诉我要分享哪个文件");
         await using AgentExecutorUsageTests.TestRuntime runtime =
-            AgentExecutorUsageTests.CreateRuntime(driver, new HintingCapabilitySource(), maxTurns: 4);
+            AgentExecutorUsageTests.CreateRuntime(driver, new HintingCapabilitySource());
 
         List<AgentStreamEvent> events = [];
         await foreach (AgentStreamEvent streamEvent in runtime.Executor.ExecuteStreamingAsync(
@@ -222,7 +222,6 @@ public class ToolFailureIsolationTests
         await using AgentExecutorUsageTests.TestRuntime runtime = AgentExecutorUsageTests.CreateRuntime(
             driver,
             new SlowCapabilitySource(),
-            maxTurns: 4,
             configure: services => services.PostConfigure<AgentExecutionOptions>(
                 options => options.ToolCallTimeoutSeconds = 1));
 

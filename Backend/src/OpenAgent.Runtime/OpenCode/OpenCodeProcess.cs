@@ -353,7 +353,6 @@ internal static class OpenCodeProcess
                 {
                     ["mode"] = "primary",
                     ["prompt"] = invocation.Instructions,
-                    ["steps"] = invocation.Profile.Config.MaxTurns > 0 ? invocation.Profile.Config.MaxTurns : AgentConfig.DefaultMaxTurns,
                     ["temperature"] = model.Temperature
                 }
             },

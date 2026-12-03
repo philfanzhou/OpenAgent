@@ -135,7 +135,7 @@ ChatRequest(agentId, llmProfileId, fileIds)
   -> IAgentRuntimeDriver（OpenCode ACP）
 ```
 
-Agent 保存指令、轮次、上下文压缩策略及能力绑定；LLM 保存模型连接、ContextTokens、Modality 和加密密钥；执行时才组合两者，LLM 的 ContextTokens 决定有效上下文上限。图片上传继续使用现有 FileAssetService、PostgreSQL 文件元数据和对象存储；Multimodal 仅控制图片二进制的受限读取与内联，不新增配置与文件存储的依赖；音频、视频输入暂不开放。MCP/RAG/Skill 管理接口留在已有能力模块；会话、文件、服务发现和分布式锁使用各自契约与表，配置服务不会接管这些功能。
+Agent 保存指令、上下文压缩策略及能力绑定；LLM 保存模型连接、ContextTokens、Modality 和加密密钥；执行时才组合两者，LLM 的 ContextTokens 决定有效上下文上限。图片上传继续使用现有 FileAssetService、PostgreSQL 文件元数据和对象存储；Multimodal 仅控制图片二进制的受限读取与内联，不新增配置与文件存储的依赖；音频、视频输入暂不开放。MCP/RAG/Skill 管理接口留在已有能力模块；会话、文件、服务发现和分布式锁使用各自契约与表，配置服务不会接管这些功能。
 
 密钥：LLM 和 RAG API Key 使用租户绑定的服务端加密值存储在数据库和 Redis 缓存；GET/PUT 响应通过 ConfigurationRedactor 清空 Key；编辑时空 Key 或掩码保留数据库值，连接测试按已认证租户和 Profile ID 补齐并解密保存的 Key。RAG 仍兼容旧的 ApiKeySecretRef。表结构见 [配置表](../database/tables/Configurations.md)。
 
@@ -153,7 +153,7 @@ Agent 保存指令、轮次、上下文压缩策略及能力绑定；LLM 保存�
 | Check | 内容 | Tags |
 |-------|------|------|
 | engine | 进程存活，不访问外部依赖 | live |
-| agent-config | 从 PostgreSQL 读取全部租户的 Agent 配置，校验标识、租户一致性、轮次与已设置的内嵌模型；返回总数、发布数、无效数 | ready |
+| agent-config | 从 PostgreSQL 读取全部租户的 Agent 配置，校验标识、租户一致性与已设置的内嵌模型；返回总数、发布数、无效数 | ready |
 | model-config | 读取全部租户的模型配置及 Agent 内嵌模型，检查必要字段、HTTP(S) 地址、格式与上下文容量；返回独立 Provider 和内嵌模型的有效/无效计数 | ready |
 | database | PostgreSQL 连接可达性 | infrastructure, ready |
 | redis | 连接状态和实际 Ping | infrastructure, ready |

@@ -8,7 +8,7 @@ Application 以只读方式访问运行配置，不引用 Engine 的实现。当
 | 配置读取 | `GetConfigAsync` 按 AgentId 获取运行时配置 |
 | 运行配置解析 | `IAgentRuntimeResolver.ResolveAsync` 固定一次调用所需的有效配置 |
 | Agent 列表 | `ListAgentsAsync` 返回所有可用 Agent 摘要 |
-| 子配置模型 | Llm / ContextPolicy / Mcp / Rag / Skills / MaxTurns 等运行时子配置 |
+| 子配置模型 | Llm / ContextPolicy / Mcp / Rag / Skills 等运行时子配置 |
 | 只读契约 | Application 执行链只读取配置；管理端点负责配置写入 |
 
 ## Architecture
@@ -18,8 +18,7 @@ Engine.ConfigurationService → IAgentConfigProvider → IAgentRuntimeResolver �
                                                                ├── ContextPolicy → 会话压缩策略
                                                                ├── Mcp       → MCP 服务器列表
                                                                ├── Rag       → RAG 实例配置
-                                                               ├── Skills    → 技能列表
-                                                               └── MaxTurns  → 最大工具调用轮次
+                                                               └── Skills    → 技能列表
 ```
 
 ## Current Status
