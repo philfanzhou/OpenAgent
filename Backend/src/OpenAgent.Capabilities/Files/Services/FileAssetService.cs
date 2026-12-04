@@ -198,7 +198,7 @@ internal sealed class FileAssetService : IFileAssetService
         EnsureEnabled();
         ValidateScope(scope);
         FileAsset asset = await GetReadyAssetAsync(fileId, scope, cancellationToken).ConfigureAwait(false);
-        EnsureTenantObjectKey(asset.ObjectKey, scope.TenantId);
+        FileObjectTenantScope.EnsureTenantPartition(asset.ObjectKey, scope.TenantId);
         byte[] data = await ReadObjectBytesAsync(
             asset.ObjectKey,
             maxBytes ?? _options.MaxFileSizeBytes,
@@ -211,7 +211,7 @@ internal sealed class FileAssetService : IFileAssetService
         EnsureEnabled();
         ValidateScope(scope);
         FileAsset asset = await GetReadyAssetAsync(fileId, scope, cancellationToken).ConfigureAwait(false);
-        EnsureTenantObjectKey(asset.ObjectKey, scope.TenantId);
+        FileObjectTenantScope.EnsureTenantPartition(asset.ObjectKey, scope.TenantId);
         await _objectStore.CopyToAsync(asset.ObjectKey, destination, Math.Min(maxBytes, _options.MaxFileSizeBytes), cancellationToken).ConfigureAwait(false);
     }
 
@@ -279,7 +279,7 @@ internal sealed class FileAssetService : IFileAssetService
         EnsureEnabled();
         ValidateScope(scope);
         string normalized = NormalizeObjectKey(objectKey);
-        EnsureTenantObjectKey(normalized, scope.TenantId);
+        FileObjectTenantScope.EnsureTenantPartition(normalized, scope.TenantId);
         return await ReadObjectBytesAsync(
             normalized,
             maxBytes ?? _options.MaxFileSizeBytes,
@@ -402,17 +402,6 @@ internal sealed class FileAssetService : IFileAssetService
         if (string.IsNullOrWhiteSpace(scope.UserId))
         {
             throw new AgentException(AgentErrorCode.InvalidRequest, "UserId is required for file assets.");
-        }
-    }
-
-    private static void EnsureTenantObjectKey(string objectKey, string tenantId)
-    {
-        if (!FileObjectTenantScope.ContainsTenantPartition(objectKey, tenantId))
-        {
-            throw new TenantDataIsolationException(
-                tenantId,
-                null,
-                "File object storage key is outside the tenant partition.");
         }
     }
 

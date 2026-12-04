@@ -202,7 +202,7 @@ internal sealed class AgentSkillsProviderFactory(
         string packagePath,
         CancellationToken cancellationToken)
     {
-        EnsureTenantSharedObjectKey(instance.ObjectKey!, instance.TenantId);
+        FileObjectTenantScope.EnsureTenantSharedSkillKey(instance.ObjectKey!, instance.TenantId);
         byte[] storedContent = await objectStore.ReadAsync(instance.ObjectKey!, cancellationToken).ConfigureAwait(false);
         VerifyHash(instance, storedContent);
 
@@ -239,7 +239,7 @@ internal sealed class AgentSkillsProviderFactory(
 
         foreach (SkillPackageStorageFile file in index.Files)
         {
-            EnsureTenantSharedObjectKey(file.ObjectKey, instance.TenantId);
+            FileObjectTenantScope.EnsureTenantSharedSkillKey(file.ObjectKey, instance.TenantId);
             byte[] content = await objectStore.ReadAsync(file.ObjectKey, cancellationToken).ConfigureAwait(false);
             string actual = Convert.ToHexString(SHA256.HashData(content)).ToLowerInvariant();
             if (!string.Equals(actual, file.Sha256, StringComparison.OrdinalIgnoreCase))
@@ -281,14 +281,6 @@ internal sealed class AgentSkillsProviderFactory(
         if (!string.Equals(actual, instance.Sha256, StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidOperationException($"Skill package '{instance.Id}' failed its SHA-256 integrity check.");
-        }
-    }
-
-    private static void EnsureTenantSharedObjectKey(string objectKey, string tenantId)
-    {
-        if (!FileObjectTenantScope.ContainsTenantSharedPartition(objectKey, tenantId))
-        {
-            throw new InvalidOperationException("Skill object storage key is outside the tenant-shared partition.");
         }
     }
 }

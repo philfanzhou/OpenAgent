@@ -2,6 +2,8 @@ using OpenAgent.Engine.Hosting;
 using System;
 using System.ClientModel;
 using System.ClientModel.Primitives;
+using System.Net.Http;
+using System.Net.Sockets;
 using OpenAgent.Application.Runtime;
 using OpenAgent.Contracts.Requests;
 using OpenAgent.Contracts.Security;
@@ -12,6 +14,21 @@ namespace OpenAgent.Engine.Tests.Hosting;
 
 public class StreamingPayloadFactoryTests
 {
+    [Theory]
+    [InlineData(SocketError.TryAgain, "dns-resolution-error", "DnsResolutionError")]
+    [InlineData(SocketError.HostNotFound, "dns-resolution-error", "DnsResolutionError")]
+    [InlineData(SocketError.ConnectionRefused, "http-request-error", "HttpRequestError")]
+    public void CreateErrorPayload_SocketFailure_UsesConsistentTypeAndTitle(
+        SocketError error, string type, string title)
+    {
+        var exception = new HttpRequestException("Request failed", new SocketException((int)error));
+
+        var payload = StreamingPayloadFactory.CreateErrorPayload(exception, "trace-network");
+
+        Assert.Equal($"https://error.agent.com/{type}", payload.Type);
+        Assert.Equal(title, payload.Title);
+    }
+
     [Fact]
     public void FormatProviderError_ParsesStatusTypeAndMessage()
     {
