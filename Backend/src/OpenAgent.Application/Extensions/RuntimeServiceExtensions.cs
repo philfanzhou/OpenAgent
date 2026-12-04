@@ -47,8 +47,8 @@ internal static class RuntimeServiceExtensions
             provider.GetRequiredService<TurnAdmission>(),
             provider.GetRequiredService<Microsoft.Extensions.Options.IOptions<AdmissionOptions>>(),
             provider.GetService<IRuntimeProfileRepository>(),
-            provider.GetService<IConfiguredRuntimeProfiles>()));
-        services.TryAddScoped<RuntimePreparation>();
+            provider.GetService<IConfiguredRuntimeProfiles>(),
+            provider.GetService<OpenAgent.Contracts.Files.IFileAssetService>()));        services.TryAddScoped<RuntimePreparation>();
         return services;
     }
 }

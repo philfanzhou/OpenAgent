@@ -82,4 +82,27 @@ public static class AuditActivityEnrichment
             activity.SetTag("langfuse.observation.output", response);
         }
     }
+
+    /// <summary>
+    /// 把当轮附件写入 <c>openagent.attachment.N</c> 标签。审计网关提取内容、
+    /// 加密转存后<b>删除</b>这些标签——base64 不会到达 Langfuse。
+    /// </summary>
+    public static void PublishAttachments(IReadOnlyList<AuditAttachment> attachments)
+    {
+        if (attachments.Count == 0)
+        {
+            return;
+        }
+
+        Activity? activity = Activity.Current;
+        if (activity is null)
+        {
+            return;
+        }
+
+        for (int i = 0; i < attachments.Count; i++)
+        {
+            activity.SetTag($"openagent.attachment.{i}", attachments[i].ToJson());
+        }
+    }
 }

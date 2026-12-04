@@ -8,6 +8,7 @@ using OpenAgent.Application.Observability;
 using OpenAgent.Capabilities.Files.Requests;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Conversation;
+using OpenAgent.Contracts.Files;
 using OpenAgent.Contracts.Requests;
 using OpenAgent.Contracts.Runtime;
 using OpenAgent.Contracts.Security;
@@ -27,6 +28,7 @@ public sealed class RuntimeAgentExecutor
     private readonly AdmissionOptions _limits;
     private readonly IRuntimeProfileRepository? _runtimes;
     private readonly IConfiguredRuntimeProfiles? _configuredRuntimes;
+    private readonly IFileAssetService? _fileReader;
 
     internal RuntimeAgentExecutor(
         IAgentRuntimeResolver profiles,
@@ -38,7 +40,8 @@ public sealed class RuntimeAgentExecutor
         TurnAdmission admission,
         IOptions<AdmissionOptions> limits,
         IRuntimeProfileRepository? runtimes = null,
-        IConfiguredRuntimeProfiles? configuredRuntimes = null)
+        IConfiguredRuntimeProfiles? configuredRuntimes = null,
+        IFileAssetService? fileReader = null)
     {
         _profiles = profiles;
         _drivers = drivers.ToDictionary(driver => driver.Provider, StringComparer.Ordinal);
@@ -50,6 +53,7 @@ public sealed class RuntimeAgentExecutor
         _limits = limits.Value;
         _runtimes = runtimes;
         _configuredRuntimes = configuredRuntimes;
+        _fileReader = fileReader;
     }
 
     public async Task<AgentResponse> ExecuteAsync(AgentRequest request, IAgentUserContext user, CancellationToken cancellationToken)
@@ -80,6 +84,34 @@ public sealed class RuntimeAgentExecutor
     public IAsyncEnumerable<AgentStreamEvent> ExecuteStreamingAsync(AgentRequest request, IAgentUserContext user, CancellationToken cancellationToken) =>
         ExecuteEventsAsync(request, user, "stream", cancellationToken);
 
+    private async Task PublishAuditAttachmentsAsync(
+        AgentRequest request,
+        IAgentUserContext user,
+        TurnContext turn,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            FileAssetScope scope = new()
+            {
+                TenantId = turn.TenantId,
+                UserId = turn.UserId,
+                ConversationId = turn.ConversationId
+            };
+            IReadOnlyList<AuditAttachment> attachments = await AuditAttachmentBuilder.BuildAsync(
+                _fileReader, request.FileIds, scope, cancellationToken).ConfigureAwait(false);
+            AuditActivityEnrichment.PublishAttachments(attachments);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            // 审计发布失败不影响轮次执行：网关只会看到没有附件标签的 span。
+        }
+    }
+
     private async IAsyncEnumerable<AgentStreamEvent> ExecuteEventsAsync(
         AgentRequest request,
         IAgentUserContext user,
@@ -107,6 +139,9 @@ public sealed class RuntimeAgentExecutor
         }
         // 用户输入立即上标签：即使轮次中途失败，审计台也能看到用户问了什么。
         AuditActivityEnrichment.PublishContent(request.Query, null);
+        // 附件同样立即发布（尽力而为）：审计网关加密转存后删除 base64 标签，
+        // 会话详情里才能看到用户传了什么文件。失败绝不影响对话本身。
+        await PublishAuditAttachmentsAsync(request, user, turn, cancellationToken).ConfigureAwait(false);
         AgentRuntimeProfile profile = await _profiles.ResolveAsync(agentId, request.LlmProfileId ?? string.Empty, user, cancellationToken).ConfigureAwait(false);
         if (!string.IsNullOrWhiteSpace(request.RuntimeId))
         {
