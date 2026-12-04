@@ -58,19 +58,18 @@ public static class RouterEndpointExtensions
         app.MapGet("/api/v1/agent/conversations", (
             HttpContext context, IHttpForwarder forwarder, IAgentUserContext userContext,
             IRouteTable routeTable, ILogger<Program> logger, int skip = 0, int take = 20) =>
-            GetEndpointHandler.HandleAsync(
+            ConversationQueryProxyHandler.HandleAsync(
                 context, forwarder, userContext, routeTable, logger, httpClient, requestConfig,
-                $"/api/v1/agent/conversations?skip={skip}&take={take}", conversationIdFromHeader: true))
+                $"/api/v1/agent/conversations?skip={skip}&take={take}"))
             .WithName("RouterListConversations")
             .WithTags("Conversations");
         app.MapGet("/api/v1/agent/conversations/search", (
             HttpContext context, IHttpForwarder forwarder, IAgentUserContext userContext,
             IRouteTable routeTable, ILogger<Program> logger,
             string keyword = "", int skip = 0, int take = 20) =>
-            GetEndpointHandler.HandleAsync(
+            ConversationQueryProxyHandler.HandleAsync(
                 context, forwarder, userContext, routeTable, logger, httpClient, requestConfig,
-                $"/api/v1/agent/conversations/search?keyword={Uri.EscapeDataString(keyword)}&skip={skip}&take={take}",
-                conversationIdFromHeader: true))
+                $"/api/v1/agent/conversations/search?keyword={Uri.EscapeDataString(keyword)}&skip={skip}&take={take}"))
             .WithName("RouterSearchConversations")
             .WithTags("Conversations");
         app.MapMethods(

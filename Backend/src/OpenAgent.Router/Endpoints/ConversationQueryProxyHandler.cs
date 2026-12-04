@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using OpenAgent.Contracts.Requests;
 using OpenAgent.Contracts.Security;
 using OpenAgent.Engine.Hosting.Errors;
@@ -7,7 +6,7 @@ using Yarp.ReverseProxy.Forwarder;
 
 namespace OpenAgent.Router.Endpoints;
 
-internal static class GetEndpointHandler
+internal static class ConversationQueryProxyHandler
 {
     internal static async Task<IResult> HandleAsync(
         HttpContext context,
@@ -17,9 +16,7 @@ internal static class GetEndpointHandler
         ILogger logger,
         HttpMessageInvoker httpClient,
         ForwarderRequestConfig requestConfig,
-        string targetPath,
-        string intent = "chat",
-        bool conversationIdFromHeader = false)
+        string targetPath)
     {
         if (userContext == null || !userContext.IsAuthenticated)
         {
@@ -28,10 +25,8 @@ internal static class GetEndpointHandler
         }
 
         var tenantId = userContext.TenantId;
-        var conversationId = conversationIdFromHeader
-            ? context.Request.Headers["X-Conversation-Id"].FirstOrDefault()
-            : null;
-        var targetEndpoint = routeTable.GetTargetEndpoint(intent, tenantId, conversationId);
+        var conversationId = context.Request.Headers["X-Conversation-Id"].FirstOrDefault();
+        var targetEndpoint = routeTable.GetTargetEndpoint("chat", tenantId, conversationId);
         if (string.IsNullOrEmpty(targetEndpoint))
         {
             return TypedResults.Problem(AgentProblemDetails.Create(
@@ -44,8 +39,7 @@ internal static class GetEndpointHandler
                 ("errorCode", (int)AgentErrorCode.DependencyUnavailable)));
         }
 
-        var normalizedPath = targetPath.StartsWith('/') ? targetPath : "/" + targetPath;
-        var targetUrl = $"{targetEndpoint.TrimEnd('/')}{normalizedPath}";
+        var targetUrl = $"{targetEndpoint.TrimEnd('/')}{targetPath}";
         var traceId = AgentProblemDetails.ResolveTraceId(context);
         ForwarderError error;
         try
