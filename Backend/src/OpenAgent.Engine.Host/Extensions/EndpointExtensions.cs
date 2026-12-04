@@ -9,6 +9,7 @@ using OpenAgent.Engine.Host.Endpoints.Conversations;
 using OpenAgent.Engine.Host.Endpoints.Files;
 using OpenAgent.Engine.Host.Endpoints.Provider;
 using OpenAgent.Engine.Host.Middleware;
+using OpenAgent.Engine.Host.Security;
 using Microsoft.AspNetCore.Mvc;
 
 namespace OpenAgent.Engine.Host.Extensions;
@@ -34,11 +35,20 @@ internal static class EndpointExtensions
             return TypedResults.Ok(configured);
         }).WithName("AvailableAgentRuntimes").WithTags("Agent");
 
-        group.MapGet("/me", (HttpContext context) =>
+        group.MapGet("/me", async (
+            HttpContext context,
+            [FromServices] IRoleAccessStore roles,
+            CancellationToken cancellationToken) =>
         {
+            context.Response.Headers.CacheControl = "no-store";
             IAgentUserContext user = context.GetAgentRequest().User;
+            bool canManageAgentRoles = user is { IsAuthenticated: true, SsoIdentity: { } identity }
+                && await roles.RegisterSsoUserAsync(Endpoints.AgentEndpointRequestMapper.RequireTenant(context),
+                    identity, RoleAccessIdentity.DisplayName(context.User, identity), cancellationToken).ConfigureAwait(false);
             return TypedResults.Ok(new MeResponse
             {
+                CanManageAgentRoles = canManageAgentRoles,
+                SsoIdentity = user.SsoIdentity,
                 UserId = user.UserId,
                 Username = user.Username,
                 Email = user.Email,

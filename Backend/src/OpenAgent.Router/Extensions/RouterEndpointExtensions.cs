@@ -196,6 +196,23 @@ public static class RouterEndpointExtensions
                     requireAuthentication: true))
             .WithName("RouterFiles")
             .WithTags("Files");
+        RouteGroupBuilder roleAccess = app.MapGroup("/api/v1/admin/role-access").WithTags("Agent Role Access");
+        roleAccess.MapGet("/configuration", ForwardRoleAccessAsync);
+        roleAccess.MapGet("/users", ForwardRoleAccessAsync);
+        roleAccess.MapPost("/roles", ForwardRoleAccessAsync);
+        roleAccess.MapPut("/users/{userId:guid}", ForwardRoleAccessAsync);
+        roleAccess.MapPut("/agents/{agentId}", ForwardRoleAccessAsync);
+
+        Task<IResult> ForwardRoleAccessAsync(
+            HttpContext context,
+            IHttpForwarder forwarder,
+            IAgentUserContext userContext,
+            IRouteTable routeTable,
+            ILogger<Program> logger) =>
+            GatewayProxyHandler.HandleAsync(
+                context, forwarder, userContext, routeTable, logger, httpClient, requestConfig,
+                requireAuthentication: true);
+
         IHostEnvironment environment = app.ServiceProvider.GetRequiredService<IHostEnvironment>();
         if (environment.IsDevelopment())
         {

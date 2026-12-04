@@ -22,9 +22,16 @@ public sealed class OpenAgentDbContext(DbContextOptions<OpenAgentDbContext> opti
     internal DbSet<McpConfigurationEntity> McpConfigurations => Set<McpConfigurationEntity>();
     internal DbSet<ToolApprovalEntity> ToolApprovals => Set<ToolApprovalEntity>();
 
+    internal DbSet<AccessRoleEntity> AccessRoles => Set<AccessRoleEntity>();
+    internal DbSet<SsoUserRoleEntity> SsoUserRoles => Set<SsoUserRoleEntity>();
+    internal DbSet<RoleAccessAdministratorEntity> RoleAccessAdministrators => Set<RoleAccessAdministratorEntity>();
+    internal DbSet<AgentRolePolicyEntity> AgentRolePolicies => Set<AgentRolePolicyEntity>();
+    internal DbSet<AgentRolePermissionEntity> AgentRolePermissions => Set<AgentRolePermissionEntity>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.HasDefaultSchema("openagent");
+        RoleAccessConfiguration.Configure(modelBuilder);
         modelBuilder.ApplyConfiguration(new RuntimeConfigurationEntityConfiguration());
         modelBuilder.ApplyConfiguration(new McpConfigurationEntityConfiguration());
         modelBuilder.ApplyConfiguration(new ToolApprovalEntityConfiguration());

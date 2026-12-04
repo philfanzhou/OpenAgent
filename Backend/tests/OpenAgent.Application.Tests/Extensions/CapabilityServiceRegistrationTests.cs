@@ -1,3 +1,4 @@
+using Moq;
 using OpenAgent.Capabilities.Tests.TestDoubles;
 using OpenAgent.Contracts.Capabilities;
 using Microsoft.Extensions.Configuration;
@@ -29,6 +30,7 @@ public class CapabilityServiceRegistrationTests
         services.AddSingleton<IAgentConfigProvider, StaticConfigProvider>();
         services.AddSingleton<ILlmConfigProvider, StaticLlmConfigProvider>();
         services.AddSingleton<ICurrentUserContext, TestUserContext>();
+        services.AddSingleton(Mock.Of<IRoleAccessStore>());
         services.AddSingleton<IConversationStore, InMemoryConversationStore>();
         services.AddSingleton<IFileAssetRepository, EmptyFileAssetRepository>();
         services.AddSingleton<ILlmInteractionStore, EmptyInteractionStore>();

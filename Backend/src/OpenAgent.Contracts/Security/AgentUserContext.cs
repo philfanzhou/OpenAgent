@@ -30,6 +30,7 @@ public interface IAgentUserContext
     IReadOnlyList<string> Roles { get; }
     IReadOnlyDictionary<string, string> Claims { get; }
     IReadOnlyList<string> Audience { get; }
+    SsoIdentity? SsoIdentity => null;
     bool IsAuthenticated { get; }
 }
 
@@ -43,5 +44,6 @@ public class AgentUserContext : IAgentUserContext
     public IReadOnlyList<string> Roles { get; init; } = [];
     public IReadOnlyDictionary<string, string> Claims { get; init; } = new Dictionary<string, string>();
     public IReadOnlyList<string> Audience { get; init; } = [];
+    public SsoIdentity? SsoIdentity { get; init; }
     public bool IsAuthenticated { get; init; } = true;
 }

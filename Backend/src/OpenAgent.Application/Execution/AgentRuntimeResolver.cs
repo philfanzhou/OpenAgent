@@ -1,5 +1,6 @@
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Conversation;
+using OpenAgent.Contracts.Requests;
 using OpenAgent.Contracts.Security;
 using OpenAgent.Capabilities.Security;
 
@@ -11,7 +12,8 @@ namespace OpenAgent.Application.Execution;
 internal sealed class AgentRuntimeResolver(
     IAgentConfigProvider configs,
     ILlmConfigProvider models,
-    AgentAuthorizationGate authorization) : IAgentRuntimeResolver
+    AgentAuthorizationGate authorization,
+    IRoleAccessStore roles) : IAgentRuntimeResolver
 {
     public async Task<AgentRuntimeProfile> ResolveAsync(
         string agentId,
@@ -29,6 +31,11 @@ internal sealed class AgentRuntimeResolver(
                 null,
                 null,
                 "TenantId is required but not provided");
+        if ((await roles.FindDeniedAgentsAsync(tenantId, userContext.SsoIdentity, [agentId], cancellationToken)
+                .ConfigureAwait(false)).Count > 0)
+        {
+            throw new AgentException(AgentErrorCode.PermissionDenied, "Agent access is restricted.");
+        }
         AgentConfig config = await configs.GetConfigAsync(
                 agentId,
                 tenantId,
