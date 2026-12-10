@@ -23,7 +23,8 @@ for service in engine router; do
   esac
   docker build --tag "openagent-$service:latest" "${args[@]}" --file "$dockerfile" .
 done
-chat_image="$(cat deploy/openagent/chat-image)"
+# NOTE(local-deploy): Windows 检出的工作树可能带 CRLF，去除 \r 避免镜像引用非法。
+chat_image="$(tr -d '\r' < deploy/openagent/chat-image)"
 docker pull "$chat_image"
 docker tag "$chat_image" openagent-chat:latest
 if [[ -n "$output_directory" ]]; then
