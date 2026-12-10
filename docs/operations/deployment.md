@@ -139,5 +139,7 @@ Nginx 的 Engine 公共端口将 `/api/v1/agent/chat` 及其子路径交给 Rout
 
 抓取应用 `openagent_trace_export_failures_total` 和 Collector 内网 `8888` 的队列容量、占用和发送失败指标。队列上限为 10000 个请求。演练时在网关离线期间生成带工具调用的轮次，重启 Collector，再恢复网关并核对积压记录。回退时将应用 traces 专用端点和授权头恢复到原网关，保留 Collector 队列目录，待核对积压状态后再停用 Collector。
 MinIO 镜像源按原基础设施 Compose 中的说明配置；应用启动会执行待应用的 EF 迁移。
+MinIO 启用 TLS 后健康检查与 `minio-init` 建桶仍然可用，TLS 回退不校验证书；容器日志已限制大小。
+健康检查命令必须自带超时且总耗时要短于 Docker 的 `timeout`：被超时强杀的 exec 在部分 Docker 版本下会残留 `/run/containerd` 下的文件并耗尽 `/run` 的 inode，表现为全机健康检查失败、容器无法重建（上游 [moby/moby#48908](https://github.com/moby/moby/issues/48908) 未修复）。出现该症状时先用 `df -i /run` 和 `/run/containerd` 下的文件数确认。
 完整变量与默认值见 [环境变量指南](environment-variables.md)，认证见 [Keycloak](../integrations/keycloak.md)，
 遥测见 [可观测性](../overview/Observability.md)，OpenCode 的原生工具与版本验证见 [运行时](../integrations/opencode-runtime.md)。

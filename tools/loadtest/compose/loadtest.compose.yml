@@ -88,11 +88,23 @@ services:
       MINIO_ROOT_PASSWORD: loadtest-secret
     volumes:
       - minio-data:/data
+    # 探测必须自行退出且短于 Docker 的 timeout，并兼容明文与 TLS，原因见基础设施 Compose；
+    # 未就绪时每次探测都会让 MinIO 输出 STORAGE 错误日志，因此同时限制日志大小。
+    logging: *logging
     healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
-      interval: 2s
-      timeout: 3s
-      retries: 30
+      test:
+        - CMD-SHELL
+        - |
+          c=$$(curl -ks -m 1 --noproxy '*' -o /dev/null -w '%{http_code}' https://localhost:9000/minio/health/cluster)
+          [ "$$c" = 200 ] && exit 0
+          h=$$(curl -s -m 1 --noproxy '*' -o /dev/null -w '%{http_code}' http://localhost:9000/minio/health/cluster)
+          [ "$$h" = 200 ] && exit 0
+          echo "minio health: https=$$c http=$$h"
+          exit 1
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
 
   minio-init:
     image: minio/mc:RELEASE.2025-05-21T01-59-54Z
