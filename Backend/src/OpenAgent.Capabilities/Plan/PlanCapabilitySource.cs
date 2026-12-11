@@ -53,7 +53,21 @@ internal sealed class PlanCapabilitySource : ICapabilitySource
         }
         """;
 
-    private static readonly string[] Statuses = ["pending", "in_progress", "completed"];
+    // 错误信封约定：code 稳定供程序判别，error/hint 面向模型给出可行动的修正路径。
+    private const string InvalidArguments = "invalid_arguments";
+
+    private const string PlanShapeHint = "Example: [{\"step\":\"...\",\"status\":\"pending\"}].";
+    private const string AllowedStatusHint = "Allowed status values: pending, in_progress, completed.";
+
+    private const string StatusPending = "pending";
+    private const string StatusInProgress = "in_progress";
+    private const string StatusCompleted = "completed";
+
+    private static readonly string[] Statuses = [StatusPending, StatusInProgress, StatusCompleted];
+
+    /// <summary>计划参数错误信封：错误码固定为 invalid_arguments，hint 仅在给出修正路径时附带。</summary>
+    private static Task<ToolResult> InvalidArgumentsError(string message, string? hint = null) =>
+        Task.FromResult(ToolResult.Error(message, InvalidArguments, hint: hint));
 
     public Task<IReadOnlyList<CapabilityDefinition>> DiscoverAsync(
         string agentId,
@@ -81,10 +95,9 @@ internal sealed class PlanCapabilitySource : ICapabilitySource
     {
         if (!arguments.TryGetValue("plan", out object? planValue) || planValue is null)
         {
-            return Task.FromResult(ToolResult.Error(
+            return InvalidArgumentsError(
                 "'plan' is a required argument; provide the full list of steps.",
-                "invalid_arguments",
-                hint: "Example: [{\"step\":\"...\",\"status\":\"pending\"}]."));
+                PlanShapeHint);
         }
 
         List<(string Step, string Status)> steps = [];
@@ -94,10 +107,9 @@ internal sealed class PlanCapabilitySource : ICapabilitySource
                 JsonSerializer.SerializeToUtf8Bytes(planValue));
             if (document.RootElement.ValueKind != JsonValueKind.Array)
             {
-                return Task.FromResult(ToolResult.Error(
+                return InvalidArgumentsError(
                     "'plan' must be an array of step objects.",
-                    "invalid_arguments",
-                    hint: "Example: [{\"step\":\"...\",\"status\":\"pending\"}]."));
+                    PlanShapeHint);
             }
             foreach (JsonElement item in document.RootElement.EnumerateArray())
             {
@@ -107,52 +119,44 @@ internal sealed class PlanCapabilitySource : ICapabilitySource
                     || !item.TryGetProperty("status", out JsonElement status)
                     || status.ValueKind != JsonValueKind.String)
                 {
-                    return Task.FromResult(ToolResult.Error(
+                    return InvalidArgumentsError(
                         "Each plan item must be an object with string 'step' and string 'status'.",
-                        "invalid_arguments",
-                        hint: "Allowed status values: pending, in_progress, completed."));
+                        AllowedStatusHint);
                 }
                 string stepText = step.GetString() ?? string.Empty;
                 if (string.IsNullOrWhiteSpace(stepText))
                 {
-                    return Task.FromResult(ToolResult.Error(
-                        "Plan steps must not be empty.",
-                        "invalid_arguments"));
+                    return InvalidArgumentsError("Plan steps must not be empty.");
                 }
                 steps.Add((stepText, status.GetString() ?? string.Empty));
             }
         }
         catch (JsonException)
         {
-            return Task.FromResult(ToolResult.Error(
+            return InvalidArgumentsError(
                 "'plan' must be an array of step objects.",
-                "invalid_arguments",
-                hint: "Example: [{\"step\":\"...\",\"status\":\"pending\"}]."));
+                PlanShapeHint);
         }
 
         if (steps.Count == 0)
         {
-            return Task.FromResult(ToolResult.Error(
-                "'plan' must contain at least one step.",
-                "invalid_arguments"));
+            return InvalidArgumentsError("'plan' must contain at least one step.");
         }
         foreach ((string step, string status) in steps)
         {
             if (!Statuses.Contains(status, StringComparer.Ordinal))
             {
-                return Task.FromResult(ToolResult.Error(
+                return InvalidArgumentsError(
                     $"Step '{step}' has invalid status '{status}'.",
-                    "invalid_arguments",
-                    hint: "Allowed status values: pending, in_progress, completed."));
+                    AllowedStatusHint);
             }
         }
-        int inProgress = steps.Count(item => item.Status == "in_progress");
+        int inProgress = steps.Count(item => item.Status == StatusInProgress);
         if (inProgress > 1)
         {
-            return Task.FromResult(ToolResult.Error(
+            return InvalidArgumentsError(
                 $"At most one step may be in_progress at a time (found {inProgress}).",
-                "invalid_arguments",
-                hint: "Finish or revert the current step before starting the next one."));
+                "Finish or revert the current step before starting the next one.");
         }
 
         // 结果即最新计划的快照：进入会话时间线（刷新可回放），SSE 侧由执行器
@@ -160,7 +164,7 @@ internal sealed class PlanCapabilitySource : ICapabilitySource
         return Task.FromResult(ToolResult.Text(JsonSerializer.Serialize(new
         {
             plan = steps.Select(item => new { item.Step, item.Status }).ToArray(),
-            completed = steps.Count(item => item.Status == "completed"),
+            completed = steps.Count(item => item.Status == StatusCompleted),
             total = steps.Count
         }, JsonOptions)));
     }
