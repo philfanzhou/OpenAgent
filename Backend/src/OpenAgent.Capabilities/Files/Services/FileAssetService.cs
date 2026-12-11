@@ -9,6 +9,8 @@ namespace OpenAgent.Capabilities.Files.Services;
 
 internal sealed class FileAssetService : IFileAssetService
 {
+    private const string GenericMediaType = "application/octet-stream";
+
     private readonly IFileAssetRepository _repository;
     private readonly IFileObjectStore _objectStore;
     private readonly FileAssetOptions _options;
@@ -436,7 +438,7 @@ internal sealed class FileAssetService : IFileAssetService
     }
 
     private static bool IsGenericMediaType(string mediaType) =>
-        mediaType.Equals("application/octet-stream", StringComparison.OrdinalIgnoreCase)
+        mediaType.Equals(GenericMediaType, StringComparison.OrdinalIgnoreCase)
             // Windows browsers report x-zip-compressed for .zip uploads instead of
             // the canonical type or octet-stream.
             || mediaType.Equals("application/x-zip-compressed", StringComparison.OrdinalIgnoreCase);
@@ -444,7 +446,7 @@ internal sealed class FileAssetService : IFileAssetService
     private static bool IsTextMediaType(string mediaType) => FileMediaTypeCatalog.IsTextMediaType(mediaType);
 
     private static string NormalizeMediaType(string? mediaType) => string.IsNullOrWhiteSpace(mediaType)
-        ? "application/octet-stream"
+        ? GenericMediaType
         : mediaType.Split(';', 2)[0].Trim();
 
     private static FileAsset CopyWithStorage(FileAsset asset, string objectKey, FileAssetState state) => new()
