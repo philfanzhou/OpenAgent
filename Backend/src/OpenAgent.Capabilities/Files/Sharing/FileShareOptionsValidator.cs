@@ -29,6 +29,16 @@ internal sealed class FileShareOptionsValidator : IValidateOptions<FileShareOpti
             // 硬上限 365 天：配置也不能放开，杜绝永久有效的分享链接。
             failures.Add($"FileAssets:Share:MaxLifetimeSeconds cannot exceed {FileShareOptions.MaxLifetimeLimitSeconds} seconds (365 days).");
         }
+        ValidateAudienceAndBaseUrl(options, failures);
+
+        return failures.Count == 0
+            ? ValidateOptionsResult.Success
+            : ValidateOptionsResult.Fail(failures);
+    }
+
+    /// <summary>Audience-scoped lifetime and download limits, plus the public base URL scheme.</summary>
+    private static void ValidateAudienceAndBaseUrl(FileShareOptions options, List<string> failures)
+    {
         if (options.UserAudienceLifetimeSeconds <= 0 || options.UserAudienceLifetimeSeconds > options.MaxLifetimeSeconds)
         {
             failures.Add("FileAssets:Share:UserAudienceLifetimeSeconds must be within (0, MaxLifetimeSeconds].");
@@ -47,9 +57,5 @@ internal sealed class FileShareOptionsValidator : IValidateOptions<FileShareOpti
         {
             failures.Add("FileAssets:Share:PublicBaseUrl must use http(s).");
         }
-
-        return failures.Count == 0
-            ? ValidateOptionsResult.Success
-            : ValidateOptionsResult.Fail(failures);
     }
 }
