@@ -48,11 +48,33 @@ services:
       - "${OPENAGENT_MINIO_CONSOLE_PORT:-9001}:9001"
     volumes:
       - minio-data:/data
+    # 集群未就绪时，每次 /minio/health/cluster 探测都会让 MinIO 输出带堆栈的 STORAGE 错误，
+    # 不限制大小的 json-file 日志会无上限增长。
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
     healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
-      interval: 2s
-      timeout: 3s
-      retries: 30
+      # 探测必须自行退出，且总耗时要短于 timeout：被 Docker 超时强杀的 exec 在部分 Docker
+      # 版本下不回收 /run/containerd 里的文件，持续失败会耗尽 /run 的 inode，全机健康检查随之
+      # 失败。mc ready 未就绪时不会自行退出，默认别名又只走明文 http，MinIO 启用 TLS 后必然
+      # 超时，因此改用镜像自带的 curl：先试 TLS 再试明文，各限 1 秒；环回请求不走代理；
+      # TLS 不校验证书（仅就绪探测，不携带凭据）。失败时输出两种协议的状态码，000 表示没有
+      # 收到 HTTP 响应。
+      test:
+        - CMD-SHELL
+        - |
+          c=$$(curl -ks -m 1 --noproxy '*' -o /dev/null -w '%{http_code}' https://localhost:9000/minio/health/cluster)
+          [ "$$c" = 200 ] && exit 0
+          h=$$(curl -s -m 1 --noproxy '*' -o /dev/null -w '%{http_code}' http://localhost:9000/minio/health/cluster)
+          [ "$$h" = 200 ] && exit 0
+          echo "minio health: https=$$c http=$$h"
+          exit 1
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
 
   minio-init:
     # 同上：mc 客户端镜像同批被上游删除，按需用可访问的镜像源覆盖 OPENAGENT_MC_IMAGE。
@@ -62,9 +84,12 @@ services:
     depends_on:
       minio:
         condition: service_healthy
+    # 先按明文建桶；MinIO 启用 TLS 时整组改走 https，回退不校验证书（mc 容器未导入私有 CA 或自签证书）。
     entrypoint: >-
-      /bin/sh -c "mc alias set local http://minio:9000 ${OPENAGENT_S3_ACCESS_KEY:?Set OPENAGENT_S3_ACCESS_KEY} ${OPENAGENT_S3_SECRET_KEY:?Set OPENAGENT_S3_SECRET_KEY} &&
-      mc mb --ignore-existing local/openagent-files"
+      /bin/sh -c "{ mc alias set local http://minio:9000 ${OPENAGENT_S3_ACCESS_KEY:?Set OPENAGENT_S3_ACCESS_KEY} ${OPENAGENT_S3_SECRET_KEY:?Set OPENAGENT_S3_SECRET_KEY} &&
+      mc mb --ignore-existing local/openagent-files; } ||
+      { mc alias set --insecure secure https://minio:9000 ${OPENAGENT_S3_ACCESS_KEY:?Set OPENAGENT_S3_ACCESS_KEY} ${OPENAGENT_S3_SECRET_KEY:?Set OPENAGENT_S3_SECRET_KEY} &&
+      mc mb --ignore-existing --insecure secure/openagent-files; }"
 
   keycloak:
     profiles: [keycloak]
