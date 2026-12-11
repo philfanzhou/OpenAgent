@@ -202,6 +202,7 @@ public sealed class RuntimeBoundaryTests
                 Model = new LlmConfig { ModelId = "chosen", ApiKey = "key", Endpoint = "https://example.test/v1", ContextTokens = 100000 }
             }, new TurnContext { TenantId = "tenant", ConversationId = "c", UserId = "u", TraceId = "t" }, "", [new("user", "hello")], []);
             var launch = OpenCodeProcess.Create(new OpenCodeLaunchSpec("opencode", ["acp"]), request, ["read", "edit", "write"], root);
+            Assert.NotNull(launch.Environment);
             using JsonDocument config = JsonDocument.Parse(launch.Environment["OPENCODE_CONFIG_CONTENT"]);
             JsonElement permission = config.RootElement.GetProperty("permission");
             foreach (string tool in new[] { "read", "edit", "write" })
