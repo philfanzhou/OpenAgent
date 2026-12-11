@@ -195,7 +195,8 @@ internal class InlineImageOptimizer
                 break;
         }
 
-        canvas.DrawBitmap(decoded, 0, 0);
+        // 1:1 绘制且仅做正交变换，默认的最近邻采样不会引入插值偏差。
+        canvas.DrawBitmap(decoded, 0, 0, SKSamplingOptions.Default);
         var oriented = new SKBitmap(info);
         using SKImage image = surface.Snapshot();
         return image.ReadPixels(info, oriented.GetPixels(), info.RowBytes, 0, 0) ? oriented : null;
