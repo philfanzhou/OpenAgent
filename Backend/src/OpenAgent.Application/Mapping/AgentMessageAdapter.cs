@@ -27,7 +27,24 @@ internal static class AgentMessageAdapter
 
     internal static ChatMessage? FromStored(ConversationMessage message)
     {
-        Microsoft.Extensions.AI.ChatRole? role = message.Role.ToLowerInvariant() switch
+        Microsoft.Extensions.AI.ChatRole? role = MapRole(message);
+        if (role == null)
+        {
+            return null;
+        }
+
+        if (ShouldSkipStored(message, role.Value))
+        {
+            return null;
+        }
+
+        return BuildContents(message, role.Value);
+    }
+
+    /// <summary>Maps a stored role name to the provider chat role.</summary>
+    private static Microsoft.Extensions.AI.ChatRole? MapRole(ConversationMessage message)
+    {
+        return message.Role.ToLowerInvariant() switch
         {
             UserRole => Microsoft.Extensions.AI.ChatRole.User,
             AssistantRole => Microsoft.Extensions.AI.ChatRole.Assistant,
@@ -35,11 +52,13 @@ internal static class AgentMessageAdapter
             SummaryRole => Microsoft.Extensions.AI.ChatRole.Assistant,
             _ => null
         };
-        if (role == null)
-        {
-            return null;
-        }
+    }
 
+    /// <summary>Tells whether a stored message cannot form a valid request message.</summary>
+    private static bool ShouldSkipStored(
+        ConversationMessage message,
+        Microsoft.Extensions.AI.ChatRole role)
+    {
         // 空 user/summary 行在 wire 上只能序列化为 content:""（部分网关拒绝）；
         // 缺失 CallId 的 tool 行会被 provider 映射整条丢弃并破坏 tool_calls 配对。
         // 两者都无法构成有效请求消息，加载时直接跳过。
@@ -47,14 +66,22 @@ internal static class AgentMessageAdapter
             && (role == Microsoft.Extensions.AI.ChatRole.User
                 || string.Equals(message.Role, SummaryRole, StringComparison.OrdinalIgnoreCase)))
         {
-            return null;
+            return true;
         }
         if (role == Microsoft.Extensions.AI.ChatRole.Tool
             && string.IsNullOrWhiteSpace(message.ToolCallId))
         {
-            return null;
+            return true;
         }
 
+        return false;
+    }
+
+    /// <summary>Builds the provider chat message for a stored message.</summary>
+    private static ChatMessage? BuildContents(
+        ConversationMessage message,
+        Microsoft.Extensions.AI.ChatRole role)
+    {
         string content = string.Equals(
             message.Role,
             SummaryRole,
@@ -67,7 +94,7 @@ internal static class AgentMessageAdapter
             contents.Add(new TextContent(content));
         }
 
-        var chatMessage = new ChatMessage(role.Value, contents);
+        var chatMessage = new ChatMessage(role, contents);
         if (role == Microsoft.Extensions.AI.ChatRole.Tool
             && !string.IsNullOrEmpty(message.ToolCallId))
         {
