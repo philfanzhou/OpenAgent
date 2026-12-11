@@ -33,8 +33,6 @@ public static class AuditActivityEnrichment
 
         foreach (KeyValuePair<string, string> attribute in turn.ToAuditAttributes())
         {
-            // SetTag 不覆盖已有值以外的行为；重复设置同名标签会覆盖旧值，
-            // 因此只在轮次开始时设置一次，后续中间件不重复写入。
             activity.SetTag(attribute.Key, attribute.Value);
         }
         // 登录名让审计台的用户列显示域账号而不是平台内部的用户 UUID；
@@ -49,8 +47,7 @@ public static class AuditActivityEnrichment
     }
 
     /// <summary>
-    /// 把 Agent 的可读名称写入当前 Activity。审计网关优先取它（低于 agent_id
-    /// 的编号）作为标签值，审计台 Agent 列由此显示名称而不是 agent-xxxx 编号。
+    /// 把 Agent 的可读名称写入当前 Activity 的 openagent.agent_name 标签。
     /// </summary>
     public static void PublishAgentName(string? agentName)
     {
