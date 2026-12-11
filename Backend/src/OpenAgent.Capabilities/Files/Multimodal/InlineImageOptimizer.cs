@@ -108,8 +108,7 @@ internal class InlineImageOptimizer
         using SKBitmap? source = DecodeOriented(sourceData, origin);
         if (source is null || source.Width <= 0 || source.Height <= 0)
         {
-            throw new InlineImageRejectedException(
-                $"Inline image '{asset.FileId}' rejected: image data could not be decoded.");
+            throw Rejected(asset.FileId, "image data could not be decoded.");
         }
 
         double scale = Math.Min(
@@ -123,8 +122,7 @@ internal class InlineImageOptimizer
         using var resized = new SKBitmap(targetInfo);
         if (!source.ScalePixels(resized, DownscaleSampling))
         {
-            throw new InlineImageRejectedException(
-                $"Inline image '{asset.FileId}' rejected: image resize failed.");
+            throw Rejected(asset.FileId, "image resize failed.");
         }
 
         byte[] encoded = Encode(asset, resized, NormalizeMediaType(asset.MediaType));
@@ -214,15 +212,13 @@ internal class InlineImageOptimizer
         using SKCodec? codec = SKCodec.Create(sourceData);
         if (codec is null)
         {
-            throw new InlineImageRejectedException(
-                $"Inline image '{fileId}' rejected: content is not a recognizable image (declared {declared}).");
+            throw Rejected(fileId, $"content is not a recognizable image (declared {declared}).");
         }
 
         string actual = MapMediaType(codec.EncodedFormat);
         if (!string.Equals(actual, declared, StringComparison.OrdinalIgnoreCase))
         {
-            throw new InlineImageRejectedException(
-                $"Inline image '{fileId}' rejected: declared {declared} but actual content is {actual}; only content-verified PNG/JPEG/WebP images are inlined.");
+            throw Rejected(fileId, $"declared {declared} but actual content is {actual}; only content-verified PNG/JPEG/WebP images are inlined.");
         }
 
         width = codec.Info.Width;
@@ -230,22 +226,19 @@ internal class InlineImageOptimizer
         origin = codec.EncodedOrigin;
         if (width <= 0 || height <= 0)
         {
-            throw new InlineImageRejectedException(
-                $"Inline image '{fileId}' rejected: malformed image header (missing dimensions).");
+            throw Rejected(fileId, "malformed image header (missing dimensions).");
         }
 
         long pixels = (long)width * height;
         if (pixels > _options.InlineImageMaxPixels)
         {
-            throw new InlineImageRejectedException(
-                $"Inline image '{fileId}' rejected: {width}x{height} = {pixels} pixels exceeds the per-frame limit {_options.InlineImageMaxPixels} (FileAssets:InlineImageMaxPixels).");
+            throw Rejected(fileId, $"{width}x{height} = {pixels} pixels exceeds the per-frame limit {_options.InlineImageMaxPixels} (FileAssets:InlineImageMaxPixels).");
         }
 
         long decodedBytes = pixels * EstimatedBytesPerPixel;
         if (decodedBytes > _options.InlineImageMaxDecodedBytes)
         {
-            throw new InlineImageRejectedException(
-                $"Inline image '{fileId}' rejected: {width}x{height} ≈ {decodedBytes} decoded bytes exceeds the decode budget {_options.InlineImageMaxDecodedBytes} (FileAssets:InlineImageMaxDecodedBytes).");
+            throw Rejected(fileId, $"{width}x{height} ≈ {decodedBytes} decoded bytes exceeds the decode budget {_options.InlineImageMaxDecodedBytes} (FileAssets:InlineImageMaxDecodedBytes).");
         }
     }
 
@@ -260,12 +253,15 @@ internal class InlineImageOptimizer
         };
         if (encoded is null || encoded.Size == 0)
         {
-            throw new InlineImageRejectedException(
-                $"Inline image '{asset.FileId}' rejected: image encoding failed.");
+            throw Rejected(asset.FileId, "image encoding failed.");
         }
 
         return encoded.ToArray();
     }
+
+    /// <summary>Builds the rejection exception raised when an inline image fails validation or conversion.</summary>
+    private static InlineImageRejectedException Rejected(string fileId, string reason) =>
+        new($"Inline image '{fileId}' rejected: {reason}");
 
     private static string MapMediaType(SKEncodedImageFormat format) => format switch
     {
