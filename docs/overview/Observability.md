@@ -1,15 +1,15 @@
 # 可观测性
 
-本文是 OpenAgent 当前可观测性能力的唯一事实入口。它描述仓库内已经实现的信号、配置与责任边界；具体排障步骤见 [`../trace-troubleshoot.md`](../trace-troubleshoot.md)。
+本文是 OpenAgent 当前可观测性能力的唯一事实入口。它描述仓库内已经实现的信号、配置与责任边界；具体排障步骤见 [`../operations/trace-troubleshoot.md`](../operations/trace-troubleshoot.md)。
 
 ## 当前实现
 
 | 信号 | 应用侧实现 | 暴露方式 | 当前边界 |
 |------|------------|----------|----------|
-| 日志 | 业务代码使用 `ILogger<T>`，由 Serilog 接管；通用请求事件由 Hosting middleware 横切采集 | Console/stdout；配置 OTLP 地址后同时导出 OpenTelemetry Logs | 日志存储与查询后端由部署环境决定 |
+| 日志 | 业务代码使用 `ILogger<T>`，由 Serilog 接管；通用请求事件由 Engine/Hosting middleware 横切采集 | Console/stdout；配置 OTLP 地址后同时导出 OpenTelemetry Logs | 日志存储与查询后端由部署环境决定 |
 | Trace | OpenTelemetry ASP.NET Core、HttpClient 与服务自定义 `ActivitySource` | 配置 OTLP 地址后导出 | 仓库不内置 Collector 或 Trace 存储 |
-| Metrics | OpenTelemetry ASP.NET Core 指标、Hosting 请求指标与服务自定义 `Meter` | Prometheus `/metrics`；配置 OTLP 地址后同时导出 | 长期存储与看板由部署环境决定 |
-| Health | ASP.NET Core Health Checks | `/health`、`/ready`，兼容 `/health/live`、`/health/ready` | `ready` 用于依赖可用性，`health` 用于进程存活 |
+| Metrics | OpenTelemetry ASP.NET Core 指标、Engine/Hosting 请求指标与服务自定义 `Meter`；Engine 另订阅 .NET 运行时、Npgsql 与 ACP RPC 的 Meter，并上报已注册来源的在跑/排队轮次与保活进程数（`openagent_engine_runtime_*`，当前来源为 OpenCode） | Prometheus `/metrics`；配置 OTLP 地址后同时导出 | 长期存储与看板由部署环境决定 |
+| Health | ASP.NET Core Health Checks | 每个服务独立暴露 `/health`、`/ready`、`/health/report`，兼容 `/health/live`、`/health/ready` | 存活不依赖外部服务；就绪反映本服务依赖，报告提供安全汇总 |
 
 应用与基础设施的边界如下：
 
@@ -26,6 +26,17 @@ Meter / ASP.NET Core Metrics -> OpenTelemetry
 
 仓库不绑定 Loki、Tempo、Grafana、Prometheus Server 或 OpenTelemetry Collector。Collector 由部署环境
 单独提供；持久化、索引和查询后端也由部署环境选择。
+
+### 健康端点契约
+
+Router 和 Engine 的路径相同，但检查的是各自进程与依赖，不通过 Router 的健康端点代替 Engine 检查：
+
+- `/health`、`/health/live`：仅存活检查，纯文本；依赖故障不会把运行中的进程标记为死亡。
+- `/ready`、`/health/ready`：就绪检查，纯文本；Healthy / Degraded 返回 HTTP 200，Unhealthy 返回 HTTP 503。允许继续服务的降级不会触发摘流。
+- `/health/report`：始终返回 HTTP 200 的诊断 JSON，故障判断必须读取 `status` 和 `items[].status`，不能仅看 HTTP 状态。`service` 为 `openagent-engine` 或 `openagent-router`，每项包含 `key`、`status`、`detail`、`latencyMs`、`data`。报告不序列化异常、模型密钥或连接串，并禁止缓存。
+
+依赖检查有 5 秒上限，取消会传递给探测；模型检查不调用付费推理接口。Engine 项目详见 [Engine 健康检查](../modules/engine.md#健康检查)，Router 项目详见 [Router 健康检查](../modules/router.md#健康检查)。
+
 
 ## 服务标识与配置
 
@@ -78,18 +89,17 @@ Router 当前提供以下业务指标：
 
 ## 高频探测降噪
 
-Prometheus 抓取（`/metrics`）与健康探针（`/health`、`/ready`、`/health/live`、`/health/ready`、`/health/report`）被编排器和 Router 按秒级高频访问，但本身不携带业务语义。Hosting 层统一将这类路径排除出请求完成日志、trace tag 与 ASP.NET Core / HttpClient instrumentation 生成的 span；出站方向同样过滤 Router 对下游 readiness 端点的轮询 span。健康探针仅在返回 4xx/5xx 或抛异常时保留日志，故障信号不丢失。业务端点不受影响。
+Prometheus 抓取（`/metrics`）与健康探针（`/health`、`/ready`、`/health/live`、`/health/ready`、`/health/report`）被编排器和 Router 按秒级高频访问，但本身不携带业务语义。Engine/Hosting 层统一将这类路径排除出请求完成日志、trace tag 与 ASP.NET Core / HttpClient instrumentation 生成的 span；出站方向同样过滤 Router 对下游 readiness 端点的轮询 span。健康探针仅在返回 4xx/5xx 或抛异常时保留日志，故障信号不丢失。业务端点不受影响。
 
 ## EventId 与日志封装
 
-各模块继续通过 `LoggerMessage` 目录维护有语义的领域日志，调用处不改为重复的 `ILogger` 模板。仅删除零调用事件，并合并消息模板、级别和参数完全一致的事件。当前事件编号范围为：Router `3000–3048`、Engine（含 Host）`4000–4069`、Core 会话域 `1450–1461`
-（`AuditedCompactionStrategy` 1450–1452、`LlmInteractionRecorder` 1460–1461）。
+各模块继续通过 `LoggerMessage` 目录维护有语义的领域日志，调用处不改为重复的 `ILogger` 模板。仅删除零调用事件，并合并消息模板、级别和参数完全一致的事件。当前事件编号范围为：Router `3000–3048`、Engine（含 Host）`4000–4069`。平台压缩与模型直调记录器已删除，原 `1450–1461` 仅用于识别历史日志；当前自动压缩和模型错误由 ACP 对端执行与返回，详见 [会话文档](../modules/conversation.md)。
 
 Router 的 Provider 可观测性事件在 Information 级别记录请求/响应方法、URI、状态码和 Header；请求/响应体为 Debug 级别、限长并对敏感 Header 脱敏。YARP 转发记录最终发送到 Provider 的请求 Header 和下游响应 Header，不缓冲流式响应体。
 
 ## 扩展原则
 
-1. 通用请求日志与 OpenAgent Trace tag 由 Hosting middleware 横切采集；HTTP 请求量与耗时直接使用 ASP.NET Core instrumentation，业务代码不重复写生命周期埋点或 SDK 已有指标。
+1. 通用请求日志与 OpenAgent Trace tag 由 Engine/Hosting middleware 横切采集；HTTP 请求量与耗时直接使用 ASP.NET Core instrumentation，业务代码不重复写生命周期埋点或 SDK 已有指标。
 2. 业务代码只保留领域决策、降级和异常等有语义事件，并只依赖 `ILogger<T>`、`ActivitySource` 和 `Meter`，不直接依赖具体观测后端。
 3. Logs、Traces 和 Metrics 都可统一通过 OTLP 交给部署侧 Collector；Console 和 Prometheus Pull 仍作为独立本地/拉取出口。
 4. 应用不包含供应商专用存储 exporter；新增自定义 Meter 时必须将其名称配置为服务的 `OpenTelemetrySource`。

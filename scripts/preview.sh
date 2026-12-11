@@ -9,15 +9,17 @@ set -euo pipefail
 #   wsl -e bash -lc 'cd <worktree> && bash scripts/preview.sh status'
 #   wsl -e bash -lc 'cd <worktree> && bash scripts/preview.sh cleanup'
 #
-# 每个预览起 engine + router + chat + runner，复用主 openagent 栈的 postgres/redis/minio
+# 每个预览起 engine + router + chat，复用主 openagent 栈的 postgres/redis/minio
 # （经 host.docker.internal 直连，宿主端口以运行中容器为准）。
-# 端口经 flock 原子分配；每个预览的 Runner API key 生成后持久化在 .preview/<slug>.runnerkey。
+# 端口经 flock 原子分配。
 # 支持多个 agent 并发开预览不冲突。
 
 PREVIEW_DIR=".preview"
 LOCK_FILE="$PREVIEW_DIR/lock"
 ALLOC_FILE="$PREVIEW_DIR/allocations"
 COMPOSE_FILE="deploy/openagent/preview.compose.yml"
+OPENAGENT_CHAT_REF="$(cat deploy/openagent/chat-image)"
+export OPENAGENT_CHAT_REF
 
 # 端口区间（避开主实例 engine 5208 / router 5001 / chat 8081）
 ENGINE_BASE=5210
@@ -30,7 +32,6 @@ REDIS_DB_MAX=15
 
 # 共享基础设施宿主端口（由 read_infra_ports 覆盖，仅 up 需要）
 pg_port=5432
-redis_port=6379
 minio_port=9000
 
 die() { echo "error: $*" >&2; exit 1; }
@@ -70,20 +71,9 @@ read_infra_ports() {
   minio_name="$(infra_container minio)" \
     || die "共享基础设施容器 (minio) 未运行。请先在主 openagent 栈启动基础设施后再开预览。"
   pg_port="$(host_publish_port "$pg_name" 5432)"
-  redis_port="$(host_publish_port "$redis_name" 6379)"
   minio_port="$(host_publish_port "$minio_name" 9000)"
-  [[ -n "$pg_port" && -n "$redis_port" && -n "$minio_port" ]] \
-    || die "无法读取共享基础设施的宿主端口(postgres/redis/minio)"
-}
-
-# 每个预览的 Runner API key 生成一次并持久化，重启预览复用同一 key。
-ensure_runner_key() {
-  local slug="$1"
-  local keyfile="$PREVIEW_DIR/$slug.runnerkey"
-  if [[ ! -s "$keyfile" ]]; then
-    (umask 077; openssl rand -hex 32 >"$keyfile")
-  fi
-  cat "$keyfile"
+  [[ -n "$pg_port" && -n "$minio_port" ]] \
+    || die "无法读取共享基础设施的宿主端口(postgres/minio)"
 }
 
 write_env_file() {
@@ -98,9 +88,7 @@ PREVIEW_ROUTER_PORT=$router_port
 PREVIEW_CHAT_PORT=$chat_port
 PREVIEW_REDIS_DB=$redis_db
 OPENAGENT_POSTGRES_PORT=$pg_port
-OPENAGENT_REDIS_PORT=$redis_port
 OPENAGENT_MINIO_PORT=$minio_port
-OPENAGENT_RUNNER_API_KEY=$(ensure_runner_key "$slug")
 OPENAGENT_OTLP_ENDPOINT=http://host.docker.internal:4317
 OPENAGENT_SHARE_PUBLIC_BASE_URL=http://localhost:$engine_port
 EOF
@@ -126,6 +114,12 @@ used_ports() { awk -F'\t' -v c="$1" 'NR>0 {print $c}' "$ALLOC_FILE" 2>/dev/null 
 cmd_up() {
   local slug="$2"
   validate_slug "$slug"
+  local opencode_version_file opencode_version
+  opencode_version_file="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)/Backend/opencode.version"
+  [[ -f "$opencode_version_file" ]] || die "OpenCode version file does not exist: $opencode_version_file"
+  opencode_version="${OPENAGENT_OPENCODE_VERSION:-$(tr -d '[:space:]' < "$opencode_version_file")}"
+  [[ "$opencode_version" =~ ^([0-9]+\.[0-9]+\.[0-9]+|latest)$ ]] \
+    || die "invalid OpenCode version '$opencode_version' (expected strict semver, or latest via OPENAGENT_OPENCODE_VERSION override)"
   ensure_preview_dir
   read_infra_ports
 
@@ -158,7 +152,9 @@ cmd_up() {
 
   echo "==> 构建并启动预览 '$slug' (engine=$engine_port router=$router_port chat=$chat_port redis_db=$redis_db)"
   docker compose -f "$COMPOSE_FILE" --env-file "$PREVIEW_DIR/$slug.env" \
-    -p "openagent-preview-$slug" up -d --build
+    -p "openagent-preview-$slug" build --build-arg "OPENCODE_VERSION=$opencode_version"
+  docker compose -f "$COMPOSE_FILE" --env-file "$PREVIEW_DIR/$slug.env" \
+    -p "openagent-preview-$slug" up -d --no-build
 
   local i
   for i in $(seq 1 90); do
@@ -206,7 +202,7 @@ cmd_down() {
   grep -vP "^${slug}\t" "$ALLOC_FILE" >"$ALLOC_FILE.tmp" 2>/dev/null || true
   mv "$ALLOC_FILE.tmp" "$ALLOC_FILE" 2>/dev/null || true
   flock -u 9
-  rm -f "$PREVIEW_DIR/$slug.env" "$PREVIEW_DIR/$slug.runnerkey"
+  rm -f "$PREVIEW_DIR/$slug.env"
 
   echo "预览 '$slug' 已销毁，槽位已释放 (engine=$engine_port router=$router_port chat=$chat_port redis_db=$redis_db)。"
 }
@@ -243,7 +239,7 @@ cmd_cleanup() {
       grep -vP "^${slug}\t" "$ALLOC_FILE" >"$ALLOC_FILE.tmp" 2>/dev/null || true
       mv "$ALLOC_FILE.tmp" "$ALLOC_FILE" 2>/dev/null || true
       flock -u 9
-      rm -f "$PREVIEW_DIR/$slug.env" "$PREVIEW_DIR/$slug.runnerkey"
+      rm -f "$PREVIEW_DIR/$slug.env"
       removed=1
     fi
   done <<<"$lines"

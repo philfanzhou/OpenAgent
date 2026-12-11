@@ -9,10 +9,10 @@
 
 ## 输入参数
 - `module`: 要测试的模块，可选值：
-  - `core` — OpenAgent.Core（类库 + xunit 单元测试）
+  - `application` — OpenAgent.Application（类库 + xunit 单元测试）
   - `engine` — OpenAgent.Engine（引擎 + xunit 单元测试）
   - `router` — OpenAgent.Router（网关 + xunit 单元测试）
-  - `hosting` — OpenAgent.Hosting（共享宿主 + xunit 单元测试）
+  - `capabilities` — OpenAgent.Capabilities（业务能力 + xunit 单元测试）
   - `all`（默认）— 全部模块
 
 ## 工作流程
@@ -21,10 +21,10 @@
 
 | 参数值 | Solution 路径 | 说明 |
 |--------|--------------|------|
-| `core` | `Backend/OpenAgent.sln` | xunit |
+| `application` | `Backend/OpenAgent.sln` | xunit |
 | `engine` | `Backend/OpenAgent.sln` | xunit |
 | `router` | `Backend/OpenAgent.sln` | xunit |
-| `hosting` | `Backend/OpenAgent.sln` | xunit |
+| `capabilities` | `Backend/OpenAgent.sln` | xunit |
 | `all` | `Backend/OpenAgent.sln` | 全部模块 |
 
 ### 步骤 2: 构建
@@ -48,10 +48,8 @@ dotnet test <sln-path> --no-build
 
 默认测试套件不依赖任何外部服务。两批测试默认跳过，仅由环境变量开启：
 
-- `OpenAgent.Runner.Tests` 的 `[BubblewrapFact]`（Bubblewrap 沙箱执行）需 Linux + `RUN_CODEACT_BWRAP_TESTS=1`，CI 的 codeact job 在 Linux 上运行；
-- `OpenAgent.Core.Tests` 的 `[RunnerIntegrationFact]`（连接真实 Runner）需 `RUN_CODEACT_RUNNER_TESTS=1` + `CODEACT_TEST_RUNNER_ENDPOINT/KEY`。
 
-容器级/发布产物级验证由 `scripts/` 下的冒烟脚本承担（`test-codeact-runner.py`、`test-bubblewrap-basic.sh`），不属于 `dotnet test` 范围。
+容器级/发布产物级验证由 `scripts/` 下的冒烟脚本承担，不属于 `dotnet test` 范围。
 
 ### 步骤 4: 如有测试失败
 - 提取失败测试名称和错误信息
@@ -59,7 +57,7 @@ dotnet test <sln-path> --no-build
 
 ## 注意
 - 全部测试项目使用 **xunit + Moq**；默认 `dotnet test Backend/OpenAgent.sln` 无需 Docker、PostgreSQL、Redis 等外部服务
-- 依赖真实容器的集成测试已移除（见 `Backend/tests/README.md`）；沙箱/真 Runner 测试由环境变量门控（见 3b）
+- 依赖真实容器的集成测试已移除（见 `Backend/tests/README.md`）；真实 OpenCode 进程测试由环境变量门控（见 3b）
 - **真 E2E 测试**（连接真实 Redis + LLM）需要单独配置，见 `e2e-test` 技能
 - Agent 根据改动范围自主决定调用哪些模块（改 `.cs` → 单测；改 Contracts → 全量）
 - 所有路径相对于仓库根目录 `<repository-root>`

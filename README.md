@@ -1,75 +1,163 @@
-# OpenAgent Backend
+# OpenAgent
 
-OpenAgent 后端仓库：基于 .NET 8.0 的多服务 Agent 平台（C#, ASP.NET Core）。本仓库由原 OpenAgent 单体仓库拆分而来，包含全部后端服务、测试、文档、部署配置，以及原仓库根目录的工程配置（`AGENTS.md`、`.agent/`、`.github/`、`scripts/`，由本仓库负责维护）。前端工作台见 OpenAgent-Frontend 仓库（Vue 3 + TypeScript + Vite，原 `Frontend/OpenAgent.Chat` 原样拆出）。
+OpenAgent 是基于 .NET 10 与 ASP.NET Core 的多服务 Agent 平台：后端服务位于 `Backend/`，Chat 工作台前端位于 [OpenAgent.Chat](https://github.com/philfanzhou/OpenAgent.Chat)。平台通过独立的单包 ACP SDK 驱动 [OpenCode](docs/integrations/opencode-runtime.md) 执行聊天推理，围绕会话提供 Skill、MCP、RAG、代码执行等能力集成，并配套认证、多租户、网关路由与容器化部署方案。
 
-> 原 monorepo 根 README 已原样归档至 [docs/archive/monorepo-root-README.md](docs/archive/monorepo-root-README.md)。
+## 功能特性
 
-## 模块结构
+**执行与会话**
 
+- 执行管线与统一错误处理：请求验证、追踪审计、错误分类与错误码（[Execution](docs/modules/execution.md)）
+- HTTP/SSE 流式推理输出，OpenCode 子进程逐轮工具迭代
+- 会话与消息持久化（写穿透）、交互日志、长上下文压缩与压缩恢复（[Conversation](docs/modules/conversation.md)）
+- Agent / 模型配置存于数据库，支持配置热重载（[Engine](docs/modules/engine.md)）
+
+**能力集成**
+
+- Skill 目录与 Skill 包物化、内置工具与调用授权（[Capabilities](docs/modules/capabilities.md)）
+- MCP Server 工具发现、调用与资源读取；外部 server 经 ACP 透传给 harness 原生连接（[MCP](docs/integrations/mcp-server.md)）
+- RAG 检索增强，对接 Qdrant / RagFlow（[RAG](docs/integrations/rag-service.md)）
+- 代码执行由 OpenCode 原生工具承担，宿主通过 AllowedNativeTools 显式放行（[OpenCode](docs/integrations/opencode-runtime.md)）
+
+**安全与多租户**
+
+- 认证：生产 OIDC（Authorization Code + PKCE）/ JWT Bearer，开发态 Basic 与 API Key（[Security](docs/modules/security.md)）
+- 权限评估、租户校验与模型授权
+
+**网关与运维**
+
+- Router：意图选路、Redis 服务发现索引、故障回退、限流降级与就绪探测（[Router](docs/modules/router.md)）
+- 健康检查（Live / Ready）、优雅停机、服务注册与心跳
+- 可观测性：日志、追踪与排障指引（[Observability](docs/overview/Observability.md)）
+- 容器化部署与并行预览环境（[部署指南](docs/operations/deployment.md)）
+
+**Chat 工作台**
+
+- Vue 3 单页工作台：会话管理、流式渲染、健康检查页，支持 Router 接入或直连 Engine 联调（[Chat Workspace](docs/modules/chat-workspace.md)）
+
+## 系统架构
+
+```text
+Chat（浏览器）→ Router（HTTP 网关）→ Engine.Host（HTTP/SSE 宿主）
+                                      ├─ Application：执行协调、会话、模型授权与工具适配
+                                      ├─ Capabilities：文件、RAG、内置工具、调用授权
+                                      ├─ Runtime：ACP SDK → OpenCode 子进程 → LLM API
+                                      ├─ Engine：配置、注册、心跳与热重载
+                                      │    └─ Hosting：共享认证、身份与遥测（Router 也使用）
+                                      └─ Framework：PostgreSQL、Redis 存储实现
+OpenCode → 本轮 MCP 桥 → Application 平台工具 / 外部 MCP
+Application → Capabilities → RAG（外部服务）
+Contracts：跨项目的纯接口、配置、DTO 与无 SDK 的能力定义
 ```
-├── OpenAgent.sln                  统一解决方案
-├── Directory.Build.props          编译约束（TFM、Nullable、ImplicitUsings）
-├── Directory.Packages.props       集中包版本管理（Central Package Management）
-├── global.json                    .NET SDK 版本锁定
-├── AGENTS.md                      AI 编码入口（原 monorepo 根配置）
-├── .agent/                        技能与规则索引（原 monorepo 根配置）
-├── .github/                       CI 与仓库配置（原 monorepo 根配置）
-├── scripts/                       构建/镜像脚本（原 monorepo 根配置）
-├── src/
-│   ├── OpenAgent.Contracts/       共享接口、模型、DTO（纯契约层）
-│   ├── OpenAgent.Core/            核心逻辑（执行引擎、能力、会话抽象、安全）
-│   ├── OpenAgent.Engine/          Engine 服务（Redis 注册、健康检查、热更新、配置热重载）
-│   ├── OpenAgent.Engine.Host/     ASP.NET Core 宿主（端点、中间件、流式传输）
-│   ├── OpenAgent.Hosting/         共享 DI、认证、Redis 与 OpenTelemetry 注册扩展
-│   ├── OpenAgent.Infrastructure/  持久化实现（PostgreSQL+EF Core、Redis 写穿缓存、分布式锁）
-│   ├── OpenAgent.Runner/          Runner 沙箱、工作区与资源清理
-│   └── OpenAgent.Router/          网关服务（路由、意图识别、限流、租户隔离）
-├── tests/                         各模块测试（Architecture / Contracts / Core / Engine / Hosting / Infrastructure / Router / Runner）
-├── docs/                          文档中心（原仓库 docs/ 全量保留）
-└── deploy/                        部署配置（基础设施与服务 docker-compose、Keycloak realm、Nginx 模板）
+
+后端项目按功能与依赖边界拆分，项目引用白名单由架构测试（`Backend/tests/OpenAgent.Architecture.Tests/`）强制检查：
+
+| 项目 | 职责 |
+|---|---|
+| `OpenAgent.Contracts` | 共享接口、配置、DTO 与不含 SDK 的能力定义 |
+| `OpenAgent.Application` | 执行协调、会话、模型授权、工具适配与组合入口 |
+| `OpenAgent.Capabilities` | 文件、RAG、Skill 目录、内置工具、调用授权 |
+| `OpenAgent.Engine` | 配置、Redis 注册、热重载；Hosting/ 内为共享认证与遥测 |
+| `OpenAgent.Engine.Host` | HTTP/SSE、管理端点与最终组合根 |
+| `OpenAgent.Runtime` | ACP/OpenCode 平台驱动、事件与每轮 MCP 桥（不打包） |
+| `OpenAgent.Runtime.Acp` | 独立单包 ACP SDK，不引用平台模块 |
+| `OpenAgent.Framework` | EF Core、PostgreSQL、Redis 存储实现 |
+| `OpenAgent.Router` | 路由、转发、限流与入口认证 |
+
+各模块使用同名 `.Tests` 项目。调用边界、数据主责与功能范围的权威说明见 [系统上下文](docs/overview/SystemContext.md)。
+
+## 技术栈
+
+| 层 | 技术 |
+|---|---|
+| 后端 | .NET 10（SDK `10.0.100`）、ASP.NET Core、EF Core |
+| 前端 | Vue 3、TypeScript、Vite、Element Plus、pnpm |
+| 数据库 | PostgreSQL（会话、消息、配置与文件资产元数据） |
+| 缓存与协调 | Redis（缓存、服务发现、分布式协调与配置通知） |
+| 对象存储 | S3 兼容存储，本地使用 MinIO（文件字节与 Skill 包） |
+| 推理执行 | OpenCode（ACP 协议）、Microsoft.Extensions.AI |
+| 身份认证 | Keycloak / 企业 IdP（OIDC + PKCE、JWT） |
+| 部署 | Docker Compose、Nginx |
+
+## 仓库结构
+
+```text
+Backend/
+├── src/                后端源码（见上方项目表）
+├── tests/              各模块测试 + 架构测试
+└── OpenAgent.sln
+docs/                     功能域、集成、数据库、API 与排障文档
+deploy/
+├── infrastructure/       PostgreSQL、Redis、MinIO、Keycloak 编排
+├── openagent/            Engine、Router、Chat 编排
+└── nginx/                独立入口、网络与环境模板
+scripts/                  构建、部署、预览与测试脚本
+.agent/                   AI 技能、编码与文档规范
 ```
 
-> 项目名前缀 `OpenAgent.*` 与文件夹前缀对齐。依赖方向：Core → Contracts；Engine → Core/Contracts；Infrastructure、Hosting、Runner → Contracts；Router → Hosting/Contracts；Engine.Host 组装下层。不可反向。
+## 快速开始
 
-## 构建与测试
+### 环境要求
+
+- .NET 10 SDK（版本由 `global.json` 固定）
+- Node.js + pnpm（前端）
+- Docker 与 Docker Compose（完整部署）
+
+### 后端构建与测试
 
 ```bash
-dotnet build OpenAgent.sln
-dotnet test OpenAgent.sln
+dotnet build Backend/OpenAgent.sln
+dotnet test Backend/OpenAgent.sln
 ```
 
-- 包版本统一在 `Directory.Packages.props` 管理，`.csproj` 中不写 `Version`。
-- `InternalsVisibleTo` 用于测试访问 — 在假设 `internal` 可见性前先检查 `.csproj`。
-- 警告不全局压制；仅对预览/实验性 API（MAAI001/OPENAI001）做必要 NoWarn。
-- Runner 沙箱执行测试为 `BubblewrapFact` 环境门控（Linux Bubblewrap）。
+### 前端本地开发
 
-> 注：`scripts/` 与 `AGENTS.md` 中的路径描述来自原 monorepo（如 `Backend/OpenAgent.sln`、`Frontend/OpenAgent.Chat`），在本仓库中对应根目录的 `OpenAgent.sln`，前端见 OpenAgent-Frontend 仓库。
+```bash
+git clone https://github.com/philfanzhou/OpenAgent.Chat.git ../OpenAgent.Chat
+cd ../OpenAgent.Chat
+pnpm install
+pnpm dev
+```
 
-## 与前端的边界
+登录页默认连接 Router `http://localhost:5001`。Development 模式可填写任意非空账号密码建立 Basic 联调身份；Production 使用企业 IdP 的 OIDC，详见 [Chat README](https://github.com/philfanzhou/OpenAgent.Chat#readme)。
 
-- 前端通过 Router（生产入口）或直连 Engine（仅开发联调）访问后端 REST/SSE 接口。
-- 接口契约与安全边界见 [`docs/modules/`](docs/modules/README.md) 与 [`docs/overview/`](docs/overview/)。
-- 前端仓库：OpenAgent-Frontend。
+### 本地部署
 
-## 文档中心
+使用 Docker Compose 启动基础设施（PostgreSQL、Redis、MinIO、Keycloak）与平台服务（Engine、Router、Chat、Nginx）：
 
-所有正式文档统一位于 `docs/`（自原仓库原样保留）：
+```bash
+scripts/deploy.sh init  # 填写 deploy/openagent/ 与 deploy/nginx/ 的配置
+# 按 docs/operations/deployment.md 单独准备基础设施
+scripts/build-images.sh
+scripts/deploy.sh
+```
 
-| 目录 | 内容 |
-|------|------|
-| `docs/overview/` | 系统上下文、设计、流程、数据所有权 |
-| `docs/modules/` | 功能域详细文档（execution、conversation、capabilities、security、engine、chat-workspace） |
-| `docs/integrations/` | 外部依赖集成（LLM、Redis、PostgreSQL、MCP、RAG） |
-| `docs/database/` | 数据存储唯一事实源 |
-| `docs/decisions/` | 架构决策（ADR） |
-| `docs/planning/TODO.md` | 当前任务、状态、依赖与验收的唯一入口 |
-| `docs/archive/` | 历史方案与已整合的旧文档（含拆分前的 monorepo 根 README） |
-| `docs/test-reports/` | 实测结果与验证记录 |
+启动步骤、认证配置、环境变量、数据卷与镜像更新见 [部署指南](docs/operations/deployment.md)；本地预览脚本见 [本地预览](docs/operations/local-preview.md)。
 
-## 部署
+## 测试
 
-入口见 [`deploy/README.md`](deploy/README.md)：基础设施 compose（PostgreSQL、Redis、MinIO、Keycloak）、服务 compose（Engine、Runner、Router、Chat、Nginx）与环境变量模板。
+- 后端：`dotnet test Backend/OpenAgent.sln`，测试分层见 [Backend/tests/README.md](Backend/tests/README.md)
+- 前端：`pnpm test`（Vitest）与 `pnpm build`（含类型检查）
+- 架构门禁：模块引用白名单与前端 import 依赖均有测试检查，不应通过扩大白名单绕过
 
-## License
+## 文档导航
 
-见 [LICENSE](LICENSE)。
+| 入口 | 内容 |
+|---|---|
+| [开发指南](docs/overview/DevelopmentGuide.md) | 模块目录、修改边界、接口协作与测试入口 |
+| [任务清单](docs/planning/TODO.md) | P0/P1/P2、剩余模块拆分、已有 PR 集成与验收 |
+| [系统上下文](docs/overview/SystemContext.md) | 当前服务拓扑、功能范围与数据依赖 |
+| [功能域索引](docs/modules/README.md) | execution、conversation、capabilities、security、engine、router、chat-workspace |
+| [集成索引](docs/integrations/README.md) | LLM、Redis、PostgreSQL、MCP、RAG、Keycloak 等外部依赖 |
+| [文档中心](docs/README.md) | 功能域、集成、数据库、API 与排障导航 |
+| [部署指南](docs/operations/deployment.md) | 启动、认证、变量、镜像更新与数据卷 |
+
+## 参与开发
+
+- 编码规范：[coding-conventions.md](.agent/rules/coding-conventions.md)（机器可检查部分下沉到 `.editorconfig` 与 `Directory.Build.props`）
+- 文档规范：[doc-standards.md](.agent/rules/doc-standards.md)；正式文档统一放 `docs/`，源码目录不散放 README
+- AI 辅助开发工作流：[.agent/README.md](.agent/README.md)
+- 包版本统一在 `Backend/Directory.Packages.props` 管理，`.csproj` 中不写 `Version`
+
+## 许可证
+
+[MIT](LICENSE)
