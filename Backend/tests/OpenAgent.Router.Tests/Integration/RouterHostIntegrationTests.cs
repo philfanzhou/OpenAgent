@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text;
+using Microsoft.Extensions.Hosting;
 using Xunit;
 
 namespace OpenAgent.Router.Tests.Integration;
@@ -271,6 +272,56 @@ public sealed class RouterHostIntegrationTests : IClassFixture<RouterHostFixture
             Assert.Equal(HttpStatusCode.OK, next.StatusCode);
             Assert.Contains("primary-engine", body, StringComparison.Ordinal);
         }
+    }
+
+    // Outside Development there is no generic management proxy, so each role-access route has to be forwarded by name.
+    [Theory]
+    [InlineData("GET", "/api/v1/admin/role-access/configuration")]
+    [InlineData("GET", "/api/v1/admin/role-access/users")]
+    [InlineData("GET", "/api/v1/admin/role-access/users/summary")]
+    [InlineData("POST", "/api/v1/admin/role-access/roles")]
+    [InlineData("POST", "/api/v1/admin/role-access/invitations")]
+    [InlineData("PUT", "/api/v1/admin/role-access/users/11111111-1111-1111-1111-111111111111")]
+    [InlineData("PUT", "/api/v1/admin/role-access/invitations/11111111-1111-1111-1111-111111111111")]
+    [InlineData("DELETE", "/api/v1/admin/role-access/invitations/11111111-1111-1111-1111-111111111111")]
+    [InlineData("PUT", "/api/v1/admin/role-access/agents/default")]
+    public async Task RoleAccess_EveryRoute_ReachesTheEngineOutsideDevelopment(string method, string path)
+    {
+        using RouterApplicationFactory factory = _fixture.CreateFactory(environment: Environments.Production);
+        using HttpClient client = factory.CreateClient();
+        using HttpRequestMessage request = new(new HttpMethod(method), path);
+        AddAuthentication(request);
+
+        using HttpResponseMessage response = await client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        Assert.Equal(path, _fixture.PrimaryEngine.LastRoleAccessPath);
+        Assert.Equal(method, _fixture.PrimaryEngine.LastRoleAccessMethod);
+        Assert.StartsWith("Basic ", _fixture.PrimaryEngine.LastRoleAccessAuthorization, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Admin_OtherManagementRoutes_AreNotForwardedOutsideDevelopment()
+    {
+        using RouterApplicationFactory factory = _fixture.CreateFactory(environment: Environments.Production);
+        using HttpClient client = factory.CreateClient();
+        using HttpRequestMessage request = new(HttpMethod.Get, "/api/v1/admin/llm");
+        AddAuthentication(request);
+
+        using HttpResponseMessage response = await client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task RoleAccess_WithoutAuthentication_ReturnsUnauthorized()
+    {
+        using RouterApplicationFactory factory = _fixture.CreateFactory(environment: Environments.Production);
+        using HttpClient client = factory.CreateClient();
+
+        using HttpResponseMessage response = await client.GetAsync("/api/v1/admin/role-access/users/summary");
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
     }
 
     [Fact]

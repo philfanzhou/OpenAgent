@@ -1,0 +1,74 @@
+using OpenAgent.Contracts.Configuration;
+
+namespace OpenAgent.Contracts.Security;
+
+public sealed record SsoIdentity(string Issuer, string Subject);
+
+public sealed record AccessRole(Guid Id, string Name);
+
+/// <summary>A signed-in SSO user, or a pre-assignment waiting for its first login when <see cref="Pending"/> is set.</summary>
+public sealed record UserRoleAssignment(
+    Guid Id, string Username, string? Email, Guid? RoleId, long Revision, bool Pending, string? Issuer, string? Subject);
+
+public sealed record UserRolePage(IReadOnlyList<UserRoleAssignment> Users, bool HasMore);
+
+public sealed record RoleMemberCount(Guid RoleId, int Count);
+
+public sealed record UserRoleSummary(int Total, int Unassigned, int Pending, IReadOnlyList<RoleMemberCount> Roles);
+
+public sealed record AgentRolePolicy(string AgentId, bool Restricted, IReadOnlyList<Guid> RoleIds, long Revision);
+
+public sealed record RoleAccessConfiguration(
+    IReadOnlyList<AccessRole> Roles,
+    IReadOnlyList<AgentSummary> Agents,
+    IReadOnlyList<AgentRolePolicy> Policies);
+
+public enum RoleAccessWriteResult
+{
+    Saved,
+    InvalidRole,
+    NotFound,
+    Conflict
+}
+
+public interface IRoleAccessStore
+{
+    /// <summary>Registers the SSO user and returns whether they are the tenant's role administrator.</summary>
+    Task<bool> RegisterSsoUserAsync(string tenantId, SsoIdentity identity, string username, string? email = null,
+        CancellationToken cancellationToken = default);
+
+    Task<bool> IsAdministratorAsync(string tenantId, SsoIdentity identity,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Lists signed-in users and pending pre-assignments together, ordered by username.</summary>
+    Task<UserRolePage> ListUsersAsync(string tenantId, string? search, Guid? roleId, bool unassigned, int skip,
+        int take, CancellationToken cancellationToken = default);
+
+    Task<UserRoleSummary> SummarizeUsersAsync(string tenantId, CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<AccessRole>> ListRolesAsync(string tenantId, CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<AgentRolePolicy>> ListPoliciesAsync(string tenantId,
+        CancellationToken cancellationToken = default);
+
+    Task<AccessRole?> CreateRoleAsync(string tenantId, string name, CancellationToken cancellationToken = default);
+
+    Task<RoleAccessWriteResult> SetUserRoleAsync(string tenantId, Guid userId, Guid? roleId, long expectedRevision,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Pre-assigns a role to a login that has not signed in yet; Conflict when the login is already listed.</summary>
+    Task<RoleAccessWriteResult> CreateInvitationAsync(string tenantId, string login, Guid roleId,
+        CancellationToken cancellationToken = default);
+
+    Task<RoleAccessWriteResult> SetInvitationRoleAsync(string tenantId, Guid invitationId, Guid roleId,
+        CancellationToken cancellationToken = default);
+
+    Task<bool> DeleteInvitationAsync(string tenantId, Guid invitationId,
+        CancellationToken cancellationToken = default);
+
+    Task<RoleAccessWriteResult> SavePolicyAsync(string tenantId, AgentRolePolicy policy,
+        CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<string>> FindDeniedAgentsAsync(
+        string tenantId, SsoIdentity? identity, string[] agentIds, CancellationToken cancellationToken = default);
+}

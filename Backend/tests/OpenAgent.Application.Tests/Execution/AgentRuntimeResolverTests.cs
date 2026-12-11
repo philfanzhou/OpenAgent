@@ -1,3 +1,5 @@
+using Moq;
+using OpenAgent.Contracts.Requests;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Conversation;
 using OpenAgent.Contracts.Security;
@@ -110,12 +112,47 @@ public sealed class AgentRuntimeResolverTests
         Assert.Contains("no LLM profile", exception.Message, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task ResolveAsync_RestrictedAgent_ThrowsBeforeLoadingConfiguration()
+    {
+        AgentRuntimeResolver resolver = CreateResolver(null, null, ["agent-1"]);
+
+        AgentException exception = await Assert.ThrowsAsync<AgentException>(
+            () => resolver.ResolveAsync("agent-1", "profile-1", User(), CancellationToken.None));
+
+        Assert.Equal(AgentErrorCode.PermissionDenied, exception.ErrorCode);
+    }
+
+    [Fact]
+    public async Task ResolveAsync_SsoUser_AsksTheRoleStoreWithTheUsersSsoIdentity()
+    {
+        // A missing identity makes every restricted Agent deny the user, so the store has to see it.
+        SsoIdentity sso = new("https://identity.example", "user-1");
+        Mock<IRoleAccessStore> roles = new(MockBehavior.Strict);
+        roles.Setup(store => store.FindDeniedAgentsAsync("tenant-1", sso, It.IsAny<string[]>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
+        AgentRuntimeResolver resolver = CreateResolver(new AgentConfig(), Profile(), roles: roles);
+        AgentUserContext user = new() { UserId = "user-1", TenantId = "tenant-1", SsoIdentity = sso };
+
+        await resolver.ResolveAsync("agent-1", "profile-1", user, CancellationToken.None);
+
+        roles.Verify(store => store.FindDeniedAgentsAsync("tenant-1", sso,
+            It.Is<string[]>(agentIds => agentIds.Length == 1 && agentIds[0] == "agent-1"),
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
     private static AgentRuntimeResolver CreateResolver(
         AgentConfig? config,
-        LlmProviderProfile? profile) => new(
-        new StaticConfigProvider(config),
-        new StaticLlmConfigProvider(profile),
-        new AgentAuthorizationGate(new AllowAllAgentAuthorizationService()));
+        LlmProviderProfile? profile,
+        IReadOnlyList<string>? denied = null,
+        Mock<IRoleAccessStore>? roles = null)
+    {
+        roles ??= new Mock<IRoleAccessStore>();
+        roles.Setup(store => store.FindDeniedAgentsAsync(It.IsAny<string>(), It.IsAny<SsoIdentity?>(),
+            It.IsAny<string[]>(), It.IsAny<CancellationToken>())).ReturnsAsync(denied ?? []);
+        return new AgentRuntimeResolver(new StaticConfigProvider(config), new StaticLlmConfigProvider(profile),
+            new AgentAuthorizationGate(new AllowAllAgentAuthorizationService()), roles.Object);
+    }
 
     private static LlmProviderProfile Profile() => new()
     {

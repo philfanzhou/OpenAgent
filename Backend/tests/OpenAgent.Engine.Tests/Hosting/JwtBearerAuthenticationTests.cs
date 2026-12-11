@@ -1,4 +1,7 @@
 using OpenAgent.Engine.Hosting;
+using OpenAgent.Engine.Host.Security;
+using OpenAgent.Engine.Host.Middleware;
+using OpenAgent.Contracts.Security;
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using System.Text;
@@ -7,6 +10,7 @@ using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using Microsoft.IdentityModel.Tokens;
 using Xunit;
@@ -35,6 +39,75 @@ public class JwtBearerAuthenticationTests
     }
 
     [Fact]
+    public async Task AuthenticateAsync_TokenWithoutRoles_ProvidesSsoIdentityForRegistration()
+    {
+        using ServiceProvider provider = CreateProvider();
+        AgentUserContext user = await AuthenticateRoleUserAsync(provider, new Claim("scope", "openid"));
+
+        Assert.True(user.IsAuthenticated);
+        Assert.Equal("tenant-1", user.TenantId);
+        Assert.Empty(user.Roles);
+        Assert.Equal(new SsoIdentity(Issuer, "user-1"), user.SsoIdentity);
+    }
+
+    [Fact]
+    public void RoleAccessIdentity_ApiKeyWithSsoClaims_IsNotAnSsoIdentity()
+    {
+        ClaimsPrincipal principal = new(new ClaimsIdentity(
+            [new Claim("iss", Issuer), new Claim("sub", "user-1"), new Claim("roles", "Admin")], "ApiKey"));
+
+        Assert.Null(RoleAccessIdentity.Read(principal));
+    }
+
+    [Theory]
+    [InlineData("true", "user@example.com", "user@example.com")]
+    [InlineData("True", "user@example.com", "user@example.com")]
+    [InlineData("false", "user@example.com", null)]
+    [InlineData(null, "user@example.com", null)]
+    [InlineData("true", null, null)]
+    public async Task VerifiedEmail_BearerToken_ReturnsOnlyAProviderVerifiedEmail(
+        string? verified, string? email, string? expected)
+    {
+        using ServiceProvider provider = CreateProvider();
+        List<Claim> claims = [];
+        if (verified is not null)
+        {
+            claims.Add(new Claim("email_verified", verified));
+        }
+        if (email is not null)
+        {
+            claims.Add(new Claim("email", email));
+        }
+
+        ClaimsPrincipal principal = await AuthenticatePrincipalAsync(provider, [.. claims]);
+
+        Assert.Equal(expected, RoleAccessIdentity.VerifiedEmail(principal));
+    }
+
+    [Fact]
+    public async Task VerifiedEmail_EmailLongerThanItsColumn_IsIgnored()
+    {
+        using ServiceProvider provider = CreateProvider();
+
+        ClaimsPrincipal principal = await AuthenticatePrincipalAsync(provider,
+        [
+            new Claim("email_verified", "true"),
+            new Claim("email", new string('a', 257))
+        ]);
+
+        Assert.Null(RoleAccessIdentity.VerifiedEmail(principal));
+    }
+
+    [Fact]
+    public void VerifiedEmail_EmailClaimOfAnotherScheme_IsIgnored()
+    {
+        ClaimsPrincipal principal = new(new ClaimsIdentity(
+            [new Claim("email", "user@example.com"), new Claim("email_verified", "true")], "ApiKey"));
+
+        Assert.Null(RoleAccessIdentity.VerifiedEmail(principal));
+    }
+
+    [Fact]
     public async Task AuthenticateAsync_ExpiredToken_IsRejected()
     {
         using ServiceProvider provider = CreateProvider();
@@ -47,9 +120,35 @@ public class JwtBearerAuthenticationTests
         Assert.IsType<SecurityTokenExpiredException>(result.Failure);
     }
 
+    private static async Task<ClaimsPrincipal> AuthenticatePrincipalAsync(ServiceProvider provider, Claim[] claims)
+    {
+        var context = new DefaultHttpContext { RequestServices = provider };
+        context.Request.Headers.Authorization = $"Bearer {CreateToken(DateTime.UtcNow.AddMinutes(5), claims)}";
+
+        AuthenticateResult result = await context.AuthenticateAsync(JwtBearerDefaults.AuthenticationScheme);
+
+        Assert.True(result.Succeeded);
+        return Assert.IsType<ClaimsPrincipal>(result.Principal);
+    }
+
+    private static async Task<AgentUserContext> AuthenticateRoleUserAsync(
+        ServiceProvider provider, params Claim[] claims)
+    {
+        var context = new DefaultHttpContext { RequestServices = provider };
+        context.Request.Headers.Authorization = $"Bearer {CreateToken(DateTime.UtcNow.AddMinutes(5), claims)}";
+        AuthenticateResult result = await context.AuthenticateAsync(JwtBearerDefaults.AuthenticationScheme);
+        context.User = Assert.IsType<ClaimsPrincipal>(result.Principal);
+        context.Request.Path = "/api/v1/agent/me";
+        AgentUserContextMiddleware middleware = new(
+            _ => Task.CompletedTask, NullLogger<AgentUserContextMiddleware>.Instance);
+        await middleware.InvokeAsync(context);
+
+        return Assert.IsType<AgentUserContext>(context.GetAgentRequest().User);
+    }
+
     private static ServiceProvider CreateProvider()
     {
-        var configuration = new ConfigurationBuilder()
+        IConfiguration configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["Authentication:Mode"] = "JwtBearer",
@@ -57,8 +156,7 @@ public class JwtBearerAuthenticationTests
                 ["Authentication:Audience"] = Audience,
                 ["Authentication:ClientId"] = "openagent-chat",
                 ["Authentication:ClockSkewSeconds"] = "0"
-            })
-            .Build();
+            }).Build();
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddAgentHost(configuration, options =>
@@ -79,7 +177,7 @@ public class JwtBearerAuthenticationTests
         return services.BuildServiceProvider();
     }
 
-    private static string CreateToken(DateTime expires)
+    private static string CreateToken(DateTime expires, params Claim[] additionalClaims)
     {
         var token = new JwtSecurityToken(
             issuer: Issuer,
@@ -87,7 +185,8 @@ public class JwtBearerAuthenticationTests
             claims:
             [
                 new Claim("sub", "user-1"),
-                new Claim("tid", "tenant-1")
+                new Claim("tid", "tenant-1"),
+                .. additionalClaims
             ],
             notBefore: DateTime.UtcNow.AddMinutes(-10),
             expires: expires,

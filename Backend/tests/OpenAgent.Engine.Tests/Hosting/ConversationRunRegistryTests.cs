@@ -656,6 +656,32 @@ public sealed class ConversationRunRegistryTests
         yield break;
     }
 
+    [Fact]
+    public async Task Start_SsoUser_KeepsSsoIdentityOnTheRun()
+    {
+        // Streaming turns resolve the Agent against run.User. Dropping the SSO identity here
+        // would turn every stream from a role holder into "Agent access is restricted.".
+        SsoIdentity sso = new("https://identity.example", "subject-1");
+        AgentUserContext user = new() { UserId = "user-1", TenantId = "tenant-1", SsoIdentity = sso };
+        var registry = new ConversationRunRegistry(FinishImmediately);
+
+        await using (registry)
+        {
+            ConversationRun run = registry.Start(CreateRequest("sso-identity"), user);
+            await run.Completion;
+
+            Assert.Equal(sso, run.User.SsoIdentity);
+            Assert.Same(sso, run.User.SsoIdentity);
+        }
+    }
+
+    private static async IAsyncEnumerable<AgentStreamEvent> FinishImmediately(
+        AgentRequest request, IAgentUserContext user, [EnumeratorCancellation] CancellationToken token)
+    {
+        await Task.CompletedTask;
+        yield break;
+    }
+
     private static AgentRequest CreateRequest(string conversationId) => new()
     {
         Query = "query",

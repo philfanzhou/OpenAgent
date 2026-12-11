@@ -278,6 +278,7 @@ internal sealed class ConversationRun
         Username = user.Username,
         Email = user.Email,
         TenantId = user.TenantId,
+        SsoIdentity = user.SsoIdentity,
         Groups = user.Groups.ToArray(),
         Roles = user.Roles.ToArray(),
         Claims = new Dictionary<string, string>(user.Claims, StringComparer.Ordinal),

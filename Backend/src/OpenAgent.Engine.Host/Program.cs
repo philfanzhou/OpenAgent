@@ -3,6 +3,7 @@ using OpenAgent.Runtime;
 using Microsoft.EntityFrameworkCore;
 using OpenAgent.Engine.Extensions;
 using OpenAgent.Engine.Host;
+using OpenAgent.Engine.Host.Endpoints.Admin.Roles;
 using OpenAgent.Engine.Host.Endpoints.Admin.Runtime;
 using OpenAgent.Engine.Host.Endpoints.Admin.Skills;
 using OpenAgent.Engine.Host.Endpoints.Files;
@@ -70,6 +71,7 @@ if (app.Environment.IsDevelopment())
     app.MapRuntimeEndpoints();
 }
 app.MapAgentEndpoints();
+app.MapRoleAccessEndpoints();
 app.MapFileShareDownloads();
 
 app.Run();

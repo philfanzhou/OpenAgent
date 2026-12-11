@@ -62,6 +62,7 @@ internal static class AgentAuthenticationExtensions
                     jwt.SaveToken = false;
                     jwt.TokenValidationParameters = new TokenValidationParameters
                     {
+                        AuthenticationType = JwtBearerDefaults.AuthenticationScheme,
                         NameClaimType = "name",
                         RoleClaimType = "roles",
                         ValidateIssuer = true,

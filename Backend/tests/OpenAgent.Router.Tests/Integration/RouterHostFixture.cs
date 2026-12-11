@@ -23,23 +23,26 @@ public sealed class RouterHostFixture : IAsyncLifetime
         string? engineEndpoint = null,
         int requestsPerSecond = 100,
         int burstCapacity = 200,
-        IReadOnlyDictionary<string, string?>? settings = null) =>
+        IReadOnlyDictionary<string, string?>? settings = null,
+        string? environment = null) =>
         new(
             engineEndpoint ?? PrimaryEngine.Endpoint,
             requestsPerSecond,
             burstCapacity,
-            settings);
+            settings,
+            environment);
 }
 
 internal sealed class RouterApplicationFactory(
     string engineEndpoint,
     int requestsPerSecond,
     int burstCapacity,
-    IReadOnlyDictionary<string, string?>? settings = null) : WebApplicationFactory<Program>
+    IReadOnlyDictionary<string, string?>? settings = null,
+    string? environment = null) : WebApplicationFactory<Program>
 {
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
-        builder.UseEnvironment(Environments.Development);
+        builder.UseEnvironment(environment ?? Environments.Development);
         builder.ConfigureAppConfiguration((_, configuration) =>
         {
             configuration.AddInMemoryCollection(new Dictionary<string, string?>
@@ -77,6 +80,11 @@ public sealed class TestEngineHost(string responseName, bool sendHeartbeats = fa
 
     public string? LastAuthorization { get; private set; }
 
+    public string? LastRoleAccessMethod { get; private set; }
+
+    public string? LastRoleAccessPath { get; private set; }
+
+    public string? LastRoleAccessAuthorization { get; private set; }
 
     public string? LastCatalogTenantId { get; private set; }
 
@@ -189,6 +197,16 @@ public sealed class TestEngineHost(string responseName, bool sendHeartbeats = fa
                 DownloadBytes,
                 context.RequestAborted).ConfigureAwait(false);
         });
+
+        application.MapMethods("/api/v1/admin/role-access/{**path}",
+            [HttpMethods.Get, HttpMethods.Post, HttpMethods.Put, HttpMethods.Delete], context =>
+            {
+                LastRoleAccessMethod = context.Request.Method;
+                LastRoleAccessPath = context.Request.Path.Value;
+                LastRoleAccessAuthorization = context.Request.Headers.Authorization.FirstOrDefault();
+                context.Response.StatusCode = StatusCodes.Status204NoContent;
+                return Task.CompletedTask;
+            });
 
         await application.StartAsync().ConfigureAwait(false);
         IServer server = application.Services.GetRequiredService<IServer>();
