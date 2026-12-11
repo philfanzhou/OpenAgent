@@ -720,6 +720,41 @@ namespace OpenAgent.Framework.Migrations
                     b.ToTable("skill_definitions", "openagent");
                 });
 
+            modelBuilder.Entity("OpenAgent.Framework.Entities.SsoUserInvitationEntity", b =>
+                {
+                    b.Property<string>("TenantId")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Login")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<string>("NormalizedLogin")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<Guid>("RoleId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("TenantId", "Id");
+
+                    b.HasIndex("TenantId", "NormalizedLogin")
+                        .IsUnique();
+
+                    b.HasIndex("TenantId", "RoleId");
+
+                    b.ToTable("sso_user_invitations", "openagent");
+                });
+
             modelBuilder.Entity("OpenAgent.Framework.Entities.SsoUserRoleEntity", b =>
                 {
                     b.Property<string>("TenantId")
@@ -728,6 +763,10 @@ namespace OpenAgent.Framework.Migrations
 
                     b.Property<Guid>("Id")
                         .HasColumnType("uuid");
+
+                    b.Property<string>("Email")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
 
                     b.Property<string>("Issuer")
                         .IsRequired()
@@ -1018,6 +1057,15 @@ namespace OpenAgent.Framework.Migrations
                     b.HasOne("OpenAgent.Framework.Entities.SsoUserRoleEntity", null)
                         .WithMany()
                         .HasForeignKey("TenantId", "UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("OpenAgent.Framework.Entities.SsoUserInvitationEntity", b =>
+                {
+                    b.HasOne("OpenAgent.Framework.Entities.AccessRoleEntity", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "RoleId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });

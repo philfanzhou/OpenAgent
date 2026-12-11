@@ -10,17 +10,20 @@ namespace OpenAgent.Framework.Security;
 internal sealed class RoleAccessStore(IDbContextFactory<OpenAgentDbContext> contexts) : IRoleAccessStore
 {
     public async Task<bool> RegisterSsoUserAsync(
-        string tenantId, SsoIdentity identity, string username, CancellationToken cancellationToken = default)
+        string tenantId, SsoIdentity identity, string username, string? email = null,
+        CancellationToken cancellationToken = default)
     {
         await using OpenAgentDbContext database = await contexts.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         await using IDbContextTransaction transaction = await database.Database
             .BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
         await database.Database.ExecuteSqlInterpolatedAsync($"""
-            INSERT INTO openagent.sso_user_roles ("TenantId", "Id", "Issuer", "Subject", "Username", "Revision")
-            VALUES ({tenantId}, {Guid.NewGuid()}, {identity.Issuer}, {identity.Subject}, {username}, 0)
+            INSERT INTO openagent.sso_user_roles ("TenantId", "Id", "Issuer", "Subject", "Username", "Email", "Revision")
+            VALUES ({tenantId}, {Guid.NewGuid()}, {identity.Issuer}, {identity.Subject}, {username}, {email}, 0)
             ON CONFLICT ("TenantId", "Issuer", "Subject") DO UPDATE
-            SET "Username" = EXCLUDED."Username"
+            SET "Username" = EXCLUDED."Username",
+                "Email" = COALESCE(EXCLUDED."Email", sso_user_roles."Email")
             WHERE sso_user_roles."Username" IS DISTINCT FROM EXCLUDED."Username"
+                OR (EXCLUDED."Email" IS NOT NULL AND sso_user_roles."Email" IS DISTINCT FROM EXCLUDED."Email")
             """, cancellationToken).ConfigureAwait(false);
         await database.Database.ExecuteSqlInterpolatedAsync($"""
             INSERT INTO openagent.role_access_administrators ("TenantId", "UserId")
@@ -32,6 +35,7 @@ internal sealed class RoleAccessStore(IDbContextFactory<OpenAgentDbContext> cont
                     SELECT 1 FROM openagent.role_access_administrators WHERE "TenantId" = {tenantId})
             ON CONFLICT ("TenantId") DO NOTHING
             """, cancellationToken).ConfigureAwait(false);
+        await ApplyInvitationAsync(database, tenantId, identity, username, email, cancellationToken).ConfigureAwait(false);
 
         // Read again after the insert so a concurrent winner is visible to this transaction.
         bool isAdministrator = await IsAdministratorAsync(database, tenantId, identity, cancellationToken).ConfigureAwait(false);
@@ -52,31 +56,127 @@ internal sealed class RoleAccessStore(IDbContextFactory<OpenAgentDbContext> cont
             && database.SsoUserRoles.Any(account => account.TenantId == admin.TenantId && account.Id == admin.UserId
                 && account.Issuer == identity.Issuer && account.Subject == identity.Subject), cancellationToken);
 
+    // Binds a pre-assignment whose login name or email address matches this sign-in.
+    private static async Task ApplyInvitationAsync(
+        OpenAgentDbContext database, string tenantId, SsoIdentity identity, string username, string? email,
+        CancellationToken cancellationToken)
+    {
+        List<string> logins = [NormalizeLogin(username)];
+        if (email is not null)
+        {
+            logins.Add(NormalizeLogin(email));
+        }
+
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            var invitation = await database.SsoUserInvitations.AsNoTracking()
+                .Where(item => item.TenantId == tenantId && logins.Contains(item.NormalizedLogin))
+                .OrderBy(item => item.CreatedAt).ThenBy(item => item.Id)
+                .Select(item => new { item.Id, item.RoleId })
+                .FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
+            if (invitation is null)
+            {
+                return;
+            }
+
+            // Removing the row first is a compare-and-swap on the role, so a pre-assignment an
+            // administrator is editing at the same time is never applied with the role it replaced.
+            int consumed = await database.SsoUserInvitations
+                .Where(item => item.TenantId == tenantId && item.Id == invitation.Id
+                    && item.RoleId == invitation.RoleId)
+                .ExecuteDeleteAsync(cancellationToken).ConfigureAwait(false);
+            if (consumed == 0)
+            {
+                continue;
+            }
+
+            // A role an administrator assigned explicitly always wins over the pre-assignment.
+            await database.SsoUserRoles
+                .Where(account => account.TenantId == tenantId && account.Issuer == identity.Issuer
+                    && account.Subject == identity.Subject && account.RoleId == null)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(account => account.RoleId, invitation.RoleId)
+                    .SetProperty(account => account.Revision, account => account.Revision + 1), cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+    }
+
     public async Task<UserRolePage> ListUsersAsync(
-        string tenantId, string? search, int skip, int take, CancellationToken cancellationToken = default)
+        string tenantId, string? search, Guid? roleId, bool unassigned, int skip, int take,
+        CancellationToken cancellationToken = default)
     {
         await using OpenAgentDbContext database = await contexts.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-        IQueryable<SsoUserRoleEntity> query = database.SsoUserRoles.AsNoTracking().Where(item => item.TenantId == tenantId);
+        IQueryable<SsoUserRoleEntity> accounts = database.SsoUserRoles.AsNoTracking().Where(item => item.TenantId == tenantId);
+        IQueryable<SsoUserInvitationEntity> invitations = database.SsoUserInvitations.AsNoTracking()
+            .Where(item => item.TenantId == tenantId);
         if (!string.IsNullOrWhiteSpace(search))
         {
             string escaped = search.Replace("\\", "\\\\", StringComparison.Ordinal)
                 .Replace("%", "\\%", StringComparison.Ordinal).Replace("_", "\\_", StringComparison.Ordinal);
             string pattern = $"%{escaped}%";
-            query = query.Where(item => EF.Functions.ILike(item.Username, pattern, "\\")
-                || EF.Functions.ILike(item.Subject, pattern, "\\"));
+            accounts = accounts.Where(item => EF.Functions.ILike(item.Username, pattern, "\\")
+                || EF.Functions.ILike(item.Subject, pattern, "\\") || EF.Functions.ILike(item.Email!, pattern, "\\"));
+            invitations = invitations.Where(item => EF.Functions.ILike(item.Login, pattern, "\\"));
+        }
+        if (unassigned)
+        {
+            // A pre-assignment always carries a role, so none of them matches "no role".
+            accounts = accounts.Where(item => item.RoleId == null);
+            invitations = invitations.Where(item => false);
+        }
+        else if (roleId is { } filter)
+        {
+            accounts = accounts.Where(item => item.RoleId == filter);
+            invitations = invitations.Where(item => item.RoleId == filter);
         }
 
-        List<UserRoleAssignment> users = await query.OrderBy(item => item.Username).ThenBy(item => item.Id)
+        // Both sides project to the same anonymous shape so the union, ordering and paging run in SQL.
+        var users = accounts.Select(item => new
+        {
+            item.Id, item.Username, item.Email, item.RoleId, item.Revision, Pending = false,
+            Issuer = (string?)item.Issuer, Subject = (string?)item.Subject
+        });
+        var pending = invitations.Select(item => new
+        {
+            item.Id, Username = item.Login, Email = (string?)null, RoleId = (Guid?)item.RoleId, Revision = 0L,
+            Pending = true, Issuer = (string?)null, Subject = (string?)null
+        });
+        List<UserRoleAssignment> page = await users.Concat(pending)
+            .OrderBy(item => item.Username).ThenBy(item => item.Id)
             .Skip(skip).Take(take + 1)
             .Select(item => new UserRoleAssignment(
-                item.Id, item.Issuer, item.Subject, item.Username, item.RoleId, item.Revision))
+                item.Id, item.Username, item.Email, item.RoleId, item.Revision, item.Pending, item.Issuer, item.Subject))
             .ToListAsync(cancellationToken).ConfigureAwait(false);
-        bool hasMore = users.Count > take;
+        bool hasMore = page.Count > take;
         if (hasMore)
         {
-            users.RemoveAt(take);
+            page.RemoveAt(take);
         }
-        return new UserRolePage(users, hasMore);
+        return new UserRolePage(page, hasMore);
+    }
+
+    public async Task<UserRoleSummary> SummarizeUsersAsync(
+        string tenantId, CancellationToken cancellationToken = default)
+    {
+        await using OpenAgentDbContext database = await contexts.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        List<RoleMemberCount> accounts = await database.SsoUserRoles.AsNoTracking().Where(item => item.TenantId == tenantId)
+            .GroupBy(item => item.RoleId).Select(group => new RoleMemberCount(group.Key ?? Guid.Empty, group.Count()))
+            .ToListAsync(cancellationToken).ConfigureAwait(false);
+        List<RoleMemberCount> invitations = await database.SsoUserInvitations.AsNoTracking()
+            .Where(item => item.TenantId == tenantId)
+            .GroupBy(item => item.RoleId).Select(group => new RoleMemberCount(group.Key, group.Count()))
+            .ToListAsync(cancellationToken).ConfigureAwait(false);
+
+        // Guid.Empty stands for "no role"; pre-assignments always carry one.
+        Dictionary<Guid, int> counts = [];
+        foreach (RoleMemberCount count in accounts.Concat(invitations))
+        {
+            counts[count.RoleId] = counts.GetValueOrDefault(count.RoleId) + count.Count;
+        }
+        int unassigned = counts.GetValueOrDefault(Guid.Empty);
+        counts.Remove(Guid.Empty);
+        return new UserRoleSummary(unassigned + counts.Values.Sum(), unassigned, invitations.Sum(count => count.Count),
+            [.. counts.Select(pair => new RoleMemberCount(pair.Key, pair.Value))]);
     }
 
     public async Task<IReadOnlyList<AccessRole>> ListRolesAsync(
@@ -142,6 +242,75 @@ internal sealed class RoleAccessStore(IDbContextFactory<OpenAgentDbContext> cont
             .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.RoleId, roleId)
                 .SetProperty(item => item.Revision, item => item.Revision + 1), cancellationToken).ConfigureAwait(false);
         return updated == 1 ? RoleAccessWriteResult.Saved : RoleAccessWriteResult.Conflict;
+    }
+
+    public async Task<RoleAccessWriteResult> CreateInvitationAsync(
+        string tenantId, string login, Guid roleId, CancellationToken cancellationToken = default)
+    {
+        await using OpenAgentDbContext database = await contexts.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        if (!await database.AccessRoles.AnyAsync(
+                item => item.TenantId == tenantId && item.Id == roleId, cancellationToken).ConfigureAwait(false))
+        {
+            return RoleAccessWriteResult.InvalidRole;
+        }
+        login = login.Trim();
+        string normalized = NormalizeLogin(login);
+        bool listed = await database.SsoUserRoles.AnyAsync(account => account.TenantId == tenantId
+                && (account.Username.ToUpper() == normalized
+                    || (account.Email != null && account.Email.ToUpper() == normalized)), cancellationToken)
+            .ConfigureAwait(false)
+            || await database.SsoUserInvitations.AnyAsync(
+                item => item.TenantId == tenantId && item.NormalizedLogin == normalized, cancellationToken)
+                .ConfigureAwait(false);
+        if (listed)
+        {
+            return RoleAccessWriteResult.Conflict;
+        }
+
+        database.SsoUserInvitations.Add(new SsoUserInvitationEntity
+        {
+            TenantId = tenantId, Id = Guid.NewGuid(), Login = login, NormalizedLogin = normalized,
+            RoleId = roleId, CreatedAt = DateTimeOffset.UtcNow
+        });
+        try
+        {
+            await database.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            return RoleAccessWriteResult.Saved;
+        }
+        catch (DbUpdateException exception) when (exception.InnerException is PostgresException
+            { SqlState: PostgresErrorCodes.UniqueViolation })
+        {
+            return RoleAccessWriteResult.Conflict;
+        }
+    }
+
+    public async Task<RoleAccessWriteResult> SetInvitationRoleAsync(
+        string tenantId, Guid invitationId, Guid roleId, CancellationToken cancellationToken = default)
+    {
+        await using OpenAgentDbContext database = await contexts.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        IQueryable<SsoUserInvitationEntity> invitations = database.SsoUserInvitations
+            .Where(item => item.TenantId == tenantId && item.Id == invitationId);
+        if (!await invitations.AnyAsync(cancellationToken).ConfigureAwait(false))
+        {
+            return RoleAccessWriteResult.NotFound;
+        }
+        if (!await database.AccessRoles.AnyAsync(
+                item => item.TenantId == tenantId && item.Id == roleId, cancellationToken).ConfigureAwait(false))
+        {
+            return RoleAccessWriteResult.InvalidRole;
+        }
+
+        await invitations.ExecuteUpdateAsync(
+            setters => setters.SetProperty(item => item.RoleId, roleId), cancellationToken).ConfigureAwait(false);
+        return RoleAccessWriteResult.Saved;
+    }
+
+    public async Task<bool> DeleteInvitationAsync(
+        string tenantId, Guid invitationId, CancellationToken cancellationToken = default)
+    {
+        await using OpenAgentDbContext database = await contexts.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        return await database.SsoUserInvitations.Where(item => item.TenantId == tenantId && item.Id == invitationId)
+            .ExecuteDeleteAsync(cancellationToken).ConfigureAwait(false) == 1;
     }
 
     public async Task<RoleAccessWriteResult> SavePolicyAsync(
@@ -219,4 +388,7 @@ internal sealed class RoleAccessStore(IDbContextFactory<OpenAgentDbContext> cont
         }
         return await restricted.Select(item => item.AgentId).ToListAsync(cancellationToken).ConfigureAwait(false);
     }
+
+    // Login names and email addresses are matched without regard to surrounding whitespace or case.
+    private static string NormalizeLogin(string value) => value.Trim().ToUpperInvariant();
 }

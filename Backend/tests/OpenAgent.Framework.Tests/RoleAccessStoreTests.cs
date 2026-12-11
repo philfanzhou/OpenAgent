@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using OpenAgent.Contracts.Security;
+using OpenAgent.Framework.Entities;
 using OpenAgent.Framework.Security;
 using Xunit;
 
@@ -13,38 +14,360 @@ public sealed class RoleAccessStoreTests
     [RoleDatabaseFact]
     public async Task RegisterSsoUserAsync_ConcurrentFirstLogins_AssignsOneAdministratorPerTenant()
     {
-        var options = new DbContextOptionsBuilder<OpenAgentDbContext>()
-            .UseNpgsql(Environment.GetEnvironmentVariable(ConnectionVariable) ?? string.Empty)
-            .Options;
-        IDbContextFactory<OpenAgentDbContext> factory = new RoleContextFactory(options);
-        var store = new RoleAccessStore(factory);
-        string tenant = $"role-test-{Guid.NewGuid():N}";
-        string otherTenant = $"{tenant}-other";
+        await using RoleDatabase database = new();
+        string tenant = database.NewTenant();
+        string otherTenant = database.NewTenant();
         SsoIdentity[] accounts = Enumerable.Range(0, 8).Select(index => new SsoIdentity(Issuer, $"user-{index}")).ToArray();
 
+        bool[] results = await Task.WhenAll(accounts.Select(account =>
+            database.Store.RegisterSsoUserAsync(tenant, account, "same-name")));
+
+        int winnerIndex = Assert.Single(Enumerable.Range(0, results.Length).Where(index => results[index]));
+        SsoIdentity winner = accounts[winnerIndex];
+        Assert.True(await database.Store.IsAdministratorAsync(tenant, winner));
+        Assert.False(await database.Store.IsAdministratorAsync(tenant, winner with { Issuer = "https://other.example" }));
+        Assert.True(await database.Store.RegisterSsoUserAsync(tenant, winner, "renamed"));
+        Assert.False(await database.Store.IsAdministratorAsync(otherTenant, winner));
+
+        SsoIdentity otherWinner = accounts[(winnerIndex + 1) % accounts.Length];
+        Assert.True(await database.Store.RegisterSsoUserAsync(otherTenant, otherWinner, "same-name"));
+        Assert.False(await database.Store.IsAdministratorAsync(tenant, otherWinner));
+    }
+
+    [RoleDatabaseFact]
+    public async Task CreateInvitationAsync_NewLogin_SavesOnePendingAssignmentPerLogin()
+    {
+        await using RoleDatabase database = new();
+        string tenant = database.NewTenant();
+        string otherTenant = database.NewTenant();
+        Guid role = await database.CreateRoleAsync(tenant, "finance");
+        Guid otherRole = await database.CreateRoleAsync(otherTenant, "finance");
+
+        Assert.Equal(RoleAccessWriteResult.Saved, await database.Store.CreateInvitationAsync(tenant, "  Wangwu@Corp.com ", role));
+        Assert.Equal(RoleAccessWriteResult.Conflict, await database.Store.CreateInvitationAsync(tenant, "wangwu@corp.com", role));
+        Assert.Equal(RoleAccessWriteResult.Saved, await database.Store.CreateInvitationAsync(otherTenant, "wangwu@corp.com", otherRole));
+        Assert.Equal(RoleAccessWriteResult.InvalidRole, await database.Store.CreateInvitationAsync(tenant, "zhaoliu", otherRole));
+        Assert.Equal(RoleAccessWriteResult.InvalidRole, await database.Store.CreateInvitationAsync(tenant, "zhaoliu", Guid.NewGuid()));
+
+        RoleAccessWriteResult[] concurrent = await Task.WhenAll(Enumerable.Range(0, 4)
+            .Select(_ => database.Store.CreateInvitationAsync(tenant, "zhaoliu", role)));
+        Assert.Single(concurrent.Where(result => result == RoleAccessWriteResult.Saved));
+
+        UserRoleAssignment pending = Assert.Single(await database.ListPreAssignmentsAsync(tenant, login: "wangwu"));
+        Assert.True(pending.Pending);
+        Assert.Equal("Wangwu@Corp.com", pending.Username);
+        Assert.Equal(role, pending.RoleId);
+        Assert.Equal(0, pending.Revision);
+        Assert.Null(pending.Issuer);
+        Assert.Null(pending.Subject);
+        Assert.Null(pending.Email);
+        Assert.Equal("zhaoliu", Assert.Single(await database.ListPreAssignmentsAsync(tenant, login: "zhaoliu")).Username);
+        Assert.Equal(2, (await database.ListPreAssignmentsAsync(tenant)).Count);
+    }
+
+    [RoleDatabaseFact]
+    public async Task CreateInvitationAsync_LoginOfSignedInUser_ReturnsConflict()
+    {
+        await using RoleDatabase database = new();
+        string tenant = database.NewTenant();
+        Guid role = await database.CreateRoleAsync(tenant, "finance");
+        await database.Store.RegisterSsoUserAsync(tenant, new SsoIdentity(Issuer, "sub-zhangsan"), "ZhangSan", "zhangsan@corp.com");
+
+        Assert.Equal(RoleAccessWriteResult.Conflict, await database.Store.CreateInvitationAsync(tenant, "zhangsan", role));
+        Assert.Equal(RoleAccessWriteResult.Conflict, await database.Store.CreateInvitationAsync(tenant, "ZHANGSAN@Corp.com", role));
+        Assert.Equal(RoleAccessWriteResult.Saved, await database.Store.CreateInvitationAsync(tenant, "zhangsan.wu", role));
+    }
+
+    [RoleDatabaseFact]
+    public async Task RegisterSsoUserAsync_LoginMatchesPreAssignment_BindsRoleAndConsumesIt()
+    {
+        await using RoleDatabase database = new();
+        string tenant = database.NewTenant();
+        Guid role = await database.CreateRoleAsync(tenant, "engineering");
+        SsoIdentity wangwu = new(Issuer, "sub-wangwu");
+        await database.Store.RegisterSsoUserAsync(tenant, new SsoIdentity(Issuer, "sub-zhangsan"), "zhangsan");
+        await database.Store.CreateInvitationAsync(tenant, "wangwu", role);
+
+        bool isAdministrator = await database.Store.RegisterSsoUserAsync(tenant, wangwu, "WangWu");
+
+        Assert.False(isAdministrator);
+        UserRoleAssignment user = Assert.Single(await database.ListSignedInUsersAsync(tenant, "WangWu"));
+        Assert.Equal(role, user.RoleId);
+        Assert.Equal(Issuer, user.Issuer);
+        Assert.Equal("sub-wangwu", user.Subject);
+        Assert.Empty(await database.ListPreAssignmentsAsync(tenant));
+
+        Assert.False(await database.Store.RegisterSsoUserAsync(tenant, wangwu, "WangWu"));
+        Assert.Equal(role, Assert.Single(await database.ListSignedInUsersAsync(tenant, "WangWu")).RoleId);
+    }
+
+    [RoleDatabaseTheory]
+    [InlineData("LISI@Example.com", true)]
+    [InlineData(null, false)]
+    [InlineData("other@example.com", false)]
+    public async Task RegisterSsoUserAsync_EmailPreAssignment_AppliesOnlyToTheSameEmail(string? email, bool bound)
+    {
+        await using RoleDatabase database = new();
+        string tenant = database.NewTenant();
+        Guid role = await database.CreateRoleAsync(tenant, "finance");
+        await database.Store.CreateInvitationAsync(tenant, "lisi@example.com", role);
+
+        await database.Store.RegisterSsoUserAsync(tenant, new SsoIdentity(Issuer, "sub-lisi"), "lisi", email);
+
+        UserRoleAssignment user = Assert.Single(await database.ListSignedInUsersAsync(tenant));
+        Assert.Equal(bound ? role : (Guid?)null, user.RoleId);
+        Assert.Equal(bound ? 1 : 0, user.Revision);
+        Assert.Equal(email, user.Email);
+        Assert.Equal(bound ? 0 : 1, (await database.ListPreAssignmentsAsync(tenant)).Count);
+    }
+
+    [RoleDatabaseFact]
+    public async Task RegisterSsoUserAsync_PreAssignmentOfAnotherLoginOrTenant_IsNotApplied()
+    {
+        await using RoleDatabase database = new();
+        string tenant = database.NewTenant();
+        string otherTenant = database.NewTenant();
+        Guid role = await database.CreateRoleAsync(tenant, "finance");
+        Guid otherRole = await database.CreateRoleAsync(otherTenant, "finance");
+        await database.Store.CreateInvitationAsync(otherTenant, "lisi", otherRole);
+        await database.Store.CreateInvitationAsync(tenant, "lisi@example.com", role);
+
+        await database.Store.RegisterSsoUserAsync(tenant, new SsoIdentity(Issuer, "sub-lisi"), "lisi");
+
+        Assert.Null(Assert.Single(await database.ListSignedInUsersAsync(tenant)).RoleId);
+        Assert.Equal("lisi@example.com", Assert.Single(await database.ListPreAssignmentsAsync(tenant)).Username);
+        Assert.Equal("lisi", Assert.Single(await database.ListPreAssignmentsAsync(otherTenant)).Username);
+    }
+
+    [RoleDatabaseFact]
+    public async Task RegisterSsoUserAsync_ExplicitRole_NotReplacedByStalePreAssignment()
+    {
+        await using RoleDatabase database = new();
+        string tenant = database.NewTenant();
+        Guid assigned = await database.CreateRoleAsync(tenant, "assigned");
+        Guid stale = await database.CreateRoleAsync(tenant, "stale");
+        SsoIdentity lisi = new(Issuer, "sub-lisi");
+        await database.Store.RegisterSsoUserAsync(tenant, lisi, "lisi");
+        UserRoleAssignment user = Assert.Single(await database.ListSignedInUsersAsync(tenant));
+        Assert.Equal(RoleAccessWriteResult.Saved,
+            await database.Store.SetUserRoleAsync(tenant, user.Id, assigned, user.Revision));
+        await database.InsertPreAssignmentAsync(tenant, "lisi", stale);
+
+        await database.Store.RegisterSsoUserAsync(tenant, lisi, "lisi");
+
+        Assert.Equal(assigned, Assert.Single(await database.ListSignedInUsersAsync(tenant)).RoleId);
+    }
+
+    [RoleDatabaseFact]
+    public async Task RegisterSsoUserAsync_ConcurrentFirstLoginsWithPreAssignment_BindItOnce()
+    {
+        await using RoleDatabase database = new();
+        string tenant = database.NewTenant();
+        Guid role = await database.CreateRoleAsync(tenant, "engineering");
+        SsoIdentity wangwu = new(Issuer, "sub-wangwu");
+        await database.Store.RegisterSsoUserAsync(tenant, new SsoIdentity(Issuer, "sub-zhangsan"), "zhangsan");
+        await database.Store.CreateInvitationAsync(tenant, "wangwu", role);
+
+        bool[] results = await Task.WhenAll(Enumerable.Range(0, 8)
+            .Select(_ => database.Store.RegisterSsoUserAsync(tenant, wangwu, "wangwu")));
+
+        // zhangsan is already the administrator, so no sign-in of wangwu can win that role.
+        Assert.All(results, isAdministrator => Assert.False(isAdministrator));
+        UserRoleAssignment user = Assert.Single(await database.ListSignedInUsersAsync(tenant, "wangwu"));
+        Assert.Equal(role, user.RoleId);
+        Assert.Equal(1, user.Revision);
+    }
+
+    [RoleDatabaseFact]
+    public async Task RegisterSsoUserAsync_VerifiedEmail_IsStoredAndKeptWhenALaterTokenHasNone()
+    {
+        await using RoleDatabase database = new();
+        string tenant = database.NewTenant();
+        SsoIdentity lisi = new(Issuer, "sub-lisi");
+
+        await database.Store.RegisterSsoUserAsync(tenant, lisi, "lisi", "lisi@corp.com");
+        Assert.Equal("lisi@corp.com", Assert.Single(await database.ListSignedInUsersAsync(tenant)).Email);
+
+        await database.Store.RegisterSsoUserAsync(tenant, lisi, "lisi");
+        Assert.Equal("lisi@corp.com", Assert.Single(await database.ListSignedInUsersAsync(tenant)).Email);
+
+        await database.Store.RegisterSsoUserAsync(tenant, lisi, "lisi", "lisi.wu@corp.com");
+        Assert.Equal("lisi.wu@corp.com", Assert.Single(await database.ListSignedInUsersAsync(tenant)).Email);
+    }
+
+    [RoleDatabaseFact]
+    public async Task ListUsersAsync_MergesPreAssignments_FiltersAndPages()
+    {
+        await using RoleDatabase database = await SeedUsersAsync();
+        string tenant = database.Tenants[0];
+        Guid finance = database.Roles[0];
+        Guid engineering = database.Roles[1];
+
+        UserRolePage first = await database.Store.ListUsersAsync(tenant, null, null, false, 0, 3);
+        Assert.Equal(["alice", "bob", "carol"], first.Users.Select(user => user.Username));
+        Assert.True(first.HasMore);
+        UserRolePage second = await database.Store.ListUsersAsync(tenant, null, null, false, 3, 3);
+        Assert.Equal(["dave", "erin"], second.Users.Select(user => user.Username));
+        Assert.False(second.HasMore);
+
+        Assert.Equal(["alice", "dave"], (await database.ListUsersAsync(tenant, roleId: finance)).Select(user => user.Username));
+        Assert.Equal(["carol", "erin"], (await database.ListUsersAsync(tenant, roleId: engineering)).Select(user => user.Username));
+        Assert.Equal(["bob"], (await database.ListUsersAsync(tenant, unassigned: true)).Select(user => user.Username));
+
+        Assert.Equal(["alice"], (await database.ListUsersAsync(tenant, "alice@corp")).Select(user => user.Username));
+        Assert.Equal(["bob"], (await database.ListUsersAsync(tenant, "sub-b")).Select(user => user.Username));
+        Assert.Equal(["dave"], (await database.ListUsersAsync(tenant, " DAV ")).Select(user => user.Username));
+        Assert.Equal(["carol"], (await database.ListUsersAsync(tenant, "sub-carol")).Select(user => user.Username));
+        Assert.Empty(await database.ListUsersAsync(tenant, "%"));
+        Assert.Empty(await database.ListUsersAsync(tenant, "_"));
+    }
+
+    [RoleDatabaseFact]
+    public async Task SummarizeUsersAsync_CountsPreAssignmentsWithTheirRoles()
+    {
+        await using RoleDatabase database = await SeedUsersAsync();
+
+        UserRoleSummary summary = await database.Store.SummarizeUsersAsync(database.Tenants[0]);
+
+        Assert.Equal(5, summary.Total);
+        Assert.Equal(1, summary.Unassigned);
+        Assert.Equal(2, summary.Pending);
+        Assert.Equal(
+            new[] { new RoleMemberCount(database.Roles[0], 2), new RoleMemberCount(database.Roles[1], 2) }
+                .OrderBy(count => count.RoleId),
+            summary.Roles.OrderBy(count => count.RoleId));
+    }
+
+    [RoleDatabaseFact]
+    public async Task SetInvitationRoleAsync_OwnInvitationAndRole_UpdatesRole()
+    {
+        await using RoleDatabase database = new();
+        string tenant = database.NewTenant();
+        string otherTenant = database.NewTenant();
+        Guid finance = await database.CreateRoleAsync(tenant, "finance");
+        Guid engineering = await database.CreateRoleAsync(tenant, "engineering");
+        Guid foreign = await database.CreateRoleAsync(otherTenant, "finance");
+        await database.Store.CreateInvitationAsync(tenant, "wangwu", finance);
+        Guid invitation = Assert.Single(await database.ListPreAssignmentsAsync(tenant)).Id;
+
+        Assert.Equal(RoleAccessWriteResult.NotFound, await database.Store.SetInvitationRoleAsync(otherTenant, invitation, foreign));
+        Assert.Equal(RoleAccessWriteResult.InvalidRole, await database.Store.SetInvitationRoleAsync(tenant, invitation, foreign));
+        Assert.Equal(RoleAccessWriteResult.NotFound, await database.Store.SetInvitationRoleAsync(tenant, Guid.NewGuid(), finance));
+        Assert.Equal(RoleAccessWriteResult.Saved, await database.Store.SetInvitationRoleAsync(tenant, invitation, engineering));
+        Assert.Equal(engineering, Assert.Single(await database.ListPreAssignmentsAsync(tenant)).RoleId);
+
+        Assert.False(await database.Store.DeleteInvitationAsync(otherTenant, invitation));
+        Assert.True(await database.Store.DeleteInvitationAsync(tenant, invitation));
+        Assert.False(await database.Store.DeleteInvitationAsync(tenant, invitation));
+        Assert.Empty(await database.ListPreAssignmentsAsync(tenant));
+    }
+
+    // alice (finance), bob (none) and carol (engineering) have signed in; dave and erin are pre-assigned.
+    private static async Task<RoleDatabase> SeedUsersAsync()
+    {
+        RoleDatabase database = new();
         try
         {
-            bool[] results = await Task.WhenAll(accounts.Select(account =>
-                store.RegisterSsoUserAsync(tenant, account, "same-name")));
-
-            int winnerIndex = Assert.Single(Enumerable.Range(0, results.Length).Where(index => results[index]));
-            SsoIdentity winner = accounts[winnerIndex];
-            Assert.True(await store.IsAdministratorAsync(tenant, winner));
-            Assert.False(await store.IsAdministratorAsync(tenant, winner with { Issuer = "https://other.example" }));
-            Assert.True(await store.RegisterSsoUserAsync(tenant, winner, "renamed"));
-            Assert.False(await store.IsAdministratorAsync(otherTenant, winner));
-
-            SsoIdentity otherWinner = accounts[(winnerIndex + 1) % accounts.Length];
-            Assert.True(await store.RegisterSsoUserAsync(otherTenant, otherWinner, "same-name"));
-            Assert.False(await store.IsAdministratorAsync(tenant, otherWinner));
+            string tenant = database.NewTenant();
+            database.Roles.Add(await database.CreateRoleAsync(tenant, "finance"));
+            database.Roles.Add(await database.CreateRoleAsync(tenant, "engineering"));
+            (string Name, int Role)[] users = [("alice", 0), ("bob", -1), ("carol", 1)];
+            foreach ((string name, int role) in users)
+            {
+                await database.Store.RegisterSsoUserAsync(tenant, new SsoIdentity(Issuer, $"sub-{name}"), name, $"{name}@corp.com");
+                if (role >= 0)
+                {
+                    UserRoleAssignment user = Assert.Single(await database.ListSignedInUsersAsync(tenant, name));
+                    await database.Store.SetUserRoleAsync(tenant, user.Id, database.Roles[role], user.Revision);
+                }
+            }
+            await database.Store.CreateInvitationAsync(tenant, "dave", database.Roles[0]);
+            await database.Store.CreateInvitationAsync(tenant, "erin", database.Roles[1]);
+            return database;
         }
-        finally
+        catch
         {
-            await using OpenAgentDbContext database = await factory.CreateDbContextAsync();
-            await database.RoleAccessAdministrators.Where(admin => admin.TenantId == tenant || admin.TenantId == otherTenant)
-                .ExecuteDeleteAsync();
-            await database.SsoUserRoles.Where(account => account.TenantId == tenant || account.TenantId == otherTenant)
-                .ExecuteDeleteAsync();
+            // The caller never took ownership, so the seed data has to be removed here.
+            await database.DisposeAsync();
+            throw;
+        }
+    }
+
+    private static string? SkipReason =>
+        string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(ConnectionVariable))
+            ? $"Set {ConnectionVariable} to a migrated PostgreSQL test database."
+            : null;
+
+    private sealed class RoleDatabaseFactAttribute : FactAttribute
+    {
+        public RoleDatabaseFactAttribute() => Skip = SkipReason;
+    }
+
+    private sealed class RoleDatabaseTheoryAttribute : TheoryAttribute
+    {
+        public RoleDatabaseTheoryAttribute() => Skip = SkipReason;
+    }
+
+    /// <summary>A store over the test database that removes every row of its tenants when disposed.</summary>
+    private sealed class RoleDatabase : IAsyncDisposable
+    {
+        private readonly IDbContextFactory<OpenAgentDbContext> _contexts = new RoleContextFactory(
+            new DbContextOptionsBuilder<OpenAgentDbContext>()
+            .UseNpgsql(Environment.GetEnvironmentVariable(ConnectionVariable) ?? string.Empty).Options);
+
+        internal RoleAccessStore Store { get; }
+        internal List<string> Tenants { get; } = [];
+        internal List<Guid> Roles { get; } = [];
+
+        internal RoleDatabase()
+        {
+            Store = new RoleAccessStore(_contexts);
+        }
+
+        internal string NewTenant()
+        {
+            string tenant = $"role-test-{Guid.NewGuid():N}";
+            Tenants.Add(tenant);
+            return tenant;
+        }
+
+        internal async Task<Guid> CreateRoleAsync(string tenant, string name)
+        {
+            return (await Store.CreateRoleAsync(tenant, name))!.Id;
+        }
+
+        internal async Task<List<UserRoleAssignment>> ListUsersAsync(
+            string tenant, string? search = null, Guid? roleId = null, bool unassigned = false) =>
+            (await Store.ListUsersAsync(tenant, search?.Trim(), roleId, unassigned, 0, 100)).Users.ToList();
+
+        internal async Task<List<UserRoleAssignment>> ListSignedInUsersAsync(string tenant, string? search = null) =>
+            (await ListUsersAsync(tenant, search)).Where(user => !user.Pending).ToList();
+
+        internal async Task<List<UserRoleAssignment>> ListPreAssignmentsAsync(string tenant, string? login = null) =>
+            (await ListUsersAsync(tenant, login)).Where(user => user.Pending).ToList();
+
+        /// <summary>Writes a pre-assignment directly, standing in for one created concurrently with a sign-in.</summary>
+        internal async Task InsertPreAssignmentAsync(string tenant, string login, Guid roleId)
+        {
+            await using OpenAgentDbContext database = await _contexts.CreateDbContextAsync();
+            database.SsoUserInvitations.Add(new SsoUserInvitationEntity
+            {
+                TenantId = tenant, Id = Guid.NewGuid(), Login = login, NormalizedLogin = login.ToUpperInvariant(),
+                RoleId = roleId, CreatedAt = DateTimeOffset.UtcNow
+            });
+            await database.SaveChangesAsync();
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await using OpenAgentDbContext database = await _contexts.CreateDbContextAsync();
+            string[] tenants = [.. Tenants];
+            await database.AgentRolePermissions.Where(item => tenants.Contains(item.TenantId)).ExecuteDeleteAsync();
+            await database.AgentRolePolicies.Where(item => tenants.Contains(item.TenantId)).ExecuteDeleteAsync();
+            await database.RoleAccessAdministrators.Where(item => tenants.Contains(item.TenantId)).ExecuteDeleteAsync();
+            await database.SsoUserInvitations.Where(item => tenants.Contains(item.TenantId)).ExecuteDeleteAsync();
+            await database.SsoUserRoles.Where(item => tenants.Contains(item.TenantId)).ExecuteDeleteAsync();
+            await database.AccessRoles.Where(item => tenants.Contains(item.TenantId)).ExecuteDeleteAsync();
         }
     }
 
@@ -52,16 +375,5 @@ public sealed class RoleAccessStoreTests
         : IDbContextFactory<OpenAgentDbContext>
     {
         public OpenAgentDbContext CreateDbContext() => new(options);
-    }
-
-    private sealed class RoleDatabaseFactAttribute : FactAttribute
-    {
-        public RoleDatabaseFactAttribute()
-        {
-            if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(ConnectionVariable)))
-            {
-                Skip = $"Set {ConnectionVariable} to a migrated PostgreSQL test database.";
-            }
-        }
     }
 }

@@ -26,7 +26,19 @@ internal static class RoleAccessConfiguration
             entity.Property(item => item.Issuer).HasMaxLength(512);
             entity.Property(item => item.Subject).HasMaxLength(255);
             entity.Property(item => item.Username).HasMaxLength(256);
+            entity.Property(item => item.Email).HasMaxLength(256);
             entity.Property(item => item.Revision).IsConcurrencyToken();
+            entity.HasOne<AccessRoleEntity>().WithMany().HasForeignKey(item => new { item.TenantId, item.RoleId })
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+        modelBuilder.Entity<SsoUserInvitationEntity>(entity =>
+        {
+            entity.ToTable("sso_user_invitations");
+            entity.HasKey(item => new { item.TenantId, item.Id });
+            entity.HasIndex(item => new { item.TenantId, item.NormalizedLogin }).IsUnique();
+            entity.Property(item => item.TenantId).HasMaxLength(256);
+            entity.Property(item => item.Login).HasMaxLength(256);
+            entity.Property(item => item.NormalizedLogin).HasMaxLength(256);
             entity.HasOne<AccessRoleEntity>().WithMany().HasForeignKey(item => new { item.TenantId, item.RoleId })
                 .OnDelete(DeleteBehavior.Restrict);
         });

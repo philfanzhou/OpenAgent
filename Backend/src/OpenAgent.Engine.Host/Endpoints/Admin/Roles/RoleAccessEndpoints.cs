@@ -8,6 +8,10 @@ namespace OpenAgent.Engine.Host.Endpoints.Admin.Roles;
 
 internal static class RoleAccessEndpoints
 {
+    private const int PageSize = 25;
+    private const string InvitationGone =
+        "The pre-assignment no longer exists because it was removed or the user has signed in since.";
+
     internal static void MapRoleAccessEndpoints(this IEndpointRouteBuilder endpoints)
     {
         RouteGroupBuilder group = endpoints.MapGroup("/api/v1/admin/role-access")
@@ -16,8 +20,12 @@ internal static class RoleAccessEndpoints
 
         group.MapGet("/configuration", GetConfigurationAsync);
         group.MapGet("/users", GetUsersAsync);
+        group.MapGet("/users/summary", GetUserSummaryAsync);
         group.MapPost("/roles", CreateRoleAsync);
+        group.MapPost("/invitations", CreateInvitationAsync);
         group.MapPut("/users/{userId:guid}", SetUserRoleAsync);
+        group.MapPut("/invitations/{invitationId:guid}", SetInvitationRoleAsync);
+        group.MapDelete("/invitations/{invitationId:guid}", DeleteInvitationAsync);
         group.MapPut("/agents/{agentId}", SavePolicyAsync);
     }
 
@@ -33,16 +41,21 @@ internal static class RoleAccessEndpoints
     }
 
     private static async Task<IResult> GetUsersAsync(
-        [FromQuery] string? search, [FromQuery] int? skip, [FromServices] IRoleAccessStore store,
-        HttpContext context, CancellationToken cancellationToken)
+        [FromQuery] string? search, [FromQuery] Guid? roleId, [FromQuery] bool? unassigned, [FromQuery] int? skip,
+        [FromServices] IRoleAccessStore store, HttpContext context, CancellationToken cancellationToken)
     {
-        if (search?.Length > 256 || skip < 0)
+        if (search?.Length > 256 || skip < 0 || (roleId is not null && unassigned == true))
         {
-            return TypedResults.Problem(AgentProblemDetails.Invalid("Invalid user search or offset.", context));
+            return TypedResults.Problem(AgentProblemDetails.Invalid("Invalid user filter or offset.", context));
         }
         return TypedResults.Ok(await store.ListUsersAsync(AgentEndpointRequestMapper.RequireTenant(context),
-            search?.Trim(), skip ?? 0, 25, cancellationToken).ConfigureAwait(false));
+            search?.Trim(), roleId, unassigned == true, skip ?? 0, PageSize, cancellationToken).ConfigureAwait(false));
     }
+
+    private static async Task<IResult> GetUserSummaryAsync(
+        [FromServices] IRoleAccessStore store, HttpContext context, CancellationToken cancellationToken) =>
+        TypedResults.Ok(await store.SummarizeUsersAsync(
+            AgentEndpointRequestMapper.RequireTenant(context), cancellationToken).ConfigureAwait(false));
 
     private static async Task<IResult> CreateRoleAsync(
         CreateRole request, [FromServices] IRoleAccessStore store, HttpContext context, CancellationToken cancellationToken)
@@ -70,6 +83,63 @@ internal static class RoleAccessEndpoints
         RoleAccessWriteResult result = await store.SetUserRoleAsync(AgentEndpointRequestMapper.RequireTenant(context),
             userId, request.RoleId, request.Revision.Value, cancellationToken).ConfigureAwait(false);
         return WriteResult(result, context);
+    }
+
+    private static async Task<IResult> CreateInvitationAsync(
+        CreateInvitation request, [FromServices] IRoleAccessStore store,
+        HttpContext context, CancellationToken cancellationToken)
+    {
+        string? login = request.Login?.Trim();
+        if (string.IsNullOrWhiteSpace(login) || login.Length > 256 || login.Any(char.IsWhiteSpace)
+            || login.Any(char.IsControl))
+        {
+            return TypedResults.Problem(AgentProblemDetails.Invalid(
+                "Enter a login name or email address of up to 256 characters without spaces.", context));
+        }
+        if (request.RoleId is not { } roleId)
+        {
+            return TypedResults.Problem(AgentProblemDetails.Invalid("Select the role to assign at first sign-in.", context));
+        }
+        string tenant = AgentEndpointRequestMapper.RequireTenant(context);
+        RoleAccessWriteResult created = await store.CreateInvitationAsync(tenant, login, roleId, cancellationToken)
+            .ConfigureAwait(false);
+        return created switch
+        {
+            RoleAccessWriteResult.Saved => TypedResults.Created(),
+            RoleAccessWriteResult.InvalidRole => TypedResults.Problem(AgentProblemDetails.Invalid(
+                "Select a role belonging to this tenant.", context)),
+            _ => TypedResults.Problem(AgentProblemDetails.Conflict(
+                "This login is already in the user list. Change its role there instead.", context))
+        };
+    }
+
+    private static async Task<IResult> SetInvitationRoleAsync(
+        Guid invitationId, SetInvitationRole request, [FromServices] IRoleAccessStore store,
+        HttpContext context, CancellationToken cancellationToken)
+    {
+        if (request.RoleId is not { } roleId)
+        {
+            return TypedResults.Problem(AgentProblemDetails.Invalid("Select a role to keep for this pre-assignment.", context));
+        }
+        RoleAccessWriteResult result = await store.SetInvitationRoleAsync(
+            AgentEndpointRequestMapper.RequireTenant(context), invitationId, roleId, cancellationToken)
+            .ConfigureAwait(false);
+        return result switch
+        {
+            RoleAccessWriteResult.Saved => TypedResults.NoContent(),
+            RoleAccessWriteResult.NotFound => TypedResults.Problem(AgentProblemDetails.NotFound(InvitationGone, context)),
+            _ => TypedResults.Problem(AgentProblemDetails.Invalid("Select a role belonging to this tenant.", context))
+        };
+    }
+
+    private static async Task<IResult> DeleteInvitationAsync(
+        Guid invitationId, [FromServices] IRoleAccessStore store, HttpContext context, CancellationToken cancellationToken)
+    {
+        bool deleted = await store.DeleteInvitationAsync(
+            AgentEndpointRequestMapper.RequireTenant(context), invitationId, cancellationToken).ConfigureAwait(false);
+        return deleted
+            ? TypedResults.NoContent()
+            : TypedResults.Problem(AgentProblemDetails.NotFound(InvitationGone, context));
     }
 
     private static async Task<IResult> SavePolicyAsync(
@@ -100,5 +170,7 @@ internal static class RoleAccessEndpoints
 
     private sealed record CreateRole(string? Name);
     private sealed record SetUserRole([property: JsonRequired] Guid? RoleId, long? Revision);
+    private sealed record CreateInvitation(string? Login, Guid? RoleId);
+    private sealed record SetInvitationRole([property: JsonRequired] Guid? RoleId);
     private sealed record SavePolicy(bool? Restricted, Guid[]? RoleIds, long? Revision);
 }

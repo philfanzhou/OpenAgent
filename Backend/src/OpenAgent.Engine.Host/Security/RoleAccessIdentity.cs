@@ -28,6 +28,17 @@ internal static class RoleAccessIdentity
             : sso.Subject;
     }
 
+    // Only an email address the identity provider verified may be stored or matched with a pre-assignment.
+    internal static string? VerifiedEmail(ClaimsPrincipal principal)
+    {
+        ClaimsIdentity? identity = GetBearerIdentity(principal);
+        string? email = identity?.FindFirst("email")?.Value;
+        return identity?.FindFirst("email_verified")?.Value is "true" or "True"
+            && email is { Length: <= 256 } && !string.IsNullOrWhiteSpace(email) && !email.Contains('\0')
+            ? email
+            : null;
+    }
+
     private static ClaimsIdentity? GetBearerIdentity(ClaimsPrincipal principal) =>
         principal.Identities.FirstOrDefault(identity => identity.IsAuthenticated
             && identity.AuthenticationType == JwtBearerDefaults.AuthenticationScheme);

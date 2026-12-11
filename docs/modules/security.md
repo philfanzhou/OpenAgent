@@ -70,15 +70,18 @@ Claims 模式按资源类型和动作判断。平台托管的 Agent 另有按具
 
 ### SSO 用户角色与 Agent 可见性
 
-每个租户首位成功登录工作台并完成登记的 SSO 用户自动成为该租户的角色管理员。工作台读取 `GET /api/v1/agent/me` 时，Engine 按当前认证租户、JWT 的 `iss` 与 `sub` 登记用户，并用 PostgreSQL 事务初始化角色管理员。同租户并发登记时仅一人获得权限，多实例和服务重启后继续使用已保存的管理员。已有部署在应用迁移后，以首位成功完成登记的 SSO 用户为准。
+每个租户首位成功登录工作台并完成登记的 SSO 用户自动成为该租户的角色管理员。工作台读取 `GET /api/v1/agent/me` 时，Engine 按当前认证租户、JWT 的 `iss` 与 `sub` 登记用户，并用同一个 PostgreSQL 事务初始化角色管理员、处理预分配。同租户并发登记时仅一人获得权限，多实例和服务重启后继续使用已保存的管理员。已有部署在应用迁移后，以首位成功完成登记的 SSO 用户为准。
 
-1. 管理员打开「设置 → 用户与角色」，在「角色权限」创建第一个业务角色。
-2. 目标用户用企业 SSO 登录工作台后会出现在「用户角色」列表，管理员可按用户名或 SSO 用户 ID 搜索并分配角色。用户名取 `preferred_username`，缺失时依次使用登录名声明或 `sub`。改名后，同一 SSO 身份的绑定保持有效。
-3. 在「角色权限」为 Agent 选择「当前租户所有用户」或「仅指定角色」，然后保存。受限模式留空时，聊天目录隐藏该 Agent，用户也无法发起新轮次。工作台用户刷新目录即可看到最新结果。
+1. 管理员打开「设置 → 用户与角色」，新建业务角色。
+2. 用户使用企业 SSO 登录工作台后出现在用户列表。管理员按角色筛选，或按用户名、邮箱、SSO 用户 ID 搜索，直接在行内选择角色，也可以勾选多个用户后批量设置。用户名取 `preferred_username`，缺失时依次使用登录名声明或 `sub`；只保存身份提供方标记为已验证（`email_verified`）的 `email`。改名后，同一 SSO 身份的绑定保持有效。
+3. 尚未登录的同事可以预分配：填写其登录名或已验证的邮箱并选择角色。预分配以「待登录」出现在同一个列表里，可以改角色或删除。对方首次登录时，Engine 在登记事务内按登录名或已验证邮箱匹配（忽略首尾空格和大小写），把角色写到用户记录并删除预分配；管理员已经在用户列表里设置的角色不会被预分配覆盖。登录名或邮箱对应的用户已经登录过时，预分配被拒绝，应直接在列表中设置角色。
+4. 在「Agent 访问范围」为 Agent 选择「所有用户」或「仅指定角色」，然后保存该行。受限模式留空时，聊天目录隐藏该 Agent，用户也无法发起新轮次。工作台用户刷新目录即可看到最新结果。
 
 每个 SSO 用户在当前租户可分配一个本地业务角色，用来匹配 Agent 名单。角色管理员使用受限 Agent 时也要满足对应名单和既有执行授权。已有和新建 Agent 缺省沿用租户内可见性。未分配角色的用户、Basic 与 API Key 身份只适用未受本地名单限制的 Agent。需要自动路由的环境应保持内部调用所需的意图 Agent 对相应调用身份可用。
 
-Engine 的目录和新轮次从 PostgreSQL 读取规则。Router 使用带当前用户凭据的 Engine 目录，并继续应用已有的 Router ACL；外部供应方目录继续使用供应方及 Router 的规则。已开始的轮次与用户已有的会话历史仍按原有生命周期和归属规则处理。管理 API 位于 `/api/v1/admin/role-access`，Router 仅转发这一组角色管理路由到 Engine 的权限校验。数据模型与部署顺序见 [配置表](../database/tables/Configurations.md#角色与-agent-访问)。
+Engine 的目录和新轮次从 PostgreSQL 读取规则，流式轮次使用运行快照里保留的 SSO 身份判定，结果与非流式一致。Router 使用带当前用户凭据的 Engine 目录，并继续应用已有的 Router ACL；外部供应方目录继续使用供应方及 Router 的规则。已开始的轮次与用户已有的会话历史仍按原有生命周期和归属规则处理。
+
+管理 API 位于 `/api/v1/admin/role-access`，Router 在所有环境逐条转发这一组路由，由 Engine 校验租户的角色管理员。`GET /users` 把已登录用户和待登录的预分配合并、排序并分页返回，可按搜索词、角色或「未分配」过滤；`GET /users/summary` 返回筛选用的计数；`/invitations` 的新增、改角色和删除只作用于预分配。数据模型与部署顺序见 [配置表](../database/tables/Configurations.md#角色与-agent-访问)。
 
 ## 租户校验（Tenant）
 
@@ -91,6 +94,7 @@ TenantValidation 确保请求的用户上下文中包含有效的 TenantId：`En
 - 认证 Handler 与注册：`Backend/src/OpenAgent.Engine/Hosting/Security/`（BasicAuthenticationHandler、ApiKeyAuthenticationHandler）、`Hosting/Authentication/AgentAuthenticationExtensions.cs`、`AuthenticationEndpointExtensions.cs`。
 - 第三方 Key 身份查询：`Backend/src/OpenAgent.Framework/Security/EfThirdPartyApiKeyIdentityResolver.cs`。
 - 身份上下文映射：`Backend/src/OpenAgent.Engine.Host/Middleware/AgentUserContextMiddleware.cs`；租户校验：`EngineAdmissionMiddleware.cs`。
+- SSO 用户角色与预分配：契约 `Backend/src/OpenAgent.Contracts/Security/RoleAccess.cs`，存储 `Backend/src/OpenAgent.Framework/Security/RoleAccessStore.cs`，管理端点 `Backend/src/OpenAgent.Engine.Host/Endpoints/Admin/Roles/`。
 - 授权接口与实现：`Backend/src/OpenAgent.Contracts/Security/`（AgentUserContext、AgentAuthorization）、`Backend/src/OpenAgent.Capabilities/Security/`（IAgentAuthorizationService、Claims/AllowAll 实现、AgentAuthorizationGate）。
-- 测试：`Backend/tests/OpenAgent.Capabilities.Tests/Security/AgentAuthorizationGateTests.cs`。
+- 测试：`Backend/tests/OpenAgent.Capabilities.Tests/Security/AgentAuthorizationGateTests.cs`；角色登记、预分配与端点：`Backend/tests/OpenAgent.Framework.Tests/RoleAccessStoreTests.cs`（需 `OPENAGENT_TEST_ROLE_DATABASE`）、`Backend/tests/OpenAgent.Engine.Tests/Hosting/RoleAccessEndpointsTests.cs`、`Backend/tests/OpenAgent.Router.Tests/Integration/RouterHostIntegrationTests.cs`。
 - 前端会话与 PKCE：[OpenAgent.Chat 的 API 层](https://github.com/philfanzhou/OpenAgent.Chat/blob/main/src/api.ts) 及其认证模块。

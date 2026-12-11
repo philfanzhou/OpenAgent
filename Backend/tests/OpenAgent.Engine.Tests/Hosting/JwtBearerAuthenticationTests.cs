@@ -59,6 +59,54 @@ public class JwtBearerAuthenticationTests
         Assert.Null(RoleAccessIdentity.Read(principal));
     }
 
+    [Theory]
+    [InlineData("true", "user@example.com", "user@example.com")]
+    [InlineData("True", "user@example.com", "user@example.com")]
+    [InlineData("false", "user@example.com", null)]
+    [InlineData(null, "user@example.com", null)]
+    [InlineData("true", null, null)]
+    public async Task VerifiedEmail_BearerToken_ReturnsOnlyAProviderVerifiedEmail(
+        string? verified, string? email, string? expected)
+    {
+        using ServiceProvider provider = CreateProvider();
+        List<Claim> claims = [];
+        if (verified is not null)
+        {
+            claims.Add(new Claim("email_verified", verified));
+        }
+        if (email is not null)
+        {
+            claims.Add(new Claim("email", email));
+        }
+
+        ClaimsPrincipal principal = await AuthenticatePrincipalAsync(provider, [.. claims]);
+
+        Assert.Equal(expected, RoleAccessIdentity.VerifiedEmail(principal));
+    }
+
+    [Fact]
+    public async Task VerifiedEmail_EmailLongerThanItsColumn_IsIgnored()
+    {
+        using ServiceProvider provider = CreateProvider();
+
+        ClaimsPrincipal principal = await AuthenticatePrincipalAsync(provider,
+        [
+            new Claim("email_verified", "true"),
+            new Claim("email", new string('a', 257))
+        ]);
+
+        Assert.Null(RoleAccessIdentity.VerifiedEmail(principal));
+    }
+
+    [Fact]
+    public void VerifiedEmail_EmailClaimOfAnotherScheme_IsIgnored()
+    {
+        ClaimsPrincipal principal = new(new ClaimsIdentity(
+            [new Claim("email", "user@example.com"), new Claim("email_verified", "true")], "ApiKey"));
+
+        Assert.Null(RoleAccessIdentity.VerifiedEmail(principal));
+    }
+
     [Fact]
     public async Task AuthenticateAsync_ExpiredToken_IsRejected()
     {
@@ -70,6 +118,17 @@ public class JwtBearerAuthenticationTests
 
         Assert.False(result.Succeeded);
         Assert.IsType<SecurityTokenExpiredException>(result.Failure);
+    }
+
+    private static async Task<ClaimsPrincipal> AuthenticatePrincipalAsync(ServiceProvider provider, Claim[] claims)
+    {
+        var context = new DefaultHttpContext { RequestServices = provider };
+        context.Request.Headers.Authorization = $"Bearer {CreateToken(DateTime.UtcNow.AddMinutes(5), claims)}";
+
+        AuthenticateResult result = await context.AuthenticateAsync(JwtBearerDefaults.AuthenticationScheme);
+
+        Assert.True(result.Succeeded);
+        return Assert.IsType<ClaimsPrincipal>(result.Principal);
     }
 
     private static async Task<AgentUserContext> AuthenticateRoleUserAsync(

@@ -44,7 +44,8 @@ internal static class EndpointExtensions
             IAgentUserContext user = context.GetAgentRequest().User;
             bool canManageAgentRoles = user is { IsAuthenticated: true, SsoIdentity: { } identity }
                 && await roles.RegisterSsoUserAsync(Endpoints.AgentEndpointRequestMapper.RequireTenant(context),
-                    identity, RoleAccessIdentity.DisplayName(context.User, identity), cancellationToken).ConfigureAwait(false);
+                    identity, RoleAccessIdentity.DisplayName(context.User, identity),
+                    RoleAccessIdentity.VerifiedEmail(context.User), cancellationToken).ConfigureAwait(false);
             return TypedResults.Ok(new MeResponse
             {
                 CanManageAgentRoles = canManageAgentRoles,

@@ -23,6 +23,12 @@ PostgreSQL 是当前 OpenAgent 持久化业务数据的唯一事实源；EF Core
 | `openagent.third_party_api_keys` | 第三方服务 API Key，租户绑定、服务端加密保存，经授权的集成按租户解析 |
 | `openagent.llm_interaction_logs` | 大模型交互请求/响应审计日志（已脱敏），按会话与轮次 TraceId 检索 |
 | `openagent.tool_approvals` | 工具审批状态机（Pending→批准/拒绝/超时/取消，单次迁移），详见 [ToolApprovals](./tables/ToolApprovals.md) |
+| `openagent.access_roles` | 租户本地业务角色，主键 `(TenantId, Id)`，同租户角色名忽略大小写唯一 |
+| `openagent.sso_user_roles` | 已登记的 SSO 用户：显示用户名、已验证邮箱、角色与并发修订号；`(TenantId, Issuer, Subject)` 唯一 |
+| `openagent.role_access_administrators` | 每租户一位的角色管理员，由首次登记的 SSO 用户获得 |
+| `openagent.sso_user_invitations` | 尚未登录用户的角色预分配，首次登录匹配后删除；`(TenantId, NormalizedLogin)` 唯一 |
+| `openagent.agent_role_policies` | 单个 Agent 的访问模式（是否受限）与修订号，主键 `(TenantId, AgentId)` |
+| `openagent.agent_role_permissions` | 受限 Agent 允许使用的角色，主键 `(TenantId, AgentId, RoleId)` |
 
 文件字节生产环境保存在 S3/MinIO，Development 可持久化到本机受限目录；对象存储不保存租户、用户、会话或生命周期事实。Redis 如被部署，保存
 可过期的会话热副本、派生配置缓存并提供分布式锁与 Pub/Sub；这些派生数据均可由数据库回填。
@@ -38,4 +44,4 @@ ConversationMessage * --- * FileAsset (message_file_references)
 FileAsset 1 --- * FileShareLink
 ```
 
-详细字段见 [ConversationRecords](./tables/ConversationRecords.md)、[ConversationMessages](./tables/ConversationMessages.md)、[LlmInteractionLogs](./tables/LlmInteractionLogs.md)、[FileAssets](./tables/FileAssets.md) 和 [Configurations](./tables/Configurations.md)。
+详细字段见 [ConversationRecords](./tables/ConversationRecords.md)、[ConversationMessages](./tables/ConversationMessages.md)、[LlmInteractionLogs](./tables/LlmInteractionLogs.md)、[FileAssets](./tables/FileAssets.md)、[ToolApprovals](./tables/ToolApprovals.md) 和 [Configurations](./tables/Configurations.md)；角色与 Agent 访问的表见其中的[角色与 Agent 访问](./tables/Configurations.md#角色与-agent-访问)。
