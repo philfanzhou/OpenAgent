@@ -179,15 +179,15 @@
   依赖与验收：可独立推进；AWSSDK.S3 同迁、Host 注册门面保留且不双注册；上传下载、签名、校验与 readiness 一致
 - [x] **S05 / T14** — Framework/Persistence/OpenAgentDbContext.OnModelCreating 拆为 Mapping 下每实体 IEntityTypeConfiguration（负责人：zzyyu；已合并；实现 PR：[#298](https://github.com/philfanzhou/OpenAgent/pull/298)；验收证据：`dotnet ef migrations has-pending-model-changes` 报告设计时模型与快照无差异、未生成 migration；全量构建 0 警告 0 错误，测试 824 通过 / 0 失败 / 19 跳过均为依赖真实环境的既有跳过项；CI 全绿）
   依赖与验收：可独立推进；设计时模型与快照一致，关系/index/schema 不变，不生成 schema migration
-- [ ] **S06 / T15** — 核对 shared wire 类型生成与 UI 类型所有权
+- [ ] **S06 / T15** — 核对 shared wire 类型生成与 UI 类型所有权。待评审。[主仓 #289](https://github.com/philfanzhou/OpenAgent/issues/289) · [Chat PR #4](https://github.com/philfanzhou/OpenAgent.Chat/pull/4)
   依赖与验收：先查实际主干，旧方案的 #121 不代表 codegen 已落地；保留 JSON 与兼容导出；若需生成，验收生成一致性与 CI 漂移检查
-- [ ] **S07 / T16** — app Agent 编辑按独立开发需要迁入 features/agents，app 保留组合
+- [ ] **S07 / T16** — app Agent 编辑按独立开发需要迁入 features/agents，app 保留组合。待评审。[主仓 #290](https://github.com/philfanzhou/OpenAgent/issues/290) · [Chat PR #5](https://github.com/philfanzhou/OpenAgent.Chat/pull/5)
   依赖与验收：保留 CRUD、草稿、Agent 选择与切页状态；与 S06 协调类型
-- [ ] **S08 / T17** — useChatStreaming/useConversationStreams、ChatMessages/MessageComposer 归 chat；会话状态、conversationCollection、ChatSidebar 归 conversations
+- [ ] **S08 / T17** — useChatStreaming/useConversationStreams、ChatMessages/MessageComposer 归 chat；会话状态、conversationCollection、ChatSidebar 归 conversations。待评审。[主仓 #291](https://github.com/philfanzhou/OpenAgent/issues/291) · [Chat PR #7](https://github.com/philfanzhou/OpenAgent.Chat/pull/7)
   依赖与验收：app 注入会话选择；验证串流、取消、刷新重建与列表状态
-- [ ] **S09 / T17** — useAuthentication/auth/LoginPage 归 auth；useFileHandling/markdownAssets 归 files；健康检查、交互调试与追溯 UI 归 diagnostics
+- [ ] **S09 / T17** — useAuthentication/auth/LoginPage 归 auth；useFileHandling/markdownAssets 归 files；健康检查、交互调试与追溯 UI 归 diagnostics。待评审。[主仓 #292](https://github.com/philfanzhou/OpenAgent/issues/292) · [Chat PR #6](https://github.com/philfanzhou/OpenAgent.Chat/pull/6)
   依赖与验收：shared 不反向依赖 auth；Markdown 注入文件解析器；验证登录、上传授权、健康检查与追溯
-- [ ] **S10 / T17** — 通用 markdown/typewriterQueue/streamingAssistantContent 归 shared；usePanelLayout 归 app
+- [ ] **S10 / T17** — 通用 markdown/typewriterQueue/streamingAssistantContent 归 shared；usePanelLayout 归 app。待评审。[主仓 #293](https://github.com/philfanzhou/OpenAgent/issues/293) · [Chat PR #8](https://github.com/philfanzhou/OpenAgent.Chat/pull/8)
   依赖与验收：与 S08/S09 协调同文件迁移；shared 无 feature 业务状态，app 只组合工作台
 
 ## 已取代或暂缓
