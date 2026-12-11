@@ -1,7 +1,6 @@
 using Microsoft.AspNetCore.Mvc;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Engine.Host.Endpoints;
-using OpenAgent.Engine.Host.Middleware;
 
 namespace OpenAgent.Engine.Host.Endpoints.Agents;
 
