@@ -20,16 +20,13 @@ internal static class StreamingPayloadFactory
         // 上下文超限优先于一切通用映射：provider 原文对用户无行动价值，且异常常被
         // 包装，必须按 InnerException 链识别，而不是只认 ClientResultException。
         // Runtime 分类器产出的 LlmContextOverflow 文案同样命中链式标记，一并覆盖。
-        ClientResultException? providerException = FindClientResultException(exception);
         if (ExecutionFailureDescriptor.IsContextLengthExceeded(exception))
         {
             return new StreamingErrorPayload
             {
                 Type = ContextOverflowType,
                 Title = ExecutionFailureDescriptor.ContextOverflowTitle,
-                Detail = ExecutionFailureDescriptor.BuildContextOverflowDetail(
-                    providerException?.Status,
-                    providerException?.Message),
+                Detail = ExecutionFailureDescriptor.BuildContextOverflowDetail(exception),
                 Code = nameof(AgentErrorCode.LlmContextOverflow),
                 TraceId = traceId
             };
@@ -52,48 +49,25 @@ internal static class StreamingPayloadFactory
             };
         }
 
-        var message = exception switch
+        (string type, string title, string detail) = exception switch
         {
-            TimeoutException or OperationCanceledException => "请求超时，服务暂不可用",
-            InvalidOperationException => exception.Message,
-            HttpRequestException httpEx when httpEx.InnerException is SocketException sockEx && sockEx.SocketErrorCode == SocketError.TryAgain => "网络连接失败，请检查网络配置",
-            HttpRequestException => "服务请求失败",
-            // 未知异常原文可能包含内部细节，只给通用文案；原文随服务器日志按 TraceId 留痕。
-            _ => ExecutionFailureDescriptor.GenericDetail
+            TimeoutException or OperationCanceledException =>
+                ("timeout", "GatewayTimeout", "请求超时，服务暂不可用"),
+            InvalidOperationException => ("configuration-error", "ConfigurationError", exception.Message),
+            HttpRequestException { HttpRequestError: HttpRequestError.NameResolutionError } or
+            HttpRequestException { InnerException: SocketException { SocketErrorCode:
+                SocketError.TryAgain or SocketError.HostNotFound or SocketError.NoData or SocketError.NoRecovery } } =>
+                ("dns-resolution-error", "DnsResolutionError", "网络连接失败，请检查网络配置"),
+            HttpRequestException => ("http-request-error", "HttpRequestError", "服务请求失败"),
+            _ => ("internal-error", "InternalServerError", ExecutionFailureDescriptor.GenericDetail)
         };
 
         return new StreamingErrorPayload
         {
-            Type = exception switch
-            {
-                TimeoutException or OperationCanceledException => "https://error.agent.com/timeout",
-                InvalidOperationException => "https://error.agent.com/configuration-error",
-                HttpRequestException httpEx when httpEx.InnerException is SocketException sockEx && sockEx.SocketErrorCode == SocketError.TryAgain => "https://error.agent.com/dns-resolution-error",
-                HttpRequestException => "https://error.agent.com/http-request-error",
-                _ => "https://error.agent.com/internal-error"
-            },
-            Title = exception switch
-            {
-                TimeoutException or OperationCanceledException => "GatewayTimeout",
-                InvalidOperationException => "ConfigurationError",
-                HttpRequestException httpEx when httpEx.InnerException is SocketException => "DnsResolutionError",
-                HttpRequestException => "HttpRequestError",
-                _ => "InternalServerError"
-            },
-            Detail = message,
+            Type = $"{TypePrefix}/{type}",
+            Title = title,
+            Detail = detail,
             TraceId = traceId
         };
-    }
-
-    private static ClientResultException? FindClientResultException(Exception exception)
-    {
-        for (Exception? current = exception; current != null; current = current.InnerException)
-        {
-            if (current is ClientResultException provider)
-            {
-                return provider;
-            }
-        }
-        return null;
     }
 }
