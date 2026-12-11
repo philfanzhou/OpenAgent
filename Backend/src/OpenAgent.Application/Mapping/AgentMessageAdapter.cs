@@ -7,6 +7,11 @@ namespace OpenAgent.Application.Mapping;
 
 internal static class AgentMessageAdapter
 {
+    private const string UserRole = "user";
+    private const string AssistantRole = "assistant";
+    private const string ToolRole = "tool";
+    private const string SummaryRole = "summary";
+
     internal static ChatMessage CreateUser(
         string input,
         IReadOnlyList<FileAsset> files,
@@ -24,10 +29,10 @@ internal static class AgentMessageAdapter
     {
         Microsoft.Extensions.AI.ChatRole? role = message.Role.ToLowerInvariant() switch
         {
-            "user" => Microsoft.Extensions.AI.ChatRole.User,
-            "assistant" => Microsoft.Extensions.AI.ChatRole.Assistant,
-            "tool" => Microsoft.Extensions.AI.ChatRole.Tool,
-            "summary" => Microsoft.Extensions.AI.ChatRole.Assistant,
+            UserRole => Microsoft.Extensions.AI.ChatRole.User,
+            AssistantRole => Microsoft.Extensions.AI.ChatRole.Assistant,
+            ToolRole => Microsoft.Extensions.AI.ChatRole.Tool,
+            SummaryRole => Microsoft.Extensions.AI.ChatRole.Assistant,
             _ => null
         };
         if (role == null)
@@ -40,7 +45,7 @@ internal static class AgentMessageAdapter
         // 两者都无法构成有效请求消息，加载时直接跳过。
         if (string.IsNullOrWhiteSpace(message.Content)
             && (role == Microsoft.Extensions.AI.ChatRole.User
-                || string.Equals(message.Role, "summary", StringComparison.OrdinalIgnoreCase)))
+                || string.Equals(message.Role, SummaryRole, StringComparison.OrdinalIgnoreCase)))
         {
             return null;
         }
@@ -52,7 +57,7 @@ internal static class AgentMessageAdapter
 
         string content = string.Equals(
             message.Role,
-            "summary",
+            SummaryRole,
             StringComparison.OrdinalIgnoreCase)
                 ? $"[Conversation summary]\n{message.Content}"
                 : message.Content;
@@ -115,19 +120,19 @@ internal static class AgentMessageAdapter
             string? role;
             if (isSummary)
             {
-                role = "summary";
+                role = SummaryRole;
             }
             else if (message.Role == Microsoft.Extensions.AI.ChatRole.User)
             {
-                role = "user";
+                role = UserRole;
             }
             else if (message.Role == Microsoft.Extensions.AI.ChatRole.Assistant)
             {
-                role = "assistant";
+                role = AssistantRole;
             }
             else if (message.Role == Microsoft.Extensions.AI.ChatRole.Tool)
             {
-                role = "tool";
+                role = ToolRole;
             }
             else
             {
@@ -178,7 +183,7 @@ internal static class AgentMessageAdapter
                 }
                 result.Add(CreateStored(
                     nextSequence++,
-                    "assistant",
+                    AssistantRole,
                     string.Empty,
                     call.CallId,
                     call.Name,
@@ -192,7 +197,7 @@ internal static class AgentMessageAdapter
                     : toolNames.GetValueOrDefault(functionResult.CallId);
                 result.Add(CreateStored(
                     nextSequence++,
-                    "tool",
+                    ToolRole,
                     // MCP 多内容块结果是 AIContent 集合：直接 ToString 只剩类型名，
                     // 持久化后下一轮会原样回喂模型，触发空参重试循环。
                     ToolResultText.Render(functionResult.Result) ?? string.Empty,
