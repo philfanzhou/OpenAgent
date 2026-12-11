@@ -16,6 +16,9 @@ internal sealed class SkillPackageManagementService(
     ILogger<SkillPackageManagementService> logger,
     ISkillCatalogStore? skillCatalog = null) : ISkillPackageManagementService
 {
+    private const string SkillMarkdownFileName = "SKILL.md";
+    private const string DirectoryPackageFormat = "directory";
+
     public async Task<SkillPackageInstallResult> InstallAsync(
         string agentId,
         string tenantId,
@@ -131,7 +134,7 @@ internal sealed class SkillPackageManagementService(
             throw new InvalidOperationException("Skill upload must be a .zip package or a single .md file.");
 
         IReadOnlyList<SkillPackageFile> files = isMarkdown
-            ? [new SkillPackageFile("SKILL.md", content)]
+            ? [new SkillPackageFile(SkillMarkdownFileName, content)]
             : AgentSkillPackageArchive.ReadZipFiles(content, cancellationToken);
         if (files.Sum(item => item.Content.LongLength) > ISkillPackageManagementService.MaxPackageBytes)
             throw new InvalidOperationException("Expanded Skill package exceeds the 4 MB limit.");
@@ -158,7 +161,7 @@ internal sealed class SkillPackageManagementService(
             SourceType = SkillSourceTypes.ObjectStorage,
             SourceId = metadata.Name,
             PackageFileName = fileName,
-            PackageFormat = "directory",
+            PackageFormat = DirectoryPackageFormat,
             ObjectKey = stored.ObjectKey,
             Sha256 = storedIndexHash,
             ResourceCount = metadata.ResourceCount
@@ -282,7 +285,7 @@ internal sealed class SkillPackageManagementService(
 
         byte[] markdownBytes = System.Text.Encoding.UTF8.GetBytes(markdown);
         AgentSkillPackageMetadata markdownMetadata = AgentSkillPackageArchive.InspectFiles(
-            [new SkillPackageFile("SKILL.md", markdownBytes)], cancellationToken);
+            [new SkillPackageFile(SkillMarkdownFileName, markdownBytes)], cancellationToken);
         if (!string.Equals(markdownMetadata.Name, skill.Id, StringComparison.OrdinalIgnoreCase)
             && !string.Equals(markdownMetadata.Name, skill.Name, StringComparison.OrdinalIgnoreCase))
         {
@@ -291,19 +294,19 @@ internal sealed class SkillPackageManagementService(
         }
 
         byte[] indexContent = await objectStore.ReadAsync(skill.ObjectKey, cancellationToken).ConfigureAwait(false);
-        IReadOnlyList<SkillPackageFile> files = string.Equals(skill.PackageFormat, "directory", StringComparison.OrdinalIgnoreCase)
+        IReadOnlyList<SkillPackageFile> files = string.Equals(skill.PackageFormat, DirectoryPackageFormat, StringComparison.OrdinalIgnoreCase)
             ? await ReadStoredFilesAsync(tenantId, indexContent, cancellationToken).ConfigureAwait(false)
             : AgentSkillPackageArchive.ReadZipFiles(indexContent, cancellationToken);
         // Directory-format records stored before layout normalization may still carry
         // the zip's wrapper directory; normalize so an online edit also repairs it.
         files = AgentSkillPackageArchive.NormalizeLayout(files);
-        if (files.All(file => !string.Equals(Path.GetFileName(file.RelativePath), "SKILL.md", StringComparison.OrdinalIgnoreCase)))
+        if (files.All(file => !string.Equals(Path.GetFileName(file.RelativePath), SkillMarkdownFileName, StringComparison.OrdinalIgnoreCase)))
             throw new InvalidOperationException($"Skill package '{skillId}' has no SKILL.md to replace.");
 
         var merged = new List<SkillPackageFile>(files.Count);
         foreach (SkillPackageFile file in files)
         {
-            merged.Add(string.Equals(Path.GetFileName(file.RelativePath), "SKILL.md", StringComparison.OrdinalIgnoreCase)
+            merged.Add(string.Equals(Path.GetFileName(file.RelativePath), SkillMarkdownFileName, StringComparison.OrdinalIgnoreCase)
                 ? new SkillPackageFile(file.RelativePath, markdownBytes)
                 : file);
         }
@@ -326,7 +329,7 @@ internal sealed class SkillPackageManagementService(
             SourceType = skill.SourceType,
             SourceId = skill.SourceId,
             PackageFileName = skill.PackageFileName,
-            PackageFormat = "directory",
+            PackageFormat = DirectoryPackageFormat,
             ObjectKey = stored.ObjectKey,
             Sha256 = storedIndexHash,
             ResourceCount = metadata.ResourceCount,
@@ -378,14 +381,14 @@ internal sealed class SkillPackageManagementService(
         if (skill == null || string.IsNullOrWhiteSpace(skill.ObjectKey)) return null;
         EnsureTenantSharedObjectKey(skill.ObjectKey, tenantId);
 
-        if (string.Equals(skill.PackageFormat, "directory", StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(skill.PackageFormat, DirectoryPackageFormat, StringComparison.OrdinalIgnoreCase))
         {
             byte[] indexContent = await objectStore.ReadAsync(skill.ObjectKey, cancellationToken).ConfigureAwait(false);
             SkillPackageStorageIndex index = JsonSerializer.Deserialize<SkillPackageStorageIndex>(indexContent)
                 ?? throw new InvalidOperationException($"Skill package '{skillId}' has an invalid storage index.");
             EnsureTenantIndex(index, tenantId);
             SkillPackageStorageFile? markdown = index.Files.FirstOrDefault(file =>
-                string.Equals(Path.GetFileName(file.RelativePath), "SKILL.md", StringComparison.OrdinalIgnoreCase));
+                string.Equals(Path.GetFileName(file.RelativePath), SkillMarkdownFileName, StringComparison.OrdinalIgnoreCase));
             if (markdown == null) return null;
             EnsureTenantSharedObjectKey(markdown.ObjectKey, tenantId);
             byte[] content = await objectStore.ReadAsync(markdown.ObjectKey, cancellationToken).ConfigureAwait(false);
@@ -394,7 +397,7 @@ internal sealed class SkillPackageManagementService(
 
         byte[] package = await objectStore.ReadAsync(skill.ObjectKey, cancellationToken).ConfigureAwait(false);
         SkillPackageFile? legacyMarkdown = AgentSkillPackageArchive.ReadZipFiles(package, cancellationToken)
-            .FirstOrDefault(file => string.Equals(Path.GetFileName(file.RelativePath), "SKILL.md", StringComparison.OrdinalIgnoreCase));
+            .FirstOrDefault(file => string.Equals(Path.GetFileName(file.RelativePath), SkillMarkdownFileName, StringComparison.OrdinalIgnoreCase));
         return legacyMarkdown == null ? null : System.Text.Encoding.UTF8.GetString(legacyMarkdown.Content);
     }
 
@@ -490,7 +493,7 @@ internal sealed class SkillPackageManagementService(
         if (string.IsNullOrWhiteSpace(objectKey)) return;
         EnsureTenantSharedObjectKey(objectKey, tenantId);
 
-        if (string.Equals(packageFormat, "directory", StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(packageFormat, DirectoryPackageFormat, StringComparison.OrdinalIgnoreCase))
         {
             try
             {
