@@ -8,6 +8,9 @@ namespace OpenAgent.Capabilities.Files.Tools;
 
 internal sealed class FileExchangeCapabilitySource(FileExchangeContext exchange) : ICapabilitySource
 {
+    private const string InvalidArgumentsCode = "invalid_arguments";
+    private const string FileExchangeFailedCode = "file_exchange_failed";
+
     public Task<IReadOnlyList<CapabilityDefinition>> DiscoverAsync(
         string agentId, AgentConfig config, IAgentUserContext user, CancellationToken cancellationToken)
     {
@@ -33,7 +36,7 @@ internal sealed class FileExchangeCapabilitySource(FileExchangeContext exchange)
     {
         if (!arguments.TryGetValue("path", out object? value) || string.IsNullOrWhiteSpace(value?.ToString()))
         {
-            return ToolResult.Error("'path' is required.", "invalid_arguments");
+            return ToolResult.Error("'path' is required.", InvalidArgumentsCode);
         }
         arguments.TryGetValue("fileName", out object? name);
         try
@@ -47,11 +50,11 @@ internal sealed class FileExchangeCapabilitySource(FileExchangeContext exchange)
         }
         catch (AgentException error)
         {
-            return ToolResult.Error(error.Message, "file_exchange_failed");
+            return FileExchangeFailedError(error);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            return ToolResult.Error("The workspace file could not be exported.", "file_exchange_failed");
+            return ToolResult.Error("The workspace file could not be exported.", FileExchangeFailedCode);
         }
     }
 
@@ -59,7 +62,7 @@ internal sealed class FileExchangeCapabilitySource(FileExchangeContext exchange)
     {
         if (!arguments.TryGetValue("fileId", out object? value) || string.IsNullOrWhiteSpace(value?.ToString()))
         {
-            return ToolResult.Error("'fileId' is required.", "invalid_arguments");
+            return ToolResult.Error("'fileId' is required.", InvalidArgumentsCode);
         }
         try
         {
@@ -68,11 +71,13 @@ internal sealed class FileExchangeCapabilitySource(FileExchangeContext exchange)
         }
         catch (AgentException error)
         {
-            return ToolResult.Error(error.Message, "file_exchange_failed");
+            return FileExchangeFailedError(error);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            return ToolResult.Error("The workspace file could not be transferred.", "file_exchange_failed");
+            return ToolResult.Error("The workspace file could not be transferred.", FileExchangeFailedCode);
         }
     }
+
+    private static ToolResult FileExchangeFailedError(Exception error) => ToolResult.Error(error.Message, FileExchangeFailedCode);
 }
