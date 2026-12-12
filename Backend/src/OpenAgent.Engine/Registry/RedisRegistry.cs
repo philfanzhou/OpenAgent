@@ -71,17 +71,7 @@ internal class RedisRegistry : IEngineRegistry
         try
         {
             UpdateRoutingMetadata();
-            string key = RegistryKey;
-            string json = JsonSerializer.Serialize(_entry);
-
-            bool stored = await _redis.StringSetAsync(key, json, GetTtl())
-                .WaitAsync(cancellationToken).ConfigureAwait(false);
-            if (stored)
-            {
-                await _redis.SetAddAsync(RegistryIndexKey, _entry.EngineId)
-                    .WaitAsync(cancellationToken).ConfigureAwait(false);
-            }
-
+            bool stored = await StoreEntryAsync(cancellationToken).ConfigureAwait(false);
             _isRegistered = stored;
             if (_isRegistered)
             {
@@ -117,18 +107,7 @@ internal class RedisRegistry : IEngineRegistry
             _entry.Load = _loadCollector.GetCurrentLoad();
             UpdateRoutingMetadata();
 
-            string key = RegistryKey;
-            string json = JsonSerializer.Serialize(_entry);
-
-            bool stored = await _redis.StringSetAsync(key, json, GetTtl())
-                .WaitAsync(cancellationToken).ConfigureAwait(false);
-            if (stored)
-            {
-                await _redis.SetAddAsync(RegistryIndexKey, _entry.EngineId)
-                    .WaitAsync(cancellationToken).ConfigureAwait(false);
-            }
-
-            _isRegistered = stored;
+            _isRegistered = await StoreEntryAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -160,6 +139,22 @@ internal class RedisRegistry : IEngineRegistry
         {
             EngineLog.EngineDeregisterFailed(_logger, ex);
         }
+    }
+
+    private async Task<bool> StoreEntryAsync(CancellationToken cancellationToken)
+    {
+        string key = RegistryKey;
+        string json = JsonSerializer.Serialize(_entry);
+
+        bool stored = await _redis.StringSetAsync(key, json, GetTtl())
+            .WaitAsync(cancellationToken).ConfigureAwait(false);
+        if (stored)
+        {
+            await _redis.SetAddAsync(RegistryIndexKey, _entry.EngineId)
+                .WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        return stored;
     }
 
     private TimeSpan GetTtl()
