@@ -4,6 +4,9 @@ namespace OpenAgent.Engine.Observability;
 
 internal static partial class EngineLog
 {
+    /// <summary>Placeholder type name used when an exception has no full type name.</summary>
+    private const string UnknownExceptionType = "unknown";
+
     [LoggerMessage(EventId = 4079, Level = LogLevel.Warning, Message = "Configuration cache operation failed. Operation={Operation}, Key={Key}, ExceptionType={ExceptionType}")]
     public static partial void ConfigurationCacheFailed(ILogger logger, string operation, string key, string exceptionType);
 
@@ -29,7 +32,7 @@ internal static partial class EngineLog
     public static partial void RedisRegistrarSkipped(ILogger logger, string registrarName);
 
     public static void RedisRegistrarIndexReadFailed(ILogger logger, Exception exception, string registrarName) =>
-        RedisRegistrarIndexReadFailedCore(logger, exception, registrarName, exception.GetType().FullName ?? "unknown");
+        RedisRegistrarIndexReadFailedCore(logger, exception, registrarName, exception.GetType().FullName ?? UnknownExceptionType);
 
     [LoggerMessage(EventId = 4041, Level = LogLevel.Warning, Message = "{RegistrarName} registrar: Failed to read published index from Redis. ExceptionType={ExceptionType}")]
     private static partial void RedisRegistrarIndexReadFailedCore(ILogger logger, Exception exception, string registrarName, string exceptionType);
@@ -41,7 +44,7 @@ internal static partial class EngineLog
     public static partial void RedisRegistrarRegistered(ILogger logger, string registrarName, string entryId);
 
     public static void RedisRegistrarRegisterFailed(ILogger logger, Exception exception, string registrarName, string entryId) =>
-        RedisRegistrarRegisterFailedCore(logger, exception, registrarName, entryId, exception.GetType().FullName ?? "unknown");
+        RedisRegistrarRegisterFailedCore(logger, exception, registrarName, entryId, exception.GetType().FullName ?? UnknownExceptionType);
 
     [LoggerMessage(EventId = 4044, Level = LogLevel.Error, Message = "{RegistrarName} registrar: Failed to register entry '{EntryId}'. ExceptionType={ExceptionType}")]
     private static partial void RedisRegistrarRegisterFailedCore(ILogger logger, Exception exception, string registrarName, string entryId, string exceptionType);
@@ -56,13 +59,13 @@ internal static partial class EngineLog
     public static partial void EngineRegisterStringSetFailed(ILogger logger);
 
     public static void EngineRegisterFailed(ILogger logger, Exception exception) =>
-        EngineRegisterFailedCore(logger, exception, exception.GetType().FullName ?? "unknown");
+        EngineRegisterFailedCore(logger, exception, exception.GetType().FullName ?? UnknownExceptionType);
 
     [LoggerMessage(EventId = 4048, Level = LogLevel.Warning, Message = "Failed to register engine in Redis. Continuing in island mode. ExceptionType={ExceptionType}")]
     private static partial void EngineRegisterFailedCore(ILogger logger, Exception exception, string exceptionType);
 
     public static void HeartbeatSendFailed(ILogger logger, Exception exception) =>
-        HeartbeatSendFailedCore(logger, exception, exception.GetType().FullName ?? "unknown");
+        HeartbeatSendFailedCore(logger, exception, exception.GetType().FullName ?? UnknownExceptionType);
 
     [LoggerMessage(EventId = 4049, Level = LogLevel.Warning, Message = "Failed to send heartbeat to Redis. ExceptionType={ExceptionType}")]
     private static partial void HeartbeatSendFailedCore(ILogger logger, Exception exception, string exceptionType);
@@ -71,7 +74,7 @@ internal static partial class EngineLog
     public static partial void EngineDeregisteredFromRedis(ILogger logger, string engineId);
 
     public static void EngineDeregisterFailed(ILogger logger, Exception exception) =>
-        EngineDeregisterFailedCore(logger, exception, exception.GetType().FullName ?? "unknown");
+        EngineDeregisterFailedCore(logger, exception, exception.GetType().FullName ?? UnknownExceptionType);
 
     [LoggerMessage(EventId = 4051, Level = LogLevel.Warning, Message = "Failed to deregister engine in Redis. TTL will expire naturally. ExceptionType={ExceptionType}")]
     private static partial void EngineDeregisterFailedCore(ILogger logger, Exception exception, string exceptionType);
@@ -83,7 +86,7 @@ internal static partial class EngineLog
     public static partial void EngineRegisteredAfterPortDetection(ILogger logger);
 
     public static void InitialRegistrationFailed(ILogger logger, Exception exception) =>
-        InitialRegistrationFailedCore(logger, exception, exception.GetType().FullName ?? "unknown");
+        InitialRegistrationFailedCore(logger, exception, exception.GetType().FullName ?? UnknownExceptionType);
 
     [LoggerMessage(EventId = 4054, Level = LogLevel.Warning, Message = "Initial registration after port detection failed. ExceptionType={ExceptionType}")]
     private static partial void InitialRegistrationFailedCore(ILogger logger, Exception exception, string exceptionType);
@@ -95,7 +98,7 @@ internal static partial class EngineLog
     public static partial void HeartbeatRetryingRegistration(ILogger logger);
 
     public static void HeartbeatFailed(ILogger logger, Exception exception) =>
-        HeartbeatFailedCore(logger, exception, exception.GetType().FullName ?? "unknown");
+        HeartbeatFailedCore(logger, exception, exception.GetType().FullName ?? UnknownExceptionType);
 
     [LoggerMessage(EventId = 4057, Level = LogLevel.Warning, Message = "Heartbeat failed, will retry. ExceptionType={ExceptionType}")]
     private static partial void HeartbeatFailedCore(ILogger logger, Exception exception, string exceptionType);
@@ -104,13 +107,13 @@ internal static partial class EngineLog
     public static partial void HeartbeatServiceStopped(ILogger logger);
 
     public static void StreamingHeartbeatFailed(ILogger logger, Exception exception, string endpoint, string traceId) =>
-        StreamingHeartbeatFailedCore(logger, exception, endpoint, traceId, exception.GetType().FullName ?? "unknown");
+        StreamingHeartbeatFailedCore(logger, exception, endpoint, traceId, exception.GetType().FullName ?? UnknownExceptionType);
 
     [LoggerMessage(EventId = 4060, Level = LogLevel.Warning, Message = "Streaming heartbeat failed. Endpoint={Endpoint}, TraceId={TraceId}, ExceptionType={ExceptionType}")]
     private static partial void StreamingHeartbeatFailedCore(ILogger logger, Exception exception, string endpoint, string traceId, string exceptionType);
 
     public static void LlmConfigCacheEvictionFailed(ILogger logger, Exception exception, string profileId) =>
-        LlmConfigCacheEvictionFailedCore(logger, exception, profileId, exception.GetType().FullName ?? "unknown");
+        LlmConfigCacheEvictionFailedCore(logger, exception, profileId, exception.GetType().FullName ?? UnknownExceptionType);
 
     [LoggerMessage(EventId = 4078, Level = LogLevel.Warning, Message = "PostgreSQL deleted LLM configuration but Redis cache eviction failed. ProfileId={ProfileId}, ExceptionType={ExceptionType}")]
     private static partial void LlmConfigCacheEvictionFailedCore(ILogger logger, Exception exception, string profileId, string exceptionType);
