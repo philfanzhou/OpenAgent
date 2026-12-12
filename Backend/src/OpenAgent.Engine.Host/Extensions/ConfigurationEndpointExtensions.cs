@@ -22,6 +22,10 @@ namespace OpenAgent.Engine.Host.Extensions;
 /// </summary>
 internal static class ConfigurationEndpointExtensions
 {
+    private const string AgentConfigReadScope = "agent.config.read";
+    private const string AgentConfigWriteScope = "agent.config.write";
+    private const string CapabilityTestScope = "capability.test";
+
     public static IEndpointConventionBuilder MapConfigurationEndpoints(
         this IEndpointRouteBuilder endpoints,
         string pattern = "/api/v1/admin")
@@ -61,8 +65,8 @@ internal static class ConfigurationEndpointExtensions
         HttpContext context,
         CancellationToken cancellationToken)
     {
-        if (!HasScope(context, "agent.config.read"))
-            return Forbidden(context, "agent.config.read");
+        if (!HasScope(context, AgentConfigReadScope))
+            return Forbidden(context, AgentConfigReadScope);
         AgentConfigEntity? entity = await configuration
             .GetAgentAsync(agentId, RequireTenant(context), cancellationToken).ConfigureAwait(false);
         return entity == null ? TypedResults.Problem(AgentProblemDetails.NotFound(
@@ -82,8 +86,8 @@ internal static class ConfigurationEndpointExtensions
         HttpContext context,
         CancellationToken cancellationToken)
     {
-        if (!HasScope(context, "agent.config.write"))
-            return Forbidden(context, "agent.config.write");
+        if (!HasScope(context, AgentConfigWriteScope))
+            return Forbidden(context, AgentConfigWriteScope);
         string tenantId = RequireTenant(context);
         AgentConfigEntity? existing = await configuration
             .GetAgentAsync(agentId, tenantId, cancellationToken).ConfigureAwait(false);
@@ -122,8 +126,8 @@ internal static class ConfigurationEndpointExtensions
         HttpContext context,
         CancellationToken cancellationToken)
     {
-        if (!HasScope(context, "agent.config.write"))
-            return Forbidden(context, "agent.config.write");
+        if (!HasScope(context, AgentConfigWriteScope))
+            return Forbidden(context, AgentConfigWriteScope);
         string tenantId = RequireTenant(context);
         AgentConfigEntity? existing = await configuration
             .GetAgentAsync(agentId, tenantId, cancellationToken).ConfigureAwait(false);
@@ -153,8 +157,8 @@ internal static class ConfigurationEndpointExtensions
         HttpContext context,
         CancellationToken cancellationToken)
     {
-        if (!HasScope(context, "capability.test"))
-            return Forbidden(context, "capability.test");
+        if (!HasScope(context, CapabilityTestScope))
+            return Forbidden(context, CapabilityTestScope);
         if (string.IsNullOrWhiteSpace(instance.ApiEndpoint))
             return TypedResults.Ok(new RagConnectionTestResult
             {
