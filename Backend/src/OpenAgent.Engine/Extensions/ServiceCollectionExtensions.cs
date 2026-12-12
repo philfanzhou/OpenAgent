@@ -21,6 +21,8 @@ namespace OpenAgent.Engine.Extensions;
 
 internal static class ServiceCollectionExtensions
 {
+    private const int HealthCheckTimeoutSeconds = 5;
+
     public static IServiceCollection AddAgentEngine(this IServiceCollection services, IConfiguration configuration)
     {
         services.Configure<HeartbeatOptions>(configuration.GetSection("Heartbeat"));
@@ -75,11 +77,11 @@ internal static class ServiceCollectionExtensions
         services.AddHealthChecks()
             .AddCheck("engine", () => HealthCheckResult.Healthy("Engine is alive"), tags: ["live"])
             .AddCheck<RedisHealthCheck>("redis", tags: ["infrastructure", "ready"],
-                timeout: TimeSpan.FromSeconds(5))
+                timeout: TimeSpan.FromSeconds(HealthCheckTimeoutSeconds))
             .AddCheck<ConfigHealthCheck>("agent-config", tags: ["ready"],
-                timeout: TimeSpan.FromSeconds(5))
+                timeout: TimeSpan.FromSeconds(HealthCheckTimeoutSeconds))
             .AddCheck<LlmHealthCheck>("model-config", tags: ["ready"],
-                timeout: TimeSpan.FromSeconds(5));
+                timeout: TimeSpan.FromSeconds(HealthCheckTimeoutSeconds));
 
         services.AddSingleton<IEngineRegistry, RedisRegistry>();
         services.AddHostedService<HeartbeatService>();
