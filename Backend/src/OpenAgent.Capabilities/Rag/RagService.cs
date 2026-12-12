@@ -13,6 +13,9 @@ internal sealed class RagService(
     IAgentSecretResolver? secrets = null,
     ILogger<RagService>? logger = null) : IRagService
 {
+    /// <summary>Metadata and ACL filter key that carries the tenant identifier.</summary>
+    private const string TenantIdKey = "tenant_id";
+
     private readonly ILogger<RagService> _logger = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<RagService>.Instance;
     public async Task IndexDocumentAsync(
         string content,
@@ -305,9 +308,9 @@ internal sealed class RagService(
         enriched["indexed_at"] = DateTime.UtcNow.ToString("O");
         enriched["indexed_by"] = userContext?.UserId ?? "Agent.Engine";
 
-        if (!enriched.ContainsKey("tenant_id"))
+        if (!enriched.ContainsKey(TenantIdKey))
         {
-            enriched["tenant_id"] = userContext?.TenantId ?? "default";
+            enriched[TenantIdKey] = userContext?.TenantId ?? "default";
         }
 
         return enriched;
@@ -319,11 +322,11 @@ internal sealed class RagService(
 
         if (userContext?.TenantId != null)
         {
-            filters["tenant_id"] = userContext.TenantId;
+            filters[TenantIdKey] = userContext.TenantId;
         }
         else
         {
-            filters["tenant_id"] = "default";
+            filters[TenantIdKey] = "default";
         }
 
         return filters;
