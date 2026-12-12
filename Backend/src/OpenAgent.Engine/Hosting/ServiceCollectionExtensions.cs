@@ -18,6 +18,9 @@ namespace OpenAgent.Engine.Hosting;
 
 public static class ServiceCollectionExtensions
 {
+    private const int CorsPreflightMaxAgeMinutes = 30;
+    private const int AgentLoginHttpClientTimeoutSeconds = 30;
+
     public static IServiceCollection AddAgentHost(
         this IServiceCollection services,
         IConfiguration configuration,
@@ -69,7 +72,7 @@ public static class ServiceCollectionExtensions
                         .AllowAnyMethod()
                         .AllowAnyHeader()
                         .WithExposedHeaders("X-OpenAgent-Selected-Agent-Id")
-                        .SetPreflightMaxAge(TimeSpan.FromMinutes(30));
+                        .SetPreflightMaxAge(TimeSpan.FromMinutes(CorsPreflightMaxAgeMinutes));
                 });
             });
         }
@@ -123,7 +126,7 @@ public static class ServiceCollectionExtensions
         });
         services.AddHttpClient("AgentLogin", client =>
         {
-            client.Timeout = TimeSpan.FromSeconds(30);
+            client.Timeout = TimeSpan.FromSeconds(AgentLoginHttpClientTimeoutSeconds);
             client.DefaultRequestHeaders.Accept.Add(
                 new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("application/json"));
         });

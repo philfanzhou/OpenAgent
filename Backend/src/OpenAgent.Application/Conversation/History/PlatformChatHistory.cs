@@ -22,6 +22,9 @@ namespace OpenAgent.Application.Conversation.History;
 /// </summary>
 internal sealed class PlatformChatHistory : IAsyncDisposable
 {
+    private const string AssistantRole = "assistant";
+    private const string UserRole = "user";
+
     private static readonly TimeSpan DefaultLockTtl = TimeSpan.FromSeconds(30);
 
     private readonly ConversationContext _conversation;
@@ -283,7 +286,7 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
         string reasoning = _partialReasoning.ToString();
         ConversationMessage message = ConversationSessionStore.Message(
             _nextSequence++,
-            "assistant",
+            AssistantRole,
             _partialAssistant.ToString(),
             metadata: new ConversationMessageMetadata
             {
@@ -401,7 +404,7 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
         for (int index = stored.Count - 1; index >= 0; index--)
         {
             allow[index] = userTurnsAfter < turns;
-            if (string.Equals(stored[index].Role, "user", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(stored[index].Role, UserRole, StringComparison.OrdinalIgnoreCase))
             {
                 userTurnsAfter++;
             }
@@ -657,7 +660,7 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
         }
 
         int assistantIndex = _pending.FindLastIndex(message =>
-            string.Equals(message.Role, "assistant", StringComparison.OrdinalIgnoreCase));
+            string.Equals(message.Role, AssistantRole, StringComparison.OrdinalIgnoreCase));
         if (assistantIndex >= 0)
         {
             ConversationMessageMetadata? metadata = _pending[assistantIndex].Metadata;
@@ -834,7 +837,7 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
         _userRecorded = true;
         _pending.Add(ConversationSessionStore.Message(
             _nextSequence++,
-            "user",
+            UserRole,
             _input,
             metadata: AgentMessageAdapter.BuildFileMetadata(_files),
             fileIds: _files.Select(item => item.FileId).ToArray()));
@@ -849,7 +852,7 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
         }
 
         int assistantIndex = responses.FindLastIndex(message =>
-            string.Equals(message.Role, "assistant", StringComparison.OrdinalIgnoreCase));
+            string.Equals(message.Role, AssistantRole, StringComparison.OrdinalIgnoreCase));
         if (assistantIndex >= 0)
         {
             responses[assistantIndex] = AgentMessageAdapter.AssociateFiles(
@@ -860,7 +863,7 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
 
         responses.Add(ConversationSessionStore.Message(
             _nextSequence++,
-            "assistant",
+            AssistantRole,
             "Published file assets.",
             metadata: AgentMessageAdapter.BuildFileMetadata(published),
             fileIds: published.Select(file => file.FileId).ToArray()));
