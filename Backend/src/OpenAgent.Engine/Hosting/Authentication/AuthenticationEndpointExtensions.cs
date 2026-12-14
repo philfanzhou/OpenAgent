@@ -15,6 +15,8 @@ namespace OpenAgent.Engine.Hosting.Authentication;
 
 public static class AuthenticationEndpointExtensions
 {
+    private const string AuthenticationTag = "Authentication";
+
     public static IEndpointRouteBuilder MapAgentAuthenticationEndpoints(
         this IEndpointRouteBuilder endpoints)
     {
@@ -53,7 +55,7 @@ public static class AuthenticationEndpointExtensions
         }))
             .AllowAnonymous()
             .WithName("GetAuthConfig")
-            .WithTags("Authentication");
+            .WithTags(AuthenticationTag);
 
         if (options.Mode == AgentAuthenticationMode.Basic)
         {
@@ -83,7 +85,7 @@ public static class AuthenticationEndpointExtensions
             })
                 .AllowAnonymous()
                 .WithName("IssuePasswordToken")
-                .WithTags("Authentication");
+                .WithTags(AuthenticationTag);
         }
 
         return endpoints;
