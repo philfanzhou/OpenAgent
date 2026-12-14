@@ -12,6 +12,11 @@ namespace OpenAgent.Engine.Hosting;
 
 public static class ApplicationBuilderExtensions
 {
+    private const string DefaultHealthLivePath = "/health/live";
+    private const string DefaultHealthReadyPath = "/health/ready";
+    private const string HealthLiveTag = "live";
+    private const string HealthReadyTag = "ready";
+
     public static IApplicationBuilder UseAgentHost(
         this IApplicationBuilder app,
         IConfiguration configuration,
@@ -44,17 +49,17 @@ public static class ApplicationBuilderExtensions
 
         if (options.EnableHealthChecks && app is IEndpointRouteBuilder endpoints)
         {
-            MapHealthChecks(endpoints, options.HealthCheckLivePath, "live");
-            MapHealthChecks(endpoints, options.HealthCheckReadyPath, "ready");
+            MapHealthChecks(endpoints, options.HealthCheckLivePath, HealthLiveTag);
+            MapHealthChecks(endpoints, options.HealthCheckReadyPath, HealthReadyTag);
 
-            if (!string.Equals(options.HealthCheckLivePath, "/health/live", StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(options.HealthCheckLivePath, DefaultHealthLivePath, StringComparison.OrdinalIgnoreCase))
             {
-                MapHealthChecks(endpoints, "/health/live", "live");
+                MapHealthChecks(endpoints, DefaultHealthLivePath, HealthLiveTag);
             }
 
-            if (!string.Equals(options.HealthCheckReadyPath, "/health/ready", StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(options.HealthCheckReadyPath, DefaultHealthReadyPath, StringComparison.OrdinalIgnoreCase))
             {
-                MapHealthChecks(endpoints, "/health/ready", "ready");
+                MapHealthChecks(endpoints, DefaultHealthReadyPath, HealthReadyTag);
             }
 
             endpoints.MapHealthReport();
