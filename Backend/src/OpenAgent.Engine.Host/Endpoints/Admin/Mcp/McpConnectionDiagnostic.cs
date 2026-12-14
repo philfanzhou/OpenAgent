@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.Json;
 using ModelContextProtocol.Client;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Models;
@@ -10,7 +11,8 @@ internal static class McpConnectionDiagnostic
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(15);
 
     internal static async Task<McpConnectionTestResult> TestAsync(
-        Uri endpoint, McpServerType type, string? protocolVersion, CancellationToken cancellationToken)
+        Uri endpoint, McpServerType type, string? protocolVersion, CancellationToken cancellationToken,
+        ToolInvocation? invocation = null)
     {
         var result = new McpConnectionTestResult();
         var stopwatch = Stopwatch.StartNew();
@@ -19,7 +21,7 @@ internal static class McpConnectionDiagnostic
         // Apply the same deadline to transport cleanup (including HTTP session DELETE), not just RPC calls.
         using var httpClient = new HttpClient(new DeadlineHandler(deadline.Token)
         {
-            InnerHandler = new SocketsHttpHandler()
+            InnerHandler = new SocketsHttpHandler { AllowAutoRedirect = false }
         }) { Timeout = System.Threading.Timeout.InfiniteTimeSpan };
         try
         {
@@ -53,6 +55,23 @@ internal static class McpConnectionDiagnostic
                     InputSchema = tool.ProtocolTool.InputSchema.Clone(),
                     OutputSchema = tool.ProtocolTool.OutputSchema?.Clone()
                 }).ToArray();
+            }
+            if (invocation is not null)
+            {
+                // Enforce a unique exact match in this connection before the one explicit RPC.
+                if (result.Tools.Count(tool => tool.Name == invocation.Name) != 1)
+                {
+                    result.Error = "MCP tool is missing or ambiguous.";
+                    return result;
+                }
+                var response = await client.CallToolAsync(invocation.Name,
+                    invocation.Arguments.Deserialize<Dictionary<string, object?>>(), cancellationToken: deadline.Token).ConfigureAwait(false);
+                invocation.Blocks = response.Content.Count;
+                if (response.IsError == true)
+                {
+                    result.Error = "MCP tool reported an error.";
+                    return result;
+                }
             }
             result.Success = true;
         }
@@ -90,6 +109,11 @@ internal static class McpConnectionDiagnostic
         }
         cancellationToken.ThrowIfCancellationRequested();
         return result;
+    }
+
+    internal sealed record ToolInvocation(string Name, JsonElement Arguments)
+    {
+        internal int Blocks { get; set; }
     }
 
     private sealed class DeadlineHandler(CancellationToken deadline) : DelegatingHandler

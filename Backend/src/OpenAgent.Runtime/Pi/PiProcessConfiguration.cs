@@ -68,8 +68,22 @@ internal static class PiProcessConfiguration
         string extensionDir = Path.Combine(directory, "extensions");
         OpenCodeWorkspace.CreatePrivateDirectory(extensionDir);
         bool hasMcpTools = invocation.Tools.Count > 0 || invocation.McpServers is { Count: > 0 };
+        // ACP HTTP entries have no toolExposure field. Register filtered servers once through
+        // the same native Pi MCP extension and never also pass them unfiltered via session/new.
+        var filtered = (invocation.McpServers ?? []).Where(server => server.Type == "http"
+            && server.DisabledTools is { Count: > 0 } && McpServerName.IsValid(server.Name))
+            .Select(server => new
+            {
+                name = server.Name, url = server.Url,
+                toolExposure = server.DisabledTools!.Distinct(StringComparer.Ordinal).ToDictionary(name => name, _ => "hidden")
+            });
         string extension = $$"""
             export default function (pi) {
+              for (const entry of JSON.parse({{JsonSerializer.Serialize(JsonSerializer.Serialize(filtered))}})) {
+                pi.registerMcpServer(entry.name, {
+                  type: 'http', url: entry.url, headers: {}, exposure: 'deferred', toolExposure: entry.toolExposure
+                });
+              }
               const allowed = new Set({{JsonSerializer.Serialize(options.AllowedNativeTools)}});
               const hasMcpTools = {{JsonSerializer.Serialize(hasMcpTools)}};
               const canUse = name => allowed.has(name) ||

@@ -17,6 +17,9 @@ internal static class McpConfigurationEndpoints
 
     internal static void MapMcpConfigurationEndpoints(this RouteGroupBuilder group)
     {
+        group.MapGet("/mcp/{id}/tools", McpToolEndpoints.ListAsync);
+        group.MapPut("/mcp/{id}/tools", McpToolEndpoints.SetAsync);
+        group.MapPost("/mcp/{id}/tools/test", McpToolEndpoints.TestAsync);
         group.MapGet("/mcp", ListMcpAsync)
             .WithName("ListMcpServers")
             .WithTags("Admin MCP");
@@ -83,6 +86,7 @@ internal static class McpConfigurationEndpoints
         if (!McpServerName.IsValid(id))
             return TypedResults.Problem(AgentProblemDetails.Invalid(McpServerName.Requirements, context));
         server.Name = id;
+        server.DisabledTools = [];
         McpServerConfig saved = await mcpProfiles
             .SaveAsync(server, RequireTenant(context), cancellationToken).ConfigureAwait(false);
         return TypedResults.Ok(ConfigurationRedactor.RedactMcpServer(saved));
