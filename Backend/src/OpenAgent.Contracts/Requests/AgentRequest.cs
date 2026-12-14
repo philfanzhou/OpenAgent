@@ -5,6 +5,8 @@ namespace OpenAgent.Contracts.Requests;
 
 public class AgentRequest
 {
+    /// <summary>Server-generated identity for this execution, independent of the caller trace.</summary>
+    [JsonIgnore] public Guid TurnId { get; } = Guid.NewGuid();
     public required string Query { get; init; }
     public string? AgentId { get; init; }
     public string? LlmProfileId { get; init; }

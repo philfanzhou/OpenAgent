@@ -164,9 +164,17 @@ internal sealed class ConversationSessionStore
         if (messages.Count > 0 && !string.IsNullOrWhiteSpace(context.TraceId))
         {
             messages = messages
-                .Select(message => message.TraceId == null
-                    ? message with { TraceId = context.TraceId }
-                    : message)
+                .Select(message =>
+                {
+                    ConversationMessageMetadata? metadata = message.Metadata;
+                    if (context.TurnId is { } turnId)
+                    {
+                        metadata ??= new();
+                        metadata.Extensions ??= new();
+                        metadata.Extensions["turnId"] = turnId;
+                    }
+                    return message with { TraceId = message.TraceId ?? context.TraceId, Metadata = metadata };
+                })
                 .ToList();
         }
 

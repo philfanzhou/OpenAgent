@@ -11,6 +11,8 @@ internal readonly record struct ConversationContext(
     string? TraceId,
     ConversationType Type)
 {
+    internal string? TurnId { get; init; }
+
     internal bool IsValid =>
         !string.IsNullOrEmpty(ConversationId)
         && !string.IsNullOrEmpty(TenantId);

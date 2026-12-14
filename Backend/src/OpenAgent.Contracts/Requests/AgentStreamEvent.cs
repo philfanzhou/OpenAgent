@@ -24,6 +24,7 @@ public enum AgentStreamEventType
 public sealed record AgentStreamEvent
 {
     public required AgentStreamEventType Type { get; init; }
+    public TurnStep? Step { get; init; }
     public string? Status { get; init; }
     public long? QueueMilliseconds { get; init; }
     public string? Content { get; init; }
