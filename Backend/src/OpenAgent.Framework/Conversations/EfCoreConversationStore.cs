@@ -139,10 +139,8 @@ internal sealed class EfCoreConversationStore(
 
         await using OpenAgentDbContext context = await contexts.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-        ConversationEntity? conversation = await context.Conversations.SingleOrDefaultAsync(
-            item => item.ConversationId == conversationId && item.TenantId == tenantId
-                && item.UserId == currentUser.UserId && !item.IsDeletedByUser,
-            cancellationToken).ConfigureAwait(false);
+        ConversationEntity? conversation = await FindTrackedConversationAsync(
+            context, tenantId, conversationId, cancellationToken).ConfigureAwait(false);
         if (conversation == null)
         {
             return AppendResult.Conflict("conversation-not-found");
@@ -233,10 +231,8 @@ internal sealed class EfCoreConversationStore(
         }
 
         await using OpenAgentDbContext context = await contexts.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-        ConversationEntity? conversation = await context.Conversations.SingleOrDefaultAsync(
-            item => item.ConversationId == conversationId && item.TenantId == tenantId
-                && item.UserId == currentUser.UserId && !item.IsDeletedByUser,
-            cancellationToken).ConfigureAwait(false);
+        ConversationEntity? conversation = await FindTrackedConversationAsync(
+            context, tenantId, conversationId, cancellationToken).ConfigureAwait(false);
         if (conversation == null || conversation.Version != expectedVersion)
         {
             return false;
@@ -317,10 +313,8 @@ internal sealed class EfCoreConversationStore(
         }
 
         await using OpenAgentDbContext context = await contexts.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-        ConversationEntity? conversation = await context.Conversations.SingleOrDefaultAsync(
-            item => item.ConversationId == conversationId && item.TenantId == tenantId
-                && item.UserId == currentUser.UserId && !item.IsDeletedByUser,
-            cancellationToken).ConfigureAwait(false);
+        ConversationEntity? conversation = await FindTrackedConversationAsync(
+            context, tenantId, conversationId, cancellationToken).ConfigureAwait(false);
         if (conversation == null)
         {
             return false;
@@ -345,10 +339,8 @@ internal sealed class EfCoreConversationStore(
         }
 
         await using OpenAgentDbContext context = await contexts.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-        ConversationEntity? conversation = await context.Conversations.SingleOrDefaultAsync(
-            item => item.ConversationId == conversationId && item.TenantId == tenantId
-                && item.UserId == currentUser.UserId && !item.IsDeletedByUser,
-            cancellationToken).ConfigureAwait(false);
+        ConversationEntity? conversation = await FindTrackedConversationAsync(
+            context, tenantId, conversationId, cancellationToken).ConfigureAwait(false);
         if (conversation == null)
         {
             return false;
@@ -383,6 +375,20 @@ internal sealed class EfCoreConversationStore(
         string conversationId,
         CancellationToken cancellationToken) =>
         await context.Conversations.AsNoTracking().AnyAsync(
+            item => item.ConversationId == conversationId && item.TenantId == tenantId
+                && item.UserId == currentUser.UserId && !item.IsDeletedByUser,
+            cancellationToken).ConfigureAwait(false);
+
+    /// <summary>
+    /// Loads the caller-owned, non-deleted conversation for write paths; the entity stays
+    /// tracked so callers can mutate it and persist with <see cref="OpenAgentDbContext.SaveChangesAsync(CancellationToken)"/>.
+    /// </summary>
+    private async Task<ConversationEntity?> FindTrackedConversationAsync(
+        OpenAgentDbContext context,
+        string tenantId,
+        string conversationId,
+        CancellationToken cancellationToken) =>
+        await context.Conversations.SingleOrDefaultAsync(
             item => item.ConversationId == conversationId && item.TenantId == tenantId
                 && item.UserId == currentUser.UserId && !item.IsDeletedByUser,
             cancellationToken).ConfigureAwait(false);
