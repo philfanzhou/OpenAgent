@@ -13,7 +13,7 @@ internal sealed class ConversationEntity
     public DateTimeOffset CreatedAt { get; init; }
     public DateTimeOffset UpdatedAt { get; set; }
     public DateTimeOffset LastMessageAt { get; set; }
-    public string? SourceJson { get; init; }
+    public string? ConversationBranchJson { get; init; }
     public int MessageCount { get; set; }
     public string? Title { get; set; }
     public bool IsDeletedByUser { get; set; }

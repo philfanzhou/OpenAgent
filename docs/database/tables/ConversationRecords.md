@@ -2,7 +2,7 @@
 
 ### PC12 分支来源
 
-迁移 `20261214054306_ConversationBranchSource` 增加可空 jsonb 列 `SourceJson`，记录父会话 ID、所选消息 ID、操作类型。旧会话为 NULL，不需回填。先迁移再部署。回退先部署旧应用，导出来源信息后撤销该迁移。分支仍作为普通会话存在，来源列将被删除。
+迁移 `20261214054306_ConversationBranchSource` 增加可空 jsonb 列 `ConversationBranchJson`，记录父会话 ID、所选消息 ID、操作类型。旧会话为 NULL，不需回填。先迁移再部署。回退先部署旧应用，导出来源信息后撤销该迁移。分支仍作为普通会话存在，来源列将被删除。
 
 `POST /api/v1/agent/conversations/{conversationId}/branches` 接收 `messageId`、`operation` 和 UUID `requestId`。branch 包含所选消息，edit 从原提问之前分出，regenerate 从所选回答对应的提问之前分出。后两种仅由客户端在首次创建成功后明确发送一次提问。响应含 conversationId、source、fileIds（待发送附件）与 created。相同请求重试只返回已建分支，created 为 false，不得自动发送。详情中 branchSource 持久保留来源，父会话读取需单独鉴权。
 

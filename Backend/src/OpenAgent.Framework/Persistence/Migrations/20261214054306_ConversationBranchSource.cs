@@ -11,7 +11,7 @@ namespace OpenAgent.Framework.Persistence.Migrations
         protected override void Up(MigrationBuilder migrationBuilder)
         {
             migrationBuilder.AddColumn<string>(
-                name: "SourceJson",
+                name: "ConversationBranchJson",
                 schema: "openagent",
                 table: "conversations",
                 type: "jsonb",
@@ -22,7 +22,7 @@ namespace OpenAgent.Framework.Persistence.Migrations
         protected override void Down(MigrationBuilder migrationBuilder)
         {
             migrationBuilder.DropColumn(
-                name: "SourceJson",
+                name: "ConversationBranchJson",
                 schema: "openagent",
                 table: "conversations");
         }

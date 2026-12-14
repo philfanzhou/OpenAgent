@@ -196,6 +196,9 @@ namespace OpenAgent.Framework.Migrations
                         .IsRequired()
                         .HasColumnType("jsonb");
 
+                    b.Property<string>("ConversationBranchJson")
+                        .HasColumnType("jsonb");
+
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -210,9 +213,6 @@ namespace OpenAgent.Framework.Migrations
 
                     b.Property<int>("MessageCount")
                         .HasColumnType("integer");
-
-                    b.Property<string>("SourceJson")
-                        .HasColumnType("jsonb");
 
                     b.Property<int>("Status")
                         .HasColumnType("integer");
