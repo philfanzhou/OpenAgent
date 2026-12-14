@@ -13,6 +13,8 @@ services:
       # cert possible through a raw TCP tunnel).
       - "${OPENAGENT_CHAT_FRP_PORT:-9181}:9181"
       - "${OPENAGENT_ROUTER_FRP_PORT:-9182}:9182"
+      # local-deploy: audit console + web terminal multiplexed on one port.
+      - "${OPENAGENT_OPS_FRP_PORT:-9183}:9183"
     volumes:
       - ./default.conf.template:/etc/nginx/templates/default.conf.template:ro
       - ${OPENAGENT_TLS_CERT_DIR}:/etc/nginx/tls:ro
