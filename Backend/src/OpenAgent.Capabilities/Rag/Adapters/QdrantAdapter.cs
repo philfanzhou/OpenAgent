@@ -34,17 +34,7 @@ internal class QdrantAdapter : IRagAdapter
         var apiUrl = $"{config.ApiEndpoint}/collections/{config.CollectionName}/points/search";
 
         // 构建请求
-        var httpRequest = new HttpRequestMessage(HttpMethod.Post, apiUrl)
-        {
-            Content = JsonContent.Create(request)
-        };
-
-        if (!string.IsNullOrEmpty(config.ApiKey))
-        {
-            httpRequest.Headers.Add("api-key", config.ApiKey);
-        }
-
-        return httpRequest;
+        return CreatePostRequest(apiUrl, request, config);
     }
 
     public List<SearchResult> ParseSearchResponse(RagInstanceConfig config, HttpResponseMessage response)
@@ -82,6 +72,11 @@ internal class QdrantAdapter : IRagAdapter
 
         var apiUrl = $"{config.ApiEndpoint}/collections/{config.CollectionName}/points";
 
+        return CreatePostRequest(apiUrl, request, config);
+    }
+
+    private static HttpRequestMessage CreatePostRequest<T>(string apiUrl, T request, RagInstanceConfig config)
+    {
         var httpRequest = new HttpRequestMessage(HttpMethod.Post, apiUrl)
         {
             Content = JsonContent.Create(request)

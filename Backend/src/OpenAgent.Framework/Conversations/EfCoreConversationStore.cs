@@ -24,10 +24,7 @@ internal sealed class EfCoreConversationStore(
         }
 
         await using OpenAgentDbContext context = await contexts.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-        bool exists = await context.Conversations.AsNoTracking().AnyAsync(
-            item => item.ConversationId == conversationId && item.TenantId == tenantId
-                && item.UserId == currentUser.UserId && !item.IsDeletedByUser,
-            cancellationToken).ConfigureAwait(false);
+        bool exists = await ConversationExistsAsync(context, tenantId, conversationId, cancellationToken).ConfigureAwait(false);
         if (!exists)
         {
             return Array.Empty<ConversationMessage>();
@@ -55,10 +52,7 @@ internal sealed class EfCoreConversationStore(
         }
 
         await using OpenAgentDbContext context = await contexts.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-        bool exists = await context.Conversations.AsNoTracking().AnyAsync(
-            item => item.ConversationId == conversationId && item.TenantId == tenantId
-                && item.UserId == currentUser.UserId && !item.IsDeletedByUser,
-            cancellationToken).ConfigureAwait(false);
+        bool exists = await ConversationExistsAsync(context, tenantId, conversationId, cancellationToken).ConfigureAwait(false);
         if (!exists)
         {
             return Array.Empty<ConversationMessage>();
@@ -382,6 +376,16 @@ internal sealed class EfCoreConversationStore(
         && !string.IsNullOrWhiteSpace(currentUser.UserId)
         && !string.IsNullOrWhiteSpace(currentUser.TenantId)
         && string.Equals(currentUser.TenantId, tenantId, StringComparison.Ordinal);
+
+    private async Task<bool> ConversationExistsAsync(
+        OpenAgentDbContext context,
+        string tenantId,
+        string conversationId,
+        CancellationToken cancellationToken) =>
+        await context.Conversations.AsNoTracking().AnyAsync(
+            item => item.ConversationId == conversationId && item.TenantId == tenantId
+                && item.UserId == currentUser.UserId && !item.IsDeletedByUser,
+            cancellationToken).ConfigureAwait(false);
 
     private static ConversationEntity ToEntity(ConversationRecord record) => new()
     {

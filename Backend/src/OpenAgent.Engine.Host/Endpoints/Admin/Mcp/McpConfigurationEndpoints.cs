@@ -11,6 +11,10 @@ namespace OpenAgent.Engine.Host.Endpoints.Admin.Mcp;
 
 internal static class McpConfigurationEndpoints
 {
+    private const string AgentConfigReadScope = "agent.config.read";
+    private const string AgentConfigWriteScope = "agent.config.write";
+    private const string CapabilityTestScope = "capability.test";
+
     internal static void MapMcpConfigurationEndpoints(this RouteGroupBuilder group)
     {
         group.MapGet("/mcp", ListMcpAsync)
@@ -39,8 +43,8 @@ internal static class McpConfigurationEndpoints
         HttpContext context,
         CancellationToken cancellationToken)
     {
-        if (!HasScope(context, "agent.config.read"))
-            return Forbidden(context, "agent.config.read");
+        if (!HasScope(context, AgentConfigReadScope))
+            return Forbidden(context, AgentConfigReadScope);
         IReadOnlyList<McpServerConfig> servers = await mcpProfiles
             .ListAsync(RequireTenant(context), cancellationToken).ConfigureAwait(false);
         IReadOnlyList<McpServerConfig> redacted = servers
@@ -54,8 +58,8 @@ internal static class McpConfigurationEndpoints
         HttpContext context,
         CancellationToken cancellationToken)
     {
-        if (!HasScope(context, "agent.config.read"))
-            return Forbidden(context, "agent.config.read");
+        if (!HasScope(context, AgentConfigReadScope))
+            return Forbidden(context, AgentConfigReadScope);
         McpServerConfig? server = await mcpProfiles
             .GetAsync(id, RequireTenant(context), cancellationToken).ConfigureAwait(false);
         return server == null
@@ -70,8 +74,8 @@ internal static class McpConfigurationEndpoints
         HttpContext context,
         CancellationToken cancellationToken)
     {
-        if (!HasScope(context, "agent.config.write"))
-            return Forbidden(context, "agent.config.write");
+        if (!HasScope(context, AgentConfigWriteScope))
+            return Forbidden(context, AgentConfigWriteScope);
         if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(server.Name))
             return TypedResults.Problem(AgentProblemDetails.Invalid("MCP requires an id and name.", context));
         if (string.IsNullOrWhiteSpace(server.Url))
@@ -90,8 +94,8 @@ internal static class McpConfigurationEndpoints
         HttpContext context,
         CancellationToken cancellationToken)
     {
-        if (!HasScope(context, "agent.config.write"))
-            return Forbidden(context, "agent.config.write");
+        if (!HasScope(context, AgentConfigWriteScope))
+            return Forbidden(context, AgentConfigWriteScope);
         return await mcpProfiles.DeleteAsync(id, RequireTenant(context), cancellationToken).ConfigureAwait(false)
             ? TypedResults.NoContent()
             : TypedResults.Problem(AgentProblemDetails.NotFound($"MCP server '{id}' was not found.", context));
@@ -102,8 +106,8 @@ internal static class McpConfigurationEndpoints
         HttpContext context,
         CancellationToken cancellationToken)
     {
-        if (!HasScope(context, "capability.test"))
-            return Forbidden(context, "capability.test");
+        if (!HasScope(context, CapabilityTestScope))
+            return Forbidden(context, CapabilityTestScope);
         _ = RequireTenant(context);
         if (string.IsNullOrWhiteSpace(server.Url)
             || !Uri.TryCreate(server.Url, UriKind.Absolute, out Uri? endpoint)

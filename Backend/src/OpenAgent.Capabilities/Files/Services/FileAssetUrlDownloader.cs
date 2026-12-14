@@ -15,6 +15,7 @@ internal sealed class FileAssetUrlDownloader
 {
     internal const int DefaultTimeoutSeconds = 30;
     private const int MaxRedirects = 3;
+    private const string GenericMediaType = "application/octet-stream";
 
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly FileAssetOptions _options;
@@ -208,14 +209,14 @@ internal sealed class FileAssetUrlDownloader
     private static string ResolveMediaType(string? mediaType, string fileName)
     {
         if (!string.IsNullOrWhiteSpace(mediaType)
-            && !mediaType.Equals("application/octet-stream", StringComparison.OrdinalIgnoreCase))
+            && !mediaType.Equals(GenericMediaType, StringComparison.OrdinalIgnoreCase))
         {
             return mediaType;
         }
 
         return FileMediaTypeCatalog.TryGetMediaType(Path.GetExtension(fileName), out string inferred)
             ? inferred
-            : mediaType ?? "application/octet-stream";
+            : mediaType ?? GenericMediaType;
     }
 
     private static bool IsRedirect(HttpStatusCode statusCode) => statusCode is

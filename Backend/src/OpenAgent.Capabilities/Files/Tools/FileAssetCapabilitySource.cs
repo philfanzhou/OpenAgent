@@ -126,9 +126,7 @@ internal sealed class FileAssetCapabilitySource(
         }
         if (executionContext.Scope == null)
         {
-            return ToolResult.Error(
-                "The file execution context is unavailable for this request.",
-                UnavailableContext);
+            return ScopeUnavailableError();
         }
         try
         {
@@ -196,7 +194,7 @@ internal sealed class FileAssetCapabilitySource(
         catch (OpenAgent.Contracts.Security.AgentException exception)
         {
             // 返回净化后的校验错误文本，供模型修正后重试，不把原始异常泄露给模型。
-            return ToolResult.Error(exception.Message, InvalidRequest);
+            return InvalidRequestError(exception);
         }
     }
 
@@ -213,6 +211,16 @@ internal sealed class FileAssetCapabilitySource(
             hint
         });
 
+    /// <summary>Error envelope returned when the file execution context is unavailable.</summary>
+    private static ToolResult ScopeUnavailableError() =>
+        ToolResult.Error(
+            "The file execution context is unavailable for this request.",
+            UnavailableContext);
+
+    /// <summary>Error envelope returned for a contract validation failure.</summary>
+    private static ToolResult InvalidRequestError(AgentException exception) =>
+        ToolResult.Error(exception.Message, InvalidRequest);
+
     private const string BinaryReadHint =
         "Parse it with the harness execution tools, "
         + "hand it to an external tool via create_file_transfer_url, or deliver it to the user via publish_files.";
@@ -227,9 +235,7 @@ internal sealed class FileAssetCapabilitySource(
     {
         if (executionContext.Scope == null)
         {
-            return ToolResult.Error(
-                "The file execution context is unavailable for this request.",
-                UnavailableContext);
+            return ScopeUnavailableError();
         }
 
         try
@@ -253,7 +259,7 @@ internal sealed class FileAssetCapabilitySource(
         }
         catch (OpenAgent.Contracts.Security.AgentException exception)
         {
-            return ToolResult.Error(exception.Message, InvalidRequest);
+            return InvalidRequestError(exception);
         }
     }
 
@@ -271,9 +277,7 @@ internal sealed class FileAssetCapabilitySource(
         }
         if (executionContext.Scope == null)
         {
-            return ToolResult.Error(
-                "The file execution context is unavailable for this request.",
-                UnavailableContext);
+            return ScopeUnavailableError();
         }
         string? modeRaw = ReadString(arguments, "mode");
         if (modeRaw != null && !FileShareModeParser.TryParse(modeRaw, out _))
@@ -341,7 +345,7 @@ internal sealed class FileAssetCapabilitySource(
         }
         catch (OpenAgent.Contracts.Security.AgentException exception)
         {
-            return ToolResult.Error(exception.Message, InvalidRequest);
+            return InvalidRequestError(exception);
         }
     }
 
@@ -373,9 +377,7 @@ internal sealed class FileAssetCapabilitySource(
         string? mediaType = ReadString(arguments, "mediaType");
         if (executionContext.Scope == null)
         {
-            return ToolResult.Error(
-                "The file execution context is unavailable for this request.",
-                UnavailableContext);
+            return ScopeUnavailableError();
         }
         try
         {
@@ -403,7 +405,7 @@ internal sealed class FileAssetCapabilitySource(
         catch (OpenAgent.Contracts.Security.AgentException exception)
         {
             // 大小等校验失败：返回净化后的错误文本，供模型修正后重试，不把原始异常泄露给模型。
-            return ToolResult.Error(exception.Message, InvalidRequest);
+            return InvalidRequestError(exception);
         }
     }
 
@@ -456,7 +458,7 @@ internal sealed class FileAssetCapabilitySource(
         }
         catch (OpenAgent.Contracts.Security.AgentException exception)
         {
-            return ToolResult.Error(exception.Message, InvalidRequest);
+            return InvalidRequestError(exception);
         }
         catch (HttpRequestException)
         {
@@ -493,9 +495,7 @@ internal sealed class FileAssetCapabilitySource(
         }
         if (executionContext.Scope == null)
         {
-            return ToolResult.Error(
-                "The file execution context is unavailable for this request.",
-                UnavailableContext);
+            return ScopeUnavailableError();
         }
 
         try
@@ -546,7 +546,7 @@ internal sealed class FileAssetCapabilitySource(
         }
         catch (OpenAgent.Contracts.Security.AgentException exception)
         {
-            return ToolResult.Error(exception.Message, InvalidRequest);
+            return InvalidRequestError(exception);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {

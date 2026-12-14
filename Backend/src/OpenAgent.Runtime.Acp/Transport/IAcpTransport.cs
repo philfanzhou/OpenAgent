@@ -11,7 +11,9 @@ public interface IAcpTransport : IAsyncDisposable
         get;
     }
 
+    /// <summary>Reads the next complete message body; returns <see langword="null"/> once the peer closed the stream.</summary>
     Task<byte[]?> ReadAsync(CancellationToken cancellationToken = default);
 
+    /// <summary>Writes one complete message body; the transport appends the newline delimiter.</summary>
     Task WriteAsync(ReadOnlyMemory<byte> message, CancellationToken cancellationToken = default);
 }
