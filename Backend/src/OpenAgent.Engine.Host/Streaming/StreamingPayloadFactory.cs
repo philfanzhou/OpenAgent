@@ -11,7 +11,13 @@ namespace OpenAgent.Engine.Host.Streaming;
 internal static class StreamingPayloadFactory
 {
     private const string TypePrefix = "https://error.agent.com";
-    private const string ContextOverflowType = "https://error.agent.com/context-length-exceeded";
+    private const string ContextOverflowType = $"{TypePrefix}/context-length-exceeded";
+    private const string ProviderRequestErrorType = $"{TypePrefix}/provider-request-error";
+    private const string TimeoutType = $"{TypePrefix}/timeout";
+    private const string ConfigurationErrorType = $"{TypePrefix}/configuration-error";
+    private const string DnsResolutionErrorType = $"{TypePrefix}/dns-resolution-error";
+    private const string HttpRequestErrorType = $"{TypePrefix}/http-request-error";
+    private const string InternalErrorType = $"{TypePrefix}/internal-error";
 
     public static StreamingErrorPayload CreateErrorPayload(
         Exception exception,
@@ -44,7 +50,7 @@ internal static class StreamingPayloadFactory
             {
                 Type = exception is AgentException agent
                     ? $"{TypePrefix}/{agent.ErrorCode.ToString().ToLowerInvariant()}"
-                    : $"{TypePrefix}/provider-request-error",
+                    : ProviderRequestErrorType,
                 Title = described.Title,
                 Detail = described.Detail,
                 Code = described.Code,
@@ -66,11 +72,11 @@ internal static class StreamingPayloadFactory
         {
             Type = exception switch
             {
-                TimeoutException or OperationCanceledException => "https://error.agent.com/timeout",
-                InvalidOperationException => "https://error.agent.com/configuration-error",
-                HttpRequestException httpEx when httpEx.InnerException is SocketException sockEx && sockEx.SocketErrorCode == SocketError.TryAgain => "https://error.agent.com/dns-resolution-error",
-                HttpRequestException => "https://error.agent.com/http-request-error",
-                _ => "https://error.agent.com/internal-error"
+                TimeoutException or OperationCanceledException => TimeoutType,
+                InvalidOperationException => ConfigurationErrorType,
+                HttpRequestException httpEx when httpEx.InnerException is SocketException sockEx && sockEx.SocketErrorCode == SocketError.TryAgain => DnsResolutionErrorType,
+                HttpRequestException => HttpRequestErrorType,
+                _ => InternalErrorType
             },
             Title = exception switch
             {
