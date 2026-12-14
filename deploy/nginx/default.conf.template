@@ -120,7 +120,7 @@ server {
 # The public quick tunnels (Cloudflare) keep using the TLS listeners above;
 # these ports exist because a raw TCP tunnel cannot present a valid cert, and
 # browsers reject fetch() to self-signed HTTPS (breaking the Chat->Router link).
-# 9181 -> Chat SPA, 9182 -> Router API.
+# 9181 -> Chat SPA + Router API (path-multiplexed), 9182 -> Audit + web terminal.
 # ---------------------------------------------------------------------------
 server {
     listen 9181;
@@ -168,33 +168,8 @@ server {
 
 server {
     listen 9182;
-    client_max_body_size ${OPENAGENT_NGINX_CLIENT_MAX_BODY_SIZE};
-    client_body_timeout 1h;
-
-    location / {
-        proxy_pass http://openagent_router;
-        proxy_http_version 1.1;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Host $host;
-        proxy_set_header X-Forwarded-Proto http;
-        proxy_set_header X-Trace-Id $http_x_trace_id;
-        proxy_set_header traceparent $http_traceparent;
-        proxy_set_header tracestate $http_tracestate;
-        proxy_buffering off;
-        proxy_request_buffering off;
-        proxy_read_timeout 1h;
-        proxy_send_timeout 1h;
-    }
-}
-
-# ---------------------------------------------------------------------------
-# local-deploy: 9183 = Audit 控制台 + 网页终端（ttyd, base-path /terminal）
-# 两条免费隧道额度有限：第二条隧道复用承载这两个运维入口。
-# ---------------------------------------------------------------------------
-server {
-    listen 9183;
+    # local-deploy: 第二条隧道的运维复用口 = Audit 控制台 + 网页终端
+    # （ttyd 以 -b /terminal 启动，资产与 websocket 均挂在该前缀下）
     client_max_body_size 50m;
 
     location /terminal/ {
