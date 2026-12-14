@@ -75,13 +75,14 @@ internal static class GatewayProxyHandler
         context.RequestServices.GetService<IEndpointHealthTracker>()?.ReportFailure(targetEndpoint);
         RouterLog.DownstreamQuarantined(logger, targetEndpoint);
 
+        bool isShare = context.Request.Path.StartsWithSegments(OpenAgent.Contracts.Files.IFileShareService.RoutePrefix);
         RouterLog.ForwardingFailed(
             logger,
-            context.GetForwarderErrorFeature()?.Exception,
+            isShare ? null : context.GetForwarderErrorFeature()?.Exception,
             error,
-            context.Request.Path,
+            isShare ? "/api/v1/share/[redacted]" : context.Request.Path,
             targetEndpoint,
-            targetUrl,
+            isShare ? "[redacted]" : targetUrl,
             userContext.UserId,
             tenantId,
             traceId);

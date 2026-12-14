@@ -189,6 +189,21 @@ public sealed class TestEngineHost(string responseName, bool sendHeartbeats = fa
                 "{\"fileId\":\"file-1\"}",
                 context.RequestAborted).ConfigureAwait(false);
         });
+        bool revoked = false;
+        application.MapPost("/api/v1/agent/files/file-1/share", () =>
+        {
+            revoked = false;
+            return Results.Json(new { shareId = "s1", url = "/api/v1/share/0123456789abcdef0123456789abcdef" });
+        });
+        application.MapGet("/api/v1/agent/files/catalog", (string source) =>
+            Results.Json(new { source, status = revoked ? "revoked" : "active" }));
+        application.MapDelete("/api/v1/agent/files/shares/s1", () =>
+        {
+            revoked = true;
+            return Results.NoContent();
+        });
+        application.MapGet("/api/v1/share/0123456789abcdef0123456789abcdef", () =>
+            revoked ? Results.NotFound() : Results.Ok());
         application.MapGet("/api/v1/agent/files/file-1/download", async context =>
         {
             context.Response.ContentType = "application/octet-stream";
