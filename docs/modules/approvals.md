@@ -16,9 +16,9 @@ CapabilityDefinition.Approval（能力域声明 + 预览构造）
       非 Approved：返回工具错误信封（approval_denied / approval_timeout），零执行
 ```
 
-- **单次迁移**：进程内按审批锁 + 持久层 `UPDATE ... WHERE state=Pending` 双重保证；重复点击批准、迟到拒绝、决策与超时竞态都只有一次生效，未生效方读回当前状态（HTTP 200 + 当前 state），不会触发二次执行。
+- **单次迁移**：持久层条件更新决定唯一终态，过期记录不能接受用户决策；重复点击批准、迟到拒绝、决策与超时竞态都只有一次生效，未生效方读回当前状态（HTTP 200 + 当前 state），不会触发二次执行。
 - **超时**：`AgentExecution:ToolApprovalTimeoutSeconds`（默认 300 秒）到期仍 Pending → Timeout，按拒绝处理；轮次取消 → Cancelled。
-- **重启恢复**：进程内等待不跨重启；宿主启动时 `ToolApprovalSweeper` 把残留 Pending 标为 Timeout（`system:restart`），只改状态不执行，新一轮重新请求审批。
+- **重启恢复**：进程内等待不跨重启；宿主启动时 `ToolApprovalSweeper` 仅把已过期的 Pending 标为 Timeout（`system:restart`）。未过期的审批可能仍由其他实例执行。发起实例每 500 毫秒检查一次持久化结果，本机决策会立即唤醒等待方。若执行进程已经退出，其他实例不会接管或重放工具，需核对执行回执。
 
 ## 拦截点与事件流
 
@@ -35,7 +35,7 @@ CapabilityDefinition.Approval（能力域声明 + 预览构造）
 
 ## 决策端点
 
-路由挂在会话域下（`Engine.Host/Endpoints/Approvals/ApprovalEndpoints.cs`），按会话所有者（同租户+同用户）鉴权：
+Router 将以下已认证路由转发到 Engine。路由挂在会话域下（`Engine.Host/Endpoints/Approvals/ApprovalEndpoints.cs`），按会话所有者（同租户+同用户）鉴权：
 
 | 端点 | 行为 |
 |---|---|
