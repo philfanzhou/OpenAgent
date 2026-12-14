@@ -9,6 +9,10 @@ services:
       - "${OPENAGENT_CHAT_PORT}:8081"
       - "${OPENAGENT_ROUTER_PORT}:8082"
       - "${OPENAGENT_ENGINE_PORT}:8083"
+      # local-deploy: plain-HTTP listeners for SakuraFrp TCP tunnels (no valid
+      # cert possible through a raw TCP tunnel).
+      - "${OPENAGENT_CHAT_FRP_PORT:-9181}:9181"
+      - "${OPENAGENT_ROUTER_FRP_PORT:-9182}:9182"
     volumes:
       - ./default.conf.template:/etc/nginx/templates/default.conf.template:ro
       - ${OPENAGENT_TLS_CERT_DIR}:/etc/nginx/tls:ro
