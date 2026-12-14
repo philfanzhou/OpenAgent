@@ -70,8 +70,7 @@ internal static class ConfigurationEndpointExtensions
             return Forbidden(context, AgentConfigReadScope);
         AgentConfigEntity? entity = await configuration
             .GetAgentAsync(agentId, RequireTenant(context), cancellationToken).ConfigureAwait(false);
-        return entity == null ? TypedResults.Problem(AgentProblemDetails.NotFound(
-            $"Agent '{agentId}' was not found.", context)) : TypedResults.Ok(new RagConfig
+        return entity == null ? AgentNotFound(context, agentId) : TypedResults.Ok(new RagConfig
         {
             Enabled = entity.Config.Rag.Enabled,
             EnabledRagInstanceIds = [.. entity.Config.Rag.EnabledRagInstanceIds],
@@ -93,8 +92,7 @@ internal static class ConfigurationEndpointExtensions
         AgentConfigEntity? existing = await configuration
             .GetAgentAsync(agentId, tenantId, cancellationToken).ConfigureAwait(false);
         if (existing == null)
-            return TypedResults.Problem(AgentProblemDetails.NotFound(
-                $"Agent '{agentId}' was not found.", context));
+            return AgentNotFound(context, agentId);
         instance.Id = id;
         RagInstanceConfig? current = existing.Config.Rag.Instances.FirstOrDefault(item =>
             string.Equals(item.Id, id, StringComparison.OrdinalIgnoreCase));
@@ -133,8 +131,7 @@ internal static class ConfigurationEndpointExtensions
         AgentConfigEntity? existing = await configuration
             .GetAgentAsync(agentId, tenantId, cancellationToken).ConfigureAwait(false);
         if (existing == null)
-            return TypedResults.Problem(AgentProblemDetails.NotFound(
-                $"Agent '{agentId}' was not found.", context));
+            return AgentNotFound(context, agentId);
         int removed = existing.Config.Rag.Instances.RemoveAll(item =>
             string.Equals(item.Id, id, StringComparison.OrdinalIgnoreCase));
         if (removed == 0)
@@ -204,6 +201,9 @@ internal static class ConfigurationEndpointExtensions
             });
         }
     }
+
+    private static ProblemHttpResult AgentNotFound(HttpContext context, string agentId) =>
+        TypedResults.Problem(AgentProblemDetails.NotFound($"Agent '{agentId}' was not found.", context));
 
     private static ProblemHttpResult Forbidden(HttpContext context, string requiredScope) =>
         TypedResults.Problem(AgentProblemDetails.PermissionDenied(
