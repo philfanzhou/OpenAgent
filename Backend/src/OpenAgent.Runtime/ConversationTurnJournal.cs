@@ -10,6 +10,8 @@ namespace OpenAgent.Runtime;
 /// <summary>Atomic receipt snapshots on the Engine session volume. The OS releases the writer lease on process exit.</summary>
 internal sealed class ConversationTurnJournal(IOptions<OpenCodeOptions> options) : IConversationTurnJournal
 {
+    private const string RunningState = "running";
+
     private readonly string _sessionStateRoot = options.Value.SessionStateRoot;
 
     private string DirectoryFor(string tenant, string user, string conversation)
@@ -25,7 +27,7 @@ internal sealed class ConversationTurnJournal(IOptions<OpenCodeOptions> options)
         string directory = DirectoryFor(turn.TenantId, turn.UserId, turn.ConversationId!);
         OpenCodeWorkspace.CreatePrivateDirectory(directory);
         var snapshot = new ConversationTurn(Guid.NewGuid().ToString("N"), turn.TraceId, input,
-            DateTimeOffset.UtcNow, "running", []);
+            DateTimeOffset.UtcNow, RunningState, []);
         return new Writer(directory, snapshot);
     }
 
@@ -37,11 +39,11 @@ internal sealed class ConversationTurnJournal(IOptions<OpenCodeOptions> options)
         foreach (string path in Directory.EnumerateFiles(directory, "*.json"))
         {
             ConversationTurn turn = Load(path);
-            if (turn.State == "running" && !WriterIsLive(Path.ChangeExtension(path, ".lock")))
+            if (turn.State == RunningState && !WriterIsLive(Path.ChangeExtension(path, ".lock")))
             {
                 // A normal finish may have raced the first read and released its lease.
                 turn = Load(path);
-                if (turn.State == "running") turn = turn with { State = "interrupted" };
+                if (turn.State == RunningState) turn = turn with { State = "interrupted" };
             }
             turns.Add(turn);
         }
@@ -86,7 +88,7 @@ internal sealed class ConversationTurnJournal(IOptions<OpenCodeOptions> options)
             string id = Guid.NewGuid().ToString("N");
             lock (_gate)
             {
-                if (_turn.State != "running") throw new InvalidOperationException("Turn already ended.");
+                if (_turn.State != RunningState) throw new InvalidOperationException("Turn already ended.");
                 Save(_turn with { Operations = [.. _turn.Operations, new(id, name, "pending", null)] });
             }
             return id;
@@ -105,7 +107,7 @@ internal sealed class ConversationTurnJournal(IOptions<OpenCodeOptions> options)
         {
             lock (_gate)
             {
-                if (_turn.State == "running") Save(_turn with { State = state });
+                if (_turn.State == RunningState) Save(_turn with { State = state });
             }
         }
 
