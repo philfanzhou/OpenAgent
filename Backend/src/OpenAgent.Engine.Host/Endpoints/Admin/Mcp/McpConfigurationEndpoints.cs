@@ -14,28 +14,29 @@ internal static class McpConfigurationEndpoints
     private const string AgentConfigReadScope = "agent.config.read";
     private const string AgentConfigWriteScope = "agent.config.write";
     private const string CapabilityTestScope = "capability.test";
+    private const string AdminMcpTag = "Admin MCP";
 
     internal static void MapMcpConfigurationEndpoints(this RouteGroupBuilder group)
     {
         group.MapGet("/mcp", ListMcpAsync)
             .WithName("ListMcpServers")
-            .WithTags("Admin MCP");
+            .WithTags(AdminMcpTag);
 
         group.MapGet("/mcp/{id}", GetMcpAsync)
             .WithName("GetMcpServer")
-            .WithTags("Admin MCP");
+            .WithTags(AdminMcpTag);
 
         group.MapPut("/mcp/{id}", SaveMcpAsync)
             .WithName("SaveMcpServer")
-            .WithTags("Admin MCP");
+            .WithTags(AdminMcpTag);
 
         group.MapDelete("/mcp/{id}", DeleteMcpAsync)
             .WithName("DeleteMcpServer")
-            .WithTags("Admin MCP");
+            .WithTags(AdminMcpTag);
 
         group.MapPost("/mcp/test-connection", TestMcpAsync)
             .WithName("TestMcpConnection")
-            .WithTags("Admin MCP");
+            .WithTags(AdminMcpTag);
     }
 
     private static async Task<Results<Ok<IReadOnlyList<McpServerConfig>>, ProblemHttpResult>> ListMcpAsync(

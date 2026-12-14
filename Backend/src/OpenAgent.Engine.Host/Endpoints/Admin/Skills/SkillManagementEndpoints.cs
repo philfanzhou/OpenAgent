@@ -17,6 +17,7 @@ internal static class SkillManagementEndpoints
     private const string SkillConfigWriteScope = "skill.config.write";
     private const string GenericMediaType = "application/octet-stream";
     private const string DefaultTenantId = "default";
+    private const string AdminSkillsTag = "Admin Skills";
 
     public static IEndpointConventionBuilder MapManagementEndpoints(
         this IEndpointRouteBuilder endpoints,
@@ -26,37 +27,37 @@ internal static class SkillManagementEndpoints
 
         group.MapGet("/skills", ListSkillsAsync)
             .WithName("ListSkills")
-            .WithTags("Admin Skills");
+            .WithTags(AdminSkillsTag);
 
         group.MapGet("/skills/{skillId}/source", ReadSkillSourceAsync)
             .WithName("ReadSkillSource")
-            .WithTags("Admin Skills");
+            .WithTags(AdminSkillsTag);
 
         group.MapPut("/skills/{skillId}/source", UpdateSkillSourceAsync)
             .WithName("UpdateSkillSource")
-            .WithTags("Admin Skills");
+            .WithTags(AdminSkillsTag);
 
         group.MapGet("/skills/{skillId}", GetSkillAsync)
             .WithName("GetSkill")
-            .WithTags("Admin Skills");
+            .WithTags(AdminSkillsTag);
 
         group.MapPost("/skills/packages", UploadSkillPackageAsync)
             .DisableAntiforgery()
             .WithName("UploadSkillPackage")
-            .WithTags("Admin Skills");
+            .WithTags(AdminSkillsTag);
 
         group.MapDelete("/skills/{skillId}", DeleteSkillAsync)
             .WithName("DeleteSkill")
-            .WithTags("Admin Skills");
+            .WithTags(AdminSkillsTag);
 
         group.MapPost("/skills/{agentId}/packages", InstallSkillPackageAsync)
             .DisableAntiforgery()
             .WithName("InstallSkillPackage")
-            .WithTags("Admin Skills");
+            .WithTags(AdminSkillsTag);
 
         group.MapDelete("/skills/{agentId}/{skillId}", DeleteAgentSkillAsync)
             .WithName("DeleteAgentSkill")
-            .WithTags("Admin Skills");
+            .WithTags(AdminSkillsTag);
 
         return group;
     }
