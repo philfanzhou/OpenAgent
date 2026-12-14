@@ -23,6 +23,10 @@ public sealed record ConversationRecord
     /// 会话标题，用于用户侧列表展示和搜索。首轮取用户消息截取，后续异步 LLM 摘要更新。
     /// </summary>
     public string? Title { get; set; }
+    public bool Pinned { get; set; }
+    public bool Favorite { get; set; }
+    public bool Archived { get; set; }
+
 
     /// <summary>
     /// 用户软删除标记。true 表示用户已删除该会话（用户不可见、不可搜索），数据保留供审计。

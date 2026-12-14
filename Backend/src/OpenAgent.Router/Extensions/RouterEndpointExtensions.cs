@@ -55,6 +55,13 @@ public static class RouterEndpointExtensions
                 context,
                 cancellationToken))
             .ExcludeFromDescription();
+        app.MapMethods("/api/v1/agent/conversation-directory", [HttpMethods.Get, HttpMethods.Post],
+            (HttpContext context, IHttpForwarder forwarder, IAgentUserContext userContext,
+                IRouteTable routeTable, ILogger<Program> logger) =>
+                GatewayProxyHandler.HandleAsync(context, forwarder, userContext, routeTable,
+                    logger, httpClient, requestConfig, requireAuthentication: true))
+            .WithName("RouterConversationDirectory")
+            .WithTags("Conversations");
         app.MapGet("/api/v1/agent/conversations", (
             HttpContext context, IHttpForwarder forwarder, IAgentUserContext userContext,
             IRouteTable routeTable, ILogger<Program> logger, int skip = 0, int take = 20) =>

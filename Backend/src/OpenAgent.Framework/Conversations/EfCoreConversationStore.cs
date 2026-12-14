@@ -428,7 +428,7 @@ internal sealed class EfCoreConversationStore(
         ModelId = message.ModelId
     };
 
-    private static ConversationRecord ToRecord(
+    internal static ConversationRecord ToRecord(
         ConversationEntity entity,
         IReadOnlyList<ConversationMessage> messages,
         bool includeSummaries = true) => new()
@@ -445,7 +445,10 @@ internal sealed class EfCoreConversationStore(
         UpdatedAt = entity.UpdatedAt,
         LastMessageAt = entity.LastMessageAt,
         MessageCount = entity.MessageCount,
-        Title = entity.Title,
+        Title = entity.ManualTitle ?? entity.Title,
+        Pinned = entity.Pinned,
+        Favorite = entity.Favorite,
+        Archived = entity.Archived,
         IsDeletedByUser = entity.IsDeletedByUser,
         DeletedAt = entity.DeletedAt,
         Messages = messages.ToList(),
