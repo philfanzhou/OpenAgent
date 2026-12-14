@@ -111,6 +111,13 @@ public static class RouterEndpointExtensions
                     requireAuthentication: true))
             .WithName("RouterResumeConversationStream")
             .WithTags("Conversations");
+        app.MapPost("/api/v1/agent/conversations/{conversationId}/branches",
+            (HttpContext context, IHttpForwarder forwarder, IAgentUserContext userContext,
+                IRouteTable routeTable, ILogger<Program> logger) =>
+                GatewayProxyHandler.HandleAsync(context, forwarder, userContext, routeTable,
+                    logger, httpClient, requestConfig, requireAuthentication: true))
+            .WithName("RouterCreateConversationBranch")
+            .WithTags("Conversations");
         app.MapPost(
             "/api/v1/agent/conversations/{conversationId}/cancel",
             (

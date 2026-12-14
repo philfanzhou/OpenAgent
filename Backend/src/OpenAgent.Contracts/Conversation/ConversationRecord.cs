@@ -17,6 +17,8 @@ public sealed record ConversationRecord
     public List<ConversationMessage> Messages { get; set; } = [];
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<ConversationTurn>? Turns { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public BranchSource? BranchSource { get; init; }
     public List<ContextSummary> ContextSummaries { get; set; } = [];
 
     /// <summary>

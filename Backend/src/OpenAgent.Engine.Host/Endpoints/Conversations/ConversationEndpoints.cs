@@ -36,6 +36,10 @@ internal static class ConversationEndpoints
             .WithName("ResumeConversationStream")
             .WithTags("Conversation");
 
+        group.MapPost("/conversations/{conversationId}/branches", BranchAsync)
+            .WithName("CreateConversationBranch")
+            .WithTags("Conversation");
+
         group.MapPost("/conversations/{conversationId}/cancel", CancelAsync)
             .WithName("CancelConversation")
             .WithTags("Conversation");
@@ -226,6 +230,29 @@ internal static class ConversationEndpoints
             logger,
             cancellationToken).ConfigureAwait(false);
         return TypedResults.Empty;
+    }
+
+    private static async Task<IResult> BranchAsync(
+        [FromServices] IConversationBranchStore branches, [FromServices] IConversationLock locks,
+        [FromServices] ConversationRunRegistry runs, HttpContext context, string conversationId,
+        BranchRequest request, CancellationToken cancellationToken)
+    {
+        string tenant = AgentEndpointRequestMapper.RequireTenant(context);
+        await using var handle = await locks.TryAcquireAsync(tenant, conversationId, TimeSpan.FromSeconds(60), cancellationToken)
+            .ConfigureAwait(false);
+        if (handle is not { IsHeld: true } || runs.Find(tenant, conversationId) != null)
+            return TypedResults.Conflict(new { error = "running", detail = "当前会话正在执行，请结束后再创建分支。" });
+        BranchResult result = await branches.CreateAsync(tenant, conversationId, request, cancellationToken).ConfigureAwait(false);
+        return result.Error switch
+        {
+            null => TypedResults.Ok(result),
+            "not_found" => TypedResults.NotFound(),
+            "invalid_request" or "invalid_anchor" => TypedResults.BadRequest(new { result.Error, detail = "消息位置不可用，请刷新后重新选择。" }),
+            "write_failed" => TypedResults.Json(new { result.Error, detail = "分支写入未确认，请使用原请求重试。" }, statusCode: StatusCodes.Status503ServiceUnavailable),
+            "file_unavailable" => TypedResults.Conflict(new { result.Error, detail = "原消息的附件已失效或不可用，未创建分支。" }),
+            "request_conflict" => TypedResults.Conflict(new { result.Error, detail = "请求标识已绑定其他分支，请重新选择。" }),
+            _ => TypedResults.Conflict(new { result.Error, detail = "会话未完成或工具执行结果尚未确认，无法创建分支。" })
+        };
     }
 
     private static async Task<IResult> CancelAsync(
