@@ -12,19 +12,21 @@ namespace OpenAgent.Engine.Host.Endpoints.Admin.Agents;
 
 internal static class AgentConfigurationEndpoints
 {
+    private const string AdminAgentsTag = "Admin Agents";
+
     internal static void MapAgentConfigurationEndpoints(this RouteGroupBuilder group)
     {
         group.MapGet("/agents", ListAgentsAsync)
             .WithName("ListAgentConfigs")
-            .WithTags("Admin Agents");
+            .WithTags(AdminAgentsTag);
 
         group.MapGet("/agents/{agentId}", GetAgentAsync)
             .WithName("GetAgentConfig")
-            .WithTags("Admin Agents");
+            .WithTags(AdminAgentsTag);
 
         group.MapPut("/agents/{agentId}/config", SaveAgentAsync)
             .WithName("SaveAgentConfig")
-            .WithTags("Admin Agents");
+            .WithTags(AdminAgentsTag);
     }
 
     private static async Task<Ok<IReadOnlyList<AgentSummary>>> ListAgentsAsync(
