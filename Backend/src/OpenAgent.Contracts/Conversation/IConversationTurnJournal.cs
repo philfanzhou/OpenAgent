@@ -27,9 +27,9 @@ public interface IConversationTurnJournal
 public interface IConversationTurnWriter : IDisposable
 {
     string? TurnId => null;
-    TurnStep? Observe(AgentStreamEvent item) => null;
-    void Fail(string code) => Finish("failed");
     string Dispatch(string name);
     void Acknowledge(string operationId, string result, bool isError);
     void Finish(string state);
+    TurnStep? Observe(AgentStreamEvent item) => null;
+    void Fail(string code) => Finish("failed");
 }

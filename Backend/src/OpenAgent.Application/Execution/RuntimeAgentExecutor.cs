@@ -172,13 +172,11 @@ public sealed class RuntimeAgentExecutor
         deadline.CancelAfter(TimeSpan.FromSeconds(Math.Min(_limits.ExecutionTimeoutSeconds,
             profile.Runtime?.TurnTimeoutSeconds ?? _limits.ExecutionTimeoutSeconds)));
         using IConversationTurnWriter? writer = await _preparation.BeginTurnAsync(turn, request.TurnId, request.Query, deadline.Token).ConfigureAwait(false);
-        AgentStreamEvent started = new()
+        yield return new AgentStreamEvent
         {
             Type = AgentStreamEventType.ExecutionStatus, Status = "started",
-            QueueMilliseconds = (long)Stopwatch.GetElapsedTime(ticket.EnqueuedAt, ticket.StartedAt).TotalMilliseconds
+            QueueMilliseconds = RecordQueueTime(ticket, writer)
         };
-        writer?.Observe(started);
-        yield return started;
         Exception Normalize(Exception error) => error is OperationCanceledException && deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested
             ? new AgentException(AgentErrorCode.RuntimeExecutionTimeout, "Runtime execution exceeded its time limit.") : error;
         await using IAsyncEnumerator<AgentStreamEvent> admitted = ExecuteAdmittedAsync(
@@ -205,6 +203,13 @@ public sealed class RuntimeAgentExecutor
                 ? writer?.Observe(item) : null;
             yield return step == null ? item : item with { Step = step };
         }
+    }
+
+    private static long RecordQueueTime(AdmissionTicket ticket, IConversationTurnWriter? writer)
+    {
+        long elapsed = (long)Stopwatch.GetElapsedTime(ticket.EnqueuedAt, ticket.StartedAt).TotalMilliseconds;
+        writer?.Observe(new() { Type = AgentStreamEventType.ExecutionStatus, QueueMilliseconds = elapsed });
+        return elapsed;
     }
 
     private async IAsyncEnumerable<AgentStreamEvent> ExecuteAdmittedAsync(
