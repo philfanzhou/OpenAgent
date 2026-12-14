@@ -27,6 +27,7 @@ internal static class EndpointExtensions
         group.MapAgentProviderContract();
         group.MapConversations();
         group.MapApprovals();
+        group.MapChatTasks();
 
         group.MapGet("/runtimes", ([FromServices] IConfiguredRuntimeProfiles? profiles, HttpContext context) =>
         {

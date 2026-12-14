@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging.Abstractions;
 using OpenAgent.Contracts.Requests;
+using OpenAgent.Contracts.Conversation;
 using OpenAgent.Contracts.Security;
 using OpenAgent.Contracts.Runtime;
 using OpenAgent.Application.Observability;
@@ -680,6 +681,31 @@ public sealed class ConversationRunRegistryTests
     {
         await Task.CompletedTask;
         yield break;
+    }
+
+    [Fact]
+    public async Task StopExact_DoesNotCancelANewRunEvenWithReusedTraceId()
+    {
+        await using var runs = new ConversationRunRegistry(Hold);
+        var first = runs.Start(CreateRequest("c"), CreateUser("t"));
+        ChatTaskKey key = new("t", "user-t", "c", first.Request.TurnId.ToString("N"), runs.InstanceId);
+        Assert.False(runs.StopExact(key with { UserId = "other" }));
+        Assert.False(runs.StopExact(key with { TenantId = "other" }));
+        Assert.False(runs.StopExact(key with { InstanceId = Guid.NewGuid() }));
+        Assert.True(runs.StopExact(key));
+        await first.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+        var next = runs.Start(CreateRequest("c"), CreateUser("t"));
+        Assert.False(runs.StopExact(key));
+        Assert.False(next.Completion.IsCompleted);
+        Assert.True(runs.StopExact(key with { TurnId = next.Request.TurnId.ToString("N") }));
+        await next.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+
+        static async IAsyncEnumerable<AgentStreamEvent> Hold(AgentRequest request, IAgentUserContext user,
+            [EnumeratorCancellation] CancellationToken ct)
+        {
+            await Task.Delay(Timeout.Infinite, ct);
+            yield break;
+        }
     }
 
     private static AgentRequest CreateRequest(string conversationId) => new()

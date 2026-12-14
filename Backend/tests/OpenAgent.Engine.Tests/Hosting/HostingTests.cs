@@ -79,6 +79,8 @@ public class HostingTests
             ("/api/v1/agent/conversations/{conversationId}/stream", "GET", "ResumeConversationStream", "Conversation"),
             ("/api/v1/agent/conversations/{conversationId}/cancel", "POST", "CancelConversation", "Conversation"),
             ("/api/v1/agent/conversations/{conversationId}/llm-interactions", "GET", "ListConversationLlmInteractions", "Conversation"),
+            ("/api/v1/agent/tasks", "GET", "ListChatTasks", "Chat tasks"),
+            ("/api/v1/agent/tasks/{turnId}/stop", "POST", "StopChatTask", "Chat tasks"),
             ("/api/v1/agent/conversations/{conversationId}/approvals", "GET", "ListConversationApprovals", "Conversation"),
             ("/api/v1/agent/conversations/{conversationId}/approvals/{approvalId}", "GET", "GetConversationApproval", "Conversation"),
             ("/api/v1/agent/conversations/{conversationId}/approvals/{approvalId}/approve", "POST", "ApproveConversationApproval", "Conversation"),

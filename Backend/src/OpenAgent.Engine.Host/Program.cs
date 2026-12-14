@@ -45,6 +45,8 @@ builder.Services.AddHealthChecks()
 builder.Services.AddEngineErrorHandling();
 builder.Services.AddSingleton<ConversationRunRegistry>();
 builder.Services.AddHostedService(services => services.GetRequiredService<ConversationRunRegistry>());
+builder.Services.AddSingleton<ChatTaskTracker>();
+builder.Services.AddHostedService<ChatTaskHeartbeat>();
 var app = builder.Build();
 
 // 显式开关在任意环境生效；部署 Compose 默认开启，全新数据库由此完成建表。

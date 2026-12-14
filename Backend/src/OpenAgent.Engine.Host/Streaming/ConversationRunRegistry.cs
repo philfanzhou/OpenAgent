@@ -1,5 +1,6 @@
 using OpenAgent.Application.Execution;
 using OpenAgent.Contracts.Requests;
+using OpenAgent.Contracts.Conversation;
 using OpenAgent.Contracts.Security;
 
 namespace OpenAgent.Engine.Host.Streaming;
@@ -62,6 +63,23 @@ internal sealed class ConversationRunRegistry : IHostedService, IAsyncDisposable
 
         run.Start();
         return run;
+    }
+
+    internal Guid InstanceId { get; } = Guid.NewGuid();
+
+    internal string[] ActiveTurns()
+    {
+        lock (_gate) return _runs.Values.Select(run => run.Request.TurnId.ToString("N")).ToArray();
+    }
+
+    internal bool StopExact(ChatTaskKey key)
+    {
+        if (InstanceId != key.InstanceId) return false;
+        var run = Find(key.TenantId, key.ConversationId);
+        if (run == null || run.User.UserId != key.UserId || run.Request.ConversationType != ConversationType.User
+            || run.Request.TurnId.ToString("N") != key.TurnId) return false;
+        run.Cancel();
+        return true;
     }
 
     internal ConversationRun? Find(string tenantId, string conversationId)
@@ -157,10 +175,15 @@ internal sealed class ConversationRunRegistry : IHostedService, IAsyncDisposable
         await using AsyncServiceScope scope = _scopeFactory!.CreateAsyncScope();
         scope.ServiceProvider.GetRequiredService<ICurrentUserContextInitializer>().Initialize(user);
         RuntimeAgentExecutor executor = scope.ServiceProvider.GetRequiredService<RuntimeAgentExecutor>();
-        await foreach (AgentStreamEvent item in executor.ExecuteStreamingAsync(
-            request,
-            user,
-            cancellationToken).WithCancellation(cancellationToken).ConfigureAwait(false))
+        var events = executor.ExecuteStreamingAsync(request, user, cancellationToken);
+        if (request.ConversationType == ConversationType.User && request.ConversationId != null &&
+            user.TenantId != null && scope.ServiceProvider.GetService<ChatTaskTracker>() is { } tracker)
+        {
+            var key = new ChatTaskKey(user.TenantId, user.UserId, request.ConversationId,
+                request.TurnId.ToString("N"), InstanceId);
+            events = tracker.TrackAsync(key, request, events, cancellationToken);
+        }
+        await foreach (AgentStreamEvent item in events.WithCancellation(cancellationToken).ConfigureAwait(false))
         {
             yield return item;
         }

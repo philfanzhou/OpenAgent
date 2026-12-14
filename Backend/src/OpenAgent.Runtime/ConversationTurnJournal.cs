@@ -18,13 +18,15 @@ internal sealed class ConversationTurnJournal(IOptions<OpenCodeOptions> options)
         return Path.Combine(_sessionStateRoot, "turn-receipts", Convert.ToHexStringLower(SHA256.HashData(key)));
     }
 
-    public IConversationTurnWriter Begin(TurnContext turn, string input)
+    public IConversationTurnWriter Begin(TurnContext turn, string input) => Begin(turn, Guid.NewGuid(), input);
+
+    public IConversationTurnWriter Begin(TurnContext turn, Guid turnId, string input)
     {
         // The journal can write before the runtime first initializes the state root.
         OpenCodeWorkspace.CreatePrivateDirectory(_sessionStateRoot);
         string directory = DirectoryFor(turn.TenantId, turn.UserId, turn.ConversationId!);
         OpenCodeWorkspace.CreatePrivateDirectory(directory);
-        var snapshot = new ConversationTurn(Guid.NewGuid().ToString("N"), turn.TraceId, input,
+        var snapshot = new ConversationTurn(turnId.ToString("N"), turn.TraceId, input,
             DateTimeOffset.UtcNow, "running", []);
         return new Writer(directory, snapshot);
     }
@@ -71,6 +73,7 @@ internal sealed class ConversationTurnJournal(IOptions<OpenCodeOptions> options)
         private readonly string _path;
         private readonly FileStream _lease;
         private ConversationTurn _turn;
+        public string TurnId => _turn.Id;
 
         internal Writer(string directory, ConversationTurn turn)
         {

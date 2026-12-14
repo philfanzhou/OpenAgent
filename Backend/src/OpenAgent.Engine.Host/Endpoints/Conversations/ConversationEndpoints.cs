@@ -179,7 +179,11 @@ internal static class ConversationEndpoints
                 Timestamp = run.StartedAt,
                 TraceId = run.Request.TraceId,
                 FileIds = run.Request.FileIds,
-                Metadata = attachments.Count == 0 ? null : new ConversationMessageMetadata { Files = attachments }
+                Metadata = new ConversationMessageMetadata
+                {
+                    Files = attachments.Count == 0 ? null : attachments,
+                    Extensions = new() { ["turnId"] = run.Request.TurnId.ToString("N") }
+                }
             });
         }
 

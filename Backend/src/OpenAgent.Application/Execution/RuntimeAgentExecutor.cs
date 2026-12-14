@@ -171,7 +171,7 @@ public sealed class RuntimeAgentExecutor
         using CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(Math.Min(_limits.ExecutionTimeoutSeconds,
             profile.Runtime?.TurnTimeoutSeconds ?? _limits.ExecutionTimeoutSeconds)));
-        using IConversationTurnWriter? writer = await _preparation.BeginTurnAsync(turn, request.Query, deadline.Token).ConfigureAwait(false);
+        using IConversationTurnWriter? writer = await _preparation.BeginTurnAsync(turn, request.TurnId, request.Query, deadline.Token).ConfigureAwait(false);
         yield return new AgentStreamEvent
         {
             Type = AgentStreamEventType.ExecutionStatus, Status = "started",

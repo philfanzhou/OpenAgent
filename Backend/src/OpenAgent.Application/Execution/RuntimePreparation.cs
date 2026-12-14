@@ -37,12 +37,12 @@ internal sealed class RuntimePreparation(
     IConversationTurnJournal? journal = null,
     IToolApprovalService? approvals = null)
 {
-    internal async Task<IConversationTurnWriter?> BeginTurnAsync(TurnContext turn, string input, CancellationToken ct)
+    internal async Task<IConversationTurnWriter?> BeginTurnAsync(TurnContext turn, Guid turnId, string input, CancellationToken ct)
     {
         if (journal == null || string.IsNullOrEmpty(turn.ConversationId) || string.IsNullOrEmpty(turn.TenantId)
             || turn.ConversationType is ConversationType.Internal or ConversationType.Channel) return null;
         await EnsureConversationAsync(turn, input, ct).ConfigureAwait(false);
-        return journal.Begin(turn, input);
+        return journal.Begin(turn, turnId, input);
     }
 
     internal Task EnsureConversationAsync(TurnContext turn, string query, CancellationToken ct)
@@ -61,7 +61,7 @@ internal sealed class RuntimePreparation(
         CancellationToken ct)
     {
         files.Set(turn);
-        PlatformChatHistory history = conversations.Create(turn, profile.Model.ModelId, input, attachments, profile.Model.Modality == ModelModality.Multimodal);
+        PlatformChatHistory history = conversations.Create(turn, profile.Model.ModelId, input, attachments, profile.Model.Modality == ModelModality.Multimodal, writer?.TurnId);
         RuntimePreparationScope scope = new(history, logger) { TurnWriter = writer };
         // 历史加载、平台工具发现与各 feature 工厂互不依赖（EF 仓储均按调用创建独立
         // DbContext），并行执行消除串行等待；结果仍按注册顺序合并，保持顺序与串行一致。
