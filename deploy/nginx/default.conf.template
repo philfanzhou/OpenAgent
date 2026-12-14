@@ -145,6 +145,25 @@ server {
         proxy_set_header X-Forwarded-Host $host;
         proxy_set_header X-Forwarded-Proto http;
     }
+
+    # local-deploy: 让 Chat 与 Router API 同端口复用——公网 TCP 隧道只需一条
+    # 即可承载前端与其"连接设置"（地址直接填隧道地址本身）。
+    location /api/ {
+        proxy_pass http://openagent_router;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Proto http;
+        proxy_set_header X-Trace-Id $http_x_trace_id;
+        proxy_set_header traceparent $http_traceparent;
+        proxy_set_header tracestate $http_tracestate;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_read_timeout 1h;
+        proxy_send_timeout 1h;
+    }
 }
 
 server {
@@ -167,5 +186,37 @@ server {
         proxy_request_buffering off;
         proxy_read_timeout 1h;
         proxy_send_timeout 1h;
+    }
+}
+
+# ---------------------------------------------------------------------------
+# local-deploy: 9183 = Audit 控制台 + 网页终端（ttyd, base-path /terminal）
+# 两条免费隧道额度有限：第二条隧道复用承载这两个运维入口。
+# ---------------------------------------------------------------------------
+server {
+    listen 9183;
+    client_max_body_size 50m;
+
+    location /terminal/ {
+        # 保留 /terminal 前缀：ttyd 以 -b /terminal 启动，资产与 websocket 均挂在该前缀下
+        proxy_pass http://host.docker.internal:7681;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+    }
+
+    location / {
+        proxy_pass http://host.docker.internal:8100;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Proto http;
+        proxy_buffering off;
+        proxy_read_timeout 600s;
     }
 }

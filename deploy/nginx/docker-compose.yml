@@ -19,6 +19,9 @@ services:
       - ${OPENAGENT_MAINTENANCE_DIR}:/etc/nginx/maintenance:ro
     networks:
       - openagent
+    # local-deploy: 9183 复用端口需反向代理到 WSL 宿主机上的 audit-api(8100)/ttyd(7681)
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
 
 networks:
   openagent:
