@@ -55,7 +55,9 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
             Status = statusOverride ?? incoming.Status, Summary = incoming.Summary, Error = incoming.Error,
             LastCompressedAt = incoming.LastCompressedAt, SourceEndSequence = boundary,
             RuntimeSessionId = incoming.RuntimeSessionId, RuntimeCompactionId = incoming.RuntimeCompactionId,
-            TraceId = _conversation.TraceId, IsRuntimeEvent = true
+            WindowBefore = incoming.WindowBefore, WindowAfter = incoming.WindowAfter,
+            WindowBeforeAt = incoming.WindowBeforeAt, WindowAfterAt = incoming.WindowAfterAt,
+            ModelId = incoming.ModelId, TraceId = _conversation.TraceId, IsRuntimeEvent = true
         };
         _compactions[summary.CompressionId] = summary;
         return summary;
@@ -267,6 +269,8 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
         return inline;
     }
 
+    internal ContextWindowSnapshot? ContextWindow { get; set; }
+    internal string? LlmProfileId { get; set; }
     internal RuntimeExecutionInfo? Runtime { get; set; }
 
     private Dictionary<string, string>? RuntimeMetadata => Runtime is { } runtime
@@ -293,6 +297,7 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
                 ExecutionStatus = status.ToString(),
                 Reasoning = reasoning.Length > 0 ? reasoning : null,
                 Error = error,
+                LlmProfileId = LlmProfileId,
                 Extensions = RuntimeMetadata
             },
             modelId: _modelId);
@@ -664,6 +669,12 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
         if (assistantIndex >= 0)
         {
             ConversationMessageMetadata? metadata = _pending[assistantIndex].Metadata;
+            if (ContextWindow != null || LlmProfileId != null)
+            {
+                metadata ??= new();
+                metadata.ContextWindow = ContextWindow;
+                metadata.LlmProfileId = LlmProfileId;
+            }
             if (RuntimeMetadata is { } runtimeMetadata)
             {
                 metadata ??= new();

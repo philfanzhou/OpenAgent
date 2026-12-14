@@ -55,11 +55,8 @@ public sealed class OpenCodeTests
         Assert.Equal("OpenCode", started.Runtime?.Provider);
         Assert.False(string.IsNullOrWhiteSpace(started.Runtime?.AgentVersion));
         Assert.Equal("fixture", events.Last().ModelId);
-        // 版本无关：harness 上报 usage_update 时终态携带的是上下文占用（prompt=total、completion=0），
-        // 不拆分计费；未上报时保持 null。不能断言恒为 null——那只在不上报 usage_update 的版本上成立。
-        AgentStreamEvent last = events.Last();
-        Assert.True(last.Usage is null
-            || (last.Usage.CompletionTokens == 0 && last.Usage.PromptTokens == last.Usage.TotalTokens && last.Usage.PromptTokens >= 0));
+        Assert.Null(events.Last().Usage);
+        Assert.True(events.Last().ContextWindow is null or { Used: >= 0, Size: > 0 });
         runtime.AssertWorkspacesReleased();
     }
 

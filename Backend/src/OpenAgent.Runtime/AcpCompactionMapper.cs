@@ -2,14 +2,40 @@ using System.Security.Cryptography;
 using System.Text;
 using OpenAgent.Contracts.Conversation;
 using OpenAgent.Runtime.Acp.Protocol;
+using OpenAgent.Contracts.Requests;
 
 namespace OpenAgent.Runtime;
 
 /// <summary>Applies ACP replacement/null/chunk semantics; display summaries never become replay history.</summary>
-internal sealed class AcpCompactionMapper(string sessionId)
+internal sealed class AcpCompactionMapper(string sessionId, string? modelId = null)
 {
     private const int MaxSummaryCharacters = 65_536;
     private readonly Dictionary<string, State> _states = [];
+
+    // Per prompt and selected model. Never borrow observations across content, tools or a new attempt.
+    private Observation? _last;
+    private string? _awaiting;
+
+    internal void BreakSequence()
+    {
+        _last = null;
+        _awaiting = null;
+    }
+
+    internal ContextSummary? Observe(ContextWindowSnapshot? window)
+    {
+        string? id = _awaiting;
+        BreakSequence();
+        if (window is null || string.IsNullOrWhiteSpace(modelId) || sessionId == "unknown")
+            return null;
+        if (_states.Values.Any(value => value.Status == "in_progress")) return null;
+        _last = new(window, DateTimeOffset.UtcNow);
+        if (id is null) return null;
+        State state = _states[id];
+        if (state.Before is { } prior && prior.Window.Size != window.Size) return null;
+        state.After = _last;
+        return Build(id, state);
+    }
 
     internal ContextSummary Map(SessionUpdate update)
     {
@@ -22,11 +48,25 @@ internal sealed class AcpCompactionMapper(string sessionId)
         if (!_states.TryGetValue(id, out State? state))
         {
             if (_states.Count >= 128) throw new InvalidOperationException("Too many compaction entities in one turn.");
-            _states[id] = state = new();
+            bool overlapping = _states.Values.Any(value => value.Status == "in_progress");
+            _states[id] = state = new()
+            {
+                Before = !overlapping && update is CompactionUpdate { Status: "in_progress" } ? _last : null,
+                Ambiguous = overlapping
+            };
+            if (overlapping)
+                foreach (State other in _states.Values.Where(value => value.Status == "in_progress"))
+                    other.Ambiguous = true;
+            BreakSequence();
         }
         if (update is CompactionUpdate patchUpdate)
         {
-            state.Status = patchUpdate.Status;
+            if (state.Status == "in_progress")
+            {
+                state.Status = patchUpdate.Status;
+                if (state.Status == "completed" && !state.Ambiguous)
+                    _awaiting = id;
+            }
             if (patchUpdate.Summary.IsDefined)
             {
                 state.Summary = string.Concat((patchUpdate.Summary.Value ?? []).OfType<TextContent>().Select(block => block.Text));
@@ -45,6 +85,11 @@ internal sealed class AcpCompactionMapper(string sessionId)
         {
             state.Summary = state.Summary[..MaxSummaryCharacters];
         }
+        return Build(id, state);
+    }
+
+    private ContextSummary Build(string id, State state)
+    {
         return new ContextSummary
         {
             CompressionId = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(sessionId + "\0" + id))),
@@ -56,12 +101,19 @@ internal sealed class AcpCompactionMapper(string sessionId)
                 "in_progress" => "InProgress", _ => state.Status
             },
             Summary = state.Summary.Length == 0 ? null : state.Summary,
+            ModelId = modelId, WindowBefore = state.Before?.Window, WindowAfter = state.After?.Window,
+            WindowBeforeAt = state.Before?.At, WindowAfterAt = state.After?.At,
             Error = state.Error, LastCompressedAt = state.StartedAt
         };
     }
 
+    private sealed record Observation(ContextWindowSnapshot Window, DateTimeOffset At);
+
     private sealed class State
     {
+        internal Observation? Before;
+        internal Observation? After;
+        internal bool Ambiguous;
         internal string Status = "in_progress";
         internal string Summary = string.Empty;
         internal string? Error;

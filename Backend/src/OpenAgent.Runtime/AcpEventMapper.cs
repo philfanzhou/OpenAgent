@@ -8,19 +8,23 @@ namespace OpenAgent.Runtime;
 /// <param name="toolNamePrefix">
 /// harness 给 MCP 工具名加的服务器前缀（如 OpenCode 的 "openagent_"），映射前剥掉以沿用平台工具名；null 表示不剥。
 /// </param>
-internal sealed class AcpEventMapper(string? toolNamePrefix = null, string? sessionId = null)
+internal sealed class AcpEventMapper(string? toolNamePrefix = null, string? sessionId = null, string? modelId = null)
 {
     private readonly Dictionary<string, ToolState> _tools = [];
-    private readonly AcpCompactionMapper _compactions = new(sessionId ?? "unknown");
+    private readonly AcpCompactionMapper _compactions = new(sessionId ?? "unknown", modelId);
 
     /// <summary>
     /// 最近一次 usage_update：Used 为本轮结束时 harness 的上下文占用，Size 为其对端窗口上限。
-    /// 是占用量而非逐项计费值；映射进 TokenUsage 时只填 total/prompt，不拆分 completion。
+    /// 只保留最近快照，不计入 TokenUsage。
     /// </summary>
     internal (long Used, long Size)? LastUsage { get; private set; }
+    internal ContextWindowSnapshot? ContextWindow => LastUsage is { Used: >= 0, Size: > 0 } snapshot
+        ? new(snapshot.Used, snapshot.Size, "acp.usage_update") : null;
 
     internal IEnumerable<AgentStreamEvent> Map(SessionUpdate update)
     {
+        if (update is not (UsageUpdate or CompactionUpdate or CompactionSummaryChunk))
+            _compactions.BreakSequence();
         switch (update)
         {
             case AgentMessageChunk { Content: TextContent text }:
@@ -94,6 +98,8 @@ internal sealed class AcpEventMapper(string? toolNamePrefix = null, string? sess
                 break;
             case UsageUpdate usage:
                 LastUsage = (usage.Used, usage.Size);
+                if (_compactions.Observe(ContextWindow) is { } enriched)
+                    yield return new() { Type = AgentStreamEventType.Compaction, Compaction = enriched };
                 break;
         }
     }
