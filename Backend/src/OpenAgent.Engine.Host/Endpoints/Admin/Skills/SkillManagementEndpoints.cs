@@ -87,7 +87,7 @@ internal static class SkillManagementEndpoints
             skillId,
             cancellationToken).ConfigureAwait(false);
         return markdown == null
-            ? TypedResults.Problem(AgentProblemDetails.NotFound($"Skill '{skillId}' was not found.", context))
+            ? SkillNotFound(context, skillId)
             : TypedResults.Ok(new SkillMarkdownResponse { Markdown = markdown });
     }
 
@@ -109,7 +109,7 @@ internal static class SkillManagementEndpoints
                 request.Markdown,
                 cancellationToken).ConfigureAwait(false);
             return skill == null
-                ? TypedResults.Problem(AgentProblemDetails.NotFound($"Skill '{skillId}' was not found.", context))
+                ? SkillNotFound(context, skillId)
                 : TypedResults.Ok(skill);
         }
         catch (InvalidOperationException exception)
@@ -131,7 +131,7 @@ internal static class SkillManagementEndpoints
             skillId,
             cancellationToken).ConfigureAwait(false);
         return skill == null
-            ? TypedResults.Problem(AgentProblemDetails.NotFound($"Skill '{skillId}' was not found.", context))
+            ? SkillNotFound(context, skillId)
             : TypedResults.Ok(skill);
     }
 
@@ -190,7 +190,7 @@ internal static class SkillManagementEndpoints
             skillId,
             cancellationToken).ConfigureAwait(false)
             ? TypedResults.NoContent()
-            : TypedResults.Problem(AgentProblemDetails.NotFound($"Skill '{skillId}' was not found.", context));
+            : SkillNotFound(context, skillId);
     }
 
     private static async Task<Results<Ok<SkillInstallResponse>, ProblemHttpResult>> InstallSkillPackageAsync(
@@ -279,6 +279,9 @@ internal static class SkillManagementEndpoints
                 $"Skill '{skillId}' was not found on agent '{agentId}'.", context))
         };
     }
+
+    private static ProblemHttpResult SkillNotFound(HttpContext context, string skillId) =>
+        TypedResults.Problem(AgentProblemDetails.NotFound($"Skill '{skillId}' was not found.", context));
 
     private static ProblemHttpResult Forbidden(HttpContext context, string requiredScope) =>
         TypedResults.Problem(AgentProblemDetails.PermissionDenied(
