@@ -25,6 +25,7 @@ internal static class ConfigurationEndpointExtensions
     private const string AgentConfigReadScope = "agent.config.read";
     private const string AgentConfigWriteScope = "agent.config.write";
     private const string CapabilityTestScope = "capability.test";
+    private const string AdminRagTag = "Admin RAG";
 
     public static IEndpointConventionBuilder MapConfigurationEndpoints(
         this IEndpointRouteBuilder endpoints,
@@ -44,19 +45,19 @@ internal static class ConfigurationEndpointExtensions
     {
         group.MapGet("/rag", GetRagAsync)
             .WithName("GetRagConfig")
-            .WithTags("Admin RAG");
+            .WithTags(AdminRagTag);
 
         group.MapPut("/rag/{id}", SaveRagAsync)
             .WithName("SaveRagInstance")
-            .WithTags("Admin RAG");
+            .WithTags(AdminRagTag);
 
         group.MapDelete("/rag/{id}", DeleteRagAsync)
             .WithName("DeleteRagInstance")
-            .WithTags("Admin RAG");
+            .WithTags(AdminRagTag);
 
         group.MapPost("/rag/test-connection", TestRagAsync)
             .WithName("TestRagConnection")
-            .WithTags("Admin RAG");
+            .WithTags(AdminRagTag);
     }
 
     private static async Task<Results<Ok<RagConfig>, ProblemHttpResult>> GetRagAsync(
