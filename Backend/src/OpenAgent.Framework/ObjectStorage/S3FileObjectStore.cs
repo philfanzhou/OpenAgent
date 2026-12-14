@@ -42,11 +42,7 @@ internal sealed class S3FileObjectStore : IFileObjectStore
         }
         catch (Exception exception) when (exception is AmazonServiceException or AmazonClientException)
         {
-            throw new AgentException(
-                AgentErrorCode.DependencyUnavailable,
-                "File object storage is unavailable.",
-                details: exception.Message,
-                innerException: exception);
+            throw StorageUnavailable(exception);
         }
     }
 
@@ -124,11 +120,7 @@ internal sealed class S3FileObjectStore : IFileObjectStore
         }
         catch (Exception exception) when (exception is AmazonServiceException or AmazonClientException)
         {
-            throw new AgentException(
-                AgentErrorCode.DependencyUnavailable,
-                "File object storage is unavailable.",
-                details: exception.Message,
-                innerException: exception);
+            throw StorageUnavailable(exception);
         }
     }
 
@@ -147,6 +139,13 @@ internal sealed class S3FileObjectStore : IFileObjectStore
                 innerException: exception);
         }
     }
+
+    private static AgentException StorageUnavailable(Exception exception) =>
+        new(
+            AgentErrorCode.DependencyUnavailable,
+            "File object storage is unavailable.",
+            details: exception.Message,
+            innerException: exception);
 
     private string CreateObjectKey(FileObjectWriteRequest request)
     {
