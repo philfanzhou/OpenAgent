@@ -55,7 +55,7 @@ public class OpenAgentEngineProviderTests
             "select an agent",
             CancellationToken.None);
         IntentRecognitionResult? secondResponse = await provider.RecognizeIntentAsync(
-            requestContext,
+            requestContext with { LlmProfileId = null },
             "intent-router",
             agents,
             "select another agent",
@@ -91,7 +91,11 @@ public class OpenAgentEngineProviderTests
         Assert.Equal("conversation-1", routeTable.ConversationId);
         Assert.Equal("http://engine", target?.DestinationPrefix);
         Assert.Equal("http://engine/custom/chat/stream", target?.RequestUri.ToString());
-        Assert.All(handler.ChatBodies, body => AssertIntentExecution(body));
+        AssertIntentExecution(handler.ChatBodies[0]);
+        using var defaultModel = JsonDocument.Parse(handler.ChatBodies[1]);
+        var context = defaultModel.RootElement.GetProperty("context");
+        Assert.Equal("intent-router", context.GetProperty("agentId").GetString());
+        Assert.False(context.TryGetProperty("llmProfileId", out _));
     }
 
     private sealed class RecordingHandler : HttpMessageHandler

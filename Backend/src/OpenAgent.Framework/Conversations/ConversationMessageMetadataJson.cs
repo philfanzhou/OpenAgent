@@ -72,6 +72,12 @@ internal static partial class ConversationMessageMetadataJson
             {
                 switch (property.Name.ToLowerInvariant())
                 {
+                    case "llmprofileid":
+                        metadata.LlmProfileId = ReadString(property, metadata, logger);
+                        break;
+                    case "contextwindow":
+                        metadata.ContextWindow = ReadObject<Contracts.Requests.ContextWindowSnapshot>(property, metadata, logger);
+                        break;
                     case FilesKey:
                         metadata.Files = ReadFiles(property, metadata, logger);
                         break;
@@ -82,7 +88,7 @@ internal static partial class ConversationMessageMetadataJson
                         metadata.ExecutionStatus = ReadString(property, metadata, logger);
                         break;
                     case ErrorKey:
-                        metadata.Error = ReadError(property, metadata, logger);
+                        metadata.Error = ReadObject<MessageErrorMetadata>(property, metadata, logger);
                         break;
                     case ToolArgumentsKey:
                         metadata.ToolArguments = ReadString(property, metadata, logger);
@@ -145,11 +151,11 @@ internal static partial class ConversationMessageMetadataJson
         return null;
     }
 
-    /// <summary>失败原因对象（title/detail/traceId）；null 透传，无法解析时降级进 Extensions。</summary>
-    private static MessageErrorMetadata? ReadError(
+    /// <summary>结构化元数据；null 透传，无法解析时降级进 Extensions。</summary>
+    private static T? ReadObject<T>(
         JsonProperty property,
         ConversationMessageMetadata metadata,
-        ILogger logger)
+        ILogger logger) where T : class
     {
         if (property.Value.ValueKind == JsonValueKind.Null)
         {
@@ -159,7 +165,7 @@ internal static partial class ConversationMessageMetadataJson
         {
             try
             {
-                return JsonSerializer.Deserialize<MessageErrorMetadata>(
+                return JsonSerializer.Deserialize<T>(
                     property.Value.GetRawText(), Options);
             }
             catch (JsonException exception)

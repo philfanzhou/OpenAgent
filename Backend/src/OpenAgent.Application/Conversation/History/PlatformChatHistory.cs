@@ -267,6 +267,8 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
         return inline;
     }
 
+    internal ContextWindowSnapshot? ContextWindow { get; set; }
+    internal string? LlmProfileId { get; set; }
     internal RuntimeExecutionInfo? Runtime { get; set; }
 
     private Dictionary<string, string>? RuntimeMetadata => Runtime is { } runtime
@@ -293,6 +295,7 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
                 ExecutionStatus = status.ToString(),
                 Reasoning = reasoning.Length > 0 ? reasoning : null,
                 Error = error,
+                LlmProfileId = LlmProfileId,
                 Extensions = RuntimeMetadata
             },
             modelId: _modelId);
@@ -664,6 +667,12 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
         if (assistantIndex >= 0)
         {
             ConversationMessageMetadata? metadata = _pending[assistantIndex].Metadata;
+            if (ContextWindow != null || LlmProfileId != null)
+            {
+                metadata ??= new();
+                metadata.ContextWindow = ContextWindow;
+                metadata.LlmProfileId = LlmProfileId;
+            }
             if (RuntimeMetadata is { } runtimeMetadata)
             {
                 metadata ??= new();
