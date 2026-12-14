@@ -13,6 +13,7 @@ namespace OpenAgent.Engine.Host.Endpoints.Admin.Agents;
 internal static class AgentConfigurationEndpoints
 {
     private const string AdminAgentsTag = "Admin Agents";
+    private const string AgentConfigWriteScope = "agent.config.write";
 
     internal static void MapAgentConfigurationEndpoints(this RouteGroupBuilder group)
     {
@@ -67,7 +68,7 @@ internal static class AgentConfigurationEndpoints
             .ConfigureAwait(false);
         if (!string.IsNullOrWhiteSpace(entity.TenantId)
             && !string.Equals(entity.TenantId, tenantId, StringComparison.Ordinal))
-            return Forbidden(context, "agent.config.write");
+            return Forbidden(context, AgentConfigWriteScope);
         entity.TenantId = tenantId;
         entity.Config.TenantId = tenantId;
         // OpenCode 内嵌模型的密钥在响应中已脱敏：保存时空值/掩码不覆盖已存密钥。
@@ -81,7 +82,7 @@ internal static class AgentConfigurationEndpoints
         {
             if (!string.IsNullOrWhiteSpace(skill.TenantId)
                 && !string.Equals(skill.TenantId, tenantId, StringComparison.Ordinal))
-                return Forbidden(context, "agent.config.write");
+                return Forbidden(context, AgentConfigWriteScope);
             skill.TenantId = tenantId;
         }
         foreach (string skillId in entity.Config.Skills.EnabledSkills)
