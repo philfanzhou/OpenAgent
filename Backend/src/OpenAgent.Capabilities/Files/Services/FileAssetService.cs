@@ -197,10 +197,7 @@ internal sealed class FileAssetService : IFileAssetService
         CancellationToken cancellationToken,
         long? maxBytes = null)
     {
-        EnsureEnabled();
-        ValidateScope(scope);
-        FileAsset asset = await GetReadyAssetAsync(fileId, scope, cancellationToken).ConfigureAwait(false);
-        EnsureTenantObjectKey(asset.ObjectKey, scope.TenantId);
+        FileAsset asset = await GetAccessibleAssetAsync(fileId, scope, cancellationToken).ConfigureAwait(false);
         byte[] data = await ReadObjectBytesAsync(
             asset.ObjectKey,
             maxBytes ?? _options.MaxFileSizeBytes,
@@ -210,10 +207,7 @@ internal sealed class FileAssetService : IFileAssetService
 
     public async Task CopyReferencedToAsync(string fileId, FileAssetScope scope, Stream destination, long maxBytes, CancellationToken cancellationToken)
     {
-        EnsureEnabled();
-        ValidateScope(scope);
-        FileAsset asset = await GetReadyAssetAsync(fileId, scope, cancellationToken).ConfigureAwait(false);
-        EnsureTenantObjectKey(asset.ObjectKey, scope.TenantId);
+        FileAsset asset = await GetAccessibleAssetAsync(fileId, scope, cancellationToken).ConfigureAwait(false);
         await _objectStore.CopyToAsync(asset.ObjectKey, destination, Math.Min(maxBytes, _options.MaxFileSizeBytes), cancellationToken).ConfigureAwait(false);
     }
 
@@ -299,6 +293,18 @@ internal sealed class FileAssetService : IFileAssetService
         }
 
         return _objectStore.ReadAsync(objectKey, maxBytes, cancellationToken);
+    }
+
+    private async Task<FileAsset> GetAccessibleAssetAsync(
+        string fileId,
+        FileAssetScope scope,
+        CancellationToken cancellationToken)
+    {
+        EnsureEnabled();
+        ValidateScope(scope);
+        FileAsset asset = await GetReadyAssetAsync(fileId, scope, cancellationToken).ConfigureAwait(false);
+        EnsureTenantObjectKey(asset.ObjectKey, scope.TenantId);
+        return asset;
     }
 
     private async Task<FileAsset> GetReadyAssetAsync(
