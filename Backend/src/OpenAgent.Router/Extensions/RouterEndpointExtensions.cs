@@ -195,9 +195,6 @@ public static class RouterEndpointExtensions
                     requireAuthentication: true))
             .WithName("RouterFiles")
             .WithTags("Files");
-        app.MapGet("/api/v1/agent/tasks", ForwardAuthenticatedAsync).WithName("RouterListChatTasks");
-        app.MapPost("/api/v1/agent/tasks/{turnId}/stop", ForwardAuthenticatedAsync).WithName("RouterStopChatTask");
-
         RouteGroupBuilder roleAccess = app.MapGroup("/api/v1/admin/role-access").WithTags("Agent Role Access");
         roleAccess.MapGet("/configuration", ForwardAuthenticatedAsync);
         roleAccess.MapGet("/users", ForwardAuthenticatedAsync);
@@ -208,6 +205,9 @@ public static class RouterEndpointExtensions
         roleAccess.MapPut("/invitations/{invitationId:guid}", ForwardAuthenticatedAsync);
         roleAccess.MapDelete("/invitations/{invitationId:guid}", ForwardAuthenticatedAsync);
         roleAccess.MapPut("/agents/{agentId}", ForwardAuthenticatedAsync);
+
+        app.MapGet("/api/v1/agent/tasks", ForwardAuthenticatedAsync).WithName("RouterListChatTasks");
+        app.MapPost("/api/v1/agent/tasks/{turnId}/stop", ForwardAuthenticatedAsync).WithName("RouterStopChatTask");
 
         var approvals = app.MapGroup("/api/v1/agent/conversations/{conversationId}/approvals").WithTags("Conversation");
         approvals.MapGet("", ForwardAuthenticatedAsync);
