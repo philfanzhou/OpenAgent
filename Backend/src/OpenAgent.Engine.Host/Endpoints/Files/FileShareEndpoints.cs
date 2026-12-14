@@ -11,6 +11,8 @@ namespace OpenAgent.Engine.Host.Endpoints.Files;
 
 internal static class FileShareEndpoints
 {
+    private const string FileTag = "File";
+
     /// <summary>
     /// 匿名分享下载端点。链接令牌本身就是凭证，不要求登录，也不经过
     /// /api/v1/agent 的租户上下文；所有校验（过期、次数）在 IFileShareService 内完成。
@@ -37,7 +39,7 @@ internal static class FileShareEndpoints
                     enableRangeProcessing: false);
             })
             .WithName("DownloadSharedFile")
-            .WithTags("File");
+            .WithTags(FileTag);
     }
 
     internal static void MapFileShareLinks(this RouteGroupBuilder group)
@@ -45,13 +47,13 @@ internal static class FileShareEndpoints
         group.MapPost("/files/{fileId}/share", CreateAsync)
             .DisableAntiforgery()
             .WithName("CreateFileShareLink")
-            .WithTags("File");
+            .WithTags(FileTag);
         group.MapGet("/files/shares", ListAsync)
             .WithName("ListFileShareLinks")
-            .WithTags("File");
+            .WithTags(FileTag);
         group.MapDelete("/files/shares/{shareId}", RevokeAsync)
             .WithName("RevokeFileShareLink")
-            .WithTags("File");
+            .WithTags(FileTag);
     }
 
     private static async Task<Ok<FileShareLinkResponse>> CreateAsync(
