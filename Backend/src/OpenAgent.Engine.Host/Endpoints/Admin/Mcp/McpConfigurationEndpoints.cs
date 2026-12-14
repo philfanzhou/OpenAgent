@@ -64,7 +64,7 @@ internal static class McpConfigurationEndpoints
         McpServerConfig? server = await mcpProfiles
             .GetAsync(id, RequireTenant(context), cancellationToken).ConfigureAwait(false);
         return server == null
-            ? TypedResults.Problem(AgentProblemDetails.NotFound($"MCP server '{id}' was not found.", context))
+            ? McpServerNotFound(context, id)
             : TypedResults.Ok(ConfigurationRedactor.RedactMcpServer(server));
     }
 
@@ -99,7 +99,7 @@ internal static class McpConfigurationEndpoints
             return Forbidden(context, AgentConfigWriteScope);
         return await mcpProfiles.DeleteAsync(id, RequireTenant(context), cancellationToken).ConfigureAwait(false)
             ? TypedResults.NoContent()
-            : TypedResults.Problem(AgentProblemDetails.NotFound($"MCP server '{id}' was not found.", context));
+            : McpServerNotFound(context, id);
     }
 
     private static async Task<Results<Ok<McpConnectionTestResult>, ProblemHttpResult>> TestMcpAsync(
@@ -124,6 +124,9 @@ internal static class McpConfigurationEndpoints
         return TypedResults.Ok(await McpConnectionDiagnostic.TestAsync(
             endpoint, server.Type, server.ProtocolVersion, cancellationToken).ConfigureAwait(false));
     }
+
+    private static ProblemHttpResult McpServerNotFound(HttpContext context, string id) =>
+        TypedResults.Problem(AgentProblemDetails.NotFound($"MCP server '{id}' was not found.", context));
 
     private static ProblemHttpResult Forbidden(HttpContext context, string requiredScope) =>
         TypedResults.Problem(AgentProblemDetails.PermissionDenied(
