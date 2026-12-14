@@ -111,14 +111,14 @@ internal sealed class OpenCodeSessionStateSweeper : IHostedService
         {
             ct.ThrowIfCancellationRequested();
             string name = Path.GetFileName(owner);
-            if (name.Length != 64 || !name.All(char.IsAsciiHexDigitLower) || IsWithin(owner, otherRoot)) continue;
+            if (!IsOwnershipDirectoryName(name) || IsWithin(owner, otherRoot)) continue;
             scanned++;
             try
             {
                 // Hold the stable gate from the final inspection through all deletion attempts.
                 using FileStream? gate = OpenCodeOwnerLease.TryOpenGate(owner, exclusive: true);
                 if (gate is null || !Directory.Exists(owner) || !HasOwnerLayout(owner)) continue;
-                if (IsLeased(owner, OpenCodeOwnerLease.FileName) || IsLeased(owner, "session.lock")) continue;
+                if (IsHeldByLiveProcess(owner)) continue;
 
                 string manifest = Path.Combine(owner, "committed-session.json");
                 if (File.Exists(manifest))
@@ -158,7 +158,7 @@ internal sealed class OpenCodeSessionStateSweeper : IHostedService
         {
             ct.ThrowIfCancellationRequested();
             string name = Path.GetFileName(home);
-            if (name.Length != 64 || !name.All(char.IsAsciiHexDigitLower)) continue;
+            if (!IsOwnershipDirectoryName(name)) continue;
             try
             {
                 using FileStream? gate = OpenCodeOwnerLease.TryOpenGate(home, exclusive: true);
@@ -167,7 +167,7 @@ internal sealed class OpenCodeSessionStateSweeper : IHostedService
                 FileInfo owner = new(Path.Combine(home, OpenCodeOwnerLease.FileName));
                 if (!owner.Exists) continue;
                 OpenCodeWorkspace.RejectLink(owner);
-                if (IsLeased(home, OpenCodeOwnerLease.FileName) || IsLeased(home, "session.lock")) continue;
+                if (IsHeldByLiveProcess(home)) continue;
 
                 DateTime? checkpoint = OpenCodeSharedSessionStore.LastCheckpointWriteUtc(home);
                 if (checkpoint is { } written)
@@ -209,6 +209,14 @@ internal sealed class OpenCodeSessionStateSweeper : IHostedService
         }
         return true;
     }
+
+    /// <summary>Ownership directory name: 64 lowercase hex characters, matching the runtime naming scheme.</summary>
+    private static bool IsOwnershipDirectoryName(string name) =>
+        name.Length == 64 && name.All(char.IsAsciiHexDigitLower);
+
+    /// <summary>True when a live process still holds either the ownership lease or the session lock.</summary>
+    private static bool IsHeldByLiveProcess(string owner) =>
+        IsLeased(owner, OpenCodeOwnerLease.FileName) || IsLeased(owner, "session.lock");
 
     private static bool IsLeased(string owner, string name)
     {
