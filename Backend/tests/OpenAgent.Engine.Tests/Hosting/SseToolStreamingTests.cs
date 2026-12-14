@@ -87,6 +87,48 @@ public sealed class SseToolStreamingTests
     }
 
     [Fact]
+    public async Task Stream_TitleUpdated_EmitsEventAndStoresTitleWithoutAdvancingVersion()
+    {
+        // 运行时（如 OpenCode）在后台生成会话标题后推送；此前平台丢弃该更新，
+        // 标题永远停在首条用户消息的截取。
+        var driver = new ScriptedRuntimeDriver(
+        [
+            new AgentStreamEvent { Type = AgentStreamEventType.TitleUpdated, Title = " \"Title: Credential\nrefresh tokens\" " },
+            new AgentStreamEvent { Type = AgentStreamEventType.Content, Content = "回答" }
+        ]);
+        await using StreamingHost host = await StreamingHost.StartAsync(driver);
+
+        List<(string Event, JsonElement Data)> frames =
+            await host.PostStreamAsync("title-conversation", message: "请帮 credential.ts 加上刷新令牌支持");
+
+        (string _, JsonElement titleData) = Assert.Single(frames, frame => frame.Event == "title_updated");
+        Assert.Equal("Credential refresh tokens", titleData.GetProperty("title").GetString());
+        ConversationRecord? record = await host.Store.GetRecordAsync(TenantId, "title-conversation");
+        Assert.NotNull(record);
+        Assert.Equal(ConversationStatus.Completed, record.Status);
+        Assert.Equal("Credential refresh tokens", record.Title);
+        // 创建 1 + 追加消息 1 + 状态 1：标题写入不推进版本，历史检查点保持有效。
+        Assert.Equal(3, record.Version);
+    }
+
+    [Fact]
+    public async Task Stream_TitleUpdatedThenRuntimeFailure_StoresTitleWithFailedTurn()
+    {
+        var driver = new ScriptedRuntimeDriver(
+            [new AgentStreamEvent { Type = AgentStreamEventType.TitleUpdated, Title = "Production 500 errors" }],
+            failure: new InvalidOperationException("Runtime failed."));
+        await using StreamingHost host = await StreamingHost.StartAsync(driver);
+
+        List<(string Event, JsonElement Data)> frames = await host.PostStreamAsync("failed-title-conversation");
+
+        Assert.Contains(frames, frame => frame.Event == "title_updated");
+        ConversationRecord? record = await host.Store.GetRecordAsync(TenantId, "failed-title-conversation");
+        Assert.NotNull(record);
+        Assert.Equal(ConversationStatus.Failed, record.Status);
+        Assert.Equal("Production 500 errors", record.Title);
+    }
+
+    [Fact]
     public async Task Stream_ClientStopsGeneration_NoErrorFrameNoErrorLog_ConversationCancelled()
     {
         // 用户点击“停止生成”：客户端断开 SSE。旧实现会记一条 Error 级

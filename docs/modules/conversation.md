@@ -14,6 +14,17 @@
 
 `ConversationSessionStore` 在加载、保存及版本冲突重试时校验租户、用户、会话 ID、会话类型和删除状态；用户侧详情、删除与交互日志入口仅接受未删除的 `User` 会话。`Running`、`Completed`、`Failed`、`Cancelled` 状态不改变上述授权规则。
 
+## 会话标题
+
+建会话时取首条用户消息前 `ConversationStore:TitleTruncateLength`（默认 50）个字符作为占位标题。运行时在后台生成标题后经 ACP `session_info_update` 推送，`AcpEventMapper` 把带非空标题的更新映射为 `TitleUpdated` 事件；`RuntimePreparationScope.Observe` 暂存标题，`PlatformChatHistory` 在本轮消息与状态提交成功后写入会话（成功、失败、取消路径一致），并经 SSE `title_updated` 下发同一份文本。平台不自行调用模型生成标题。
+
+- 入库前由 `ConversationTitle.NormalizeGenerated` 清理：压平换行与连续空白，去掉成对包裹整段标题的引号及 `Title:` / `标题:` 标签，超过 100 字符截断且不切断代理对；清理后为空的标题不更新。
+- 标题不属于模型历史：`IConversationStore.UpdateTitleAsync` 不校验也不递增 `Version`，`ConversationSessionStore` 在写入前复核会话锁，存储按当前用户归属过滤。版本不变使本轮产出的历史检查点继续有效，原生 session 得以续接。写穿透实现在持久化成功后回填热副本。
+- 标题写入在提交之后执行，不响应请求取消；写入失败只记录告警，不改变已提交的轮次，会话保留原占位标题。
+- OpenCode 的标题请求属于对端的辅助模型调用，其 usage 不进入平台 LLM 交互记录（见 [OpenCode 运行时](../integrations/opencode-runtime.md#兼容组件与后续范围)）。
+- OpenCode 只向仍连接的 ACP 会话转发标题，而平台在 prompt 结束时关闭本轮句柄。锁定版本 2.4.3 在本地夹具下实测（Windows，主回答立即返回或延迟 5 秒）：标题事件均在正文之前到达。真实模型下若首回合回答先于标题生成完成，该事件不会被收到，会话停留在占位标题，直到后续轮次再次产生标题推送；实际漏达率 [待确认]。兼容版本 1.19.3 实测不推送标题，始终使用占位标题。
+- 回归：`SessionTitle_PushedByHarness_IsMappedToTitleUpdated`（真实 OpenCode，环境门控）按 harness 版本断言 2.x 推送、1.x 不推送。
+
 ## 交互日志与轮次追溯
 
 模型推理、工具循环与自动压缩均由 ACP 对端 OpenCode 执行。平台不创建 `IChatClient`，不通过 OpenAI/Anthropic SDK 直接调用模型。原 `LlmInteractionRecorder` 与摘要模型工厂已删除；交互日志表及查询接口继续支持读取历史记录，不能据此认为当前 ACP 执行会保存每次模型调用的原始请求和响应。

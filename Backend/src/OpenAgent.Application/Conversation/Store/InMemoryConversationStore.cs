@@ -127,6 +127,23 @@ public sealed class InMemoryConversationStore : IConversationStore
         return Task.FromResult(true);
     }
 
+    public Task<bool> UpdateTitleAsync(
+        string tenantId, string conversationId, string title, CancellationToken cancellationToken = default)
+    {
+        ConversationRecord? record = GetOwnedRecord(tenantId, conversationId);
+        if (record == null)
+        {
+            return Task.FromResult(false);
+        }
+
+        lock (record)
+        {
+            record.Title = title;
+        }
+
+        return Task.FromResult(true);
+    }
+
     public Task<IReadOnlyList<ConversationRecord>> ListConversationsAsync(
         string tenantId, int skip, int take, CancellationToken cancellationToken = default) =>
         Task.FromResult(QueryConversationHeaders(tenantId, skip, take));

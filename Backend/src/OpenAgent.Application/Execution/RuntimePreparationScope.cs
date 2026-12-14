@@ -69,6 +69,10 @@ internal sealed class RuntimePreparationScope(
             case AgentStreamEventType.Compaction when item.Compaction is { } compaction:
                 item = item with { Compaction = history.ObserveCompaction(compaction) };
                 break;
+            // SSE 下发与落库使用同一份规范化标题，避免前端先显示原文、刷新后再跳变。
+            case AgentStreamEventType.TitleUpdated when item.Title is { } title && history.StageTitle(title) is { } normalized:
+                item = item with { Title = normalized };
+                break;
             case AgentStreamEventType.Usage:
                 _usage = item.Usage;
                 break;

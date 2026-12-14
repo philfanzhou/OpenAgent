@@ -69,6 +69,16 @@ public interface IConversationStore
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// 更新会话标题。标题不属于模型历史：不校验也不递增 Version，不影响乐观锁和历史检查点。
+    /// 会话不存在、已删除或不属于当前认证用户（ICurrentUserContext）时返回 false。
+    /// </summary>
+    Task<bool> UpdateTitleAsync(
+        string tenantId,
+        string conversationId,
+        string title,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// 列出指定租户的会话，按 LastMessageAt 降序返回（不含消息体）。
     /// 仅返回当前认证用户（ICurrentUserContext）拥有的会话。
     /// </summary>
