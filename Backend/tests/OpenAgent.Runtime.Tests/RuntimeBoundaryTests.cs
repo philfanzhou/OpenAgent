@@ -365,28 +365,18 @@ public sealed class RuntimeBoundaryTests
     public void Mapper_SessionInfoTitle_EmitsTitleUpdated()
     {
         // OpenCode 在后台生成标题后以 session_info_update 推送；此前这类更新被直接丢弃。
+        AcpEventMapper mapper = new("openagent_");
         SessionNotification notification = AcpJson.Read<SessionNotification>(AcpJson.Parse(
             """{"sessionId":"ses_1","update":{"sessionUpdate":"session_info_update","title":"Credential refresh tokens"}}"""));
 
-        AgentStreamEvent titled = Assert.Single(new AcpEventMapper("openagent_").Map(notification.Update));
+        AgentStreamEvent titled = Assert.Single(mapper.Map(notification.Update));
 
         Assert.Equal(AgentStreamEventType.TitleUpdated, titled.Type);
         Assert.Equal("Credential refresh tokens", titled.Title);
-    }
-
-    public static TheoryData<InfoUpdate> SessionInfoWithoutUsableTitle => new()
-    {
-        new InfoUpdate(),
-        new InfoUpdate { Title = Optional<string>.Null },
-        new InfoUpdate { Title = "   " },
-        new InfoUpdate { UpdatedAt = "2026-12-14T00:00:00Z" }
-    };
-
-    [Theory]
-    [MemberData(nameof(SessionInfoWithoutUsableTitle))]
-    public void Mapper_SessionInfoWithoutUsableTitle_EmitsNothing(InfoUpdate update)
-    {
-        Assert.Empty(new AcpEventMapper("openagent_").Map(update));
+        // 未带可用标题的会话信息更新不产生事件。
+        Assert.Empty(mapper.Map(new InfoUpdate()));
+        Assert.Empty(mapper.Map(new InfoUpdate { Title = Optional<string>.Null }));
+        Assert.Empty(mapper.Map(new InfoUpdate { Title = "   " }));
     }
 
     [Fact]

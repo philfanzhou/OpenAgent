@@ -86,10 +86,10 @@
 
 ## 会话标题
 
-- [ ] **CT01 接住运行时生成的会话标题**（本地实现，待验收）。负责人：zzyyu；基线 `main@5c5a27c0`，分支 `feat/session-title-from-runtime`。起因：标题此前只是首条用户消息前 50 字符的硬截断且永不更新，而 OpenCode 2.x 已在后台用模型生成标题并经 ACP `session_info_update` 推送，平台收到后丢弃。
-  范围：Contracts 新增 `AgentStreamEventType.TitleUpdated` / `AgentStreamEvent.Title` 与 `IConversationStore.UpdateTitleAsync`；Runtime `AcpEventMapper` 映射带标题的 `InfoUpdate`；Application `RuntimePreparationScope` 暂存、`PlatformChatHistory` 在轮次提交成功后写入（不推进 Version），`ConversationTitle` 清理入库文本；Framework 三个存储实现（EF Core 写入后回填热副本）；Engine.Host SSE `title_updated`。无数据库迁移。行为与已知限制见[会话标题](../modules/conversation.md#会话标题)。
-  验收证据：`dotnet build Backend/OpenAgent.sln` 非增量构建 0 错误、31 个警告（与基线数量相同，改动文件内无新增）；默认套件 1517 项通过、72 项门控跳过，架构门禁通过。真实 OpenCode（Windows + 本地确定性模型）：2.4.3 下 Runtime.Tests 218 通过、Engine.Tests 366 通过，失败的 26 项与未改动基线 `main@5c5a27c0` 的失败名单逐名一致（25 项为夹具清理时 `opencode.db-shm` 等文件仍被占用的 `UnauthorizedAccessException`，1 项为 `ProviderTlsError_ClassifiesAsConnectionFailure` 轮次超时）；1.19.3 下 Runtime.Tests 241 通过、Engine.Tests 367 通过，失败的 2 项（`AutoCompaction_AfterColdRestart_RetainsNativeCompressedContext`）同样存在于基线。`SessionTitle_PushedByHarness_IsMappedToTitleUpdated` 在两个版本上通过。
-  待验收：Linux 镜像 `runtime-tests` 回归；真实模型下首回合短回答的标题漏达率；EF Core `UpdateTitleAsync` 无数据库级自动测试（仅模型元数据断言）；前端配套改动（收到 `title_updated` 后就地更新标题）已在本地工作区实现并通过 `pnpm check`（285 项测试及类型/生产构建），尚未提交；与草稿 PR #389 在 `AgentStreamEvent.cs` 等 9 个文件有重叠改动，`git merge-tree` 试合并无文本冲突，后合并的一方仍需复跑相关测试；兜底截断规则优化与手动重命名另行排期。
+- [ ] **CT01 接住运行时生成的会话标题**（本地实现，待验收）。负责人：zzyyu；基线 `dev@7a0d353f`，分支 `feat/session-title-from-runtime`。起因：标题此前只是首条用户消息前 50 字符的硬截断且永不更新，而 OpenCode 2.x 已在后台用模型生成标题并经 ACP `session_info_update` 推送，平台收到后丢弃。
+  范围：Contracts 新增 `AgentStreamEventType.TitleUpdated` / `AgentStreamEvent.Title` 与 `IConversationStore.UpdateTitleAsync`；Runtime `AcpEventMapper` 映射带标题的 `InfoUpdate`；Application `RuntimePreparationScope` 暂存、`PlatformChatHistory` 在轮次提交成功后写入（不推进 Version）；Framework 三个存储实现（EF Core 写入后回填热副本）；Engine.Host SSE `title_updated`。无数据库迁移。行为与已知限制见[会话标题](../modules/conversation.md#会话标题)。
+  验收证据：`dotnet build Backend/OpenAgent.sln` 非增量构建 0 错误、0 警告（与 `dev` 基线相同）；默认套件 1543 项通过、84 项门控跳过，架构门禁通过。真实 OpenCode 2.4.3（Windows + 本地确定性模型）全量套件：Engine.Tests 401 通过，Runtime.Tests 214 通过，失败的 25 项与未改动 `dev@7a0d353f` 的失败名单逐名一致（24 项为夹具清理时 `opencode.db-shm` / `.bun-*` 文件仍被占用的 `UnauthorizedAccessException`，1 项为 `ProviderTlsError_ClassifiesAsConnectionFailure` 轮次超时）。`SessionTitle_PushedByHarness_IsMappedToTitleUpdated` 在 2.4.3 与 1.19.3 上通过（1.19.3 断言不推送）。
+  待验收：Linux 镜像 `runtime-tests` 回归；真实模型下首回合短回答的标题漏达率；EF Core `UpdateTitleAsync` 无数据库级自动测试；前端配套改动（收到 `title_updated` 后就地更新标题）已在本地工作区实现并通过 `pnpm check`（285 项测试及类型/生产构建），尚未提交；与草稿 PR #389 在 `AgentStreamEvent.cs` 等 9 个文件有重叠改动，`git merge-tree` 试合并无文本冲突，后合并的一方仍需复跑相关测试；兜底截断规则优化与手动重命名另行排期。
 
 ## 已完成基线
 

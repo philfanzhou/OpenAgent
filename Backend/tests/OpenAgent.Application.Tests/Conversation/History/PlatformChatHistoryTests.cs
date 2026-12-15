@@ -562,13 +562,13 @@ public sealed class PlatformChatHistoryTests
     }
 
     [Fact]
-    public async Task CompleteAsync_StagedTitle_PersistsNormalizedTitleWithoutAdvancingVersion()
+    public async Task CompleteAsync_StagedTitle_PersistsTitleWithoutAdvancingVersion()
     {
         InMemoryConversationStore store = new(new TitleUserContext());
         await using PlatformChatHistory history = CreateTitleHistory(store);
         await history.LoadAsync(CancellationToken.None);
 
-        history.StageTitle("  \"Title: Credential\nrefresh tokens\"  ");
+        history.StageTitle("  Credential refresh tokens  ");
         await history.PersistAsync([new(ChatRole.Assistant, "ok")], CancellationToken.None);
         await history.CompleteAsync(null, "model-a", CancellationToken.None);
 

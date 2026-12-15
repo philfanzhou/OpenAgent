@@ -166,17 +166,17 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
     }
 
     /// <summary>
-    /// 暂存运行时为本轮会话生成的标题，随本轮提交写入会话。返回规范化后的标题；
-    /// 清理后为空时保留此前暂存的标题并返回 null。
+    /// 暂存运行时为本轮会话生成的标题，随本轮提交写入会话。返回去除首尾空白后的标题；
+    /// 空白标题保留此前暂存的标题并返回 null。
     /// </summary>
     internal string? StageTitle(string? title)
     {
-        string? normalized = ConversationTitle.NormalizeGenerated(title);
-        if (normalized is not null)
+        if (string.IsNullOrWhiteSpace(title))
         {
-            _title = normalized;
+            return null;
         }
-        return normalized;
+        _title = title.Trim();
+        return _title;
     }
 
     /// <summary>

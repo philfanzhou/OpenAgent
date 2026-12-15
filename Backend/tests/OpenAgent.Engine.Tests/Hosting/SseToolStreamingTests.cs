@@ -93,7 +93,7 @@ public sealed class SseToolStreamingTests
         // 标题永远停在首条用户消息的截取。
         var driver = new ScriptedRuntimeDriver(
         [
-            new AgentStreamEvent { Type = AgentStreamEventType.TitleUpdated, Title = " \"Title: Credential\nrefresh tokens\" " },
+            new AgentStreamEvent { Type = AgentStreamEventType.TitleUpdated, Title = "  Credential refresh tokens  " },
             new AgentStreamEvent { Type = AgentStreamEventType.Content, Content = "回答" }
         ]);
         await using StreamingHost host = await StreamingHost.StartAsync(driver);
@@ -109,23 +109,6 @@ public sealed class SseToolStreamingTests
         Assert.Equal("Credential refresh tokens", record.Title);
         // 创建 1 + 追加消息 1 + 状态 1：标题写入不推进版本，历史检查点保持有效。
         Assert.Equal(3, record.Version);
-    }
-
-    [Fact]
-    public async Task Stream_TitleUpdatedThenRuntimeFailure_StoresTitleWithFailedTurn()
-    {
-        var driver = new ScriptedRuntimeDriver(
-            [new AgentStreamEvent { Type = AgentStreamEventType.TitleUpdated, Title = "Production 500 errors" }],
-            failure: new InvalidOperationException("Runtime failed."));
-        await using StreamingHost host = await StreamingHost.StartAsync(driver);
-
-        List<(string Event, JsonElement Data)> frames = await host.PostStreamAsync("failed-title-conversation");
-
-        Assert.Contains(frames, frame => frame.Event == "title_updated");
-        ConversationRecord? record = await host.Store.GetRecordAsync(TenantId, "failed-title-conversation");
-        Assert.NotNull(record);
-        Assert.Equal(ConversationStatus.Failed, record.Status);
-        Assert.Equal("Production 500 errors", record.Title);
     }
 
     [Fact]

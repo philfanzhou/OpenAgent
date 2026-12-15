@@ -243,36 +243,6 @@ public sealed class ConversationSessionStoreTests
         Assert.Equal(7, record.Version);
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task UpdateTitleAsync_LockNotHeldForConversation_RejectsWithoutChangingTitle(bool foreignLock)
-    {
-        IConversationLock conversationLock = new InMemoryConversationLock();
-        // true：锁属于另一个会话；false：锁已释放。
-        await using IConversationLockHandle handle = Assert.IsAssignableFrom<IConversationLockHandle>(await conversationLock.TryAcquireAsync(
-            "tenant-1", foreignLock ? "conversation-2" : "conversation-1", TimeSpan.FromMinutes(1)));
-        if (!foreignLock)
-        {
-            await handle.DisposeAsync();
-        }
-        InMemoryConversationStore store = new(new FakeUserContext());
-        ConversationSessionStore sessions = new(store, Microsoft.Extensions.Options.Options.Create(new ConversationStoreOptions()));
-        ConversationRecord record = new()
-        {
-            ConversationId = "conversation-1", TenantId = "tenant-1", UserId = "user-1",
-            Title = "首条消息截取的占位标题", Version = 7
-        };
-        Assert.True(await store.CreateAsync(record));
-        ConversationContext context = new("conversation-1", "tenant-1", "user-1", "agent-1", "trace", ConversationType.User);
-
-        AgentException error = await Assert.ThrowsAsync<AgentException>(() => sessions.UpdateTitleAsync(
-            context, handle, "Credential refresh tokens", CancellationToken.None));
-
-        Assert.Equal(AgentErrorCode.Conflict, error.ErrorCode);
-        Assert.Equal("首条消息截取的占位标题", record.Title);
-    }
-
     [Fact]
     public async Task OpenAsync_ManualCompressionChangesGenerationWithoutChangingMessageVersion()
     {

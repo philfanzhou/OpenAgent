@@ -18,7 +18,7 @@
 
 建会话时取首条用户消息前 `ConversationStore:TitleTruncateLength`（默认 50）个字符作为占位标题。运行时在后台生成标题后经 ACP `session_info_update` 推送，`AcpEventMapper` 把带非空标题的更新映射为 `TitleUpdated` 事件；`RuntimePreparationScope.Observe` 暂存标题，`PlatformChatHistory` 在本轮消息与状态提交成功后写入会话（成功、失败、取消路径一致），并经 SSE `title_updated` 下发同一份文本。平台不自行调用模型生成标题。
 
-- 入库前由 `ConversationTitle.NormalizeGenerated` 清理：压平换行与连续空白，去掉成对包裹整段标题的引号及 `Title:` / `标题:` 标签，超过 100 字符截断且不切断代理对；清理后为空的标题不更新。
+- 标题原样入库，只去除首尾空白；空白标题不更新。`Title` 列上限为 512 字符，超长标题写入失败并按写入失败的规则降级。
 - 标题不属于模型历史：`IConversationStore.UpdateTitleAsync` 不校验也不递增 `Version`，`ConversationSessionStore` 在写入前复核会话锁，存储按当前用户归属过滤。版本不变使本轮产出的历史检查点继续有效，原生 session 得以续接。写穿透实现在持久化成功后回填热副本。
 - 标题写入在提交之后执行，不响应请求取消；写入失败只记录告警，不改变已提交的轮次，会话保留原占位标题。
 - OpenCode 的标题请求属于对端的辅助模型调用，其 usage 不进入平台 LLM 交互记录（见 [OpenCode 运行时](../integrations/opencode-runtime.md#兼容组件与后续范围)）。
