@@ -35,6 +35,7 @@ server {
     server_name ${OPENAGENT_NGINX_SERVER_NAME};
 
     ssl_certificate /etc/nginx/tls/tls.crt;
+
     ssl_certificate_key /etc/nginx/tls/tls.key;
     ssl_protocols TLSv1.2 TLSv1.3;
 
@@ -66,6 +67,7 @@ server {
     server_name ${OPENAGENT_NGINX_SERVER_NAME};
 
     ssl_certificate /etc/nginx/tls/tls.crt;
+
     ssl_certificate_key /etc/nginx/tls/tls.key;
     ssl_protocols TLSv1.2 TLSv1.3;
     client_max_body_size ${OPENAGENT_NGINX_CLIENT_MAX_BODY_SIZE};
@@ -94,6 +96,7 @@ server {
     server_name ${OPENAGENT_NGINX_SERVER_NAME};
 
     ssl_certificate /etc/nginx/tls/tls.crt;
+
     ssl_certificate_key /etc/nginx/tls/tls.key;
     ssl_protocols TLSv1.2 TLSv1.3;
 
@@ -127,8 +130,8 @@ server {
 # ---------------------------------------------------------------------------
 server {
     listen 9181 ssl;
-    ssl_certificate /etc/nginx/tls/tls.crt;
-    ssl_certificate_key /etc/nginx/tls/tls.key;
+    ssl_certificate /etc/nginx/tls-le/tls.crt;
+    ssl_certificate_key /etc/nginx/tls-le/tls.key;
     ssl_protocols TLSv1.2 TLSv1.3;
 
     if (-f /etc/nginx/maintenance/maintenance.html) {
@@ -174,8 +177,8 @@ server {
 
 server {
     listen 9182 ssl;
-    ssl_certificate /etc/nginx/tls/tls.crt;
-    ssl_certificate_key /etc/nginx/tls/tls.key;
+    ssl_certificate /etc/nginx/tls-le/tls.crt;
+    ssl_certificate_key /etc/nginx/tls-le/tls.key;
     ssl_protocols TLSv1.2 TLSv1.3;
     # local-deploy: 第二条隧道的运维复用口 = Audit 控制台 + 网页终端
     # （ttyd 以 -b /terminal 启动，资产与 websocket 均挂在该前缀下）

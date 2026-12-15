@@ -16,6 +16,8 @@ services:
     volumes:
       - ./default.conf.template:/etc/nginx/templates/default.conf.template:ro
       - ${OPENAGENT_TLS_CERT_DIR}:/etc/nginx/tls:ro
+      # local-deploy: Let's Encrypt 证书（chat/ops.quantumzhou.com），供 frp 隧道监听口使用
+      - ./certs-le:/etc/nginx/tls-le:ro
       - ${OPENAGENT_MAINTENANCE_DIR}:/etc/nginx/maintenance:ro
     networks:
       - openagent
