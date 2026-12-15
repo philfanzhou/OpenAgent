@@ -121,9 +121,15 @@ server {
 # these ports exist because a raw TCP tunnel cannot present a valid cert, and
 # browsers reject fetch() to self-signed HTTPS (breaking the Chat->Router link).
 # 9181 -> Chat SPA + Router API (path-multiplexed), 9182 -> Audit + web terminal.
+# SakuraFrp nodes block plain HTTP on TCP tunnels, so both listeners speak TLS
+# with the deployment's self-signed certificate (visitors accept it once; the
+# Chat SPA and its API live on the same origin so fetch() works afterwards).
 # ---------------------------------------------------------------------------
 server {
-    listen 9181;
+    listen 9181 ssl;
+    ssl_certificate /etc/nginx/tls/tls.crt;
+    ssl_certificate_key /etc/nginx/tls/tls.key;
+    ssl_protocols TLSv1.2 TLSv1.3;
 
     if (-f /etc/nginx/maintenance/maintenance.html) {
         return 503;
@@ -167,7 +173,10 @@ server {
 }
 
 server {
-    listen 9182;
+    listen 9182 ssl;
+    ssl_certificate /etc/nginx/tls/tls.crt;
+    ssl_certificate_key /etc/nginx/tls/tls.key;
+    ssl_protocols TLSv1.2 TLSv1.3;
     # local-deploy: 第二条隧道的运维复用口 = Audit 控制台 + 网页终端
     # （ttyd 以 -b /terminal 启动，资产与 websocket 均挂在该前缀下）
     client_max_body_size 50m;
