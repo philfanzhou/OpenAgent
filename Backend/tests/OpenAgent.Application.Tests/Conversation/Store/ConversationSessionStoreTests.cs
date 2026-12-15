@@ -224,6 +224,26 @@ public sealed class ConversationSessionStoreTests
     }
 
     [Fact]
+    public async Task UpdateTitleAsync_LockHeld_StoresTitleWithoutAdvancingVersion()
+    {
+        await using IConversationLockHandle handle = await AcquireLockAsync();
+        InMemoryConversationStore store = new(new FakeUserContext());
+        ConversationSessionStore sessions = new(store, Microsoft.Extensions.Options.Options.Create(new ConversationStoreOptions()));
+        ConversationRecord record = new()
+        {
+            ConversationId = "conversation-1", TenantId = "tenant-1", UserId = "user-1",
+            Title = "首条消息截取的占位标题", Version = 7
+        };
+        Assert.True(await store.CreateAsync(record));
+        ConversationContext context = new("conversation-1", "tenant-1", "user-1", "agent-1", "trace", ConversationType.User);
+
+        await sessions.UpdateTitleAsync(context, handle, "Credential refresh tokens", CancellationToken.None);
+
+        Assert.Equal("Credential refresh tokens", record.Title);
+        Assert.Equal(7, record.Version);
+    }
+
+    [Fact]
     public async Task OpenAsync_ManualCompressionChangesGenerationWithoutChangingMessageVersion()
     {
         InMemoryConversationStore store = new(new FakeUserContext());

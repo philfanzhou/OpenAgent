@@ -214,6 +214,28 @@ internal sealed class ConversationSessionStore
         return consistent ? expectedVersion : null;
     }
 
+    /// <summary>
+    /// 写入运行时生成的会话标题。与 SaveAsync 不同，它不推进乐观锁版本：
+    /// 标题不是模型历史，递增 Version 会让本轮刚产出的历史检查点失效。
+    /// </summary>
+    internal async Task UpdateTitleAsync(
+        ConversationContext context,
+        IConversationLockHandle? lockHandle,
+        string title,
+        CancellationToken cancellationToken)
+    {
+        if (!context.IsValid)
+        {
+            return;
+        }
+        EnsureLockHeld(context, lockHandle);
+        await _store.UpdateTitleAsync(
+            context.TenantId!,
+            context.ConversationId!,
+            title,
+            cancellationToken).ConfigureAwait(false);
+    }
+
     private static void EnsureLockHeld(ConversationContext context, IConversationLockHandle? lockHandle)
     {
         if (lockHandle?.IsHeld != true
