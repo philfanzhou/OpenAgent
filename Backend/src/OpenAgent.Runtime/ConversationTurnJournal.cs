@@ -3,6 +3,7 @@ using System.Text.Json;
 using Microsoft.Extensions.Options;
 using OpenAgent.Contracts.Conversation;
 using OpenAgent.Contracts.Runtime;
+using OpenAgent.Contracts.Requests;
 using OpenAgent.Runtime.OpenCode;
 
 namespace OpenAgent.Runtime;
@@ -18,13 +19,15 @@ internal sealed class ConversationTurnJournal(IOptions<OpenCodeOptions> options)
         return Path.Combine(_sessionStateRoot, "turn-receipts", Convert.ToHexStringLower(SHA256.HashData(key)));
     }
 
-    public IConversationTurnWriter Begin(TurnContext turn, string input)
+    public IConversationTurnWriter Begin(TurnContext turn, string input) => Begin(turn, Guid.NewGuid(), input);
+
+    public IConversationTurnWriter Begin(TurnContext turn, Guid turnId, string input)
     {
         // The journal can write before the runtime first initializes the state root.
         OpenCodeWorkspace.CreatePrivateDirectory(_sessionStateRoot);
         string directory = DirectoryFor(turn.TenantId, turn.UserId, turn.ConversationId!);
         OpenCodeWorkspace.CreatePrivateDirectory(directory);
-        var snapshot = new ConversationTurn(Guid.NewGuid().ToString("N"), turn.TraceId, input,
+        var snapshot = new ConversationTurn(turnId.ToString("N"), turn.TraceId, input,
             DateTimeOffset.UtcNow, "running", []);
         return new Writer(directory, snapshot);
     }
@@ -42,6 +45,16 @@ internal sealed class ConversationTurnJournal(IOptions<OpenCodeOptions> options)
                 // A normal finish may have raced the first read and released its lease.
                 turn = Load(path);
                 if (turn.State == "running") turn = turn with { State = "interrupted" };
+            }
+            if (turn.State == "running" && turn.Steps.Any(step => step.State == "waiting"))
+                turn = turn with { State = "waiting_approval" };
+            if (turn.State is not ("running" or "waiting_approval"))
+            {
+                turn = turn with
+                {
+                    Steps = turn.Steps.Select(step => step.State is "running" or "waiting"
+                        ? step with { State = "unknown" } : step).ToArray()
+                };
             }
             turns.Add(turn);
         }
@@ -71,6 +84,7 @@ internal sealed class ConversationTurnJournal(IOptions<OpenCodeOptions> options)
         private readonly string _path;
         private readonly FileStream _lease;
         private ConversationTurn _turn;
+        public string TurnId => _turn.Id;
 
         internal Writer(string directory, ConversationTurn turn)
         {
@@ -79,6 +93,37 @@ internal sealed class ConversationTurnJournal(IOptions<OpenCodeOptions> options)
             _lease = new FileStream(Path.ChangeExtension(_path, ".lock"), FileMode.CreateNew, FileAccess.Write, FileShare.None);
             try { Save(turn); }
             catch { _lease.Dispose(); throw; }
+        }
+
+        public TurnStep? Observe(AgentStreamEvent item)
+        {
+            lock (_gate)
+            {
+                if (_turn.State != "running") return null;
+                if (item.Type == AgentStreamEventType.ExecutionStatus)
+                {
+                    Save(_turn with { QueueMilliseconds = item.QueueMilliseconds });
+                    return null;
+                }
+                var step = TurnStepProjection.Project(_turn.Steps, item);
+                if (step != null && !_turn.Steps.Contains(step))
+                {
+                    var steps = _turn.Steps.ToList();
+                    if (step.Sequence > steps.Count) steps.Add(step);
+                    else steps[step.Sequence - 1] = step;
+                    Save(_turn with { Steps = steps });
+                }
+                return step;
+            }
+        }
+
+        public void Fail(string code)
+        {
+            lock (_gate)
+            {
+                if (_turn.State == "running")
+                    Save(_turn with { State = "failed", ErrorCode = code, EndedAt = DateTimeOffset.UtcNow });
+            }
         }
 
         public string Dispatch(string name)
@@ -105,7 +150,7 @@ internal sealed class ConversationTurnJournal(IOptions<OpenCodeOptions> options)
         {
             lock (_gate)
             {
-                if (_turn.State == "running") Save(_turn with { State = state });
+                if (_turn.State == "running") Save(_turn with { State = state, EndedAt = DateTimeOffset.UtcNow });
             }
         }
 

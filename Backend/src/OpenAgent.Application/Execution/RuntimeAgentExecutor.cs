@@ -171,11 +171,11 @@ public sealed class RuntimeAgentExecutor
         using CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(Math.Min(_limits.ExecutionTimeoutSeconds,
             profile.Runtime?.TurnTimeoutSeconds ?? _limits.ExecutionTimeoutSeconds)));
-        using IConversationTurnWriter? writer = await _preparation.BeginTurnAsync(turn, request.Query, deadline.Token).ConfigureAwait(false);
+        using IConversationTurnWriter? writer = await _preparation.BeginTurnAsync(turn, request.TurnId, request.Query, deadline.Token).ConfigureAwait(false);
         yield return new AgentStreamEvent
         {
             Type = AgentStreamEventType.ExecutionStatus, Status = "started",
-            QueueMilliseconds = (long)Stopwatch.GetElapsedTime(ticket.EnqueuedAt, ticket.StartedAt).TotalMilliseconds
+            QueueMilliseconds = RecordQueueTime(ticket, writer)
         };
         Exception Normalize(Exception error) => error is OperationCanceledException && deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested
             ? new AgentException(AgentErrorCode.RuntimeExecutionTimeout, "Runtime execution exceeded its time limit.") : error;
@@ -191,13 +191,25 @@ public sealed class RuntimeAgentExecutor
             catch (Exception error)
             {
                 Exception failure = Normalize(error);
-                writer?.Finish(failure is OperationCanceledException ? "cancelled" : "failed");
+                if (failure is OperationCanceledException) writer?.Finish("cancelled");
+                else writer?.Fail((failure as AgentException)?.ErrorCode.ToString() ?? nameof(AgentErrorCode.InternalError));
                 if (!ReferenceEquals(error, failure)) throw failure;
                 throw;
             }
             if (!available) break;
-            yield return admitted.Current;
+            AgentStreamEvent item = admitted.Current;
+            TurnStep? step = item.Type is AgentStreamEventType.ToolCall or AgentStreamEventType.ToolResult
+                or AgentStreamEventType.ApprovalRequested or AgentStreamEventType.ApprovalResolved or AgentStreamEventType.PlanUpdated
+                ? writer?.Observe(item) : null;
+            yield return step == null ? item : item with { Step = step };
         }
+    }
+
+    private static long RecordQueueTime(AdmissionTicket ticket, IConversationTurnWriter? writer)
+    {
+        long elapsed = (long)Stopwatch.GetElapsedTime(ticket.EnqueuedAt, ticket.StartedAt).TotalMilliseconds;
+        writer?.Observe(new() { Type = AgentStreamEventType.ExecutionStatus, QueueMilliseconds = elapsed });
+        return elapsed;
     }
 
     private async IAsyncEnumerable<AgentStreamEvent> ExecuteAdmittedAsync(

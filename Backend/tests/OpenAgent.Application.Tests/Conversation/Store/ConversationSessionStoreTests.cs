@@ -92,8 +92,10 @@ public sealed class ConversationSessionStoreTests
             modelHistory.Select(message => message.Content));
     }
 
-    [Fact]
-    public async Task SaveAsync_StampsTurnTraceIdOnAllMessagesOfTheTurn()
+    [Theory]
+    [InlineData("trace-42")]
+    [InlineData(null)]
+    public async Task SaveAsync_StampsTurnIdEvenWithoutTraceId(string? traceId)
     {
         await using IConversationLockHandle handle = await AcquireLockAsync();
         var store = new OpenAgent.Application.Conversation.Store.InMemoryConversationStore(new FakeUserContext());
@@ -113,8 +115,8 @@ public sealed class ConversationSessionStoreTests
             "tenant-1",
             "user-1",
             "agent-1",
-            "trace-42",
-            ConversationType.User);
+            traceId,
+            ConversationType.User) { TurnId = "turn-42" };
 
         int? checkpoint = await sessionStore.SaveAsync(
             context,
@@ -130,7 +132,11 @@ public sealed class ConversationSessionStoreTests
             maxMessages: 10);
         Assert.Equal(3, checkpoint);
         Assert.Equal(2, stored.Count);
-        Assert.All(stored, message => Assert.Equal("trace-42", message.TraceId));
+        Assert.All(stored, message =>
+        {
+            Assert.Equal(traceId, message.TraceId);
+            Assert.Equal("turn-42", message.Metadata?.Extensions?["turnId"]);
+        });
     }
 
     [Fact]

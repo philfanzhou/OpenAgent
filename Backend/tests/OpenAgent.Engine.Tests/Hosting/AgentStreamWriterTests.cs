@@ -42,8 +42,10 @@ public class AgentStreamWriterTests
         Assert.Contains("\"modelId\":\"provider-model\"", payload, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public async Task WriteSseStreamAsync_MissingUsage_WritesExplicitNullInDoneEvent()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("Cancelled")]
+    public async Task WriteSseStreamAsync_MissingUsage_WritesExplicitNullInDoneEvent(string? status)
     {
         var context = new DefaultHttpContext();
         context.Response.Body = new MemoryStream();
@@ -54,11 +56,16 @@ public class AgentStreamWriterTests
             "trace-1",
             "conversation-1",
             NullLogger.Instance,
-            CancellationToken.None);
+            CancellationToken.None, () => status, "turn-1");
 
         string payload = await ReadBodyAsync(context);
-        Assert.Contains("\"done\":true,\"usage\":null", payload, StringComparison.Ordinal);
-        Assert.Contains("\"contextWindow\":{\"used\":12000,\"size\":32000,\"source\":\"acp.usage_update\"}", payload, StringComparison.Ordinal);
+        string line = Assert.Single(payload.Split('\n'), line => line.Contains("\"done\":true", StringComparison.Ordinal));
+        using var json = System.Text.Json.JsonDocument.Parse(line["data:".Length..]);
+        var done = json.RootElement;
+        Assert.Equal("turn-1", done.GetProperty("turnId").GetString());
+        Assert.Equal(System.Text.Json.JsonValueKind.Null, done.GetProperty("usage").ValueKind);
+        if (status != null) Assert.Equal(status, done.GetProperty("status").GetString());
+        Assert.Contains("\"contextWindow\":{\"used\":12000,\"size\":32000,\"source\":\"acp.usage_update\"}", line, StringComparison.Ordinal);
     }
 
     [Fact]

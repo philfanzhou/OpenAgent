@@ -161,12 +161,20 @@ internal sealed class ConversationSessionStore
         bool consistent = true;
 
         // 本轮所有落库消息统一盖章轮次追溯键，前端消息与 LLM 交互日志按 TraceId 对齐。
-        if (messages.Count > 0 && !string.IsNullOrWhiteSpace(context.TraceId))
+        if (messages.Count > 0 && (context.TurnId != null || !string.IsNullOrWhiteSpace(context.TraceId)))
         {
             messages = messages
-                .Select(message => message.TraceId == null
-                    ? message with { TraceId = context.TraceId }
-                    : message)
+                .Select(message =>
+                {
+                    ConversationMessageMetadata? metadata = message.Metadata;
+                    if (context.TurnId is { } turnId)
+                    {
+                        metadata ??= new();
+                        metadata.Extensions ??= new();
+                        metadata.Extensions["turnId"] = turnId;
+                    }
+                    return message with { TraceId = message.TraceId ?? context.TraceId, Metadata = metadata };
+                })
                 .ToList();
         }
 
