@@ -161,7 +161,7 @@ internal sealed class ConversationSessionStore
         bool consistent = true;
 
         // 本轮所有落库消息统一盖章轮次追溯键，前端消息与 LLM 交互日志按 TraceId 对齐。
-        if (messages.Count > 0 && !string.IsNullOrWhiteSpace(context.TraceId))
+        if (messages.Count > 0 && (context.TurnId != null || !string.IsNullOrWhiteSpace(context.TraceId)))
         {
             messages = messages
                 .Select(message =>
@@ -220,6 +220,28 @@ internal sealed class ConversationSessionStore
             expectedVersion++;
         }
         return consistent ? expectedVersion : null;
+    }
+
+    /// <summary>
+    /// 写入运行时生成的会话标题。与 SaveAsync 不同，它不推进乐观锁版本：
+    /// 标题不是模型历史，递增 Version 会让本轮刚产出的历史检查点失效。
+    /// </summary>
+    internal async Task UpdateTitleAsync(
+        ConversationContext context,
+        IConversationLockHandle? lockHandle,
+        string title,
+        CancellationToken cancellationToken)
+    {
+        if (!context.IsValid)
+        {
+            return;
+        }
+        EnsureLockHeld(context, lockHandle);
+        await _store.UpdateTitleAsync(
+            context.TenantId!,
+            context.ConversationId!,
+            title,
+            cancellationToken).ConfigureAwait(false);
     }
 
     private static void EnsureLockHeld(ConversationContext context, IConversationLockHandle? lockHandle)

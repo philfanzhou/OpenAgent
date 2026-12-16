@@ -23,16 +23,13 @@ namespace OpenAgent.Framework.Persistence.Migrations
                     UserId = table.Column<string>(type: "text", nullable: false),
                     ConversationId = table.Column<string>(type: "text", nullable: false),
                     TurnId = table.Column<string>(type: "text", nullable: false),
-                    InstanceId = table.Column<Guid>(type: "uuid", nullable: false),
                     Title = table.Column<string>(type: "text", nullable: false),
                     AgentId = table.Column<string>(type: "text", nullable: true),
                     TraceId = table.Column<string>(type: "text", nullable: true),
                     State = table.Column<string>(type: "text", nullable: false),
                     ApprovalId = table.Column<string>(type: "text", nullable: true),
                     StartedAt = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: false),
-                    LeaseUntil = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: false),
-                    EndedAt = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: true),
-                    StopRequested = table.Column<bool>(type: "boolean", nullable: false)
+                    EndedAt = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: true)
                 },
                 constraints: table =>
                 {
@@ -40,10 +37,11 @@ namespace OpenAgent.Framework.Persistence.Migrations
                 });
 
             migrationBuilder.CreateIndex(
-                name: "IX_chat_tasks_InstanceId_EndedAt",
+                name: "IX_chat_tasks_EndedAt",
                 schema: "openagent",
                 table: "chat_tasks",
-                columns: new[] { "InstanceId", "EndedAt" });
+                column: "EndedAt",
+                filter: "\"EndedAt\" IS NULL");
 
             migrationBuilder.CreateIndex(
                 name: "IX_chat_tasks_TenantId_UserId_ConversationId_Cursor",

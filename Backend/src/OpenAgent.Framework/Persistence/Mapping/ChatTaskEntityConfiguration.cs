@@ -14,6 +14,6 @@ internal sealed class ChatTaskEntityConfiguration : IEntityTypeConfiguration<Cha
         entity.HasIndex(row => new { row.TenantId, row.UserId, row.Cursor });
         entity.HasIndex(row => new { row.TenantId, row.UserId, row.ConversationId, row.Cursor });
         entity.HasIndex(row => new { row.TenantId, row.UserId, row.State, row.Cursor });
-        entity.HasIndex(row => new { row.InstanceId, row.EndedAt });
+        entity.HasIndex(row => row.EndedAt).HasFilter("\"EndedAt\" IS NULL");
     }
 }

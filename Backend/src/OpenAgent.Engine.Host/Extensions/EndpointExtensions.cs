@@ -29,6 +29,17 @@ internal static class EndpointExtensions
         group.MapApprovals();
         group.MapChatTasks();
 
+        group.MapGet("/models", async (
+            [FromServices] IModelCatalog catalog,
+            [FromServices] IHostEnvironment environment,
+            HttpContext context, CancellationToken ct) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            var models = await catalog.ListAsync(Endpoints.AgentEndpointRequestMapper.RequireTenant(context),
+                context.GetAgentRequest().User, ct).ConfigureAwait(false);
+            return TypedResults.Ok(new { models, managementEnabled = environment.IsDevelopment() });
+        }).WithName("AvailableAgentModels").WithTags("Agent");
+
         group.MapGet("/runtimes", ([FromServices] IConfiguredRuntimeProfiles? profiles, HttpContext context) =>
         {
             string tenantId = Endpoints.AgentEndpointRequestMapper.RequireTenant(context);

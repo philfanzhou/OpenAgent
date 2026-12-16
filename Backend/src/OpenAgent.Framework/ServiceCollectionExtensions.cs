@@ -46,6 +46,7 @@ public static class ServiceCollectionExtensions
         // the request-scoped current-user context, so it must not be captured
         // by a singleton registration.
         services.AddScoped<EfCoreConversationStore>();
+        services.AddScoped<IConversationDirectory, EfConversationDirectory>();
         services.AddScoped<IThirdPartyApiKeyIdentityResolver, EfThirdPartyApiKeyIdentityResolver>();
         // 交互日志只有持久化实现：与 conversation_messages 一样落 PostgreSQL，无进程内降级。
         services.AddSingleton<IChatTaskStore, EfChatTaskStore>();

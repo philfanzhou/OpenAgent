@@ -52,7 +52,7 @@ internal sealed class ChatTaskTracker(IChatTaskStore store, ILogger<ChatTaskTrac
                 || (item.Type == AgentStreamEventType.ApprovalRequested && item.ApprovalId != null && waiting.Add(item.ApprovalId))
                 || (item.Type == AgentStreamEventType.ApprovalResolved && item.ApprovalId != null && waiting.Remove(item.ApprovalId)))
             {
-                string state = waiting.Count > 0 ? "waiting_approval" : "running";
+                string state = waiting.Count > 0 ? "waiting_approval" : item.Status == "queued" ? "queued" : "running";
                 await SaveAsync(token => store.UpdateAsync(key, state, waiting.FirstOrDefault(), false, token)).ConfigureAwait(false);
             }
             yield return item;
@@ -70,24 +70,20 @@ internal sealed class ChatTaskTracker(IChatTaskStore store, ILogger<ChatTaskTrac
     }
 }
 
-/// <summary>One batched lease renewal per busy Engine. Only an exact live run reference can be cancelled.</summary>
-internal sealed class ChatTaskHeartbeat(ConversationRunRegistry runs, IChatTaskStore store,
-    ILogger<ChatTaskHeartbeat> logger) : BackgroundService
+/// <summary>After migration and before accepting requests, close rows from a previous Engine process.</summary>
+internal sealed class ChatTaskStartupRecovery(IChatTaskStore store, ILogger<ChatTaskStartupRecovery> logger) : IHostedService
 {
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    public async Task StartAsync(CancellationToken cancellationToken)
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(2));
-        while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false))
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(3));
+        try { await store.InterruptUnfinishedAsync(timeout.Token).ConfigureAwait(false); }
+        catch (Exception error) when (!cancellationToken.IsCancellationRequested)
         {
-            try
-            {
-                var requests = await store.HeartbeatAsync(runs.InstanceId, runs.ActiveTurns(), stoppingToken).ConfigureAwait(false);
-                foreach (var request in requests) runs.StopExact(request);
-            }
-            catch (Exception error) when (!stoppingToken.IsCancellationRequested)
-            {
-                logger.LogWarning("Task heartbeat unavailable ({ErrorType}).", error.GetType().Name);
-            }
+            // The history projection must not prevent ordinary chat from starting.
+            logger.LogWarning("Chat task startup recovery unavailable ({ErrorType}).", error.GetType().Name);
         }
     }
+
+    public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 }

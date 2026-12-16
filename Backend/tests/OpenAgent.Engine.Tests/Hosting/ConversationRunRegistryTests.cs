@@ -688,10 +688,10 @@ public sealed class ConversationRunRegistryTests
     {
         await using var runs = new ConversationRunRegistry(Hold);
         var first = runs.Start(CreateRequest("c"), CreateUser("t"));
-        ChatTaskKey key = new("t", "user-t", "c", first.Request.TurnId.ToString("N"), runs.InstanceId);
+        ChatTaskKey key = new("t", "user-t", "c", first.Request.TurnId.ToString("N"));
         Assert.False(runs.StopExact(key with { UserId = "other" }));
         Assert.False(runs.StopExact(key with { TenantId = "other" }));
-        Assert.False(runs.StopExact(key with { InstanceId = Guid.NewGuid() }));
+        Assert.False(runs.StopExact(key with { ConversationId = "other" }));
         Assert.True(runs.StopExact(key));
         await first.Completion.WaitAsync(TimeSpan.FromSeconds(5));
         var next = runs.Start(CreateRequest("c"), CreateUser("t"));

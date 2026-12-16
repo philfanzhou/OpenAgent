@@ -40,6 +40,7 @@ internal static class AgentStreamWriter
         context.Response.StatusCode = StatusCodes.Status200OK;
         StreamingResponseHeaders.ApplySse(context);
         TokenUsage? usage = null;
+        ContextWindowSnapshot? contextWindow = null;
         string? modelId = null;
         string? turnTraceId = null;
         await using StreamingHeartbeat heartbeat = StreamingHeartbeat.Start(
@@ -62,6 +63,7 @@ internal static class AgentStreamWriter
             if (streamEvent.Type == AgentStreamEventType.Usage)
             {
                 usage = streamEvent.Usage;
+                contextWindow = streamEvent.ContextWindow;
                 modelId = streamEvent.ModelId;
                 turnTraceId = streamEvent.TraceId;
                 continue;
@@ -78,15 +80,20 @@ internal static class AgentStreamWriter
                 AgentStreamEventType.PlanUpdated => "plan_updated",
                 AgentStreamEventType.ApprovalRequested => "approval_requested",
                 AgentStreamEventType.ApprovalResolved => "approval_resolved",
+                AgentStreamEventType.TitleUpdated => "title_updated",
                 _ => "content"
             };
             string data = JsonSerializer.Serialize(new
             {
+                turnId,
+                traceId,
+                step = streamEvent.Step,
                 status = streamEvent.Status,
                 queueMilliseconds = streamEvent.QueueMilliseconds,
                 runtime = streamEvent.Runtime,
                 compaction = streamEvent.Compaction,
                 content = streamEvent.Content,
+                title = streamEvent.Title,
                 toolName = streamEvent.ToolName,
                 toolCallId = streamEvent.ToolCallId,
                 toolArguments = streamEvent.ToolArguments,
@@ -102,8 +109,8 @@ internal static class AgentStreamWriter
         // 以取消收尾时带上 status:"Cancelled"，不另发 error 事件；正常结束的载荷保持原样。
         string? status = completionStatus?.Invoke();
         object donePayload = status is null
-            ? new { done = true, usage, modelId, conversationId, turnId, traceId = turnTraceId ?? traceId }
-            : new { done = true, status, usage, modelId, conversationId, turnId, traceId = turnTraceId ?? traceId };
+            ? new { done = true, usage, contextWindow, modelId, conversationId, turnId, traceId = turnTraceId ?? traceId }
+            : new { done = true, status, usage, contextWindow, modelId, conversationId, turnId, traceId = turnTraceId ?? traceId };
         string done = JsonSerializer.Serialize(donePayload, JsonOptions);
         await WriteSseEventAsync(context, "done", done, cancellationToken).ConfigureAwait(false);
     }

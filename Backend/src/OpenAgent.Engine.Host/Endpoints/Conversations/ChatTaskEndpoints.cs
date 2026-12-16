@@ -14,7 +14,7 @@ internal static class ChatTaskEndpoints
     }
 
     private static async Task<IResult> ListAsync(HttpContext context, [FromServices] IChatTaskStore store,
-        CancellationToken ct, string? state = null, string? conversationId = null, long? before = null, int take = 25)
+        [FromServices] ConversationRunRegistry runs, CancellationToken ct, string? state = null, string? conversationId = null, long? before = null, int take = 25)
     {
         if (state is not (null or "queued" or "running" or "waiting_approval" or "completed" or "failed" or "cancelled" or "interrupted"))
             return TypedResults.BadRequest();
@@ -22,20 +22,31 @@ internal static class ChatTaskEndpoints
         var user = context.GetAgentRequest().User;
         var page = await store.ListAsync(AgentEndpointRequestMapper.RequireTenant(context), user.UserId, state,
             conversationId, before, take, ct).ConfigureAwait(false);
-        return TypedResults.Ok(page);
+        var items = page.Items.Select(item =>
+        {
+            if (!item.CanStop) return item;
+            var key = new ChatTaskKey(AgentEndpointRequestMapper.RequireTenant(context), user.UserId,
+                item.ConversationId, item.TurnId);
+            var run = runs.FindExact(key);
+            return run == null
+                ? item with { State = "interrupted", CanStop = false, ApprovalId = null }
+                : item with { CanStop = run.CanCancel, StopRequested = run.StopRequested };
+        }).ToArray();
+        return TypedResults.Ok(page with { Items = items });
     }
 
     private static async Task<IResult> StopAsync(HttpContext context, string turnId, [FromQuery] string conversationId,
-        [FromQuery] Guid instanceId, [FromServices] IChatTaskStore store,
+        [FromServices] IChatTaskStore store,
         [FromServices] ConversationRunRegistry runs, CancellationToken ct)
     {
         var user = context.GetAgentRequest().User;
         var key = new ChatTaskKey(AgentEndpointRequestMapper.RequireTenant(context), user.UserId,
-            conversationId, turnId, instanceId);
-        string status = await store.RequestStopAsync(key, ct).ConfigureAwait(false);
+            conversationId, turnId);
+        string status = await store.GetStopStatusAsync(key, ct).ConfigureAwait(false);
         if (status == "not_found") return TypedResults.NotFound();
-        if (status == "instance_unavailable") return TypedResults.Conflict(new { status });
-        if (status == "requested") runs.StopExact(key);
-        return TypedResults.Ok(new { status });
+        if (status == "finished") return TypedResults.Ok(new { status });
+        return runs.StopExact(key)
+            ? TypedResults.Ok(new { status = "requested" })
+            : TypedResults.Conflict(new { status = "not_running" });
     }
 }

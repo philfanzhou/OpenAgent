@@ -56,8 +56,8 @@ internal sealed class AgentRuntimeResolver(
         {
             OpenCodeModelConfig? inline = config.OpenCode?.Model;
             model = inline is null
-                ? throw new InvalidOperationException(
-                    $"Request selected no LLM profile and agent '{agentId}' has no OpenCode model configured.")
+                ? throw new AgentException(AgentErrorCode.MissingRequiredField,
+                    "此 Agent 未配置默认模型，请选择可用的模型连接或联系管理员。")
                 : CreateInlineModel(config.TenantId, inline);
         }
         else

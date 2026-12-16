@@ -24,13 +24,13 @@ public sealed class ChatTaskStoreTests
     }
 
     [TaskDatabaseFact]
-    public async Task SharedIndex_IsolatesOwner_AndAcceptsOnlyMatchingLiveStops()
+    public async Task TaskHistory_IsolatesOwner_PreservesFinalStatus_AndInterruptsOnRestart()
     {
         var contexts = new Contexts();
         var writer = new EfChatTaskStore(contexts);
         var reader = new EfChatTaskStore(new Contexts());
         string tenant = Guid.NewGuid().ToString("N");
-        var a = new ChatTaskKey(tenant, "u", "c-" + tenant, Guid.NewGuid().ToString("N"), Guid.NewGuid());
+        var a = new ChatTaskKey(tenant, "u", "c-" + tenant, Guid.NewGuid().ToString("N"));
         var b = a with { TurnId = Guid.NewGuid().ToString("N") };
         var now = DateTimeOffset.UtcNow;
         await using var db = contexts.CreateDbContext();
@@ -46,21 +46,22 @@ public sealed class ChatTaskStoreTests
             Assert.Equal(a.TurnId, Assert.Single(next.Items).TurnId);
             Assert.Empty((await reader.ListAsync(tenant, "other", null, null, null, 25, default)).Items);
             Assert.Empty((await reader.ListAsync("other", "u", null, null, null, 25, default)).Items);
-            Assert.Equal("not_found", await reader.RequestStopAsync(a with { UserId = "other" }, default));
-            Assert.Equal("not_found", await reader.RequestStopAsync(a with { InstanceId = Guid.NewGuid() }, default));
-            Assert.Equal("not_found", await reader.RequestStopAsync(a with { ConversationId = "other" }, default));
-            Assert.Equal("requested", await reader.RequestStopAsync(a, default));
-            Assert.Equal("requested", await reader.RequestStopAsync(a, default));
-            Assert.Empty(await writer.HeartbeatAsync(Guid.NewGuid(), [a.TurnId], default));
-            Assert.Equal(a, Assert.Single(await writer.HeartbeatAsync(a.InstanceId, [a.TurnId, b.TurnId], default)));
+            Assert.Equal("not_found", await reader.GetStopStatusAsync(a with { UserId = "other" }, default));
+            Assert.Equal("not_found", await reader.GetStopStatusAsync(a with { ConversationId = "other" }, default));
+            Assert.Equal("running", await reader.GetStopStatusAsync(a, default));
             await writer.UpdateAsync(a, "completed", null, true, default);
             await writer.UpdateAsync(a, "running", null, false, default);
-            Assert.Equal("finished", await reader.RequestStopAsync(a, default));
+            Assert.Equal("finished", await reader.GetStopStatusAsync(a, default));
             Assert.False(Assert.Single((await reader.ListAsync(tenant, "u", "completed", a.ConversationId, null, 5, default)).Items).CanStop);
-            await db.ChatTasks.Where(row => row.TurnId == b.TurnId)
-                .ExecuteUpdateAsync(set => set.SetProperty(row => row.LeaseUntil, now.AddMinutes(-1)));
-            Assert.Equal("instance_unavailable", await reader.RequestStopAsync(b, default));
-            Assert.Equal(b.TurnId, Assert.Single((await reader.ListAsync(tenant, "u", "interrupted", null, null, 5, default)).Items).TurnId);
+            // A new single Engine reconciles abandoned runs once, without reactivating approvals.
+            await reader.InterruptUnfinishedAsync(default);
+            Assert.Equal("finished", await reader.GetStopStatusAsync(b, default));
+            var interrupted = Assert.Single((await reader.ListAsync(tenant, "u", "interrupted", null, null, 5, default)).Items);
+            Assert.Equal(b.TurnId, interrupted.TurnId);
+            Assert.False(interrupted.CanStop);
+            Assert.Null(interrupted.ApprovalId);
+            Assert.Equal(0, (await reader.ListAsync(tenant, "u", "waiting_approval", null, null, 5, default)).PendingCount);
+
         }
         finally
         {

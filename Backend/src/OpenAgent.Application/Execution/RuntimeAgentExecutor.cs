@@ -175,7 +175,7 @@ public sealed class RuntimeAgentExecutor
         yield return new AgentStreamEvent
         {
             Type = AgentStreamEventType.ExecutionStatus, Status = "started",
-            QueueMilliseconds = (long)Stopwatch.GetElapsedTime(ticket.EnqueuedAt, ticket.StartedAt).TotalMilliseconds
+            QueueMilliseconds = RecordQueueTime(ticket, writer)
         };
         Exception Normalize(Exception error) => error is OperationCanceledException && deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested
             ? new AgentException(AgentErrorCode.RuntimeExecutionTimeout, "Runtime execution exceeded its time limit.") : error;
@@ -191,13 +191,25 @@ public sealed class RuntimeAgentExecutor
             catch (Exception error)
             {
                 Exception failure = Normalize(error);
-                writer?.Finish(failure is OperationCanceledException ? "cancelled" : "failed");
+                if (failure is OperationCanceledException) writer?.Finish("cancelled");
+                else writer?.Fail((failure as AgentException)?.ErrorCode.ToString() ?? nameof(AgentErrorCode.InternalError));
                 if (!ReferenceEquals(error, failure)) throw failure;
                 throw;
             }
             if (!available) break;
-            yield return admitted.Current;
+            AgentStreamEvent item = admitted.Current;
+            TurnStep? step = item.Type is AgentStreamEventType.ToolCall or AgentStreamEventType.ToolResult
+                or AgentStreamEventType.ApprovalRequested or AgentStreamEventType.ApprovalResolved or AgentStreamEventType.PlanUpdated
+                ? writer?.Observe(item) : null;
+            yield return step == null ? item : item with { Step = step };
         }
+    }
+
+    private static long RecordQueueTime(AdmissionTicket ticket, IConversationTurnWriter? writer)
+    {
+        long elapsed = (long)Stopwatch.GetElapsedTime(ticket.EnqueuedAt, ticket.StartedAt).TotalMilliseconds;
+        writer?.Observe(new() { Type = AgentStreamEventType.ExecutionStatus, QueueMilliseconds = elapsed });
+        return elapsed;
     }
 
     private async IAsyncEnumerable<AgentStreamEvent> ExecuteAdmittedAsync(
@@ -225,6 +237,7 @@ public sealed class RuntimeAgentExecutor
         }
         ResolvedFileRequest attachments = await _files.ResolveAsync(resolved, user, cancellationToken).ConfigureAwait(false);
         await using RuntimePreparationScope scope = await _preparation.CreateAsync(profile, turn, user, request.Query, attachments.Files, normalizeFailure, writer, cancellationToken).ConfigureAwait(false);
+        scope.LlmProfileId = request.LlmProfileId ?? string.Empty;
         IAsyncEnumerator<AgentStreamEvent> runtime = driver.RunAsync(scope.InvocationRequest, cancellationToken).GetAsyncEnumerator();
         // 驱动事件与平台侧审批事件（scope.TurnEvents）合并：工具挂起等待审批时
         // 驱动流暂停，approval_request/resolved 仍需及时进入 SSE 流。

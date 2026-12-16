@@ -74,7 +74,8 @@ private static async Task<Results<Ok<ConversationRecord>, NotFound, ForbidHttpRe
 
 ## SSE 流式契约
 
-- 事件名：`conversation` / `reasoning` / `tool_call` / `tool_result` / `content` / `done`；心跳为注释行。
+- 事件名：`conversation` / `execution_status` / `runtime` / `reasoning` / `tool_call` / `tool_result` / `plan_updated` / `approval_requested` / `approval_resolved` / `compaction` / `title_updated` / `content` / `done`；心跳为注释行。
+- `title_updated`：`title` 为运行时为本轮会话生成的标题，客户端可就地更新列表与顶栏；平台在轮次提交时把同一份文本写入会话标题（见[会话标题](../modules/conversation.md#会话标题)）。
 - 错误：`event: error`，data 为 camelCase `{type,title,detail,traceId}`；随后
   `event: done`，data 为 `{"done":true,"status":"error"}`。
 - Router 转发失败且响应尚未开始时同样写上述 SSE 失败帧：Engine 的聊天流式端点只有 SSE（`/chat/stream`），没有 NDJSON 端点。Engine 不可达时，Router 在会话归属解析阶段就返回 HTTP 503 的 ProblemDetails，不会开始流。
