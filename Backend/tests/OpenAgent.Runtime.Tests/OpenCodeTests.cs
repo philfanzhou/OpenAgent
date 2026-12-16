@@ -61,6 +61,30 @@ public sealed class OpenCodeTests
     }
 
     [OpenCodeFact]
+    public async Task SessionTitle_PushedByHarness_IsMappedToTitleUpdated()
+    {
+        // OpenCode 在后台生成会话标题并经 session_info_update 推送（1.x 不推送）。
+        // 夹具对标题请求固定应答 "Local test"；主回答延后，确保标题先于正文到达。
+        await using ModelFixture model = await ModelFixture.StartAsync(async (context, request) =>
+        {
+            await Task.Delay(1500);
+            await ModelFixture.TextAsync(context, "你好 ACP");
+        });
+        await using RuntimeFixture runtime = new(model.Endpoint);
+
+        List<AgentStreamEvent> events = await runtime.CollectAsync(runtime.Request);
+
+        string? version = events.FirstOrDefault(item => item.Type == AgentStreamEventType.RuntimeStarted)?.Runtime?.AgentVersion;
+        List<AgentStreamEvent> titles = events.Where(item => item.Type == AgentStreamEventType.TitleUpdated).ToList();
+        if (version?.StartsWith("1.", StringComparison.Ordinal) == true)
+        {
+            Assert.Empty(titles);
+            return;
+        }
+        Assert.Equal("Local test", Assert.Single(titles).Title);
+    }
+
+    [OpenCodeFact]
     public async Task NativeToolWhitelist_ExposesAndExecutesAllowedBashTool()
     {
         string? toolResultSeenByModel = null;

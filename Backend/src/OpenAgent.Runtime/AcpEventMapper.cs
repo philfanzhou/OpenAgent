@@ -41,6 +41,15 @@ internal sealed class AcpEventMapper(string? toolNamePrefix = null, string? sess
                     Content = text.Text
                 };
                 break;
+            // harness 异步生成会话标题后经 session_info_update 推送；未带标题的会话信息更新不产生事件。
+            case InfoUpdate { Title.IsDefined: true, Title.IsNull: false } info
+                when !string.IsNullOrWhiteSpace(info.Title.Value):
+                yield return new()
+                {
+                    Type = AgentStreamEventType.TitleUpdated,
+                    Title = info.Title.Value
+                };
+                break;
             case ToolCall call:
                 ToolState state = new(call.Name ?? call.Title, call.RawInput, call.Content, call.RawOutput);
                 _tools[call.ToolCallId] = state;

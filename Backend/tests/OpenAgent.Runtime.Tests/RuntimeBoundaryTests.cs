@@ -364,6 +364,24 @@ public sealed class RuntimeBoundaryTests
     }
 
     [Fact]
+    public void Mapper_SessionInfoTitle_EmitsTitleUpdated()
+    {
+        // OpenCode 在后台生成标题后以 session_info_update 推送；此前这类更新被直接丢弃。
+        AcpEventMapper mapper = new("openagent_");
+        SessionNotification notification = AcpJson.Read<SessionNotification>(AcpJson.Parse(
+            """{"sessionId":"ses_1","update":{"sessionUpdate":"session_info_update","title":"Credential refresh tokens"}}"""));
+
+        AgentStreamEvent titled = Assert.Single(mapper.Map(notification.Update));
+
+        Assert.Equal(AgentStreamEventType.TitleUpdated, titled.Type);
+        Assert.Equal("Credential refresh tokens", titled.Title);
+        // 未带可用标题的会话信息更新不产生事件。
+        Assert.Empty(mapper.Map(new InfoUpdate()));
+        Assert.Empty(mapper.Map(new InfoUpdate { Title = Optional<string>.Null }));
+        Assert.Empty(mapper.Map(new InfoUpdate { Title = "   " }));
+    }
+
+    [Fact]
     public async Task Bridge_RequiresItsOwnBearerTokenAndRevokesAccessOnCancellation()
     {
         int calls = 0;

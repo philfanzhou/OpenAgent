@@ -300,6 +300,25 @@ public sealed class RouterHostIntegrationTests : IClassFixture<RouterHostFixture
         Assert.StartsWith("Basic ", _fixture.PrimaryEngine.LastRoleAccessAuthorization, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("GET", "/api/v1/agent/models")]
+    [InlineData("GET", "/api/v1/agent/conversations/c/approvals")]
+    [InlineData("GET", "/api/v1/agent/conversations/c/approvals/a")]
+    [InlineData("POST", "/api/v1/agent/conversations/c/approvals/a/approve")]
+    [InlineData("POST", "/api/v1/agent/conversations/c/approvals/a/deny")]
+    public async Task WorkspaceRoutes_Production_RequireIdentityAndForward(string method, string path)
+    {
+        using RouterApplicationFactory factory = _fixture.CreateFactory(environment: Environments.Production);
+        using HttpClient client = factory.CreateClient();
+        using HttpRequestMessage anonymous = new(new HttpMethod(method), path);
+        using var denied = await client.SendAsync(anonymous);
+        Assert.Equal(HttpStatusCode.Unauthorized, denied.StatusCode);
+        using HttpRequestMessage request = new(new HttpMethod(method), path);
+        AddAuthentication(request);
+        using var forwarded = await client.SendAsync(request);
+        Assert.Equal(HttpStatusCode.NoContent, forwarded.StatusCode);
+    }
+
     [Fact]
     public async Task Admin_OtherManagementRoutes_AreNotForwardedOutsideDevelopment()
     {

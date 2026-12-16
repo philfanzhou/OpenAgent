@@ -79,6 +79,7 @@ internal static class AgentStreamWriter
                 AgentStreamEventType.PlanUpdated => "plan_updated",
                 AgentStreamEventType.ApprovalRequested => "approval_requested",
                 AgentStreamEventType.ApprovalResolved => "approval_resolved",
+                AgentStreamEventType.TitleUpdated => "title_updated",
                 _ => "content"
             };
             string data = JsonSerializer.Serialize(new
@@ -88,6 +89,7 @@ internal static class AgentStreamWriter
                 runtime = streamEvent.Runtime,
                 compaction = streamEvent.Compaction,
                 content = streamEvent.Content,
+                title = streamEvent.Title,
                 toolName = streamEvent.ToolName,
                 toolCallId = streamEvent.ToolCallId,
                 toolArguments = streamEvent.ToolArguments,

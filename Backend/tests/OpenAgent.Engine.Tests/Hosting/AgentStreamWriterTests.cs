@@ -110,6 +110,24 @@ public class AgentStreamWriterTests
         Assert.DoesNotContain("event: content", body);
     }
 
+    [Fact]
+    public async Task WriteSseStreamAsync_TitleUpdated_WritesEventWithTitle()
+    {
+        DefaultHttpContext context = new();
+        context.Response.Body = new MemoryStream();
+        await AgentStreamWriter.WriteSseStreamAsync(context, TitleEvents(), "trace", "conversation", NullLogger.Instance, default);
+        string body = await ReadBodyAsync(context);
+        Assert.Contains("event: title_updated", body);
+        Assert.Contains("\"title\":\"Credential refresh tokens\"", body);
+        Assert.DoesNotContain("event: content", body);
+    }
+
+    private static async IAsyncEnumerable<AgentStreamEvent> TitleEvents()
+    {
+        yield return new AgentStreamEvent { Type = AgentStreamEventType.TitleUpdated, Title = "Credential refresh tokens" };
+        await Task.Yield();
+    }
+
     private static async IAsyncEnumerable<AgentStreamEvent> Status()
     {
         yield return new AgentStreamEvent { Type = AgentStreamEventType.ExecutionStatus, Status = "queued" };
