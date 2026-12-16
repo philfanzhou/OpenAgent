@@ -78,4 +78,20 @@ public sealed class AcpCompactionMapperTests
         Assert.Null(Assert.Single(mapper.Map(new CompactionUpdate("x", status))).Compaction!.WindowAfter);
         Assert.Empty(mapper.Map(new UsageUpdate(1, 32)));
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ContentOrToolDuringCompactionBreaksPair(bool tool)
+    {
+        AcpEventMapper mapper = new(sessionId: "s", modelId: "a");
+        Assert.Empty(mapper.Map(new UsageUpdate(12000, 32000)));
+        Assert.Single(mapper.Map(new CompactionUpdate("one", "in_progress")));
+        SessionUpdate interruption = tool
+            ? new ToolCall("id", "tool")
+            : new AgentMessageChunk(new TextContent("new content"));
+        Assert.Single(mapper.Map(interruption));
+        Assert.Single(mapper.Map(new CompactionUpdate("one", "completed")));
+        Assert.Empty(mapper.Map(new UsageUpdate(4000, 32000)));
+    }
 }

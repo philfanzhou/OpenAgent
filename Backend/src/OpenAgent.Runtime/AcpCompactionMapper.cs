@@ -18,6 +18,13 @@ internal sealed class AcpCompactionMapper(string sessionId, string? modelId = nu
 
     internal void BreakSequence()
     {
+        foreach (var state in _states.Values)
+            if (state.Status == "in_progress") state.Ambiguous = true;
+        ClearObservation();
+    }
+
+    private void ClearObservation()
+    {
         _last = null;
         _awaiting = null;
     }
@@ -57,7 +64,7 @@ internal sealed class AcpCompactionMapper(string sessionId, string? modelId = nu
             if (overlapping)
                 foreach (State other in _states.Values.Where(value => value.Status == "in_progress"))
                     other.Ambiguous = true;
-            BreakSequence();
+            ClearObservation();
         }
         if (update is CompactionUpdate patchUpdate)
         {
