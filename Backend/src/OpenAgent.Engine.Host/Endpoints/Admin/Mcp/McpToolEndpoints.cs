@@ -32,6 +32,7 @@ internal static class McpToolEndpoints
     internal static bool Supported(McpServerConfig server, string name, IReadOnlyList<McpToolDefinition> tools) =>
         McpServerName.IsValid(server.Name) && !string.IsNullOrEmpty(name)
         && name.Length + server.Name.Length <= 55 && McpServerName.RuntimeName(name) == name
+        && tools.Any(item => item.Name == name)
         && tools.Count(item => McpServerName.RuntimeName(item.Name) == name) == 1;
 
     internal static JsonNode? Schema(JsonElement value)
@@ -106,6 +107,9 @@ internal static class McpToolEndpoints
             new { server, trial.Name, trial.AgentId, trial.Arguments })));
         if (trial.ApprovalId is null && trial.Confirm is null)
         {
+            var catalog = await McpConnectionDiagnostic.TestAsync(new(server.Url), server.Type, server.ProtocolVersion, ct).ConfigureAwait(false);
+            if (!catalog.Success) return Results.Problem(catalog.Error, statusCode: 502);
+            if (!Supported(server, trial.Name, catalog.Tools)) return Results.BadRequest();
             var now = DateTimeOffset.UtcNow;
             var pending = await approvals.CreateAsync(new()
             {
@@ -127,7 +131,7 @@ internal static class McpToolEndpoints
             return Results.Conflict();
         if (next == ToolApprovalState.Denied) return Results.NoContent();
 
-        var invocation = new McpConnectionDiagnostic.ToolInvocation(trial.Name, trial.Arguments);
+        var invocation = new McpConnectionDiagnostic.ToolInvocation(server, trial.Name, trial.Arguments);
         var result = await McpConnectionDiagnostic.TestAsync(new(server.Url), server.Type, server.ProtocolVersion, ct, invocation)
             .ConfigureAwait(false);
         await approvals.MarkExecutionAsync(tenant, record.ApprovalId, result.Success

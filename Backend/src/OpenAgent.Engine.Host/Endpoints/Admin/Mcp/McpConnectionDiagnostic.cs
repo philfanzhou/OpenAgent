@@ -58,8 +58,8 @@ internal static class McpConnectionDiagnostic
             }
             if (invocation is not null)
             {
-                // Enforce a unique exact match in this connection before the one explicit RPC.
-                if (result.Tools.Count(tool => tool.Name == invocation.Name) != 1)
+                // The catalog may have changed since approval was requested.
+                if (!McpToolEndpoints.Supported(invocation.Server, invocation.Name, result.Tools))
                 {
                     result.Error = "MCP tool is missing or ambiguous.";
                     return result;
@@ -111,7 +111,7 @@ internal static class McpConnectionDiagnostic
         return result;
     }
 
-    internal sealed record ToolInvocation(string Name, JsonElement Arguments)
+    internal sealed record ToolInvocation(McpServerConfig Server, string Name, JsonElement Arguments)
     {
         internal int Blocks { get; set; }
     }

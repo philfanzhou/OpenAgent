@@ -64,14 +64,24 @@ internal sealed class McpConfigRepository(IDbContextFactory<OpenAgentDbContext> 
             entity = new McpConfigurationEntity { TenantId = tenantId, Name = server.Name };
             context.McpConfigurations.Add(entity);
         }
-        else
-        {
-            // Ordinary profile edits, including old clients, cannot reset tool policy.
-            server.DisabledTools = JsonSerializer.Deserialize<McpServerConfig>(entity.DefinitionJson)!.DisabledTools;
-        }
         server.TenantId = tenantId;
-        entity.DefinitionJson = JsonSerializer.Serialize(server);
-        await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        for (int attempt = 0; ; attempt++)
+        {
+            // Preserve the stored policy on edits, including after a concurrent toggle.
+            if (context.Entry(entity).State != EntityState.Added)
+                server.DisabledTools = JsonSerializer.Deserialize<McpServerConfig>(entity.DefinitionJson)!.DisabledTools;
+            entity.DefinitionJson = JsonSerializer.Serialize(server);
+            try
+            {
+                await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+                break;
+            }
+            catch (DbUpdateConcurrencyException) when (attempt == 0)
+            {
+                await context.Entry(entity).ReloadAsync(cancellationToken).ConfigureAwait(false);
+                if (context.Entry(entity).State == EntityState.Detached) throw;
+            }
+        }
         _cache.Invalidate(tenantId, server.Name);
     }
 

@@ -269,11 +269,17 @@ public partial class ConfigurationEndpointTests
             It.Is<McpServerConfig>(server => server.Name == name && server.Url == "https://example.test/mcp"), It.IsAny<CancellationToken>()), Times.Once);
     }
 
-    [Fact]
-    public async Task ToolTest_RequiresMatchingApprovalNeverReturnsOutputAndCannotReplay()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ToolTest_RequiresMatchingApprovalNeverReturnsOutputAndCannotReplay(bool collisionAfterApproval)
     {
+        bool duplicate = false;
         await using McpTestServer server = await McpTestServer.StartAsync(
-            (_, _) => ValueTask.FromResult(new ListToolsResult { Tools = [CatalogTool()] }), enableCall: true);
+            (_, _) => ValueTask.FromResult(new ListToolsResult
+            {
+                Tools = duplicate ? [CatalogTool("search_docs"), CatalogTool("search.docs")] : [CatalogTool("search_docs")]
+            }), enableCall: true);
         var agents = new Mock<IAgentConfigRepository>();
         var bound = new AgentConfigEntity { AgentId = "a", TenantId = "tenant-a", Config = new() { Mcp = new() { EnabledServerIds = ["docs"] } } };
         agents.Setup(a => a.GetAsync("tenant-a", "a", It.IsAny<CancellationToken>())).ReturnsAsync(bound);
@@ -299,23 +305,28 @@ public partial class ConfigurationEndpointTests
         var catalog = await admin.Client.GetFromJsonAsync<JsonElement>(path);
         Assert.Equal("a", Assert.Single(catalog.GetProperty("agents").EnumerateArray()).GetProperty("agentId").GetString());
         object Input(string? approvalId = null, string query = "sample") =>
-            new { name = "search", agentId = "a", arguments = new { query }, approvalId, confirm = approvalId is null ? (bool?)null : true };
+            new { name = "search_docs", agentId = "a", arguments = new { query }, approvalId, confirm = approvalId is null ? (bool?)null : true };
         Task<HttpResponseMessage> Send(object body) => admin.Client.PostAsJsonAsync(path + "/test", body);
         Assert.Equal(HttpStatusCode.Forbidden, (await Send(Input())).StatusCode);
         auth.Setup(a => a.IsAuthorizedAsync(It.IsAny<AgentAuthorizationRequest>(), It.IsAny<IAgentUserContext>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(true);
+        duplicate = true;
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send(Input())).StatusCode);
+        Assert.Null(saved);
+        duplicate = false;
         (await Send(Input())).EnsureSuccessStatusCode();
         Assert.NotNull(saved);
         Assert.DoesNotContain("sample", saved.PreviewJson);
         Assert.Equal(HttpStatusCode.NotFound, (await Send(Input(saved.ApprovalId, "changed"))).StatusCode);
         Assert.DoesNotContain("tools/call", server.Methods);
+        duplicate = collisionAfterApproval;
         using var result = await Send(Input(saved.ApprovalId));
         string payload = await result.EnsureSuccessStatusCode().Content.ReadAsStringAsync();
-        Assert.Contains("\"success\":true", payload);
+        Assert.Equal(!collisionAfterApproval, JsonSerializer.Deserialize<JsonElement>(payload).GetProperty("success").GetBoolean());
         Assert.DoesNotContain(RemoteSecret, payload);
         Assert.Equal(HttpStatusCode.Conflict, (await Send(Input(saved.ApprovalId))).StatusCode);
-        Assert.Single(server.Methods, method => method == "tools/call");
-        admin.Repository.Verify(r => r.GetCurrentAsync("tenant-a", "docs", It.IsAny<CancellationToken>()), Times.Exactly(6));
+        Assert.Equal(collisionAfterApproval ? 0 : 1, server.Methods.Count(method => method == "tools/call"));
+        admin.Repository.Verify(r => r.GetCurrentAsync("tenant-a", "docs", It.IsAny<CancellationToken>()), Times.Exactly(7));
     }
 
     [Fact]
@@ -323,14 +334,15 @@ public partial class ConfigurationEndpointTests
     {
         McpServerConfig profile = new() { Name = "docs" };
         Assert.False(McpToolEndpoints.Supported(profile, "a_b", [new() { Name = "a.b" }, new() { Name = "a_b" }]));
+        Assert.False(McpToolEndpoints.Supported(profile, "a_b", [new() { Name = "a.b" }]));
         Assert.True(McpToolEndpoints.Supported(profile, "a_b", [new() { Name = "a_b" }]));
         var schema = McpToolEndpoints.Schema(Schema("""{"type":"object","properties":{"password":{"type":"string","default":"secret"}}}"""));
         Assert.DoesNotContain("secret", schema!.ToJsonString());
     }
 
-    private static Tool CatalogTool() => new()
+    private static Tool CatalogTool(string name = "search") => new()
     {
-        Name = "search", Title = "Search title", Description = "Search the catalog",
+        Name = name, Title = "Search title", Description = "Search the catalog",
         InputSchema = Schema("""
             {"type":"object","required":["query"],"properties":{"query":{"type":"string"},"options":{"type":"object","required":["limit"],"properties":{"limit":{"type":"integer"}}}}}
             """),

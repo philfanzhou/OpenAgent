@@ -710,6 +710,7 @@ namespace OpenAgent.Framework.Migrations
                         .HasColumnType("character varying(256)");
 
                     b.Property<string>("DefinitionJson")
+                        .IsConcurrencyToken()
                         .IsRequired()
                         .HasColumnType("jsonb");
 
