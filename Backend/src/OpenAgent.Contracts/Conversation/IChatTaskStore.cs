@@ -1,0 +1,19 @@
+namespace OpenAgent.Contracts.Conversation;
+
+public sealed record ChatTaskKey(string TenantId, string UserId, string ConversationId, string TurnId);
+public sealed record ChatTaskStart(ChatTaskKey Key, DateTimeOffset StartedAt, string Title, string? AgentId, string? TraceId);
+public sealed record ChatTaskItem(long Cursor, string ConversationId, string TurnId, string? TraceId,
+    string Title, string? AgentId, string State, DateTimeOffset StartedAt, DateTimeOffset? EndedAt,
+    bool CanStop, string? ApprovalId, bool StopRequested = false);
+public sealed record ChatTaskPage(IReadOnlyList<ChatTaskItem> Items, long? NextCursor, int PendingCount);
+
+/// <summary>Durable history for user chat streams. Active runs are managed by the single Engine.</summary>
+public interface IChatTaskStore
+{
+    Task StartAsync(ChatTaskStart task, string state, CancellationToken ct);
+    Task UpdateAsync(ChatTaskKey key, string state, string? approvalId, bool terminal, CancellationToken ct);
+    Task<ChatTaskPage> ListAsync(string tenant, string user, string? state, string? conversation,
+        long? before, int take, CancellationToken ct);
+    Task<string> GetStopStatusAsync(ChatTaskKey key, CancellationToken ct);
+    Task InterruptUnfinishedAsync(CancellationToken ct);
+}
