@@ -19,7 +19,9 @@ Browser ---------------------> Engine
 - 深浅主题和响应式布局。
 - 每条 assistant 响应展示模型与 input/output/total Token；右侧 Inspector 展示当前会话累计。
 
-Token 仅取服务端 Provider usage。流式生成期间等待 `done` 事件更新当前响应；历史恢复后从消息中的 `tokenUsage` 重建。Provider 未返回、请求失败/取消或旧历史缺少 usage 时显示“暂不可用”，不以正文长度估算；会话累计只按唯一 `messageId` 计算，避免重试、切换和重复加载造成二次累计。
+右栏分开展示当前上下文快照、已上报的消耗和缺失轮次的正文估算。实报按轮次追溯键去重，缺失时使用消息 ID。旧记录中无法区分的上下文占用不计入实报。窗口上限取同轮快照，切换模型不会重算旧轮。
+
+当前登录工作区在内存中为每个会话和新对话保留独立草稿与附件，登出清空。历史详情使用 `metadata.llmProfileId` 和 `metadata.extensions.runtimeProfileId` 恢复选择，空字符串代表默认配置。旧消息只有模型 ID 时，匹配到唯一连接才恢复。
 
 前端请求统一由 [OpenAgent.Chat 的 API 层](https://github.com/philfanzhou/OpenAgent.Chat/blob/main/src/api.ts) 根据当前模式发送到 Router 或 Engine。Router 模式聚合各 Provider 的可见 Agent、支持 `Auto` 意图选择并转发聊天；Engine 模式直接使用 Engine Agent 目录，要求显式选择 Agent。Router 地址、Engine 地址与当前模式分别持久化，切换时互不覆盖。
 
@@ -31,7 +33,9 @@ Token 仅取服务端 Provider usage。流式生成期间等待 `done` 事件更
 - `GET /api/v1/agent/conversations/{conversationId}/stream` 重放当前轮已产生的事件并继续订阅；当前轮已结束时返回 `204`，客户端随后读取会话详情；
 - `POST /api/v1/agent/conversations/{conversationId}/cancel` 显式停止生成并等待持久化结束；
 - `GET /api/v1/agent/me`；
-- `GET|POST|PUT|DELETE|PATCH /api/v1/admin/{**path}`；
+- `GET /api/v1/agent/models` 返回可用连接的 ID、名称、模型 ID、上下文容量和宿主管理功能开关，无端点和密钥。聊天省略 `llmProfileId` 时，意图与执行 Agent 分别使用自己的内嵌配置。
+- [会话审批](approvals.md)列表、详情、批准和拒绝，均要求登录。
+- 通用 `/api/v1/admin/{**path}` 代理只在 Development 注册，角色管理继续使用独立路由。
 - `GET /api/v1/auth/config` 与 Basic 模式下的 `POST /api/v1/auth/password/token` 由 Router 本地提供。
 
 实现入口：

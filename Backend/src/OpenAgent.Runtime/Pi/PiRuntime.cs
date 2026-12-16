@@ -117,6 +117,12 @@ internal sealed class PiRuntime(PiOptions options, RuntimeToolBridge bridge, ILo
             await tools.DisposeAsync().ConfigureAwait(false);
             if (files?.SaveOutputsAsync is { } saveOutputs)
                 await saveOutputs(ct).ConfigureAwait(false);
+            if (mapper.ContextWindow is { } window)
+                yield return new AgentStreamEvent
+                {
+                    Type = AgentStreamEventType.Usage, ContextWindow = window,
+                    ModelId = invocation.Profile.Model.ModelId, TraceId = invocation.Turn.TraceId
+                };
         }
         finally
         {

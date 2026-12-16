@@ -58,6 +58,7 @@ public class AgentStreamWriterTests
 
         string payload = await ReadBodyAsync(context);
         Assert.Contains("\"done\":true,\"usage\":null", payload, StringComparison.Ordinal);
+        Assert.Contains("\"contextWindow\":{\"used\":12000,\"size\":32000,\"source\":\"acp.usage_update\"}", payload, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -180,6 +181,7 @@ public class AgentStreamWriterTests
         {
             Type = AgentStreamEventType.Usage,
             Usage = usage,
+            ContextWindow = new(12000, 32000, "acp.usage_update"),
             ModelId = modelId
         };
     }

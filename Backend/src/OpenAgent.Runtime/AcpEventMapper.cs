@@ -15,9 +15,11 @@ internal sealed class AcpEventMapper(string? toolNamePrefix = null, string? sess
 
     /// <summary>
     /// 最近一次 usage_update：Used 为本轮结束时 harness 的上下文占用，Size 为其对端窗口上限。
-    /// 是占用量而非逐项计费值；映射进 TokenUsage 时只填 total/prompt，不拆分 completion。
+    /// 只保留最近快照，不计入 TokenUsage。
     /// </summary>
     internal (long Used, long Size)? LastUsage { get; private set; }
+    internal ContextWindowSnapshot? ContextWindow => LastUsage is { Used: >= 0, Size: > 0 } snapshot
+        ? new(snapshot.Used, snapshot.Size, "acp.usage_update") : null;
 
     internal IEnumerable<AgentStreamEvent> Map(SessionUpdate update)
     {

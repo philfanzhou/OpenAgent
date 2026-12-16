@@ -6,6 +6,10 @@ namespace OpenAgent.Contracts.Conversation;
 /// </summary>
 public sealed class ConversationMessageMetadata
 {
+    public Requests.ContextWindowSnapshot? ContextWindow { get; set; }
+    /// <summary>Empty selects the Agent default. Null indicates an older record.</summary>
+    public string? LlmProfileId { get; set; }
+
     /// <summary>附件清单（原 "Files" 字典键内的 JSON 数组提升为强类型）。</summary>
     public List<MessageFileMetadata>? Files { get; set; }
 

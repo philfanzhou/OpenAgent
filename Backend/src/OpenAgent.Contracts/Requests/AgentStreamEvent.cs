@@ -23,6 +23,9 @@ public enum AgentStreamEventType
     TitleUpdated
 }
 
+/// <summary>Runtime window occupancy, independent of billable usage.</summary>
+public sealed record ContextWindowSnapshot(long Used, long Size, string Source);
+
 public sealed record AgentStreamEvent
 {
     public required AgentStreamEventType Type { get; init; }
@@ -41,6 +44,7 @@ public sealed record AgentStreamEvent
     [JsonIgnore] public bool IsBridgedTool { get; init; }
     [JsonIgnore] public bool IsToolUpdate { get; init; }
     [JsonIgnore] public bool ToolFailed { get; init; }
+    public ContextWindowSnapshot? ContextWindow { get; init; }
     public TokenUsage? Usage { get; init; }
     public ContextSummary? Compaction { get; init; }
     public RuntimeExecutionInfo? Runtime { get; init; }

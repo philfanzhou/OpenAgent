@@ -73,7 +73,7 @@ Runtime 在独立设置页保存 ID、名称、Provider 和单轮时限，存入
 - ContextTokens 未配置时用 128000 作为驱动配置回退值；输出上限为上下文的四分之一且不超过 16384。实际模型限制应在平台模型 profile 中配置，不把回退值当作服务商能力。
 - 生成的模型定义按 Profile 的 Modality 写入 `modalities.input`（Multimodal 为 `text`+`image`，Text 为 `text`），输出恒为 `text`，与 Pi 的 models.json 一致。OpenCode 只把模型声明过的输入模态发给模型：不声明时 1.x 把自定义 provider 模型视为纯文本，会把内联图片块替换成 "does not support image input" 提示文字，平台侧的多模态开关因此失效；2.4.3 的默认能力已含图片，但声明仍需保留以兼容 1.x。 升级后沿用原有会话检查点和共享数据库路径。修改模型连接的 Modality 后，运行时会重启进程并从原有数据库续接会话。
 - 默认每轮使用该会话独占的 ACP 连接和独立的工具 bearer；原生 session 通过 `session/resume` 跨轮延续。OpenCode 进程与固定工作区按"会话归属 + 启动身份 + Skill 内容"（租户/用户/会话/Agent、可执行文件、模型端点/密钥/参数、指令、Runtime ID、完整外部 MCP 定义、原生工具策略与 Skill 内容哈希）在 `KeepAliveSeconds` 窗口内保活复用，追问轮次免付进程冷启动，且不跨会话归属共享进程。新建 session 时旧消息按 role/content 序列化为嵌入 JSON 资源，并附窗口内图片；续接时只传当前 query 及当前附件，历史由 harness 保留。平台会话主键与持久化事实源不变；已提交 session 的原生数据库、固定工作区与检查点保存在 `SessionStateRoot`，进程重建后可通过 `session/resume` 恢复；不依赖 `session/load` 重放。缺少有效状态、不支持 resume/close 或恢复被拒绝时使用平台历史重建，并输出脱敏降级日志。历史中的工具结果是上下文数据，不会自动重放执行。
-- usage_update.used 是上下文占用量，不是本轮计费 token。harness 上报 usage_update 时终态 Usage 事件携带上下文占用（prompt=total=used、completion=0），不拆分计费；未上报时 TokenUsage 保持 null，ModelId/TraceId 仍随终态返回，会话持久化记录不落 TokenUsage。
+- ACP 的 `usage_update` 提供当前上下文占用和窗口上限。终态事件、SSE `done.contextWindow` 和消息 `metadata.contextWindow` 保留最近一次有效的 `used`、`size` 及 `source=acp.usage_update`。未提供计费明细时 `usage` 保持空值。
 
 ## 配置与启动
 

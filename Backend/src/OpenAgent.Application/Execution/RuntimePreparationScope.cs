@@ -33,6 +33,7 @@ internal sealed class RuntimePreparationScope(
     private TokenUsage? _usage;
     private bool _completed;
 
+    internal string? LlmProfileId { set => history.LlmProfileId = value; }
     internal string? HistoryCheckpoint => history.Checkpoint;
 
     internal async Task<string?> CommitAsync(CancellationToken ct)
@@ -74,6 +75,7 @@ internal sealed class RuntimePreparationScope(
                 item = item with { Title = staged };
                 break;
             case AgentStreamEventType.Usage:
+                history.ContextWindow = item.ContextWindow;
                 _usage = item.Usage;
                 break;
         }

@@ -32,6 +32,7 @@ internal static class RuntimeServiceExtensions
         services.TryAddSingleton<IMemoryLoadSource, SystemMemoryLoadSource>();
         services.TryAddSingleton<TurnAdmission>();
         services.TryAddScoped<AgentRuntimeResolver>();
+        services.TryAddScoped<IModelCatalog, ModelCatalog>();
         services.TryAddScoped<IAgentRuntimeResolver>(provider => provider.GetRequiredService<AgentRuntimeResolver>());
         services.TryAddSingleton(provider => new TurnAuditWarning(
             provider.GetService<ILogger<RuntimeAgentExecutor>>() ?? NullLogger<RuntimeAgentExecutor>.Instance,

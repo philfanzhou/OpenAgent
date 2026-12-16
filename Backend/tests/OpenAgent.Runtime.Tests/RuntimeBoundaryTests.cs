@@ -344,6 +344,8 @@ public sealed class RuntimeBoundaryTests
         Assert.Equal("结果", result.Content);
         Assert.Empty(mapper.Map(new ToolCallUpdate("id") { Status = "completed" }));
         Assert.Empty(mapper.Map(new UsageUpdate(100, 1000)));
+        Assert.Empty(mapper.Map(new UsageUpdate(80, 1000)));
+        Assert.True(mapper.ContextWindow is { Used: 80, Size: 1000 });
     }
 
     [Fact]
