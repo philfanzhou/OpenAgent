@@ -32,6 +32,7 @@ internal static class FileAssetEndpoints
         group.MapGet("/files/{fileId}/download", DownloadAsync)
             .WithName("DownloadFileAsset")
             .WithTags("File");
+        group.MapFileCatalog();
         group.MapFileShareLinks();
     }
 

@@ -66,6 +66,14 @@ internal sealed class S3FileObjectStore : IFileObjectStore
         return ReadAsyncCore(objectKey, maxBytes, cancellationToken);
     }
 
+    public async Task<byte[]> ReadPrefixAsync(string objectKey, int limit, CancellationToken cancellationToken)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
+        using MemoryStream buffer = new();
+        await CopyAsync(objectKey, buffer, limit, cancellationToken, new ByteRange(0, limit - 1)).ConfigureAwait(false);
+        return buffer.ToArray();
+    }
+
     private async Task<byte[]> ReadAsyncCore(string objectKey, long? maxBytes, CancellationToken cancellationToken)
     {
         using MemoryStream buffer = new();
@@ -79,14 +87,16 @@ internal sealed class S3FileObjectStore : IFileObjectStore
         return CopyAsync(objectKey, destination, maxBytes, cancellationToken);
     }
 
-    private async Task CopyAsync(string objectKey, Stream destination, long? maxBytes, CancellationToken cancellationToken)
+    private async Task CopyAsync(string objectKey, Stream destination, long? maxBytes, CancellationToken cancellationToken, ByteRange? range = null)
     {
         try
         {
-            using GetObjectResponse response = await _s3.GetObjectAsync(
-                _options.BucketName,
-                objectKey,
-                cancellationToken).ConfigureAwait(false);
+            using GetObjectResponse response = range == null
+                ? await _s3.GetObjectAsync(_options.BucketName, objectKey, cancellationToken).ConfigureAwait(false)
+                : await _s3.GetObjectAsync(new GetObjectRequest
+                {
+                    BucketName = _options.BucketName, Key = objectKey, ByteRange = range
+                }, cancellationToken).ConfigureAwait(false);
             if (maxBytes.HasValue && response.ContentLength > maxBytes.Value)
             {
                 throw new AgentException(

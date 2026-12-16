@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using OpenAgent.Contracts.Files;
 using OpenAgent.Contracts.Security;
 using OpenAgent.Engine.Hosting;
 using OpenAgent.Router.Endpoints;
@@ -202,6 +203,18 @@ public static class RouterEndpointExtensions
                     requireAuthentication: true))
             .WithName("RouterFiles")
             .WithTags("Files");
+        app.MapDelete("/api/v1/agent/files/shares/{shareId}", (
+            HttpContext context, IHttpForwarder forwarder, IAgentUserContext userContext,
+            IRouteTable routeTable, ILogger<Program> logger) =>
+            GatewayProxyHandler.HandleAsync(context, forwarder, userContext, routeTable, logger,
+                httpClient, requestConfig, requireAuthentication: true))
+            .WithName("RouterRevokeFileShare").WithTags("Files");
+        app.MapGet(IFileShareService.RoutePrefix + "/{token:guid}", (
+            HttpContext context, IHttpForwarder forwarder, IAgentUserContext userContext,
+            IRouteTable routeTable, ILogger<Program> logger) =>
+            GatewayProxyHandler.HandleAsync(context, forwarder, userContext, routeTable, logger,
+                httpClient, requestConfig, requireAuthentication: false))
+            .WithName("RouterDownloadFileShare").WithTags("Files");
         RouteGroupBuilder roleAccess = app.MapGroup("/api/v1/admin/role-access").WithTags("Agent Role Access");
         roleAccess.MapGet("/configuration", ForwardAuthenticatedAsync);
         roleAccess.MapGet("/users", ForwardAuthenticatedAsync);
