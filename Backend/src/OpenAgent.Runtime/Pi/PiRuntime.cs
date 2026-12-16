@@ -93,7 +93,7 @@ internal sealed class PiRuntime(PiOptions options, RuntimeToolBridge bridge, ILo
 
             await using AcpPromptTurn turn = await session.StartPromptAsync(prompt, ct).ConfigureAwait(false);
             await using IAsyncEnumerator<SessionNotification> updates = session.ReadUpdatesAsync(ct).GetAsyncEnumerator();
-            AcpEventMapper mapper = new("mcp__openagent__", session.SessionId);
+            AcpEventMapper mapper = new("mcp__openagent__", session.SessionId, invocation.Profile.Model.ModelId);
             bool closed = false;
             while (true)
             {

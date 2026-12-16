@@ -264,9 +264,11 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
             promptAt = clock.ElapsedMilliseconds;
             await using IAsyncEnumerator<SessionNotification> updates = session.ReadUpdatesAsync().GetAsyncEnumerator();
             // OpenCode 把 MCP 工具显示为 "服务器名_工具名"；平台事件沿用无前缀工具名。
-            AcpEventMapper mapper = new("openagent_", session.SessionId);
+            AcpEventMapper mapper = new("openagent_", session.SessionId, invocation.Profile.Model.ModelId);
             foreach (SessionUpdate update in buffered)
             {
+                // Initialization and model selection precede this prompt.
+                if (update is UsageUpdate or CompactionUpdate or CompactionSummaryChunk) continue;
                 foreach (AgentStreamEvent item in mapper.Map(update))
                 {
                     yield return item;

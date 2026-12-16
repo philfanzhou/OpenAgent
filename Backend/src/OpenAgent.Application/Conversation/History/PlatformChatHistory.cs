@@ -55,7 +55,9 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
             Status = statusOverride ?? incoming.Status, Summary = incoming.Summary, Error = incoming.Error,
             LastCompressedAt = incoming.LastCompressedAt, SourceEndSequence = boundary,
             RuntimeSessionId = incoming.RuntimeSessionId, RuntimeCompactionId = incoming.RuntimeCompactionId,
-            TraceId = _conversation.TraceId, IsRuntimeEvent = true
+            WindowBefore = incoming.WindowBefore, WindowAfter = incoming.WindowAfter,
+            WindowBeforeAt = incoming.WindowBeforeAt, WindowAfterAt = incoming.WindowAfterAt,
+            ModelId = incoming.ModelId, TraceId = _conversation.TraceId, IsRuntimeEvent = true
         };
         _compactions[summary.CompressionId] = summary;
         return summary;
