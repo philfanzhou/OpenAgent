@@ -18,7 +18,7 @@ CapabilityDefinition.Approval（能力域声明 + 预览构造）
 
 - **单次迁移**：持久层条件更新决定唯一终态，过期记录不能接受用户决策；重复点击批准、迟到拒绝、决策与超时竞态都只有一次生效，未生效方读回当前状态（HTTP 200 + 当前 state），不会触发二次执行。
 - **超时**：`AgentExecution:ToolApprovalTimeoutSeconds`（默认 300 秒）到期仍 Pending → Timeout，按拒绝处理；轮次取消 → Cancelled。
-- **重启恢复**：进程内等待不跨重启；宿主启动时 `ToolApprovalSweeper` 仅把已过期的 Pending 标为 Timeout（`system:restart`）。未过期的审批可能仍由其他实例执行。发起实例每 500 毫秒检查一次持久化结果，本机决策会立即唤醒等待方。若执行进程已经退出，其他实例不会接管或重放工具，需核对执行回执。
+- **重启恢复**：单 Engine 通过进程内信号唤醒等待方，无需轮询数据库。重启后等待任务丢失，启动时将所有遗留 Pending 标为 Timeout（`system:restart`），不重放工具。
 
 ## 拦截点与事件流
 
@@ -65,7 +65,7 @@ new CapabilityDefinition(
 ## 边界与后续
 
 - 覆盖**平台工具**路径（`openagent_*` 桥工具）；OpenCode 原生工具与外部 MCP server 的 ACP `session/request_permission` 反向权限请求路径（A08 完整形态）与跨实例审批接管、RunGrant 均不在本闭环内，仍按 TODO A 系列推进。
-- 决策仅进程内生效（等待方 `TaskCompletionSource`）；多实例部署时其他实例的记录由持久层收敛状态，但无法释放彼此的等待方。
+- 仅支持单 Engine。共享审批库的多个 Engine 同时运行或滚动启动会中断在途审批。
 - 审批记录与决策可经数据库审计；轮次回执（`IConversationTurnJournal`）记录工具调用结果，不含审批状态。
 
 ## 代码入口

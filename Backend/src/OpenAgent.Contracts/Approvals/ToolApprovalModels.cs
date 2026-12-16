@@ -90,7 +90,7 @@ public interface IToolApprovalStore
         string? error,
         CancellationToken cancellationToken = default);
 
-    /// <summary>启动恢复：只收敛已到期的 Pending，保留其他实例正在等待的审批。</summary>
+    /// <summary>启动恢复：把所有残留 Pending 标为 Timeout（进程内等待随重启丢失，新一轮会重新请求审批）。</summary>
     Task<int> MarkInterruptedAsync(CancellationToken cancellationToken = default);
 }
 
@@ -116,6 +116,6 @@ public interface IToolApprovalService
 
     Task<IReadOnlyList<ToolApprovalRecord>> ListAsync(string tenantId, string conversationId, CancellationToken cancellationToken = default);
 
-    /// <summary>启动恢复：持久化已到期 Pending → Timeout，返回收敛数量。</summary>
+    /// <summary>启动恢复：残留 Pending → Timeout，返回收敛数量。</summary>
     Task<int> SweepInterruptedAsync(CancellationToken cancellationToken = default);
 }

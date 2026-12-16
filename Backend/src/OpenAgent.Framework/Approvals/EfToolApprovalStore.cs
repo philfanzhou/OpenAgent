@@ -88,7 +88,7 @@ public sealed class EfToolApprovalStore(IDbContextFactory<OpenAgentDbContext> co
     {
         await using OpenAgentDbContext database = await contexts.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         return await database.ToolApprovals
-            .Where(item => item.State == (int)ToolApprovalState.Pending && item.ExpiresAt <= DateTimeOffset.UtcNow)
+            .Where(item => item.State == (int)ToolApprovalState.Pending)
             .ExecuteUpdateAsync(set => set
                 .SetProperty(item => item.State, (int)ToolApprovalState.Timeout)
                 .SetProperty(item => item.DecidedBy, "system:restart")

@@ -6,7 +6,6 @@ namespace OpenAgent.Application.Approvals;
 /// <summary>数据库决定终态。进程内信号仅用于唤醒发起本轮的等待者。</summary>
 public sealed class ToolApprovalService(IToolApprovalStore? store = null) : IToolApprovalService
 {
-    private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(500);
     private readonly ConcurrentDictionary<string, Waiter> _pending = new(StringComparer.Ordinal);
     // 仅无持久层的测试装配保留历史。
     private readonly ConcurrentDictionary<string, ToolApprovalRecord> _memory = new(StringComparer.Ordinal);
@@ -36,12 +35,20 @@ public sealed class ToolApprovalService(IToolApprovalStore? store = null) : IToo
             CreatedAt = now,
             ExpiresAt = request.Timeout > TimeSpan.Zero ? now + request.Timeout : DateTimeOffset.MaxValue
         };
-        if (store != null)
-            record = await store.CreateAsync(record, cancellationToken).ConfigureAwait(false);
-        else
-            _memory[record.ApprovalId] = record;
+        // 先注册等待者，避免记录落库后被立即批准时丢失通知。
         _pending[record.ApprovalId] = new Waiter(record.TenantId);
-        return record;
+        try
+        {
+            if (store != null)
+                return await store.CreateAsync(record, cancellationToken).ConfigureAwait(false);
+            _memory[record.ApprovalId] = record;
+            return record;
+        }
+        catch
+        {
+            _pending.TryRemove(record.ApprovalId, out _);
+            throw;
+        }
     }
 
     public async Task<ToolApprovalOutcome> AwaitAsync(string approvalId, TimeSpan timeout, CancellationToken cancellationToken = default)
@@ -54,22 +61,7 @@ public sealed class ToolApprovalService(IToolApprovalStore? store = null) : IToo
         ToolApprovalRecord record;
         try
         {
-            while (true)
-            {
-                try
-                {
-                    record = await waiter.Decision.Task.WaitAsync(
-                        store == null ? Timeout.InfiniteTimeSpan : PollInterval, deadline.Token).ConfigureAwait(false);
-                    break;
-                }
-                catch (TimeoutException)
-                {
-                    // 决策可能由其他 Engine 提交，不依赖进程亲和。
-                    record = await GetAsync(waiter.TenantId, approvalId, deadline.Token).ConfigureAwait(false)
-                        ?? throw new InvalidOperationException("Pending approval no longer exists.");
-                    if (record.State != ToolApprovalState.Pending) break;
-                }
-            }
+            record = await waiter.Decision.Task.WaitAsync(deadline.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (deadline.IsCancellationRequested)
         {
