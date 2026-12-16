@@ -15,6 +15,9 @@ internal sealed class McpConfigRepository(IDbContextFactory<OpenAgentDbContext> 
         return _cache.GetOrAddAsync(tenantId, id, ct => ReadAsync(tenantId, id, ct), cancellationToken);
     }
 
+    public Task<McpServerConfig?> GetCurrentAsync(string tenantId, string id, CancellationToken cancellationToken = default)
+        => ReadAsync(tenantId, id, cancellationToken);
+
     private async Task<McpServerConfig?> ReadAsync(string tenantId, string id, CancellationToken cancellationToken)
     {
         await using OpenAgentDbContext context = await contexts.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
@@ -31,6 +34,26 @@ internal sealed class McpConfigRepository(IDbContextFactory<OpenAgentDbContext> 
         return definitions.Select(json => JsonSerializer.Deserialize<McpServerConfig>(json)!).ToArray();
     }
 
+    public async Task<bool> SetToolAsync(string tenantId, McpServerConfig expected, string name, bool enabled, CancellationToken cancellationToken)
+    {
+        await using OpenAgentDbContext db = await contexts.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        var row = db.McpConfigurations.Where(item => item.TenantId == tenantId && item.Name == expected.Name);
+        string? original = await row.Select(item => item.DefinitionJson).SingleOrDefaultAsync(cancellationToken).ConfigureAwait(false);
+        if (original is null) return false;
+        var server = JsonSerializer.Deserialize<McpServerConfig>(original)!;
+        if (server.Url != expected.Url || server.Type != expected.Type || server.ProtocolVersion != expected.ProtocolVersion)
+            return false;
+        HashSet<string> disabled = new(server.DisabledTools, StringComparer.Ordinal);
+        if (enabled) disabled.Remove(name);
+        else disabled.Add(name);
+        server.DisabledTools = disabled.Order(StringComparer.Ordinal).ToArray();
+        string updated = JsonSerializer.Serialize(server);
+        int changed = await row.Where(item => item.DefinitionJson == original)
+            .ExecuteUpdateAsync(set => set.SetProperty(item => item.DefinitionJson, updated), cancellationToken).ConfigureAwait(false);
+        _cache.Invalidate(tenantId, server.Name);
+        return changed == 1;
+    }
+
     public async Task SaveAsync(string tenantId, McpServerConfig server, CancellationToken cancellationToken = default)
     {
         await using OpenAgentDbContext context = await contexts.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
@@ -42,8 +65,23 @@ internal sealed class McpConfigRepository(IDbContextFactory<OpenAgentDbContext> 
             context.McpConfigurations.Add(entity);
         }
         server.TenantId = tenantId;
-        entity.DefinitionJson = JsonSerializer.Serialize(server);
-        await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        for (int attempt = 0; ; attempt++)
+        {
+            // Preserve the stored policy on edits, including after a concurrent toggle.
+            if (context.Entry(entity).State != EntityState.Added)
+                server.DisabledTools = JsonSerializer.Deserialize<McpServerConfig>(entity.DefinitionJson)!.DisabledTools;
+            entity.DefinitionJson = JsonSerializer.Serialize(server);
+            try
+            {
+                await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+                break;
+            }
+            catch (DbUpdateConcurrencyException) when (attempt == 0)
+            {
+                await context.Entry(entity).ReloadAsync(cancellationToken).ConfigureAwait(false);
+                if (context.Entry(entity).State == EntityState.Detached) throw;
+            }
+        }
         _cache.Invalidate(tenantId, server.Name);
     }
 

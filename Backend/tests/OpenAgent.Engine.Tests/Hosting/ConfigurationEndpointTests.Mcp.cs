@@ -13,6 +13,11 @@ using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 using Moq;
 using OpenAgent.Contracts.Configuration;
+using OpenAgent.Contracts.Approvals;
+using OpenAgent.Contracts.Security;
+using OpenAgent.Capabilities.Security;
+using OpenAgent.Application.Capabilities.Mcp;
+using OpenAgent.Engine.Host.Endpoints.Admin.Mcp;
 using OpenAgent.Contracts.Models;
 using OpenAgent.Engine.Config;
 using OpenAgent.Engine.Host.Extensions;
@@ -264,9 +269,80 @@ public partial class ConfigurationEndpointTests
             It.Is<McpServerConfig>(server => server.Name == name && server.Url == "https://example.test/mcp"), It.IsAny<CancellationToken>()), Times.Once);
     }
 
-    private static Tool CatalogTool() => new()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ToolTest_RequiresMatchingApprovalNeverReturnsOutputAndCannotReplay(bool collisionAfterApproval)
     {
-        Name = "search", Title = "Search title", Description = "Search the catalog",
+        bool duplicate = false;
+        await using McpTestServer server = await McpTestServer.StartAsync(
+            (_, _) => ValueTask.FromResult(new ListToolsResult
+            {
+                Tools = duplicate ? [CatalogTool("search_docs"), CatalogTool("search.docs")] : [CatalogTool("search_docs")]
+            }), enableCall: true);
+        var agents = new Mock<IAgentConfigRepository>();
+        var bound = new AgentConfigEntity { AgentId = "a", TenantId = "tenant-a", Config = new() { Mcp = new() { EnabledServerIds = ["docs"] } } };
+        agents.Setup(a => a.GetAsync("tenant-a", "a", It.IsAny<CancellationToken>())).ReturnsAsync(bound);
+        agents.Setup(a => a.ListAsync("tenant-a", It.IsAny<CancellationToken>())).ReturnsAsync([bound, new() { TenantId = "other" }]);
+        var auth = new Mock<IAgentAuthorizationService>();
+        var approvals = new Mock<IToolApprovalStore>();
+        ToolApprovalRecord? saved = null;
+        approvals.Setup(a => a.CreateAsync(It.IsAny<ToolApprovalRecord>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((ToolApprovalRecord record, CancellationToken _) => saved = record);
+        approvals.Setup(a => a.GetAsync("tenant-a", It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync(() => saved);
+        approvals.SetupSequence(a => a.TransitionAsync("tenant-a", It.IsAny<string>(), ToolApprovalState.Pending,
+            ToolApprovalState.Approved, It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => saved! with { State = ToolApprovalState.Approved }).ReturnsAsync((ToolApprovalRecord?)null);
+        await using McpAdminHost admin = await McpAdminHost.StartAsync(services =>
+        {
+            services.AddSingleton(agents.Object);
+            services.AddSingleton<IMcpTrialAuthorization>(new McpTrialAuthorization(auth.Object));
+            services.AddSingleton(approvals.Object);
+        });
+        admin.Repository.Setup(r => r.GetCurrentAsync("tenant-a", "docs", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new McpServerConfig { Name = "docs", Url = server.Url() });
+        const string path = "/api/v1/admin/mcp/docs/tools";
+        var catalog = await admin.Client.GetFromJsonAsync<JsonElement>(path);
+        Assert.Equal("a", Assert.Single(catalog.GetProperty("agents").EnumerateArray()).GetProperty("agentId").GetString());
+        object Input(string? approvalId = null, string query = "sample") =>
+            new { name = "search_docs", agentId = "a", arguments = new { query }, approvalId, confirm = approvalId is null ? (bool?)null : true };
+        Task<HttpResponseMessage> Send(object body) => admin.Client.PostAsJsonAsync(path + "/test", body);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Send(Input())).StatusCode);
+        auth.Setup(a => a.IsAuthorizedAsync(It.IsAny<AgentAuthorizationRequest>(), It.IsAny<IAgentUserContext>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        duplicate = true;
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send(Input())).StatusCode);
+        Assert.Null(saved);
+        duplicate = false;
+        (await Send(Input())).EnsureSuccessStatusCode();
+        Assert.NotNull(saved);
+        Assert.DoesNotContain("sample", saved.PreviewJson);
+        Assert.Equal(HttpStatusCode.NotFound, (await Send(Input(saved.ApprovalId, "changed"))).StatusCode);
+        Assert.DoesNotContain("tools/call", server.Methods);
+        duplicate = collisionAfterApproval;
+        using var result = await Send(Input(saved.ApprovalId));
+        string payload = await result.EnsureSuccessStatusCode().Content.ReadAsStringAsync();
+        Assert.Equal(!collisionAfterApproval, JsonSerializer.Deserialize<JsonElement>(payload).GetProperty("success").GetBoolean());
+        Assert.DoesNotContain(RemoteSecret, payload);
+        Assert.Equal(HttpStatusCode.Conflict, (await Send(Input(saved.ApprovalId))).StatusCode);
+        Assert.Equal(collisionAfterApproval ? 0 : 1, server.Methods.Count(method => method == "tools/call"));
+        admin.Repository.Verify(r => r.GetCurrentAsync("tenant-a", "docs", It.IsAny<CancellationToken>()), Times.Exactly(7));
+    }
+
+    [Fact]
+    public void ToolPolicy_RejectsNormalizationCollisionsAndStripsSecrets()
+    {
+        McpServerConfig profile = new() { Name = "docs" };
+        Assert.False(McpToolEndpoints.Supported(profile, "a_b", [new() { Name = "a.b" }, new() { Name = "a_b" }]));
+        Assert.False(McpToolEndpoints.Supported(profile, "a_b", [new() { Name = "a.b" }]));
+        Assert.True(McpToolEndpoints.Supported(profile, "a_b", [new() { Name = "a_b" }]));
+        var schema = McpToolEndpoints.Schema(Schema("""{"type":"object","properties":{"password":{"type":"string","default":"secret"}}}"""));
+        Assert.DoesNotContain("secret", schema!.ToJsonString());
+    }
+
+    private static Tool CatalogTool(string name = "search") => new()
+    {
+        Name = name, Title = "Search title", Description = "Search the catalog",
         InputSchema = Schema("""
             {"type":"object","required":["query"],"properties":{"query":{"type":"string"},"options":{"type":"object","required":["limit"],"properties":{"limit":{"type":"integer"}}}}}
             """),
@@ -282,13 +358,15 @@ public partial class ConfigurationEndpointTests
         internal HttpClient Client { get; } = client;
         internal Mock<IMcpConfigRepository> Repository { get; } = repository;
 
-        internal static async Task<McpAdminHost> StartAsync()
+        internal static async Task<McpAdminHost> StartAsync(Action<IServiceCollection>? configure = null)
         {
             WebApplicationBuilder builder = WebApplication.CreateBuilder();
             builder.WebHost.UseUrls("http://127.0.0.1:0");
             builder.Logging.ClearProviders();
             var repository = new Mock<IMcpConfigRepository>(MockBehavior.Strict);
             builder.Services.AddSingleton(new McpProfileManagementService(repository.Object));
+            builder.Services.AddSingleton(repository.Object);
+            configure?.Invoke(builder.Services);
             builder.Services.AddAuthentication("Test")
                 .AddScheme<AuthenticationSchemeOptions, TenantAuthenticationHandler>("Test", _ => { });
             builder.Services.AddAuthorization();
@@ -337,7 +415,7 @@ public partial class ConfigurationEndpointTests
         internal string Url(McpServerType type = McpServerType.Http) => BaseUrl + (type == McpServerType.SSE ? "/mcp/sse" : "/mcp");
 
         internal static async Task<McpTestServer> StartAsync(
-            Func<string?, CancellationToken, ValueTask<ListToolsResult>>? list = null, bool stallCleanup = false)
+            Func<string?, CancellationToken, ValueTask<ListToolsResult>>? list = null, bool stallCleanup = false, bool enableCall = false)
         {
             WebApplicationBuilder builder = WebApplication.CreateBuilder();
             builder.WebHost.UseUrls("http://127.0.0.1:0");
@@ -347,6 +425,11 @@ public partial class ConfigurationEndpointTests
 #pragma warning disable MCP9004 // Legacy SSE compatibility is exercised only against this isolated loopback test server.
                 .WithHttpTransport(options => options.EnableLegacySse = true);
 #pragma warning restore MCP9004
+            if (enableCall)
+                mcp.WithCallToolHandler((_, _) => ValueTask.FromResult(new CallToolResult
+                {
+                    Content = [new TextContentBlock { Text = RemoteSecret }]
+                }));
             if (list is not null)
                 mcp.WithListToolsHandler((request, ct) => list(request.Params?.Cursor, ct));
             WebApplication app = builder.Build();

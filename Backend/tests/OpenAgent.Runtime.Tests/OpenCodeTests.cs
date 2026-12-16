@@ -492,6 +492,31 @@ public sealed class OpenCodeTests
     }
 
     [OpenCodeFact]
+    public async Task ToolPolicy_OnlyHidesDisabledServerAndRestoresOnRestart()
+    {
+        await using VerifyMcp first = await VerifyMcp.StartAsync();
+        await using VerifyMcp second = await VerifyMcp.StartAsync();
+        foreach (bool disabled in new[] { false, true, false })
+        {
+            await using ModelFixture model = await ModelFixture.StartAsync(async (context, request) =>
+            {
+                string[] names = request.GetProperty("tools").EnumerateArray()
+                    .Select(tool => tool.GetProperty("function").GetProperty("name").GetString()!).ToArray();
+                Assert.Contains("second_verify", names);
+                Assert.Equal(!disabled, names.Contains("first_verify"));
+                await ModelFixture.TextAsync(context, "OK");
+            });
+            await using RuntimeFixture runtime = new(model.Endpoint);
+            await runtime.CollectAsync(runtime.Request with
+            {
+                McpServers = [new("first", first.Endpoint, "http", disabled ? ["verify"] : []),
+                    new("second", second.Endpoint, "http")]
+            });
+        }
+        Assert.Equal(0, first.Calls + second.Calls);
+    }
+
+    [OpenCodeFact]
     public async Task ExternalMcpWithCollidingNames_BothServersCanCallTheirOwnTools()
     {
         await using VerifyMcp canonical = await VerifyMcp.StartAsync();

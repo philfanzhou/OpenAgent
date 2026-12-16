@@ -9,6 +9,7 @@ internal static class McpServiceExtensions
 {
     internal static IServiceCollection AddMcpServices(this IServiceCollection services)
     {
+        services.TryAddScoped<IMcpTrialAuthorization, McpTrialAuthorization>();
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IAgentFeatureFactory, McpFeatureFactory>());
         return services;
     }
