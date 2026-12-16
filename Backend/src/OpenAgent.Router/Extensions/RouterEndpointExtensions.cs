@@ -56,6 +56,13 @@ public static class RouterEndpointExtensions
                 context,
                 cancellationToken))
             .ExcludeFromDescription();
+        app.MapMethods("/api/v1/agent/conversation-directory", [HttpMethods.Get, HttpMethods.Post],
+            (HttpContext context, IHttpForwarder forwarder, IAgentUserContext userContext,
+                IRouteTable routeTable, ILogger<Program> logger) =>
+                GatewayProxyHandler.HandleAsync(context, forwarder, userContext, routeTable,
+                    logger, httpClient, requestConfig, requireAuthentication: true))
+            .WithName("RouterConversationDirectory")
+            .WithTags("Conversations");
         app.MapGet("/api/v1/agent/conversations", (
             HttpContext context, IHttpForwarder forwarder, IAgentUserContext userContext,
             IRouteTable routeTable, ILogger<Program> logger, int skip = 0, int take = 20) =>
@@ -209,17 +216,27 @@ public static class RouterEndpointExtensions
                 httpClient, requestConfig, requireAuthentication: false))
             .WithName("RouterDownloadFileShare").WithTags("Files");
         RouteGroupBuilder roleAccess = app.MapGroup("/api/v1/admin/role-access").WithTags("Agent Role Access");
-        roleAccess.MapGet("/configuration", ForwardRoleAccessAsync);
-        roleAccess.MapGet("/users", ForwardRoleAccessAsync);
-        roleAccess.MapGet("/users/summary", ForwardRoleAccessAsync);
-        roleAccess.MapPost("/roles", ForwardRoleAccessAsync);
-        roleAccess.MapPost("/invitations", ForwardRoleAccessAsync);
-        roleAccess.MapPut("/users/{userId:guid}", ForwardRoleAccessAsync);
-        roleAccess.MapPut("/invitations/{invitationId:guid}", ForwardRoleAccessAsync);
-        roleAccess.MapDelete("/invitations/{invitationId:guid}", ForwardRoleAccessAsync);
-        roleAccess.MapPut("/agents/{agentId}", ForwardRoleAccessAsync);
+        roleAccess.MapGet("/configuration", ForwardAuthenticatedAsync);
+        roleAccess.MapGet("/users", ForwardAuthenticatedAsync);
+        roleAccess.MapGet("/users/summary", ForwardAuthenticatedAsync);
+        roleAccess.MapPost("/roles", ForwardAuthenticatedAsync);
+        roleAccess.MapPost("/invitations", ForwardAuthenticatedAsync);
+        roleAccess.MapPut("/users/{userId:guid}", ForwardAuthenticatedAsync);
+        roleAccess.MapPut("/invitations/{invitationId:guid}", ForwardAuthenticatedAsync);
+        roleAccess.MapDelete("/invitations/{invitationId:guid}", ForwardAuthenticatedAsync);
+        roleAccess.MapPut("/agents/{agentId}", ForwardAuthenticatedAsync);
 
-        Task<IResult> ForwardRoleAccessAsync(
+        app.MapGet("/api/v1/agent/tasks", ForwardAuthenticatedAsync).WithName("RouterListChatTasks");
+        app.MapPost("/api/v1/agent/tasks/{turnId}/stop", ForwardAuthenticatedAsync).WithName("RouterStopChatTask");
+
+        var approvals = app.MapGroup("/api/v1/agent/conversations/{conversationId}/approvals").WithTags("Conversation");
+        approvals.MapGet("", ForwardAuthenticatedAsync);
+        approvals.MapGet("/{approvalId}", ForwardAuthenticatedAsync);
+        approvals.MapPost("/{approvalId}/approve", ForwardAuthenticatedAsync);
+        approvals.MapPost("/{approvalId}/deny", ForwardAuthenticatedAsync);
+        app.MapGet("/api/v1/agent/models", ForwardAuthenticatedAsync).WithName("RouterAvailableModels");
+
+        Task<IResult> ForwardAuthenticatedAsync(
             HttpContext context,
             IHttpForwarder forwarder,
             IAgentUserContext userContext,

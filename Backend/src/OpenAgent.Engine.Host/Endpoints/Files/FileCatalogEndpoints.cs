@@ -35,11 +35,15 @@ internal static class FileCatalogEndpoints
 
     // A new upload need not have any conversation yet. Keep existing chat reads reference-scoped.
     private static async Task<IResult> ReadAsync(
-        [FromServices] IFileAssetService files, HttpContext context, string fileId, CancellationToken cancellationToken)
+        [FromServices] IFileAssetService files, HttpContext context, string fileId, CancellationToken cancellationToken,
+        bool preview = false)
     {
         FileAssetScope scope = CreateScope(context);
         FileAsset asset = await GetOwnedReadyAsync(files, fileId, scope, cancellationToken).ConfigureAwait(false);
-        byte[] bytes = await files.ReadObjectAsync(asset.ObjectKey, scope, cancellationToken).ConfigureAwait(false);
+        const int previewLimit = 512 * 1024;
+        byte[] bytes = preview && asset.Length > previewLimit
+            ? await files.ReadPreviewAsync(asset.ObjectKey, scope, previewLimit, cancellationToken).ConfigureAwait(false)
+            : await files.ReadObjectAsync(asset.ObjectKey, scope, cancellationToken).ConfigureAwait(false);
         context.Response.Headers.XContentTypeOptions = "nosniff";
         context.Response.Headers.CacheControl = "private, no-store";
         return TypedResults.File(bytes, asset.MediaType, asset.FileName);

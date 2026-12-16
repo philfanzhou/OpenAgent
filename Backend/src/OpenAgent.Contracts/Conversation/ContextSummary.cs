@@ -11,6 +11,12 @@ public sealed class ContextSummary
     public required string CompressionId { get; init; }
     public string? RuntimeSessionId { get; init; }
     public string? RuntimeCompactionId { get; init; }
+    /// <summary>Observed windows on either side of this native event. Legacy estimates are unrelated.</summary>
+    public Requests.ContextWindowSnapshot? WindowBefore { get; init; }
+    public Requests.ContextWindowSnapshot? WindowAfter { get; init; }
+    public DateTimeOffset? WindowBeforeAt { get; init; }
+    public DateTimeOffset? WindowAfterAt { get; init; }
+    public string? ModelId { get; init; }
     public string? TraceId { get; init; }
     /// <summary>True for an ACP display summary, never a replacement model-context projection.</summary>
     public bool IsRuntimeEvent { get; init; }

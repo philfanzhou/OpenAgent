@@ -42,8 +42,10 @@ public class AgentStreamWriterTests
         Assert.Contains("\"modelId\":\"provider-model\"", payload, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public async Task WriteSseStreamAsync_MissingUsage_WritesExplicitNullInDoneEvent()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("Cancelled")]
+    public async Task WriteSseStreamAsync_MissingUsage_WritesExplicitNullInDoneEvent(string? status)
     {
         var context = new DefaultHttpContext();
         context.Response.Body = new MemoryStream();
@@ -54,10 +56,16 @@ public class AgentStreamWriterTests
             "trace-1",
             "conversation-1",
             NullLogger.Instance,
-            CancellationToken.None);
+            CancellationToken.None, () => status, "turn-1");
 
         string payload = await ReadBodyAsync(context);
-        Assert.Contains("\"done\":true,\"usage\":null", payload, StringComparison.Ordinal);
+        string line = Assert.Single(payload.Split('\n'), line => line.Contains("\"done\":true", StringComparison.Ordinal));
+        using var json = System.Text.Json.JsonDocument.Parse(line["data:".Length..]);
+        var done = json.RootElement;
+        Assert.Equal("turn-1", done.GetProperty("turnId").GetString());
+        Assert.Equal(System.Text.Json.JsonValueKind.Null, done.GetProperty("usage").ValueKind);
+        if (status != null) Assert.Equal(status, done.GetProperty("status").GetString());
+        Assert.Contains("\"contextWindow\":{\"used\":12000,\"size\":32000,\"source\":\"acp.usage_update\"}", line, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -107,6 +115,24 @@ public class AgentStreamWriterTests
         Assert.Contains("\"status\":\"started\"", body);
         Assert.Contains("\"queueMilliseconds\":42", body);
         Assert.DoesNotContain("event: content", body);
+    }
+
+    [Fact]
+    public async Task WriteSseStreamAsync_TitleUpdated_WritesEventWithTitle()
+    {
+        DefaultHttpContext context = new();
+        context.Response.Body = new MemoryStream();
+        await AgentStreamWriter.WriteSseStreamAsync(context, TitleEvents(), "trace", "conversation", NullLogger.Instance, default);
+        string body = await ReadBodyAsync(context);
+        Assert.Contains("event: title_updated", body);
+        Assert.Contains("\"title\":\"Credential refresh tokens\"", body);
+        Assert.DoesNotContain("event: content", body);
+    }
+
+    private static async IAsyncEnumerable<AgentStreamEvent> TitleEvents()
+    {
+        yield return new AgentStreamEvent { Type = AgentStreamEventType.TitleUpdated, Title = "Credential refresh tokens" };
+        await Task.Yield();
     }
 
     private static async IAsyncEnumerable<AgentStreamEvent> Status()
@@ -162,6 +188,7 @@ public class AgentStreamWriterTests
         {
             Type = AgentStreamEventType.Usage,
             Usage = usage,
+            ContextWindow = new(12000, 32000, "acp.usage_update"),
             ModelId = modelId
         };
     }

@@ -182,6 +182,70 @@ namespace OpenAgent.Framework.Migrations
                     b.ToTable("agent_role_policies", "openagent");
                 });
 
+            modelBuilder.Entity("OpenAgent.Framework.Entities.ChatTaskEntity", b =>
+                {
+                    b.Property<long>("Cursor")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Cursor"));
+
+                    b.Property<string>("AgentId")
+                        .HasColumnType("text");
+
+                    b.Property<string>("ApprovalId")
+                        .HasColumnType("text");
+
+                    b.Property<string>("ConversationId")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("EndedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("StartedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("TraceId")
+                        .HasColumnType("text");
+
+                    b.Property<string>("TurnId")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("Cursor");
+
+                    b.HasIndex("TurnId")
+                        .IsUnique();
+
+                    b.HasIndex("EndedAt")
+                        .HasFilter("\"EndedAt\" IS NULL");
+
+                    b.HasIndex("TenantId", "UserId", "Cursor");
+
+                    b.HasIndex("TenantId", "UserId", "ConversationId", "Cursor");
+
+                    b.HasIndex("TenantId", "UserId", "State", "Cursor");
+
+                    b.ToTable("chat_tasks", "openagent");
+                });
+
             modelBuilder.Entity("OpenAgent.Framework.Entities.ConversationEntity", b =>
                 {
                     b.Property<string>("ConversationId")
@@ -191,6 +255,9 @@ namespace OpenAgent.Framework.Migrations
                     b.Property<string>("AgentId")
                         .HasMaxLength(256)
                         .HasColumnType("character varying(256)");
+
+                    b.Property<bool>("Archived")
+                        .HasColumnType("boolean");
 
                     b.Property<string>("ContextSummariesJson")
                         .IsRequired()
@@ -202,14 +269,24 @@ namespace OpenAgent.Framework.Migrations
                     b.Property<DateTimeOffset?>("DeletedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<bool>("Favorite")
+                        .HasColumnType("boolean");
+
                     b.Property<bool>("IsDeletedByUser")
                         .HasColumnType("boolean");
 
                     b.Property<DateTimeOffset>("LastMessageAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("ManualTitle")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
                     b.Property<int>("MessageCount")
                         .HasColumnType("integer");
+
+                    b.Property<bool>("Pinned")
+                        .HasColumnType("boolean");
 
                     b.Property<int>("Status")
                         .HasColumnType("integer");
@@ -247,6 +324,9 @@ namespace OpenAgent.Framework.Migrations
                     b.HasIndex("TenantId", "LastMessageAt");
 
                     b.HasIndex("TenantId", "IsDeletedByUser", "LastMessageAt");
+
+                    b.HasIndex("TenantId", "UserId", "Archived", "Pinned", "LastMessageAt", "ConversationId")
+                        .IsDescending(false, false, false, true, true, false);
 
                     b.ToTable("conversations", "openagent");
                 });

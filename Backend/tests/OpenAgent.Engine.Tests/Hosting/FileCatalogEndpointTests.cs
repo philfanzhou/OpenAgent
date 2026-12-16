@@ -29,7 +29,7 @@ public sealed class FileCatalogEndpointTests
         FileAsset asset = new()
         {
             FileId = "f", TenantId = tenant, OwnerUserId = user, Source = FileAssetSource.UserUpload,
-            FileName = "report.txt", MediaType = "text/plain", Length = 4, Sha256 = "sha",
+            FileName = "report.txt", MediaType = "text/plain", Length = 1024 * 1024, Sha256 = "sha",
             ObjectKey = $"root/tenants/{FileObjectTenantScope.CreatePartition(tenant)}/file",
             CreatedAt = DateTimeOffset.UtcNow, State = ready ? FileAssetState.Ready : FileAssetState.Failed
         };
@@ -37,6 +37,10 @@ public sealed class FileCatalogEndpointTests
         var catalog = new Mock<IFileCatalog>();
         var references = new HashSet<string> { "a" };
         files.Setup(f => f.GetAsync("f", It.IsAny<FileAssetScope>(), It.IsAny<CancellationToken>())).ReturnsAsync(asset);
+        files.Setup(f => f.ReadPreviewAsync(asset.ObjectKey, It.IsAny<FileAssetScope>(), 512 * 1024, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new byte[] { 1 });
+        files.Setup(f => f.ReadObjectAsync(asset.ObjectKey, It.IsAny<FileAssetScope>(), It.IsAny<CancellationToken>(), null))
+            .ReturnsAsync(new byte[] { 1, 2 });
         catalog.Setup(c => c.OwnsConversationAsync(It.Is<FileAssetScope>(s =>
             s.UserId == "u" && s.TenantId == "t" && s.ConversationId == "b"), It.IsAny<CancellationToken>())).ReturnsAsync(true);
         files.Setup(f => f.EnsureReferencesAsync(It.IsAny<IReadOnlyList<string>>(), It.IsAny<FileAssetScope>(),
@@ -72,6 +76,19 @@ public sealed class FileCatalogEndpointTests
             using var response = await client.PostAsJsonAsync("/api/v1/agent/files/f/reference", new { conversationId = target });
             Assert.Equal(expected, response.StatusCode);
             Assert.DoesNotContain("objectKey", await response.Content.ReadAsStringAsync());
+        }
+        const string content = "/api/v1/agent/files/catalog/f/content";
+        using var preview = await client.GetAsync(content + "?preview=true");
+        if (tenant != "t" || user != "u" || !ready)
+        {
+            Assert.Equal(expected, preview.StatusCode);
+            files.Verify(f => f.ReadPreviewAsync(It.IsAny<string>(), It.IsAny<FileAssetScope>(),
+                It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never);
+        }
+        else
+        {
+            Assert.Equal(new byte[] { 1 }, await preview.Content.ReadAsByteArrayAsync());
+            Assert.Equal(new byte[] { 1, 2 }, await client.GetByteArrayAsync(content));
         }
         Assert.Contains("a", references);
         Assert.Equal(expected == HttpStatusCode.OK && target == "b" ? 2 : 1, references.Count);
