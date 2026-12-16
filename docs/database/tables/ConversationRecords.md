@@ -1,5 +1,14 @@
 # Conversations
 
+### PC12 分支来源
+
+迁移 `20261214054306_ConversationBranchSource` 增加可空 jsonb 列 `ConversationBranchJson`，记录父会话 ID、所选消息 ID、操作类型。旧会话为 NULL，不需回填。先迁移再部署。回退先部署旧应用，导出来源信息后撤销该迁移。分支仍作为普通会话存在，来源列将被删除。
+
+`POST /api/v1/agent/conversations/{conversationId}/branches` 接收 `messageId`、`operation` 和 UUID `requestId`。branch 包含所选消息，edit 从原提问之前分出，regenerate 从所选回答对应的提问之前分出。后两种仅由客户端在首次创建成功后明确发送一次提问。响应含 conversationId、source、fileIds（待发送附件）与 created。相同请求重试只返回已建分支，created 为 false，不得自动发送。详情中 branchSource 持久保留来源，父会话读取需单独鉴权。
+
+会话正文复制用户和助手发言，工具调用、审批及执行回执保留在父会话。附件按租户、所有者、源关联及可用状态校验，目标引用和消息由同一次 SaveChanges 写入。分支不复用运行时会话，不触发模型调用。
+
+
 `openagent.conversations` 保存会话归属、状态、标题、时间戳和 `Version`。`Version` 是 EF Core 存储实现用于追加和状态变更的乐观并发边界。
 
 `openagent.conversation_messages` 按 `(ConversationId, Sequence)` 唯一排序，保存角色、内容、工具调用信息、时间戳和可扩展 `MetadataJson(jsonb)`。assistant 终态还可保存 `PromptTokens`、`CompletionTokens`、`TotalTokens`、独立细分的 `CachedInputTokens`/`ReasoningTokens` 与 `ModelId`；这些列均可空，用于诚实表示旧历史、失败或 Provider usage 缺失。消息不嵌入会话 JSON，也不保存文件字节。

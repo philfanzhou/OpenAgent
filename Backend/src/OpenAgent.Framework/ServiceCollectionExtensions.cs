@@ -48,6 +48,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<EfCoreConversationStore>();
         services.AddScoped<IConversationDirectory, EfConversationDirectory>();
         services.AddScoped<IThirdPartyApiKeyIdentityResolver, EfThirdPartyApiKeyIdentityResolver>();
+        services.AddScoped<IConversationBranchStore, EfConversationBranchStore>();
         // 交互日志只有持久化实现：与 conversation_messages 一样落 PostgreSQL，无进程内降级。
         services.AddSingleton<IChatTaskStore, EfChatTaskStore>();
         services.AddSingleton<ILlmInteractionStore, EfCoreLlmInteractionStore>();

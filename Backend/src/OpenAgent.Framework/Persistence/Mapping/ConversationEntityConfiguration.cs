@@ -20,6 +20,7 @@ internal sealed class ConversationEntityConfiguration : IEntityTypeConfiguration
             .IsDescending(false, false, false, true, true, false);
         entity.Property(item => item.Title).HasMaxLength(512);
         entity.Property(item => item.ContextSummariesJson).HasColumnType("jsonb");
+        entity.Property(item => item.ConversationBranchJson).HasColumnType("jsonb");
         entity.Property(item => item.Version).IsConcurrencyToken();
         entity.HasIndex(item => new { item.TenantId, item.LastMessageAt });
         entity.HasIndex(item => new { item.TenantId, item.IsDeletedByUser, item.LastMessageAt });

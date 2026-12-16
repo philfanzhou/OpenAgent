@@ -421,7 +421,7 @@ internal sealed class EfCoreConversationStore(
                 && item.UserId == currentUser.UserId && !item.IsDeletedByUser,
             cancellationToken).ConfigureAwait(false);
 
-    private static ConversationEntity ToEntity(ConversationRecord record) => new()
+    internal static ConversationEntity ToEntity(ConversationRecord record) => new()
     {
         ConversationId = record.ConversationId,
         TenantId = record.TenantId,
@@ -434,6 +434,7 @@ internal sealed class EfCoreConversationStore(
         CreatedAt = record.CreatedAt,
         UpdatedAt = record.UpdatedAt,
         LastMessageAt = record.LastMessageAt,
+        ConversationBranchJson = record.BranchSource == null ? null : JsonSerializer.Serialize(record.BranchSource),
         MessageCount = record.MessageCount,
         Title = record.Title,
         IsDeletedByUser = record.IsDeletedByUser,
@@ -441,7 +442,7 @@ internal sealed class EfCoreConversationStore(
         ContextSummariesJson = JsonSerializer.Serialize(record.ContextSummaries)
     };
 
-    private static ConversationMessageEntity ToEntity(string conversationId, ConversationMessage message) => new()
+    internal static ConversationMessageEntity ToEntity(string conversationId, ConversationMessage message) => new()
     {
         MessageId = message.MessageId,
         ConversationId = conversationId,
@@ -478,6 +479,7 @@ internal sealed class EfCoreConversationStore(
         CreatedAt = entity.CreatedAt,
         UpdatedAt = entity.UpdatedAt,
         LastMessageAt = entity.LastMessageAt,
+        BranchSource = entity.ConversationBranchJson == null ? null : JsonSerializer.Deserialize<BranchSource>(entity.ConversationBranchJson),
         MessageCount = entity.MessageCount,
         Title = entity.ManualTitle ?? entity.Title,
         Pinned = entity.Pinned,
