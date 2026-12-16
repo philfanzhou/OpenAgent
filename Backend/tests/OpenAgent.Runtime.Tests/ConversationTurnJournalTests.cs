@@ -42,10 +42,17 @@ public sealed class ConversationTurnJournalTests
                 second.Observe(call with { Type = AgentStreamEventType.ToolResult });
                 second.Finish("completed");
             }
+            using (var cancelled = journal.Begin(turn, "cancel"))
+            {
+                cancelled.Observe(call with { Type = AgentStreamEventType.ApprovalRequested, ApprovalId = "pending" });
+                cancelled.Finish("cancelled");
+            }
             Assert.Empty(journal.Read("other", "u", "c"));
             Assert.Empty(journal.Read("t", "other", "c"));
             var history = journal.Read("t", "u", "c");
-            Assert.Equal(2, history.Count);
+            Assert.Equal(3, history.Count);
+            Assert.Equal("cancelled", history[2].State);
+            Assert.Equal("unknown", Assert.Single(history[2].Steps).State);
             Assert.NotEqual(history[0].Id, history[1].Id);
             Assert.Equal("failed", history[0].State);
             Assert.Equal("RuntimeMemoryLimitExceeded", history[0].ErrorCode);

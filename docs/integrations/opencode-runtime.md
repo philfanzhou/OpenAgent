@@ -40,7 +40,7 @@ Runtime 只引用 Contracts、Runtime.Acp 和官方 MCP SDK；Application 只引
 2. 平台把历史、平台自有工具、外部 MCP server 定义和 Skill 包准备成 RuntimeInvocation。历史加载、工具发现与各 feature 工厂互不依赖，并行执行后按注册顺序合并（EF 仓储均按调用创建独立 DbContext，天然并发安全）；工厂失败时已启动的任务进入统一释放路径。平台工具函数带本轮闭包；每次回调校验 Tool/Function 的 invoke 权限，沿用工具超时、独占/只读并发和结果字符预算。外部 MCP server 不再经平台代理连接（见"MCP 透传"），其凭据与限流由 harness 持有。MCP server 定义与 Runtime profile 的读取在单例仓储内有 30 秒 TTL 进程内缓存（含负结果），写入/删除即时失效，跨进程仍有最多 30 秒陈旧窗口。
 3. 驱动按复用键（会话归属 + 启动身份哈希）获取保活进程，未命中或已过期时才启动新的 `opencode acp` 进程并执行 initialize。进程拥有独立的主目录（HOME/XDG 状态目录与进程工作目录），跨轮次保活时保持 harness 缓存为热；ACP 会话 cwd 固定为该进程拥有的 `workspace` 子目录，同归属追问复用目录缓存。每轮将窗口内附件更新到该工作区 `uploads/`，供原生 read/bash 使用；目标目录和已有目标文件均拒绝符号链接，附件随进程工作区回收。平台自有工具经宿主共享 MCP 桥暴露：桥是宿主单例，Engine.Host 经 `MapRuntimeToolBridge` 把桥路由挂到主站已有端口（自闸门在用户上下文/准入中间件之前短路桥流量），没有独立监听站点；库/测试等无宿主挂载、或主站无可 loopback 直连的 http 绑定时，回退为自建 loopback 端点。每轮向共享桥注册本轮工具集并持有独立 256 bit 随机 bearer，身份不取自模型参数，整轮取消或租约释放后拒绝新请求。启用的 Skill 包在进程创建时复制到其工作区 `.opencode/skills/<name>`，拒绝包根目录及包内符号链接/reparse point；通过显式 `skills.paths` 交由 OpenCode 原生 skill 工具发现。
 4. 复用进程直接跳过启动与 initialize。平台历史检查点（存储版本 + 有效压缩代次）、工具 schema 与已提交的 harness 状态一致且对端支持 resume/close 时，执行 `session/resume` 续接同一原生 session，只发送本轮新增输入；否则执行 `session/new` 并传入完整平台历史。两条路径都携带本轮新 bearer 的 MCP 定义，cwd 为固定工作区，随后按需选模并 `session/prompt`。OpenCode 直接调用选定的模型，平台工具经 MCP 桥调用，外部 MCP 工具由 OpenCode 原生连接调用。平台不设置 OpenCode 的 `agent.steps`，Agent 不再有最大轮次上限；运行时长由整轮时限（`TurnTimeoutSeconds`）约束。
-5. 消费 session/update，合并工具增量、保留调用 ID、去除桥的显示名前缀，将正文、reasoning、工具结果和计划映射到 AgentStreamEvent。相同工具参数更新不重复发送；参数确有变化时沿同一个 ID 更新。
+5. 消费 session/update，合并工具增量、保留调用 ID、去除桥的显示名前缀，将正文、reasoning、工具结果和计划映射到 AgentStreamEvent。相同工具参数更新不重复发送；参数确有变化时沿同一个 ID 更新。`session_info_update` 携带的会话标题映射为 `TitleUpdated`，由平台在轮次提交时写入会话（见[会话标题](../modules/conversation.md#会话标题)）。
 6. ACP prompt 结束后关闭当前 ACP 句柄并排空其更新队列。驱动先吊销本轮工具 bearer，再将 usage 交给执行器观察，随后调用平台 `CommitAsync`；平台持有会话锁完成消息与状态保存，返回新检查点，驱动才将原生 session 标为可续接并归还进程。执行器完成幂等确认后发送 usage/done。保存失败、取消或中断均不复用该进程；失败路径仍保存部分正文、reasoning 与工具记录。
 7. 取消发送 session/cancel 并等待原 prompt 结果；SDK 对不确认的进程执行有界回收。轮次结束后关闭本轮 ACP 会话、吊销本轮桥注册（共享端点保留给后续轮次）、释放本轮工具资源，保留平台会话数据。完整成功轮次的进程和工作区一起归还保活池；失败、取消、空闲到期、会话数或总量超限时，由 `OpenCodeProcessKeeper` 统一销毁进程：从未提交过的主目录整个回收，已提交的只保留原生数据库（`.state/data`）与工作区。
 
@@ -73,7 +73,7 @@ Runtime 在独立设置页保存 ID、名称、Provider 和单轮时限，存入
 - ContextTokens 未配置时用 128000 作为驱动配置回退值；输出上限为上下文的四分之一且不超过 16384。实际模型限制应在平台模型 profile 中配置，不把回退值当作服务商能力。
 - 生成的模型定义按 Profile 的 Modality 写入 `modalities.input`（Multimodal 为 `text`+`image`，Text 为 `text`），输出恒为 `text`，与 Pi 的 models.json 一致。OpenCode 只把模型声明过的输入模态发给模型：不声明时 1.x 把自定义 provider 模型视为纯文本，会把内联图片块替换成 "does not support image input" 提示文字，平台侧的多模态开关因此失效；2.4.3 的默认能力已含图片，但声明仍需保留以兼容 1.x。 升级后沿用原有会话检查点和共享数据库路径。修改模型连接的 Modality 后，运行时会重启进程并从原有数据库续接会话。
 - 默认每轮使用该会话独占的 ACP 连接和独立的工具 bearer；原生 session 通过 `session/resume` 跨轮延续。OpenCode 进程与固定工作区按"会话归属 + 启动身份 + Skill 内容"（租户/用户/会话/Agent、可执行文件、模型端点/密钥/参数、指令、Runtime ID、完整外部 MCP 定义、原生工具策略与 Skill 内容哈希）在 `KeepAliveSeconds` 窗口内保活复用，追问轮次免付进程冷启动，且不跨会话归属共享进程。新建 session 时旧消息按 role/content 序列化为嵌入 JSON 资源，并附窗口内图片；续接时只传当前 query 及当前附件，历史由 harness 保留。平台会话主键与持久化事实源不变；已提交 session 的原生数据库、固定工作区与检查点保存在 `SessionStateRoot`，进程重建后可通过 `session/resume` 恢复；不依赖 `session/load` 重放。缺少有效状态、不支持 resume/close 或恢复被拒绝时使用平台历史重建，并输出脱敏降级日志。历史中的工具结果是上下文数据，不会自动重放执行。
-- usage_update.used 是上下文占用量，不是本轮计费 token。harness 上报 usage_update 时终态 Usage 事件携带上下文占用（prompt=total=used、completion=0），不拆分计费；未上报时 TokenUsage 保持 null，ModelId/TraceId 仍随终态返回，会话持久化记录不落 TokenUsage。
+- ACP 的 `usage_update` 提供当前上下文占用和窗口上限。终态事件、SSE `done.contextWindow` 和消息 `metadata.contextWindow` 保留最近一次有效的 `used`、`size` 及 `source=acp.usage_update`。未提供计费明细时 `usage` 保持空值。
 
 ## 配置与启动
 
@@ -158,7 +158,7 @@ Runtime 在独立设置页保存 ID、名称、Provider 和单轮时限，存入
 
 MAF（Microsoft.Agents.AI 全系包）已移除；PlatformChatHistory 使用显式 Load/Persist 生命周期。模型推理与自动压缩均由 OpenCode 承担，平台无摘要模型客户端或手动压缩端点。压缩事件审计、OpenCode 1.19.3 原生导出适配、持久恢复和降级规则见 [会话文档](../modules/conversation.md#上下文压缩)。Microsoft.Extensions.AI 仅用于平台消息和工具抽象，不再创建 `IChatClient`。
 
-OpenCode 内部可能产生标题等辅助模型请求，本轮未采集其底层 HTTP 请求/响应到平台 LLM interaction 表，也不据此伪造 usage。
+OpenCode 内部可能产生标题等辅助模型请求，本轮未采集其底层 HTTP 请求/响应到平台 LLM interaction 表，也不据此伪造 usage。其中标题生成结果由平台消费并写入会话标题（见[会话标题](../modules/conversation.md#会话标题)）。
 
 Worker/分布式租约与 fencing、RunGrant、跨重启事件重放、人工审批、MCP server 鉴权头透传和其余服务商验收仍按任务清单单独推进。本轮没有部署或修改线上配置。需要回退时回退此平台接入 PR；独立 SDK PR 可继续保留。
 

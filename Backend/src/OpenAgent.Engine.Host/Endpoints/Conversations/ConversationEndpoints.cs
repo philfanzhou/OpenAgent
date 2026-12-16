@@ -16,6 +16,7 @@ internal static class ConversationEndpoints
 {
     internal static void MapConversations(this RouteGroupBuilder group)
     {
+        group.MapDirectory();
         group.MapGet("/conversations", ListAsync)
             .WithName("ListConversations")
             .WithTags("Conversation");

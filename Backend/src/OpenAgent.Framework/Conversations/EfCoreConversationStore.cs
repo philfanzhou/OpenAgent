@@ -256,6 +256,40 @@ internal sealed class EfCoreConversationStore(
         }
     }
 
+    public async Task<bool> UpdateTitleAsync(
+        string tenantId,
+        string conversationId,
+        string title,
+        CancellationToken cancellationToken = default)
+    {
+        if (!HasCurrentTenant(tenantId))
+        {
+            return false;
+        }
+
+        await using OpenAgentDbContext context = await contexts.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        ConversationEntity? conversation = await context.Conversations.SingleOrDefaultAsync(
+            item => item.ConversationId == conversationId && item.TenantId == tenantId
+                && item.UserId == currentUser.UserId && !item.IsDeletedByUser,
+            cancellationToken).ConfigureAwait(false);
+        if (conversation == null)
+        {
+            return false;
+        }
+
+        // Version 是并发令牌：只改标题时以原版本号作 WHERE 条件，但本方法不递增它。
+        conversation.Title = title;
+        try
+        {
+            await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return false;
+        }
+    }
+
     public async Task<IReadOnlyList<ConversationRecord>> ListConversationsAsync(
         string tenantId,
         int skip,
@@ -428,7 +462,7 @@ internal sealed class EfCoreConversationStore(
         ModelId = message.ModelId
     };
 
-    private static ConversationRecord ToRecord(
+    internal static ConversationRecord ToRecord(
         ConversationEntity entity,
         IReadOnlyList<ConversationMessage> messages,
         bool includeSummaries = true) => new()
@@ -445,7 +479,10 @@ internal sealed class EfCoreConversationStore(
         UpdatedAt = entity.UpdatedAt,
         LastMessageAt = entity.LastMessageAt,
         MessageCount = entity.MessageCount,
-        Title = entity.Title,
+        Title = entity.ManualTitle ?? entity.Title,
+        Pinned = entity.Pinned,
+        Favorite = entity.Favorite,
+        Archived = entity.Archived,
         IsDeletedByUser = entity.IsDeletedByUser,
         DeletedAt = entity.DeletedAt,
         Messages = messages.ToList(),
