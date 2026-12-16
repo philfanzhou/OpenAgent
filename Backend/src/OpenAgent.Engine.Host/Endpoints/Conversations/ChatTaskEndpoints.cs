@@ -21,16 +21,14 @@ internal static class ChatTaskEndpoints
         context.Response.Headers.CacheControl = "no-store";
         var user = context.GetAgentRequest().User;
         var page = await store.ListAsync(AgentEndpointRequestMapper.RequireTenant(context), user.UserId, state,
-            conversationId, before, take, ct).ConfigureAwait(false);
+            conversationId, before, take, key => runs.FindExact(key) != null, ct).ConfigureAwait(false);
         var items = page.Items.Select(item =>
         {
             if (!item.CanStop) return item;
             var key = new ChatTaskKey(AgentEndpointRequestMapper.RequireTenant(context), user.UserId,
                 item.ConversationId, item.TurnId);
             var run = runs.FindExact(key);
-            return run == null
-                ? item with { State = "interrupted", CanStop = false, ApprovalId = null }
-                : item with { CanStop = run.CanCancel, StopRequested = run.StopRequested };
+            return item with { CanStop = run?.CanCancel == true, StopRequested = run?.StopRequested == true };
         }).ToArray();
         return TypedResults.Ok(page with { Items = items });
     }

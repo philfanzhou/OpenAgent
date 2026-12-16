@@ -13,7 +13,7 @@ public interface IChatTaskStore
     Task StartAsync(ChatTaskStart task, string state, CancellationToken ct);
     Task UpdateAsync(ChatTaskKey key, string state, string? approvalId, bool terminal, CancellationToken ct);
     Task<ChatTaskPage> ListAsync(string tenant, string user, string? state, string? conversation,
-        long? before, int take, CancellationToken ct);
+        long? before, int take, Func<ChatTaskKey, bool> isActive, CancellationToken ct);
     Task<string> GetStopStatusAsync(ChatTaskKey key, CancellationToken ct);
     Task InterruptUnfinishedAsync(CancellationToken ct);
 }

@@ -39,23 +39,35 @@ internal sealed class EfChatTaskStore(IDbContextFactory<OpenAgentDbContext> cont
     }
 
     public async Task<ChatTaskPage> ListAsync(string tenant, string user, string? state, string? conversation,
-        long? before, int take, CancellationToken ct)
+        long? before, int take, Func<ChatTaskKey, bool> isActive, CancellationToken ct)
     {
         await using var db = await contexts.CreateDbContextAsync(ct).ConfigureAwait(false);
         var owned = Owned(db, tenant, user);
-        int pending = await owned.CountAsync(row => row.State == "waiting_approval" && row.EndedAt == null, ct)
+        // Only inspect unfinished rows. A turn starting after this read must not be
+        // mistaken for an orphan. A subsequently persisted terminal state always wins.
+        var unfinished = await owned.Where(row => row.EndedAt == null)
+            .Select(row => new ChatTaskKey(tenant, user, row.ConversationId, row.TurnId))
+            .ToListAsync(ct).ConfigureAwait(false);
+        var missing = unfinished.Where(key => !isActive(key)).Select(key => key.TurnId).ToArray();
+        var tasks = owned.Select(row => new
+        {
+            Row = row,
+            State = row.EndedAt == null && missing.Contains(row.TurnId) ? "interrupted" : row.State
+        });
+        int pending = await tasks.CountAsync(task => task.State == "waiting_approval" && task.Row.EndedAt == null, ct)
             .ConfigureAwait(false);
-        if (conversation != null) owned = owned.Where(row => row.ConversationId == conversation);
-        if (before != null) owned = owned.Where(row => row.Cursor < before);
-        if (state != null) owned = owned.Where(row => row.State == state);
+        if (conversation != null) tasks = tasks.Where(task => task.Row.ConversationId == conversation);
+        if (before != null) tasks = tasks.Where(task => task.Row.Cursor < before);
+        if (state != null) tasks = tasks.Where(task => task.State == state);
 
         int limit = Math.Clamp(take, 1, 100);
-        var rows = await owned.OrderByDescending(row => row.Cursor).Take(limit + 1).ToListAsync(ct).ConfigureAwait(false);
-        var items = rows.Take(limit).Select(row =>
+        var rows = await tasks.OrderByDescending(task => task.Row.Cursor).Take(limit + 1).ToListAsync(ct).ConfigureAwait(false);
+        var items = rows.Take(limit).Select(task =>
         {
-            bool live = row.EndedAt == null;
+            var row = task.Row;
+            bool live = row.EndedAt == null && task.State != "interrupted";
             return new ChatTaskItem(row.Cursor, row.ConversationId, row.TurnId, row.TraceId,
-                row.Title, row.AgentId, row.State,
+                row.Title, row.AgentId, task.State,
                 row.StartedAt, row.EndedAt, live, live ? row.ApprovalId : null);
         }).ToArray();
         return new(items, rows.Count > limit ? items[^1].Cursor : null, pending);

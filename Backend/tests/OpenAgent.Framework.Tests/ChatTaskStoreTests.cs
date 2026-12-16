@@ -39,28 +39,42 @@ public sealed class ChatTaskStoreTests
             await writer.StartAsync(new(a, now, "a", "demo", "same"), "running", default);
             await writer.StartAsync(new(b, now, "b", "demo", "same"), "queued", default);
             await writer.UpdateAsync(a, "waiting_approval", "approve-a", false, default);
-            var page = await reader.ListAsync(tenant, "u", null, null, null, 1, default);
+            var page = await reader.ListAsync(tenant, "u", null, null, null, 1, _ => true, default);
             Assert.Equal(1, page.PendingCount);
             Assert.Equal(b.TurnId, Assert.Single(page.Items).TurnId);
-            var next = await reader.ListAsync(tenant, "u", null, null, page.NextCursor, 1, default);
+            var next = await reader.ListAsync(tenant, "u", null, null, page.NextCursor, 1, _ => true, default);
             Assert.Equal(a.TurnId, Assert.Single(next.Items).TurnId);
-            Assert.Empty((await reader.ListAsync(tenant, "other", null, null, null, 25, default)).Items);
-            Assert.Empty((await reader.ListAsync("other", "u", null, null, null, 25, default)).Items);
+            Assert.Empty((await reader.ListAsync(tenant, "other", null, null, null, 25, _ => true, default)).Items);
+            Assert.Empty((await reader.ListAsync("other", "u", null, null, null, 25, _ => true, default)).Items);
+            // Terminal write failed for a, but b in the same conversation is still live.
+            bool Active(ChatTaskKey key) => key == b;
+            var waiting = await reader.ListAsync(tenant, "u", "waiting_approval", null, null, 1, Active, default);
+            Assert.Empty(waiting.Items);
+            Assert.Equal(0, waiting.PendingCount);
+            var stale = await reader.ListAsync(tenant, "u", "interrupted", null, null, 1, Active, default);
+            var orphan = Assert.Single(stale.Items);
+            Assert.Equal(a.TurnId, orphan.TurnId);
+            Assert.Equal("interrupted", orphan.State);
+            Assert.False(orphan.CanStop);
+            Assert.Null(orphan.ApprovalId);
+            Assert.Null(stale.NextCursor);
+            var queued = await reader.ListAsync(tenant, "u", "queued", null, null, 1, Active, default);
+            Assert.True(Assert.Single(queued.Items).CanStop);
             Assert.Equal("not_found", await reader.GetStopStatusAsync(a with { UserId = "other" }, default));
             Assert.Equal("not_found", await reader.GetStopStatusAsync(a with { ConversationId = "other" }, default));
             Assert.Equal("running", await reader.GetStopStatusAsync(a, default));
             await writer.UpdateAsync(a, "completed", null, true, default);
             await writer.UpdateAsync(a, "running", null, false, default);
             Assert.Equal("finished", await reader.GetStopStatusAsync(a, default));
-            Assert.False(Assert.Single((await reader.ListAsync(tenant, "u", "completed", a.ConversationId, null, 5, default)).Items).CanStop);
+            Assert.False(Assert.Single((await reader.ListAsync(tenant, "u", "completed", a.ConversationId, null, 5, _ => true, default)).Items).CanStop);
             // A new single Engine reconciles abandoned runs once, without reactivating approvals.
             await reader.InterruptUnfinishedAsync(default);
             Assert.Equal("finished", await reader.GetStopStatusAsync(b, default));
-            var interrupted = Assert.Single((await reader.ListAsync(tenant, "u", "interrupted", null, null, 5, default)).Items);
+            var interrupted = Assert.Single((await reader.ListAsync(tenant, "u", "interrupted", null, null, 5, _ => true, default)).Items);
             Assert.Equal(b.TurnId, interrupted.TurnId);
             Assert.False(interrupted.CanStop);
             Assert.Null(interrupted.ApprovalId);
-            Assert.Equal(0, (await reader.ListAsync(tenant, "u", "waiting_approval", null, null, 5, default)).PendingCount);
+            Assert.Equal(0, (await reader.ListAsync(tenant, "u", "waiting_approval", null, null, 5, _ => true, default)).PendingCount);
 
         }
         finally
