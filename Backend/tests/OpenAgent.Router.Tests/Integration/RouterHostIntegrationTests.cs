@@ -121,6 +121,33 @@ public sealed class RouterHostIntegrationTests : IClassFixture<RouterHostFixture
     }
 
     [Fact]
+    public async Task Files_ShareForwarding_RequiresOwnerAuthenticationExceptForPublicLink()
+    {
+        using RouterApplicationFactory factory = _fixture.CreateFactory();
+        using HttpClient client = factory.CreateClient();
+        const string revoke = "/api/v1/agent/files/shares/s1";
+        using var anonymous = await client.DeleteAsync(revoke);
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+        using var create = new HttpRequestMessage(HttpMethod.Post, "/api/v1/agent/files/file-1/share");
+        AddAuthentication(create);
+        using var created = await client.SendAsync(create);
+        created.EnsureSuccessStatusCode();
+        var url = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("url").GetString();
+        using var download = await client.GetAsync(url);
+        Assert.Equal(HttpStatusCode.OK, download.StatusCode);
+        using var remove = new HttpRequestMessage(HttpMethod.Delete, revoke);
+        AddAuthentication(remove);
+        using var removed = await client.SendAsync(remove);
+        Assert.Equal(HttpStatusCode.NoContent, removed.StatusCode);
+        using var list = new HttpRequestMessage(HttpMethod.Get, "/api/v1/agent/files/catalog?source=shares");
+        AddAuthentication(list);
+        using var page = await client.SendAsync(list);
+        Assert.Contains("revoked", await page.Content.ReadAsStringAsync());
+        using var gone = await client.GetAsync(url);
+        Assert.Equal(HttpStatusCode.NotFound, gone.StatusCode);
+    }
+
+    [Fact]
     public async Task ConversationCompaction_IsUnavailable()
     {
         using RouterApplicationFactory factory = _fixture.CreateFactory();
@@ -298,6 +325,25 @@ public sealed class RouterHostIntegrationTests : IClassFixture<RouterHostFixture
         Assert.Equal(path, _fixture.PrimaryEngine.LastRoleAccessPath);
         Assert.Equal(method, _fixture.PrimaryEngine.LastRoleAccessMethod);
         Assert.StartsWith("Basic ", _fixture.PrimaryEngine.LastRoleAccessAuthorization, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("GET", "/api/v1/agent/models")]
+    [InlineData("GET", "/api/v1/agent/conversations/c/approvals")]
+    [InlineData("GET", "/api/v1/agent/conversations/c/approvals/a")]
+    [InlineData("POST", "/api/v1/agent/conversations/c/approvals/a/approve")]
+    [InlineData("POST", "/api/v1/agent/conversations/c/approvals/a/deny")]
+    public async Task WorkspaceRoutes_Production_RequireIdentityAndForward(string method, string path)
+    {
+        using RouterApplicationFactory factory = _fixture.CreateFactory(environment: Environments.Production);
+        using HttpClient client = factory.CreateClient();
+        using HttpRequestMessage anonymous = new(new HttpMethod(method), path);
+        using var denied = await client.SendAsync(anonymous);
+        Assert.Equal(HttpStatusCode.Unauthorized, denied.StatusCode);
+        using HttpRequestMessage request = new(new HttpMethod(method), path);
+        AddAuthentication(request);
+        using var forwarded = await client.SendAsync(request);
+        Assert.Equal(HttpStatusCode.NoContent, forwarded.StatusCode);
     }
 
     [Fact]

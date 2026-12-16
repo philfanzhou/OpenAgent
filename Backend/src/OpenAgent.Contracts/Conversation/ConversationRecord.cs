@@ -22,9 +22,14 @@ public sealed record ConversationRecord
     public List<ContextSummary> ContextSummaries { get; set; } = [];
 
     /// <summary>
-    /// 会话标题，用于用户侧列表展示和搜索。首轮取用户消息截取，后续异步 LLM 摘要更新。
+    /// 会话标题，用于用户侧列表展示和搜索。建会话时取首条用户消息截取作为占位；
+    /// 运行时生成的标题（如 ACP session_info_update）在轮次提交时覆盖它。
     /// </summary>
     public string? Title { get; set; }
+    public bool Pinned { get; set; }
+    public bool Favorite { get; set; }
+    public bool Archived { get; set; }
+
 
     /// <summary>
     /// 用户软删除标记。true 表示用户已删除该会话（用户不可见、不可搜索），数据保留供审计。

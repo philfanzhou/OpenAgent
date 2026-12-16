@@ -22,6 +22,7 @@ public sealed class LocalFileObjectStoreTests
             Assert.True(FileObjectTenantScope.ContainsTenantSharedPartition(file.ObjectKey, "tenant"));
             LocalFileObjectStore second = new(root);
             Assert.Equal("persistent skill", Encoding.UTF8.GetString(await second.ReadAsync(file.ObjectKey, default)));
+            Assert.Equal("pers", Encoding.UTF8.GetString(await second.ReadPrefixAsync(file.ObjectKey, 4, default)));
             await Assert.ThrowsAsync<InvalidOperationException>(() => second.ReadAsync("../outside", default));
         }
         finally { Directory.Delete(root, true); }

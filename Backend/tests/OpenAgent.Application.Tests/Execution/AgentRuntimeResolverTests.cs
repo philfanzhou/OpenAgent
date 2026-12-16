@@ -106,10 +106,10 @@ public sealed class AgentRuntimeResolverTests
     {
         AgentRuntimeResolver resolver = CreateResolver(new AgentConfig(), Profile());
 
-        InvalidOperationException exception = await Assert.ThrowsAsync<InvalidOperationException>(
+        AgentException exception = await Assert.ThrowsAsync<AgentException>(
             () => resolver.ResolveAsync("agent-1", string.Empty, User(), CancellationToken.None));
 
-        Assert.Contains("no LLM profile", exception.Message, StringComparison.Ordinal);
+        Assert.Equal(AgentErrorCode.MissingRequiredField, exception.ErrorCode);
     }
 
     [Fact]
@@ -139,6 +139,22 @@ public sealed class AgentRuntimeResolverTests
         roles.Verify(store => store.FindDeniedAgentsAsync("tenant-1", sso,
             It.Is<string[]>(agentIds => agentIds.Length == 1 && agentIds[0] == "agent-1"),
             It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task Catalog_OnlyReturnsAuthorizedTenantChoicesWithoutSecrets()
+    {
+        Mock<ILlmConfigRepository> repository = new();
+        repository.Setup(r => r.ListAsync("tenant-1", It.IsAny<CancellationToken>()))
+            .ReturnsAsync([Profile(), new LlmProviderProfile { TenantId = "other", Id = "foreign" }]);
+        AgentUserContext user = new() { UserId = "user-1", IsAuthenticated = true, TenantId = "tenant-1" };
+        ModelCatalog catalog = new(new AgentAuthorizationGate(new AllowAllAgentAuthorizationService()), repository.Object);
+        ModelChoice choice = Assert.Single(await catalog.ListAsync("tenant-1", user, default));
+        Assert.Equal("profile-1", choice.Id);
+        Assert.DoesNotContain("test-key", System.Text.Json.JsonSerializer.Serialize(choice), StringComparison.Ordinal);
+        Assert.Empty(await catalog.ListAsync("other", user, default));
+        ModelCatalog denied = new(new AgentAuthorizationGate(Mock.Of<IAgentAuthorizationService>()), repository.Object);
+        Assert.Empty(await denied.ListAsync("tenant-1", user, default));
     }
 
     private static AgentRuntimeResolver CreateResolver(

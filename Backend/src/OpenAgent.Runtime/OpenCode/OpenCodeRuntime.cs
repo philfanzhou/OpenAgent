@@ -264,9 +264,11 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
             promptAt = clock.ElapsedMilliseconds;
             await using IAsyncEnumerator<SessionNotification> updates = session.ReadUpdatesAsync().GetAsyncEnumerator();
             // OpenCode 把 MCP 工具显示为 "服务器名_工具名"；平台事件沿用无前缀工具名。
-            AcpEventMapper mapper = new("openagent_", session.SessionId);
+            AcpEventMapper mapper = new("openagent_", session.SessionId, invocation.Profile.Model.ModelId);
             foreach (SessionUpdate update in buffered)
             {
+                // Initialization and model selection precede this prompt.
+                if (update is UsageUpdate or CompactionUpdate or CompactionSummaryChunk) continue;
                 foreach (AgentStreamEvent item in mapper.Map(update))
                 {
                     yield return item;
@@ -396,15 +398,7 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
                 Type = AgentStreamEventType.Usage,
                 ModelId = invocation.Profile.Model.ModelId,
                 TraceId = invocation.Turn.TraceId,
-                // usage_update 只有上下文占用（Used）与窗口上限（Size），没有逐项计费拆分；
-                // 填 prompt/total 供面板展示"本轮上下文"，completion 未知保持 0，不伪造。
-                Usage = mapper.LastUsage is { } last
-                    ? new TokenUsage
-                    {
-                        PromptTokens = Clamp(last.Used),
-                        TotalTokens = Clamp(last.Used),
-                    }
-                    : null
+                ContextWindow = mapper.ContextWindow
             };
             // 消费者已观察完正文、工具和 usage，提交成功后才允许下一轮延续 harness 历史。
             agent.HistoryCheckpoint = invocation.CommitAsync is null ? null
@@ -559,7 +553,6 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
             choice.TryGetProperty("options", out JsonElement group) ? ContainsChoice(group, model)
                 : choice.TryGetProperty("value", out JsonElement value) && value.ValueKind == JsonValueKind.String && value.ValueEquals(model));
 
-    private static int Clamp(long value) => value > int.MaxValue ? int.MaxValue : value < 0 ? 0 : (int)value;
 
     /// <summary>
     /// 附件与内联注入的同一份字节（已按内联管线降采样）一并更新到进程工作区

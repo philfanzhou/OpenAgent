@@ -61,6 +61,26 @@ public sealed class WriteThroughConversationStoreTests
     }
 
     [Fact]
+    public async Task UpdateTitle_WritesDurableTitleThenRefreshesHotCacheWithoutAdvancingVersion()
+    {
+        FakeConversationStore durable = new();
+        FakeConversationCache cache = new();
+        WriteThroughConversationStore store = new(
+            durable,
+            cache,
+            new FakeUserContext(),
+            NullLogger<WriteThroughConversationStore>.Instance);
+
+        Assert.True(await store.UpdateTitleAsync("tenant-1", "conversation-1", "Credential refresh tokens"));
+
+        Assert.Equal("Credential refresh tokens", durable.Record.Title);
+        // 读走缓存记录的会话详情必须看到新标题；版本保持不变。
+        Assert.Equal("Credential refresh tokens", cache.Record!.Title);
+        Assert.Equal(cache.Record.Version, durable.Record.Version);
+        Assert.Equal(1, durable.GetRecordCalls);
+    }
+
+    [Fact]
     public async Task GetRecord_UsesHotCacheBeforeDurableStore()
     {
         var durable = new FakeConversationStore();
@@ -193,6 +213,7 @@ public sealed class WriteThroughConversationStoreTests
         {
             Assert.False(await store.UpdateStatusAsync("tenant-1", "conversation-1", status, 1));
         }
+        Assert.False(await store.UpdateTitleAsync("tenant-1", "conversation-1", "unauthorized"));
         Assert.False(await store.SoftDeleteAsync("tenant-1", "conversation-1"));
         Assert.False(await store.RecordCompressionAsync("tenant-1", "conversation-1", new ContextSummary
         {
@@ -292,6 +313,16 @@ public sealed class WriteThroughConversationStoreTests
         public Task<bool> UpdateStatusAsync(string tenantId, string conversationId, ConversationStatus status, int expectedVersion, CancellationToken cancellationToken = default) =>
             Task.FromResult(AllowWrite);
 
+        public Task<bool> UpdateTitleAsync(string tenantId, string conversationId, string title, CancellationToken cancellationToken = default)
+        {
+            if (!AllowWrite)
+            {
+                return Task.FromResult(false);
+            }
+            Record.Title = title;
+            return Task.FromResult(true);
+        }
+
         public Task<IReadOnlyList<ConversationRecord>> ListConversationsAsync(string tenantId, int skip, int take, CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<ConversationRecord>>([]);
 
@@ -323,6 +354,7 @@ public sealed class WriteThroughConversationStoreTests
         UserId = record.UserId,
         AgentId = record.AgentId,
         Version = record.Version,
+        Title = record.Title,
         IsDeletedByUser = record.IsDeletedByUser,
         MessageCount = record.MessageCount,
         Messages = record.Messages.Select(message => new ConversationMessage

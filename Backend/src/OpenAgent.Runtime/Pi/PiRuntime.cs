@@ -93,7 +93,7 @@ internal sealed class PiRuntime(PiOptions options, RuntimeToolBridge bridge, ILo
 
             await using AcpPromptTurn turn = await session.StartPromptAsync(prompt, ct).ConfigureAwait(false);
             await using IAsyncEnumerator<SessionNotification> updates = session.ReadUpdatesAsync(ct).GetAsyncEnumerator();
-            AcpEventMapper mapper = new("mcp__openagent__", session.SessionId);
+            AcpEventMapper mapper = new("mcp__openagent__", session.SessionId, invocation.Profile.Model.ModelId);
             bool closed = false;
             while (true)
             {
@@ -117,6 +117,12 @@ internal sealed class PiRuntime(PiOptions options, RuntimeToolBridge bridge, ILo
             await tools.DisposeAsync().ConfigureAwait(false);
             if (files?.SaveOutputsAsync is { } saveOutputs)
                 await saveOutputs(ct).ConfigureAwait(false);
+            if (mapper.ContextWindow is { } window)
+                yield return new AgentStreamEvent
+                {
+                    Type = AgentStreamEventType.Usage, ContextWindow = window,
+                    ModelId = invocation.Profile.Model.ModelId, TraceId = invocation.Turn.TraceId
+                };
         }
         finally
         {

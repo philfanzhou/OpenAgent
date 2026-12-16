@@ -36,7 +36,8 @@ internal sealed class EfConversationBranchStore(
         if (existing != null) return Replay(existing, origin);
 
         var turns = journal?.Read(tenantId, current.UserId, conversationId) ?? [];
-        if (source.Status != ConversationStatus.Completed || turns.Any(t => t.State == "running"
+        if (source.Status != ConversationStatus.Completed || turns.Any(t => t.State is "queued" or "running" or "waiting_approval" or "interrupted"
+                || t.Steps?.Any(step => step.State is "unknown" or "running" or "waiting") == true
                 || t.Operations.Any(op => op.State is not ("completed" or "error"))))
             return new(Error: "unconfirmed");
         int anchor = source.Messages.FindIndex(m => m.MessageId == request.MessageId);

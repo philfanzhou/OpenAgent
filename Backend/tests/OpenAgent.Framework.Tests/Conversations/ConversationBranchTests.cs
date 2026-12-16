@@ -30,18 +30,36 @@ public sealed class ConversationBranchTests
         public bool IsInRole(string role) => false;
     }
 
-    private sealed class Receipts : IConversationTurnJournal
+    private sealed class Receipts(string state = "completed", string? step = null) : IConversationTurnJournal
     {
         public IConversationTurnWriter Begin(OpenAgent.Contracts.Runtime.TurnContext turn, string input)
             => throw new InvalidOperationException("Branch creation must not begin execution");
         public IReadOnlyList<ConversationTurn> Read(string tenantId, string userId, string conversationId) =>
-            [new("turn", "trace", "input", DateTimeOffset.UtcNow, "completed", [new("id", "tool", "pending", null)])];
+            [new("turn", "trace", "input", DateTimeOffset.UtcNow, state,
+                step == null ? [new("id", "tool", "pending", null)] : [])
+            {
+                Steps = step == null ? [] : [new("tool", "id", 1, step)]
+            }];
     }
 
     private readonly Factory factory = new();
 
     private EfCoreConversationStore Store(User user) =>
         new(factory, user, NullLogger<EfCoreConversationStore>.Instance);
+
+    [Theory]
+    [InlineData("completed", "unknown", "regenerate")]
+    [InlineData("completed", "waiting", "edit")]
+    [InlineData("completed", "running", "branch")]
+    [InlineData("queued", "completed", "branch")]
+    [InlineData("waiting_approval", "completed", "regenerate")]
+    public async Task RejectsUnsettledTurnsWithoutPendingOperations(string state, string step, string operation)
+    {
+        await Seed();
+        var result = await Branches(receipts: new Receipts(state, step)).CreateAsync("tenant", "source",
+            new(operation == "edit" ? "m4" : "m5", operation, Guid.NewGuid()));
+        Assert.Equal("unconfirmed", result.Error);
+    }
 
     private EfConversationBranchStore Branches(string owner = "owner", IConversationTurnJournal? receipts = null)
         => new(factory, Store(new(owner)), new User(owner), receipts);

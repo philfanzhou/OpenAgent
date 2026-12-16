@@ -92,8 +92,10 @@ public sealed class ConversationSessionStoreTests
             modelHistory.Select(message => message.Content));
     }
 
-    [Fact]
-    public async Task SaveAsync_StampsTurnTraceIdOnAllMessagesOfTheTurn()
+    [Theory]
+    [InlineData("trace-42")]
+    [InlineData(null)]
+    public async Task SaveAsync_StampsTurnIdEvenWithoutTraceId(string? traceId)
     {
         await using IConversationLockHandle handle = await AcquireLockAsync();
         var store = new OpenAgent.Application.Conversation.Store.InMemoryConversationStore(new FakeUserContext());
@@ -113,8 +115,8 @@ public sealed class ConversationSessionStoreTests
             "tenant-1",
             "user-1",
             "agent-1",
-            "trace-42",
-            ConversationType.User);
+            traceId,
+            ConversationType.User) { TurnId = "turn-42" };
 
         int? checkpoint = await sessionStore.SaveAsync(
             context,
@@ -130,7 +132,11 @@ public sealed class ConversationSessionStoreTests
             maxMessages: 10);
         Assert.Equal(3, checkpoint);
         Assert.Equal(2, stored.Count);
-        Assert.All(stored, message => Assert.Equal("trace-42", message.TraceId));
+        Assert.All(stored, message =>
+        {
+            Assert.Equal(traceId, message.TraceId);
+            Assert.Equal("turn-42", message.Metadata?.Extensions?["turnId"]);
+        });
     }
 
     [Fact]
@@ -221,6 +227,26 @@ public sealed class ConversationSessionStoreTests
         Assert.Equal(7, record.Version);
         Assert.Equal(ConversationStatus.Completed, record.Status);
         Assert.Empty(record.Messages);
+    }
+
+    [Fact]
+    public async Task UpdateTitleAsync_LockHeld_StoresTitleWithoutAdvancingVersion()
+    {
+        await using IConversationLockHandle handle = await AcquireLockAsync();
+        InMemoryConversationStore store = new(new FakeUserContext());
+        ConversationSessionStore sessions = new(store, Microsoft.Extensions.Options.Options.Create(new ConversationStoreOptions()));
+        ConversationRecord record = new()
+        {
+            ConversationId = "conversation-1", TenantId = "tenant-1", UserId = "user-1",
+            Title = "首条消息截取的占位标题", Version = 7
+        };
+        Assert.True(await store.CreateAsync(record));
+        ConversationContext context = new("conversation-1", "tenant-1", "user-1", "agent-1", "trace", ConversationType.User);
+
+        await sessions.UpdateTitleAsync(context, handle, "Credential refresh tokens", CancellationToken.None);
+
+        Assert.Equal("Credential refresh tokens", record.Title);
+        Assert.Equal(7, record.Version);
     }
 
     [Fact]

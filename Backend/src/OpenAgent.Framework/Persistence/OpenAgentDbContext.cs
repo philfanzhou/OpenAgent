@@ -20,6 +20,7 @@ public sealed class OpenAgentDbContext(DbContextOptions<OpenAgentDbContext> opti
 
     internal DbSet<RuntimeConfigurationEntity> RuntimeConfigurations => Set<RuntimeConfigurationEntity>();
     internal DbSet<McpConfigurationEntity> McpConfigurations => Set<McpConfigurationEntity>();
+    internal DbSet<ChatTaskEntity> ChatTasks => Set<ChatTaskEntity>();
     internal DbSet<ToolApprovalEntity> ToolApprovals => Set<ToolApprovalEntity>();
 
     internal DbSet<AccessRoleEntity> AccessRoles => Set<AccessRoleEntity>();
@@ -35,6 +36,7 @@ public sealed class OpenAgentDbContext(DbContextOptions<OpenAgentDbContext> opti
         RoleAccessConfiguration.Configure(modelBuilder);
         modelBuilder.ApplyConfiguration(new RuntimeConfigurationEntityConfiguration());
         modelBuilder.ApplyConfiguration(new McpConfigurationEntityConfiguration());
+        modelBuilder.ApplyConfiguration(new ChatTaskEntityConfiguration());
         modelBuilder.ApplyConfiguration(new ToolApprovalEntityConfiguration());
         modelBuilder.ApplyConfiguration(new ConversationEntityConfiguration());
         modelBuilder.ApplyConfiguration(new ConversationMessageEntityConfiguration());

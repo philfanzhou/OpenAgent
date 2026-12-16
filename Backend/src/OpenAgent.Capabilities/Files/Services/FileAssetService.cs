@@ -272,6 +272,15 @@ internal sealed class FileAssetService : IFileAssetService
         }
     }
 
+    public Task<byte[]> ReadPreviewAsync(string objectKey, FileAssetScope scope, int limit, CancellationToken ct)
+    {
+        EnsureEnabled();
+        ValidateScope(scope);
+        string normalized = NormalizeObjectKey(objectKey);
+        FileObjectTenantScope.EnsureTenantPartition(normalized, scope.TenantId);
+        return _objectStore.ReadPrefixAsync(normalized, (int)Math.Min(limit, _options.MaxFileSizeBytes), ct);
+    }
+
     public async Task<byte[]> ReadObjectAsync(
         string objectKey,
         FileAssetScope scope,

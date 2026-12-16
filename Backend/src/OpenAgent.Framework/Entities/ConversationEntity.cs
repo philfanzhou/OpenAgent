@@ -16,6 +16,11 @@ internal sealed class ConversationEntity
     public string? ConversationBranchJson { get; init; }
     public int MessageCount { get; set; }
     public string? Title { get; set; }
+    public bool Pinned { get; set; }
+    public bool Favorite { get; set; }
+    public bool Archived { get; set; }
+    public string? ManualTitle { get; set; }
+
     public bool IsDeletedByUser { get; set; }
     public DateTimeOffset? DeletedAt { get; set; }
     public string ContextSummariesJson { get; set; } = "[]";

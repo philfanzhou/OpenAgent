@@ -168,17 +168,14 @@ internal sealed class OpenAgentEngineProvider : IAgentProvider, IDisposable
             HttpMethod.Post,
             $"{endpoint.TrimEnd('/')}{_chatPath.TrimEnd('/')}/intent",
             requestContext);
+        var intentContext = new Dictionary<string, object> { ["agentId"] = intentAgentId };
+        if (!string.IsNullOrWhiteSpace(requestContext.LlmProfileId))
+            intentContext["llmProfileId"] = requestContext.LlmProfileId;
         request.Content = new StringContent(
             JsonSerializer.Serialize(new ChatRequest
             {
                 Message = BuildIntentPrompt(message, agents),
-                Context = new Dictionary<string, object>
-                {
-                    ["agentId"] = intentAgentId,
-                    ["llmProfileId"] = requestContext.LlmProfileId
-                        ?? throw new InvalidOperationException(
-                            "LLM profile id is required for intent recognition.")
-                }
+                Context = intentContext
             }, JsonOptions),
             Encoding.UTF8,
             "application/json");
