@@ -33,7 +33,7 @@ internal sealed class McpFeatureFactory(
             List<Contracts.Configuration.McpServerConfig> persisted = [];
             foreach (string id in config.Mcp.EnabledServerIds)
             {
-                McpServerConfig? saved = await repository.GetAsync(user.TenantId, id, cancellationToken).ConfigureAwait(false);
+                McpServerConfig? saved = await repository.GetCurrentAsync(user.TenantId, id, cancellationToken).ConfigureAwait(false);
                 if (saved is not null) persisted.Add(saved);
             }
             configured = persisted;
@@ -65,7 +65,7 @@ internal sealed class McpFeatureFactory(
             servers.Add(new RuntimeMcpServer(
                 name,
                 server.Url,
-                server.Type == McpServerType.SSE ? "sse" : "http"));
+                server.Type == McpServerType.SSE ? "sse" : "http", server.DisabledTools));
         }
         return new AgentFeature { McpServers = servers };
     }

@@ -1,0 +1,138 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Microsoft.AspNetCore.Mvc;
+using OpenAgent.Application.Capabilities.Mcp;
+using OpenAgent.Contracts.Approvals;
+using OpenAgent.Contracts.Configuration;
+using OpenAgent.Contracts.Models;
+using OpenAgent.Engine.Host.Middleware;
+
+namespace OpenAgent.Engine.Host.Endpoints.Admin.Mcp;
+
+// Only mapped inside the existing authenticated development configuration group.
+internal static class McpToolEndpoints
+{
+    internal sealed record Selection(string Name, bool Enabled);
+    internal sealed record Trial(string Name, string AgentId, JsonElement Arguments, string? ApprovalId, bool? Confirm);
+
+    private static async Task<McpServerConfig?> ServerAsync(HttpContext context, string id, CancellationToken ct)
+    {
+        string tenant = AgentEndpointRequestMapper.RequireTenant(context);
+        var server = await context.RequestServices.GetRequiredService<IMcpConfigRepository>()
+            .GetCurrentAsync(tenant, id, ct).ConfigureAwait(false);
+        return server?.Name == id && (server.TenantId == tenant || string.IsNullOrEmpty(server.TenantId))
+            && Uri.TryCreate(server.Url, UriKind.Absolute, out Uri? uri) && uri.Scheme is "http" or "https"
+            ? server : null;
+    }
+
+    private static bool Bound(AgentConfigEntity agent, string id, string tenant) =>
+        agent.TenantId == tenant && agent.Config.Mcp.EnabledServerIds.Contains(id, StringComparer.Ordinal);
+
+    internal static bool Supported(McpServerConfig server, string name, IReadOnlyList<McpToolDefinition> tools) =>
+        McpServerName.IsValid(server.Name) && !string.IsNullOrEmpty(name)
+        && name.Length + server.Name.Length <= 55 && McpServerName.RuntimeName(name) == name
+        && tools.Count(item => McpServerName.RuntimeName(item.Name) == name) == 1;
+
+    internal static JsonNode? Schema(JsonElement value)
+    {
+        // Never return examples, defaults, free-form descriptions or remote extension fields.
+        if (value.ValueKind != JsonValueKind.Object) return null;
+        JsonObject result = [];
+        if (value.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String)
+            result["type"] = type.GetString();
+        if (value.TryGetProperty("required", out var required) && required.ValueKind == JsonValueKind.Array)
+            result["required"] = JsonNode.Parse(required.GetRawText());
+        if (value.TryGetProperty("properties", out var properties) && properties.ValueKind == JsonValueKind.Object)
+        {
+            JsonObject fields = [];
+            foreach (var property in properties.EnumerateObject()) fields[property.Name] = Schema(property.Value);
+            result["properties"] = fields;
+        }
+        if (value.TryGetProperty("items", out var items)) result["items"] = Schema(items);
+        return result;
+    }
+
+    internal static async Task<IResult> ListAsync(string id, HttpContext context, [FromServices] IAgentConfigRepository agents, CancellationToken ct)
+    {
+        var server = await ServerAsync(context, id, ct).ConfigureAwait(false);
+        if (server is null) return Results.NotFound();
+        string tenant = AgentEndpointRequestMapper.RequireTenant(context);
+        var bound = (await agents.ListAsync(tenant, ct).ConfigureAwait(false)).Where(agent => Bound(agent, id, tenant))
+            .Select(agent => new { agent.AgentId, agent.Name }).ToArray();
+        var catalog = await McpConnectionDiagnostic.TestAsync(new(server.Url), server.Type, server.ProtocolVersion, ct).ConfigureAwait(false);
+        if (!catalog.Success) return Results.Problem(catalog.Error, statusCode: 502);
+        return Results.Ok(new
+        {
+            agents = bound, serverId = id, piSupported = server.Type == McpServerType.Http,
+            tools = catalog.Tools.Select(tool => new
+            {
+                tool.Name, inputSchema = Schema(tool.InputSchema), supported = Supported(server, tool.Name, catalog.Tools),
+                enabled = !server.DisabledTools.Contains(tool.Name, StringComparer.Ordinal)
+            })
+        });
+    }
+
+    internal static async Task<IResult> SetAsync(string id, [FromBody] Selection selection, HttpContext context,
+        [FromServices] IMcpConfigRepository repository, CancellationToken ct)
+    {
+        var server = await ServerAsync(context, id, ct).ConfigureAwait(false);
+        if (server is null) return Results.NotFound();
+        var catalog = await McpConnectionDiagnostic.TestAsync(new(server.Url), server.Type, server.ProtocolVersion, ct).ConfigureAwait(false);
+        if (!catalog.Success) return Results.Problem(catalog.Error, statusCode: 502);
+        if (!Supported(server, selection.Name, catalog.Tools)) return Results.BadRequest();
+        return await repository.SetToolAsync(AgentEndpointRequestMapper.RequireTenant(context), server,
+            selection.Name, selection.Enabled, ct).ConfigureAwait(false) ? Results.NoContent() : Results.Conflict();
+    }
+
+    internal static async Task<IResult> TestAsync(string id, [FromBody] Trial trial, HttpContext context,
+        [FromServices] IAgentConfigRepository agents, [FromServices] IMcpTrialAuthorization authorization,
+        [FromServices] IToolApprovalStore approvals, CancellationToken ct)
+    {
+        if (trial.Arguments.ValueKind != JsonValueKind.Object || trial.Arguments.GetRawText().Length > 16384
+            || string.IsNullOrWhiteSpace(trial.Name) || trial.Name.Length > 128 || string.IsNullOrWhiteSpace(trial.AgentId))
+            return Results.BadRequest();
+        string tenant = AgentEndpointRequestMapper.RequireTenant(context);
+        var user = context.GetAgentRequest().User;
+        var server = await ServerAsync(context, id, ct).ConfigureAwait(false);
+        var agent = await agents.GetAsync(tenant, trial.AgentId, ct).ConfigureAwait(false);
+        if (server is null || agent is null || !Bound(agent, id, tenant) || server.DisabledTools.Contains(trial.Name))
+            return Results.NotFound();
+        if (!await authorization.CanInvokeAsync(user, trial.AgentId, id, trial.Name, ct).ConfigureAwait(false))
+            return Results.Forbid();
+
+        // Bind the user's approval to this exact configuration, name and input. Never persist arguments.
+        string hash = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
+            new { server, trial.Name, trial.AgentId, trial.Arguments })));
+        if (trial.ApprovalId is null && trial.Confirm is null)
+        {
+            var now = DateTimeOffset.UtcNow;
+            var pending = await approvals.CreateAsync(new()
+            {
+                ApprovalId = Guid.NewGuid().ToString("N"), TenantId = tenant, UserId = user.UserId,
+                ConversationId = "mcp-test-" + Guid.NewGuid().ToString("N"), TurnId = "mcp-test",
+                CallId = hash, ToolName = trial.Name, CreatedAt = now, ExpiresAt = now.AddMinutes(2),
+                PreviewJson = JsonSerializer.Serialize(new { server = id, trial.AgentId, trial.Name })
+            }, ct).ConfigureAwait(false);
+            return Results.Ok(new { pending.ApprovalId, pending.ExpiresAt });
+        }
+        if (trial.ApprovalId is null || trial.Confirm is null) return Results.BadRequest();
+        var record = await approvals.GetAsync(tenant, trial.ApprovalId, ct).ConfigureAwait(false);
+        if (record is null || record.UserId != user.UserId || record.TurnId != "mcp-test" || record.CallId != hash)
+            return Results.NotFound();
+        var next = record.ExpiresAt <= DateTimeOffset.UtcNow ? ToolApprovalState.Timeout :
+            trial.Confirm.Value ? ToolApprovalState.Approved : ToolApprovalState.Denied;
+        if (await approvals.TransitionAsync(tenant, record.ApprovalId, ToolApprovalState.Pending, next,
+            user.UserId, ct).ConfigureAwait(false) is null || next == ToolApprovalState.Timeout)
+            return Results.Conflict();
+        if (next == ToolApprovalState.Denied) return Results.NoContent();
+
+        var invocation = new McpConnectionDiagnostic.ToolInvocation(trial.Name, trial.Arguments);
+        var result = await McpConnectionDiagnostic.TestAsync(new(server.Url), server.Type, server.ProtocolVersion, ct, invocation)
+            .ConfigureAwait(false);
+        await approvals.MarkExecutionAsync(tenant, record.ApprovalId, result.Success
+            ? ToolApprovalExecutionState.Executed : ToolApprovalExecutionState.Failed, result.Error, CancellationToken.None).ConfigureAwait(false);
+        // No untrusted output or upstream exception text crosses the endpoint.
+        return Results.Ok(new { result.Success, result.LatencyMs, invocation.Blocks, result.Error });
+    }
+}

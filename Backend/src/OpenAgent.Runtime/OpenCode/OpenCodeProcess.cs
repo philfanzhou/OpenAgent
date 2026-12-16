@@ -337,6 +337,12 @@ internal static class OpenCodeProcess
             permission[server.Name + "_*"] = "allow";
             permission["mcp_" + server.Name + "_*"] = "allow";
         }
+        // Denials must follow every wildcard allow. Use the exact same alias order as session/new.
+        foreach ((string server, string tool) in AcpSessionMcp.OpenCodeDenials(invocation.McpServers))
+        {
+            permission[server + "_" + tool] = "deny";
+            permission["mcp_" + server + "_" + tool] = "deny";
+        }
         // Native tools remain opt-in. Managed skills are authorized by name even when the host enables the skill tool.
         foreach (string tool in allowedNativeTools)
         {

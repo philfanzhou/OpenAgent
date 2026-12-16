@@ -100,6 +100,7 @@ public class McpConfig
 
 public class McpServerConfig
 {
+    public string[] DisabledTools { get; set; } = [];
     public string TenantId { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public string Url { get; set; } = string.Empty;
