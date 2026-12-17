@@ -48,7 +48,7 @@ internal sealed class EfCoreFileCatalog(IDbContextFactory<OpenAgentDbContext> co
             bool uploads = source == "uploads";
             var assets = db.FileAssets.AsNoTracking().Where(a => a.TenantId == scope.TenantId
                 && a.OwnerUserId == scope.UserId && a.State == (int)FileAssetState.Ready
-                && (a.Source == (int)FileAssetSource.UserUpload) == uploads);
+                && (source == "all" || (a.Source == (int)FileAssetSource.UserUpload) == uploads));
             if (term.Length != 0)
             {
                 assets = assets.Where(a => a.FileName.ToLower().Contains(term) || a.FileId.Contains(term)
@@ -58,7 +58,7 @@ internal sealed class EfCoreFileCatalog(IDbContextFactory<OpenAgentDbContext> co
             items = await assets.OrderByDescending(a => a.CreatedAt).ThenByDescending(a => a.FileId)
                 .Skip(skip).Take(take + 1)
                 .Select(a => new FileCatalogItem(a.FileId, a.FileName, a.MediaType, a.Length, a.CreatedAt,
-                    source, null, null, null, null, null))
+                    a.Source == (int)FileAssetSource.UserUpload ? "uploads" : "outputs", null, null, null, null, null))
                 .ToListAsync(cancellationToken).ConfigureAwait(false);
         }
 

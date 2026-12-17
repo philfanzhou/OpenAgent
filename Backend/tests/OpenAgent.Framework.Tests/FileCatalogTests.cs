@@ -40,6 +40,10 @@ public sealed class FileCatalogTests
         await db.SaveChangesAsync();
 
         var catalog = new EfCoreFileCatalog(factory);
+        var all = await catalog.ListAsync(Scope, "all", "", 0, 10, default);
+        Assert.Equal(3, all.Items.Count);
+        Assert.Equal("outputs", Assert.Single(all.Items, file => file.FileId == "output").Source);
+        Assert.Equal(2, all.Items.Count(file => file.Source == "uploads"));
         var first = await catalog.ListAsync(Scope, "uploads", "Report", 0, 1, default);
         Assert.Equal(1, first.NextSkip);
         var item = Assert.Single(first.Items);

@@ -66,12 +66,11 @@ app.MapRuntimeToolBridge();
 app.UseMiddleware<AgentUserContextMiddleware>();
 app.UseMiddleware<EngineAdmissionMiddleware>();
 app.MapAgentAuthenticationEndpoints();
-if (app.Environment.IsDevelopment())
-{
-    app.MapManagementEndpoints();
-    app.MapConfigurationEndpoints();
-    app.MapRuntimeEndpoints();
-}
+var management = app.MapGroup("").RequireAuthorization()
+    .AddEndpointFilter<OpenAgent.Engine.Host.Security.SettingsAccessFilter>();
+management.MapManagementEndpoints();
+management.MapConfigurationEndpoints();
+management.MapRuntimeEndpoints();
 app.MapAgentEndpoints();
 app.MapRoleAccessEndpoints();
 app.MapFileShareDownloads();

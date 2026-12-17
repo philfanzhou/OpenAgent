@@ -173,6 +173,7 @@ public sealed class TestEngineHost(string responseName, bool sendHeartbeats = fa
             }, context.RequestAborted);
         });
         application.MapGet("/api/v1/agent/models", () => Results.NoContent());
+        application.MapGet("/api/v1/admin/llm", () => Results.NoContent());
         application.MapMethods("/api/v1/agent/conversations/{id}/approvals/{**path}",
             ["GET", "POST"], () => Results.NoContent());
         application.MapGet("/api/v1/agent/conversations", () => Results.Json(Array.Empty<object>()));

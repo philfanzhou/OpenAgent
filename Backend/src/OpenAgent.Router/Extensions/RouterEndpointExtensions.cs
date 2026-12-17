@@ -253,33 +253,26 @@ public static class RouterEndpointExtensions
                 context, forwarder, userContext, routeTable, logger, httpClient, requestConfig,
                 requireAuthentication: true);
 
-        IHostEnvironment environment = app.ServiceProvider.GetRequiredService<IHostEnvironment>();
-        if (environment.IsDevelopment())
-        {
-            // The management proxy forwards to Engine management endpoints and does
-            // not establish a production authorization boundary. Keep it
-            // unreachable outside Development.
-            app.MapMethods(
-                "/api/v1/admin/{**path}",
-                [HttpMethods.Get, HttpMethods.Post, HttpMethods.Put, HttpMethods.Delete, HttpMethods.Patch],
-                (
-                    HttpContext context,
-                    IHttpForwarder forwarder,
-                    IAgentUserContext userContext,
-                    IRouteTable routeTable,
-                    ILogger<Program> logger) =>
-                    GatewayProxyHandler.HandleAsync(
-                        context,
-                        forwarder,
-                        userContext,
-                        routeTable,
-                        logger,
-                        httpClient,
-                        requestConfig,
-                        requireAuthentication: true))
-                .WithName("RouterAdminProxy")
-                .WithTags("Admin");
-        }
+        app.MapMethods(
+            "/api/v1/admin/{**path}",
+            [HttpMethods.Get, HttpMethods.Post, HttpMethods.Put, HttpMethods.Delete, HttpMethods.Patch],
+            (
+                HttpContext context,
+                IHttpForwarder forwarder,
+                IAgentUserContext userContext,
+                IRouteTable routeTable,
+                ILogger<Program> logger) =>
+                GatewayProxyHandler.HandleAsync(
+                    context,
+                    forwarder,
+                    userContext,
+                    routeTable,
+                    logger,
+                    httpClient,
+                    requestConfig,
+                    requireAuthentication: true))
+            .WithName("RouterAdminProxy")
+            .WithTags("Admin");
         return app;
     }
 }
