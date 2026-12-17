@@ -18,7 +18,8 @@ namespace OpenAgent.Application.Capabilities.Mcp;
 /// </summary>
 internal sealed class McpFeatureFactory(
     AgentAuthorizationGate authorization,
-    IMcpConfigRepository? repository = null) : IAgentFeatureFactory
+    IMcpConfigRepository? repository = null,
+    IAgentConfigRepository? agents = null) : IAgentFeatureFactory
 {
     public async Task<AgentFeature> CreateAsync(
         string agentId,
@@ -33,11 +34,14 @@ internal sealed class McpFeatureFactory(
         {
             IReadOnlyList<McpServerConfig> persisted = await repository!
                 .ListAsync(user.TenantId!, cancellationToken).ConfigureAwait(false);
+            LegacyBindings? legacy = agents != null && persisted.Any(s => s.AgentIds == null && s.IsClassified != true)
+                ? await LegacyBindings.LoadAsync(agents, user.TenantId!, cancellationToken).ConfigureAwait(false) : null;
             AddAvailable(configured, seen, user.TenantId, persisted, server =>
                 AgentOwnership.IsAvailable(
                     server,
                     agentId,
-                    config.Mcp.EnabledServerIds.Contains(server.Name, StringComparer.OrdinalIgnoreCase)));
+                    legacy != null ? AgentOwnership.Allows(legacy.McpOwners(server.Name), agentId)
+                        : config.Mcp.EnabledServerIds.Contains(server.Name, StringComparer.OrdinalIgnoreCase)));
         }
         // Agent 仍带旧绑定 ID 时沿用原规则，内联 Servers 被忽略；没有 ID 的 Agent
         // （只配置了通用/归属 server，或无仓储可用的存量配置）才并入内联定义。

@@ -8,7 +8,7 @@ internal static class OwnershipRules
 {
     /// <summary>
     /// 目录项的有效归属：未归类（AgentIds 与 IsClassified 均为 null）且仍有旧绑定时，把绑定的
-    /// Agent 作为归属；其余情况以已存的 AgentIds 为准，null 表示未归类、不对任何 Agent 生效。
+    /// Agent 作为归属；其余情况以已存的 AgentIds 为准，无绑定即通用。
     /// </summary>
     internal static IReadOnlyList<string>? Effective(
         IReadOnlyList<string>? stored,
@@ -16,7 +16,7 @@ internal static class OwnershipRules
         IReadOnlyCollection<string> legacyOwners) =>
         stored == null && isClassified != true && legacyOwners.Count > 0
             ? [.. legacyOwners.Order(StringComparer.Ordinal)]
-            : stored;
+            : stored ?? [];
 
     /// <summary>通用与未归类对所有人可见；专属资源只在归属的 Agent 全部无权限时隐藏。</summary>
     internal static bool IsVisible(IReadOnlyList<string>? owners, IReadOnlySet<string> accessible) =>
@@ -28,8 +28,8 @@ internal static class OwnershipRules
 
     /// <summary>
     /// 合并归属写入：调用方只能改自己有权限的 Agent 的归属，其余既有归属（无权限或已不存在的
-    /// Agent）原样保留。<paramref name="requested"/> 为 null 表示解除全部可见归属，结果为 null
-    /// 时调用方应把条目标记为已归类，使其不再回落到旧绑定。
+    /// Agent）原样保留。<paramref name="requested"/> 为 null 表示解除全部可见归属，清空
+    /// 时写入空数组，使其不再回落到旧绑定。
     /// </summary>
     internal static IReadOnlyList<string>? Merge(
         IReadOnlyList<string>? requested,
@@ -48,7 +48,9 @@ internal static class OwnershipRules
             .Distinct(StringComparer.Ordinal)
             .Order(StringComparer.Ordinal)
             .ToArray();
-        return requested == null && merged.Length == 0 ? null : merged;
+        if (merged.Length > 0 && !merged.Any(scope.Accessible.Contains))
+            throw new ResourceOwnershipException("仍有不可管理的绑定，无法将此资源设为通用。", forbidden: true);
+        return merged;
     }
 
     /// <summary>删除会连带影响归属的全部 Agent，因此要求对每个归属的 Agent 都有权限。</summary>

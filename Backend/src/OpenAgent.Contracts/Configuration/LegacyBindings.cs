@@ -1,17 +1,34 @@
-using OpenAgent.Contracts.Configuration;
+using OpenAgent.Contracts.Models;
 
-namespace OpenAgent.Engine.Config;
+namespace OpenAgent.Contracts.Configuration;
 
 /// <summary>
 /// 旧绑定列表（McpConfig.EnabledServerIds / SkillsConfig.EnabledSkills）派生出的归属：
 /// 尚未归类的目录项仍靠这些绑定生效，管理端展示与写入前都要先把它们换算成归属。
 /// </summary>
-internal sealed class LegacyBindings
+public sealed class LegacyBindings
 {
+    public static async Task<LegacyBindings> LoadAsync(IAgentConfigRepository agents, string tenantId, CancellationToken cancellationToken)
+    {
+        LegacyBindings bindings = new();
+        foreach (AgentConfigEntity entity in await agents.ListAsync(tenantId, cancellationToken).ConfigureAwait(false))
+        {
+            if (string.IsNullOrWhiteSpace(entity.AgentId))
+            {
+                continue;
+            }
+            foreach (string serverId in entity.Config.Mcp.EnabledServerIds)
+                bindings.BindMcp(entity.AgentId, serverId);
+            foreach (string skillId in entity.Config.Skills.EnabledSkills)
+                bindings.BindSkill(entity.AgentId, skillId);
+        }
+        return bindings;
+    }
+
     private readonly Dictionary<string, HashSet<string>> _mcp = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, HashSet<string>> _skills = new(StringComparer.OrdinalIgnoreCase);
 
-    internal void BindMcp(string agentId, string serverId)
+    private void BindMcp(string agentId, string serverId)
     {
         if (!string.IsNullOrWhiteSpace(serverId))
         {
@@ -19,7 +36,7 @@ internal sealed class LegacyBindings
         }
     }
 
-    internal void BindSkill(string agentId, string skillId)
+    private void BindSkill(string agentId, string skillId)
     {
         if (!string.IsNullOrWhiteSpace(skillId))
         {
@@ -27,11 +44,11 @@ internal sealed class LegacyBindings
         }
     }
 
-    internal IReadOnlyCollection<string> McpOwners(string serverId) =>
+    public IReadOnlyCollection<string> McpOwners(string serverId) =>
         _mcp.GetValueOrDefault(serverId) ?? [];
 
     // 旧绑定可以写 Skill 的 Id 或名称，两处都要查。
-    internal IReadOnlyCollection<string> SkillOwners(SkillInstanceConfig skill)
+    public IReadOnlyCollection<string> SkillOwners(SkillInstanceConfig skill)
     {
         HashSet<string> owners = new(StringComparer.Ordinal);
         if (_skills.TryGetValue(skill.Id, out HashSet<string>? byId))

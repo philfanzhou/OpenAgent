@@ -260,6 +260,9 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
             {
                 prompt = [.. prompt, new TextContent(manifest)];
             }
+            string database = Path.Combine(agent.Home, ".state", "data", "opencode", "opencode.db");
+            long? beforePrompt = initialized.AgentInfo?.Version?.StartsWith("1.", StringComparison.Ordinal) == true
+                ? OpenCodeSessionDatabase.LastRow(database) : null;
             await using AcpPromptTurn turn = await session.StartPromptAsync(prompt, cancellationToken).ConfigureAwait(false);
             promptAt = clock.ElapsedMilliseconds;
             await using IAsyncEnumerator<SessionNotification> updates = session.ReadUpdatesAsync().GetAsyncEnumerator();
@@ -398,6 +401,7 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
                 Type = AgentStreamEventType.Usage,
                 ModelId = invocation.Profile.Model.ModelId,
                 TraceId = invocation.Turn.TraceId,
+                Usage = beforePrompt is long row ? OpenCodeSessionDatabase.ReadUsage(database, session.SessionId, row) : null,
                 ContextWindow = mapper.ContextWindow
             };
             // 消费者已观察完正文、工具和 usage，提交成功后才允许下一轮延续 harness 历史。

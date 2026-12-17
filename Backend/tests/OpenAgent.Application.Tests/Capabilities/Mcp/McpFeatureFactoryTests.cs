@@ -1,3 +1,4 @@
+using Moq;
 using OpenAgent.Contracts.Capabilities;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Security;
@@ -96,6 +97,22 @@ public sealed class McpFeatureFactoryTests
         AgentFeature feature = await factory.CreateAsync(AgentId, new AgentConfig(), User, CancellationToken.None);
 
         Assert.Equal(["generic", "owned"], feature.McpServers.Select(server => server.Name).Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public async Task CreateAsync_LegacyDirectory_OnlyUnboundResourcesBecomeGeneric()
+    {
+        var agents = new Moq.Mock<IAgentConfigRepository>();
+        agents.Setup(a => a.ListAsync(Moq.It.IsAny<string>(), Moq.It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new OpenAgent.Contracts.Models.AgentConfigEntity
+            {
+                AgentId = "other",
+                Config = new AgentConfig { Mcp = new() { EnabledServerIds = ["legacy"] }, Skills = new() { EnabledSkills = ["legacy"] } }
+            }]);
+        var repository = new StubRepository(Server("free", null), Server("legacy", null));
+        var factory = new McpFeatureFactory(new AgentAuthorizationGate(new AllowAllAgentAuthorizationService()), repository, agents.Object);
+        var feature = await factory.CreateAsync(AgentId, new AgentConfig(), User, CancellationToken.None);
+        Assert.Equal("free", Assert.Single(feature.McpServers).Name);
     }
 
     [Theory]

@@ -12,6 +12,7 @@ public sealed class AgentAuthenticationOptions
     public bool EnableKeycloak { get; set; }
     public bool EnableApiKey { get; set; }
     public bool AllowDevelopmentAnonymous { get; set; }
+    public string? BasicAdminPassword { get; set; }
     public string? BasicPassword { get; set; }
     public string BasicTenantId { get; set; } = "development";
     public string DevelopmentUserId { get; set; } = "development-user";
@@ -32,4 +33,17 @@ public sealed class AgentAuthenticationOptions
     public string[] Scopes { get; set; } = [];
     public bool RequireHttpsMetadata { get; set; } = true;
     public int ClockSkewSeconds { get; set; } = 60;
+
+    /// <summary>
+    /// Consecutive login failures for the same username that trigger a
+    /// lockout. Defaults to 3. Configure via Authentication__LoginMaxFailures.
+    /// </summary>
+    public int LoginMaxFailures { get; set; } = 3;
+
+    /// <summary>
+    /// Lockout duration in seconds after LoginMaxFailures consecutive
+    /// failures. Defaults to 300 (5 minutes). Configure via
+    /// Authentication__LoginLockoutSeconds.
+    /// </summary>
+    public int LoginLockoutSeconds { get; set; } = 300;
 }

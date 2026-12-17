@@ -96,8 +96,8 @@
 - [ ] **AO01 Agent 默认模型、MCP/Skill 按 Agent 归属与权限过滤**（已提交到分支，待评审与验收）。负责人：zzyyu；后端基于 `origin/dev@d4dd10b8`、前端基于 OpenAgent.Chat 的 `origin/main@86f4768`，分支均为 `feat/agent-ownership-default-model`。起因：聊天切 Agent 不跟随模型；MCP/Skill 平铺全部条目，条目多后难以配置；无权限 Agent 的资源仍出现在设置页。
   范围：Contracts 的 `OpenCodeConfig.DefaultLlmProfileId`、`AgentSummary.DefaultLlmProfileId`、`McpServerConfig`/`SkillInstanceConfig` 的 `AgentIds`/`IsClassified` 与规则 `AgentOwnership`；Application `AgentRuntimeResolver` 的模型解析顺序（请求 → Agent 默认 → 内嵌模型）、`McpFeatureFactory` 与 `AgentSkillsProviderFactory` 改为租户目录加归属过滤；Engine `ResourceOwnership`（取代并删除 `McpProfileManagementService`）；Host 的 Agent/MCP/Skill/RAG 管理端点按权限过滤，新增 `PUT /mcp/{id}/agents`、`PUT /skills/{skillId}/agents`、`GET /rag/instances`；与 PC13（#394）合并，MCP 工具管理的受影响 Agent 与试用资格改按归属规则判定并做同样的权限过滤。无数据库迁移。行为见[资源归属](../modules/capabilities.md#资源归属mcp--skill)、[Agent 归属](../integrations/mcp-server.md#agent-归属)、[MCP 工具管理](../integrations/mcp-tool-control.md)与[管理端按 Agent 权限过滤](../modules/security.md#管理端按-agent-权限过滤)。
   验收证据：在 `origin/dev` 基线上 `dotnet build Backend/OpenAgent.sln` 0 警告 0 错误；全量测试 1630 通过 / 0 失败 / 88 项既有环境依赖跳过，架构门禁 23 项通过且未改白名单。新增测试：`ResourceOwnershipTests` 19 项、`ConfigurationEndpointTests.Ownership.cs` 5 项、`ConfigurationEndpointTests.Mcp.cs` 中工具管理与归属的集成 2 项、`McpFeatureFactoryTests` 与 `AgentSkillsProviderFactoryTests` 的归属用例、`AgentRuntimeResolverTests` 默认模型 3 项。前端在 `origin/main` 基线上 `pnpm check` 通过（360 项测试、类型检查与生产构建）。
-  待验收：真实浏览器下的设置页流程（按 Agent 分组、归属调整、切 Agent 换模型）与 PostgreSQL 存量数据（未归类条目的旧绑定换算），本机未跑全栈；管理端点仍只在 Development 映射。
-  未做：通用 RAG（RAG 仍内嵌在各 Agent 配置里，本次只做按 Agent 分组展示与权限过滤，通用化需要租户级目录与存量迁移）；`enabledServerIds`/`enabledSkills` 旧字段的清理。
+  本地复验已覆盖默认模型保存与刷新、MCP 和 Skill 行内绑定与恢复通用、Agent 编辑器批量添加及同名 Skill 重传。后端测试 1664 项通过，81 项跳过。前端 370 项测试、类型检查和构建通过。旧绑定换算由自动化测试覆盖，待用升级前的 PostgreSQL 数据复核。
+  未做：通用 RAG（RAG 仍内嵌在各 Agent 配置里，本次只做按 Agent 筛选和权限过滤，通用化需要租户级目录与存量迁移）；`enabledServerIds`/`enabledSkills` 旧字段的清理。
 
 ## 已完成基线
 

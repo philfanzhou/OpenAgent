@@ -137,10 +137,10 @@ internal static class SkillManagementEndpoints
         if (!HasScope(context, AgentConfigWriteScope))
             return Forbidden(context, AgentConfigWriteScope);
         AccessScope scope = await AgentAccess.ScopeAsync(context, ownership, roles, cancellationToken).ConfigureAwait(false);
-        if (await ownership.GetSkillAsync(RequireTenant(context), skillId, scope, cancellationToken).ConfigureAwait(false) == null)
-            return SkillNotFound(context, skillId);
         try
         {
+            if (await ownership.RequireRemovableSkillAsync(RequireTenant(context), skillId, scope, cancellationToken).ConfigureAwait(false) == null)
+                return SkillNotFound(context, skillId);
             SkillInstanceConfig? skill = await packages.UpdateMarkdownAsync(
                 RequireTenant(context),
                 context.GetAgentRequest().User.UserId,
@@ -149,8 +149,12 @@ internal static class SkillManagementEndpoints
                 cancellationToken).ConfigureAwait(false);
             if (skill == null)
                 return SkillNotFound(context, skillId);
-            skill.AgentIds = [.. OwnershipRules.VisibleOwners(skill.AgentIds, scope.Accessible)];
-            return TypedResults.Ok(skill);
+            var saved = await ownership.GetSkillAsync(RequireTenant(context), skillId, scope, cancellationToken).ConfigureAwait(false);
+            return saved == null ? SkillNotFound(context, skillId) : TypedResults.Ok(saved);
+        }
+        catch (ResourceOwnershipException exception)
+        {
+            return OwnershipProblem(exception, context);
         }
         catch (InvalidOperationException exception)
         {
@@ -211,13 +215,9 @@ internal static class SkillManagementEndpoints
                 Path.GetFileName(file.FileName),
                 string.IsNullOrWhiteSpace(file.ContentType) ? GenericMediaType : file.ContentType,
                 stream,
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken,
+                new SkillUploadScope(scope.Accessible, agentId)).ConfigureAwait(false);
             SkillInstanceConfig skill = result.Skill;
-            if (!string.IsNullOrWhiteSpace(agentId))
-            {
-                skill = await ownership.AddSkillAgentAsync(tenantId, skill.Id, agentId, scope, cancellationToken)
-                    .ConfigureAwait(false) ?? skill;
-            }
             return TypedResults.Ok(new SkillUploadResponse
             {
                 Skill = skill,
@@ -309,9 +309,9 @@ internal static class SkillManagementEndpoints
                 Path.GetFileName(file.FileName),
                 string.IsNullOrWhiteSpace(file.ContentType) ? GenericMediaType : file.ContentType,
                 stream,
-                cancellationToken).ConfigureAwait(false);
-            SkillInstanceConfig skill = await ownership.AddSkillAgentAsync(
-                tenantId, result.Skill.Id, agentId, scope, cancellationToken).ConfigureAwait(false) ?? result.Skill;
+                cancellationToken,
+                new SkillUploadScope(scope.Accessible, agentId)).ConfigureAwait(false);
+            SkillInstanceConfig skill = result.Skill;
             AgentConfigEntity? agent = await configuration.GetAgentAsync(agentId, tenantId, cancellationToken)
                 .ConfigureAwait(false);
             return TypedResults.Ok(new SkillInstallResponse

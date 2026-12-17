@@ -122,13 +122,13 @@ public partial class ConfigurationEndpointTests
         host.Agents.Seed("tenant-a", "agent-a");
         // 与真实实现一致：上传即写入目录，新 Skill 默认通用。
         host.Packages.Setup(service => service.UploadAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
-                It.IsAny<string>(), It.IsAny<Stream>(), It.IsAny<CancellationToken>()))
-            .Returns(async (string tenantId, string _, string fileName, string _, Stream _, CancellationToken _) =>
+                It.IsAny<string>(), It.IsAny<Stream>(), It.IsAny<CancellationToken>(), It.IsAny<SkillUploadScope>()))
+            .Returns(async (string tenantId, string _, string fileName, string _, Stream _, CancellationToken _, SkillUploadScope scope) =>
             {
                 SkillInstanceConfig skill = new()
                 {
                     Id = Path.GetFileNameWithoutExtension(fileName), Name = Path.GetFileNameWithoutExtension(fileName),
-                    TenantId = tenantId, Type = SkillTypes.AgentSkill, AgentIds = [], IsClassified = true
+                    TenantId = tenantId, Type = SkillTypes.AgentSkill, AgentIds = scope.AgentId is { } id ? [id] : [], IsClassified = true
                 };
                 await host.Skills.PublishAsync(skill);
                 return new SkillPackageUploadResult(skill);
@@ -144,7 +144,7 @@ public partial class ConfigurationEndpointTests
         using HttpResponseMessage unassigned = await host.Client.PutAsJsonAsync("/api/v1/admin/skills/lookup/agents",
             new { agentIds = (string[]?)null });
         unassigned.EnsureSuccessStatusCode();
-        Assert.Null((await unassigned.Content.ReadFromJsonAsync<SkillInstanceConfig>())!.AgentIds);
+        Assert.Equal([], (await unassigned.Content.ReadFromJsonAsync<SkillInstanceConfig>())!.AgentIds);
 
         host.Skills.Seed(new SkillInstanceConfig
         {

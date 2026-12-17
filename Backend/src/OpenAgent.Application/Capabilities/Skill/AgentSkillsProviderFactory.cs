@@ -23,7 +23,8 @@ internal sealed class AgentSkillsProviderFactory(
     IFileObjectStore objectStore,
     ISkillCatalog catalog,
     AgentAuthorizationGate authorization,
-    SkillPackageCache? cache = null) : IAgentFeatureFactory
+    SkillPackageCache? cache = null,
+    IAgentConfigRepository? agents = null) : IAgentFeatureFactory
 {
     private readonly SkillPackageCache _cache = cache ?? SkillPackageCache.Shared;
 
@@ -55,7 +56,7 @@ internal sealed class AgentSkillsProviderFactory(
         IReadOnlyList<SkillInstanceConfig> instances = await ResolveInstancesAsync(
             agentId,
             config.Skills,
-            catalog,
+            catalog, agents,
             user.TenantId,
             cancellationToken).ConfigureAwait(false);
         foreach (SkillInstanceConfig instance in instances.Where(IsEnabledObjectPackage))
@@ -165,7 +166,7 @@ internal sealed class AgentSkillsProviderFactory(
     private static async Task<IReadOnlyList<SkillInstanceConfig>> ResolveInstancesAsync(
         string agentId,
         SkillsConfig config,
-        ISkillCatalog catalog,
+        ISkillCatalog catalog, IAgentConfigRepository? agents,
         string? tenantId,
         CancellationToken cancellationToken)
     {
@@ -176,11 +177,15 @@ internal sealed class AgentSkillsProviderFactory(
 
         var resolved = new List<SkillInstanceConfig>();
         HashSet<string> seen = new(StringComparer.OrdinalIgnoreCase);
-        foreach (SkillInstanceConfig skill in await catalog.ListAsync(tenantId, cancellationToken).ConfigureAwait(false))
+        var entries = await catalog.ListAsync(tenantId, cancellationToken).ConfigureAwait(false);
+        LegacyBindings? legacy = agents != null && entries.Any(s => s.AgentIds == null && s.IsClassified != true)
+            ? await LegacyBindings.LoadAsync(agents, tenantId, cancellationToken).ConfigureAwait(false) : null;
+        foreach (SkillInstanceConfig skill in entries)
         {
             if (!string.Equals(skill.TenantId, tenantId, StringComparison.Ordinal)
                 || !AgentOwnership.IsAvailable(
-                    skill, agentId, IsLegacyBound(config, skill.Id) || IsLegacyBound(config, skill.Name))
+                    skill, agentId, legacy != null ? AgentOwnership.Allows(legacy.SkillOwners(skill), agentId)
+                        : IsLegacyBound(config, skill.Id) || IsLegacyBound(config, skill.Name))
                 || !seen.Add(skill.Id))
             {
                 continue;

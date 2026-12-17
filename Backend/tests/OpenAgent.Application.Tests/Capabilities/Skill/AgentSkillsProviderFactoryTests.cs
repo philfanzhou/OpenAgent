@@ -98,6 +98,22 @@ public class AgentSkillsProviderFactoryTests
         Assert.Equal(["skill-generic", "skill-owned"], runtime.Skills.Select(skill => skill.Name).Order(StringComparer.Ordinal));
     }
 
+    [Fact]
+    public async Task CreateAsync_LegacyDirectory_OnlyUnboundResourcesBecomeGeneric()
+    {
+        var agents = new Moq.Mock<IAgentConfigRepository>();
+        agents.Setup(a => a.ListAsync(Moq.It.IsAny<string>(), Moq.It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new OpenAgent.Contracts.Models.AgentConfigEntity
+            {
+                AgentId = "other",
+                Config = new AgentConfig { Mcp = new() { EnabledServerIds = ["legacy"] }, Skills = new() { EnabledSkills = ["legacy"] } }
+            }]);
+        var fixture = new FactoryFixture(agents.Object);
+        await using var runtime = await fixture.CreateRuntimeAsync(
+            [CatalogSkill("free", null), CatalogSkill("legacy", null)], new SkillsConfig());
+        Assert.Equal("free", Assert.Single(runtime.Skills).Name);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -163,7 +179,7 @@ public class AgentSkillsProviderFactoryTests
         internal AgentUserContext User { get; } = new() { TenantId = "tenant", UserId = "user" };
         internal AgentSkillsProviderFactory Factory { get; }
 
-        internal FactoryFixture()
+        internal FactoryFixture(IAgentConfigRepository? agents = null)
         {
             var auth = new Mock<IAgentAuthorizationService>();
             auth.Setup(service => service.IsAuthorizedAsync(
@@ -172,7 +188,7 @@ public class AgentSkillsProviderFactoryTests
             Factory = new AgentSkillsProviderFactory(
                 Objects,
                 Catalog,
-                new AgentAuthorizationGate(auth.Object));
+                new AgentAuthorizationGate(auth.Object), agents: agents);
         }
 
         internal Task<AgentSkillsRuntime> CreateRuntimeAsync(bool nestedIndex = false) =>

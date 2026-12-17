@@ -12,7 +12,6 @@ using OpenAgent.Engine.Host.Middleware;
 
 namespace OpenAgent.Engine.Host.Endpoints.Admin.Mcp;
 
-// Only mapped inside the existing authenticated development configuration group.
 internal static class McpToolEndpoints
 {
     internal sealed record Selection(string Name, bool Enabled);
@@ -26,14 +25,13 @@ internal static class McpToolEndpoints
     private static async Task<McpServerConfig?> ServerAsync(HttpContext context, string id, CancellationToken ct)
     {
         string tenant = AgentEndpointRequestMapper.RequireTenant(context);
-        var server = await context.RequestServices.GetRequiredService<IMcpConfigRepository>()
+        var stored = await context.RequestServices.GetRequiredService<IMcpConfigRepository>()
             .GetCurrentAsync(tenant, id, ct).ConfigureAwait(false);
-        // 归属的 Agent 全部无权限的 server 与不存在同样处理。
-        return server?.Name == id && (server.TenantId == tenant || string.IsNullOrEmpty(server.TenantId))
-            && Uri.TryCreate(server.Url, UriKind.Absolute, out Uri? uri) && uri.Scheme is "http" or "https"
-            && await context.RequestServices.GetRequiredService<ResourceOwnership>()
-                .IsVisibleAsync(tenant, server, await ScopeAsync(context, ct).ConfigureAwait(false), ct).ConfigureAwait(false)
-            ? server : null;
+        if (stored == null || (!string.IsNullOrEmpty(stored.TenantId) && stored.TenantId != tenant)) return null;
+        var server = await context.RequestServices.GetRequiredService<ResourceOwnership>()
+            .VisibleMcpAsync(tenant, stored, await ScopeAsync(context, ct).ConfigureAwait(false), ct).ConfigureAwait(false);
+        return server?.Name == id && Uri.TryCreate(server.Url, UriKind.Absolute, out Uri? uri)
+            && uri.Scheme is "http" or "https" ? server : null;
     }
 
     // 与运行时同一规则：通用对所有 Agent 可用，专属只对列出的 Agent，未归类沿用旧绑定。

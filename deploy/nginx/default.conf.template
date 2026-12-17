@@ -35,6 +35,7 @@ server {
     server_name ${OPENAGENT_NGINX_SERVER_NAME};
 
     ssl_certificate /etc/nginx/tls/tls.crt;
+
     ssl_certificate_key /etc/nginx/tls/tls.key;
     ssl_protocols TLSv1.2 TLSv1.3;
 
@@ -66,6 +67,7 @@ server {
     server_name ${OPENAGENT_NGINX_SERVER_NAME};
 
     ssl_certificate /etc/nginx/tls/tls.crt;
+
     ssl_certificate_key /etc/nginx/tls/tls.key;
     ssl_protocols TLSv1.2 TLSv1.3;
     client_max_body_size ${OPENAGENT_NGINX_CLIENT_MAX_BODY_SIZE};
@@ -94,6 +96,7 @@ server {
     server_name ${OPENAGENT_NGINX_SERVER_NAME};
 
     ssl_certificate /etc/nginx/tls/tls.crt;
+
     ssl_certificate_key /etc/nginx/tls/tls.key;
     ssl_protocols TLSv1.2 TLSv1.3;
 
@@ -112,5 +115,169 @@ server {
         proxy_request_buffering off;
         proxy_read_timeout 1h;
         proxy_send_timeout 1h;
+    }
+}
+
+# ---------------------------------------------------------------------------
+# local-deploy: TLS listeners behind the SakuraFrp TCP tunnels.
+# SakuraFrp nodes block plain HTTP on TCP tunnels, so these listeners speak TLS
+# with the Let's Encrypt certificate (chat/ops.quantumzhou.com).
+# 9181 is a single tunnel multiplexing every HTTP service by server_name:
+#   ops.*  -> Audit console + web terminal
+#   others -> Chat SPA + Router API (path-multiplexed, same origin for fetch())
+# 9182 stays as a direct ops listener for the backup tunnel.
+# ---------------------------------------------------------------------------
+server {
+    listen 9181 ssl;
+    server_name ops.quantumzhou.com;
+    ssl_certificate /etc/nginx/tls-le/tls.crt;
+    ssl_certificate_key /etc/nginx/tls-le/tls.key;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    client_max_body_size 50m;
+
+    # ttyd runs with -b /terminal, so the prefix is kept for assets + websocket.
+    location /terminal/ {
+        proxy_pass http://host.docker.internal:7681;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+    }
+
+    location / {
+        proxy_pass http://host.docker.internal:8100;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Proto http;
+        proxy_buffering off;
+        proxy_read_timeout 600s;
+    }
+}
+
+server {
+    listen 9181 ssl;
+    server_name chat.quantumzhou.com;
+    ssl_certificate /etc/nginx/tls-le/tls.crt;
+    ssl_certificate_key /etc/nginx/tls-le/tls.key;
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    # local-deploy: 入口页不缓存——前端版本更新后浏览器若沿用旧 bundle，
+    # 会调用后端不存在的接口（/agent/models 等）而持续 404。
+    # 带 hash 的 /assets/* 由 Chat 容器自行长期缓存，不受影响。
+    location = /index.html {
+        proxy_pass http://openagent_chat;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        add_header Cache-Control "no-cache, no-store, must-revalidate" always;
+        add_header Pragma "no-cache" always;
+    }
+
+    if (-f /etc/nginx/maintenance/maintenance.html) {
+        return 503;
+    }
+
+    error_page 503 @maintenance_http;
+    location @maintenance_http {
+        add_header Retry-After 300 always;
+        root /etc/nginx/maintenance;
+        rewrite ^(.*)$ /maintenance.html break;
+    }
+
+    location / {
+        proxy_pass http://openagent_chat;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Proto http;
+    }
+
+    # Chat SPA and Router API share one origin, so the "connection settings"
+    # field can simply point at this same address.
+    location /api/ {
+        proxy_pass http://openagent_router;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Proto http;
+        proxy_set_header X-Trace-Id $http_x_trace_id;
+        proxy_set_header traceparent $http_traceparent;
+        proxy_set_header tracestate $http_tracestate;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_read_timeout 1h;
+        proxy_send_timeout 1h;
+    }
+}
+
+# Default/fallback for 9181: any other Host (frp-sea.com backup) -> Chat + Router.
+server {
+    listen 9181 ssl default_server;
+    ssl_certificate /etc/nginx/tls-le/tls.crt;
+    ssl_certificate_key /etc/nginx/tls-le/tls.key;
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    location = /index.html {
+        proxy_pass http://openagent_chat;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        add_header Cache-Control "no-cache, no-store, must-revalidate" always;
+    }
+
+    location / {
+        proxy_pass http://openagent_chat;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto http;
+    }
+
+    location /api/ {
+        proxy_pass http://openagent_router;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto http;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_read_timeout 1h;
+        proxy_send_timeout 1h;
+    }
+}
+
+server {
+    listen 9182 ssl;
+    server_name ops.quantumzhou.com;
+    ssl_certificate /etc/nginx/tls-le/tls.crt;
+    ssl_certificate_key /etc/nginx/tls-le/tls.key;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    client_max_body_size 50m;
+
+    location /terminal/ {
+        proxy_pass http://host.docker.internal:7681;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+    }
+
+    location / {
+        proxy_pass http://host.docker.internal:8100;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Proto http;
+        proxy_buffering off;
+        proxy_read_timeout 600s;
     }
 }

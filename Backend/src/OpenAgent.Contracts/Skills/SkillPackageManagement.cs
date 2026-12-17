@@ -2,6 +2,8 @@ using OpenAgent.Contracts.Configuration;
 
 namespace OpenAgent.Contracts.Skills;
 
+public sealed record SkillUploadScope(IReadOnlySet<string> AccessibleAgents, string? AgentId);
+
 /// <summary>
 /// Skill 包管理的纯命令/结果契约：宿主只负责解析 HTTP 请求与租户身份，
 /// 包校验、版本冲突与失败补偿（旧对象在更新提交后清理）由 Engine 内部实现完成。
@@ -26,7 +28,8 @@ public interface ISkillPackageManagementService
         string fileName,
         string mediaType,
         Stream package,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        SkillUploadScope? scope = null);
 
     Task<SkillInstanceConfig?> UpdateMarkdownAsync(
         string tenantId,

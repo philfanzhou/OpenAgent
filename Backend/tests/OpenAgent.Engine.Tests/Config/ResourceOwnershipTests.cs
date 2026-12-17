@@ -36,7 +36,7 @@ public class ResourceOwnershipTests
         // 未归类但仍有旧绑定的 server 显示为归属 agent-a；响应里不出现无权限的 agent-b。
         Assert.Equal(["agent-a"], listed[1].AgentIds);
         Assert.Equal(["agent-a"], listed[2].AgentIds);
-        Assert.Null(listed[3].AgentIds);
+        Assert.Equal([], listed[3].AgentIds);
         Assert.Contains(await fixture.Ownership.ListMcpAsync(Tenant, AllAgents, CancellationToken.None),
             server => server.Name == "hidden");
     }
@@ -54,7 +54,7 @@ public class ResourceOwnershipTests
             Tenant, new McpServerConfig { Name = "unclassified", Url = "https://edited.test" }, OnlyAgentA, CancellationToken.None));
 
         Assert.Equal(["agent-a"], owned.AgentIds);
-        Assert.Null(unclassified.AgentIds);
+        Assert.Equal([], unclassified.AgentIds);
         Assert.Null((await fixture.Mcp.GetAsync(Tenant, "unclassified"))!.IsClassified);
     }
 
@@ -110,7 +110,7 @@ public class ResourceOwnershipTests
     }
 
     [Fact]
-    public async Task SetMcpAgentsAsync_UnassigningLegacyBoundServer_MakesItInactive()
+    public async Task SetMcpAgentsAsync_UnassigningLegacyBoundServer_MakesItGeneric()
     {
         Fixture fixture = new();
         fixture.Agents.Seed(Tenant, "agent-a", config => config.Mcp.EnabledServerIds = ["legacy"]);
@@ -119,12 +119,12 @@ public class ResourceOwnershipTests
         McpServerConfig updated = await NotNull(fixture.Ownership.SetMcpAgentsAsync(
             Tenant, "legacy", null, OnlyAgentA, CancellationToken.None));
 
-        // 解除归属后即使旧绑定列表还在，server 也不再对 agent-a 可用。
+        // 显式解除后不再回退到旧绑定。
         Assert.NotNull(updated);
         McpServerConfig stored = (await fixture.Mcp.GetAsync(Tenant, "legacy"))!;
-        Assert.Null(stored.AgentIds);
+        Assert.Equal([], stored.AgentIds);
         Assert.True(stored.IsClassified);
-        Assert.False(AgentOwnership.IsAvailable(stored, "agent-a", legacyBound: true));
+        Assert.True(AgentOwnership.IsAvailable(stored, "agent-a", legacyBound: true));
     }
 
     [Fact]
@@ -221,7 +221,7 @@ public class ResourceOwnershipTests
     }
 
     [Fact]
-    public async Task SetSkillAgentsAsync_UnassigningLastOwner_MakesSkillInactive()
+    public async Task SetSkillAgentsAsync_UnassigningLastOwner_MakesSkillGeneric()
     {
         Fixture fixture = new();
         fixture.Skills.Seed(Skill("owned", "Owned", ["agent-a"], true));
@@ -230,9 +230,9 @@ public class ResourceOwnershipTests
             Tenant, "owned", null, OnlyAgentA, CancellationToken.None);
 
         SkillInstanceConfig stored = (await fixture.Skills.GetAsync(Tenant, "owned"))!;
-        Assert.Null(updated!.AgentIds);
+        Assert.Equal([], updated!.AgentIds);
         Assert.True(stored.IsClassified);
-        Assert.False(AgentOwnership.IsAvailable(stored, "agent-a", legacyBound: true));
+        Assert.True(AgentOwnership.IsAvailable(stored, "agent-a", legacyBound: true));
     }
 
     [Fact]
@@ -249,10 +249,18 @@ public class ResourceOwnershipTests
 
     // 调用方只能看到 agent-a：可见的归属按请求替换，agent-b 的归属原样保留。
     [Theory]
-    [InlineData(new string[0], new[] { "agent-a", "agent-b" }, new[] { "agent-b" })]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Merge_RejectsGenericWhenHiddenBindingsRemain(bool empty)
+    {
+        var error = Assert.Throws<ResourceOwnershipException>(() =>
+            OwnershipRules.Merge(empty ? [] : null, ["agent-a", "agent-b"], OnlyAgentA));
+        Assert.True(error.Forbidden);
+    }
+
+    [Theory]
     [InlineData(new[] { "agent-a" }, new[] { "agent-a", "agent-b" }, new[] { "agent-a", "agent-b" })]
-    [InlineData(null, new[] { "agent-a", "agent-b" }, new[] { "agent-b" })]
-    [InlineData(null, new[] { "agent-a" }, null)]
+    [InlineData(null, new[] { "agent-a" }, new string[0])]
     public void Merge_ReplacesVisibleOwnersAndKeepsInaccessibleOnes(string[]? requested, string[] existing, string[]? expected)
     {
         Assert.Equal(expected, OwnershipRules.Merge(requested, existing, OnlyAgentA));

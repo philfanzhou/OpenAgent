@@ -301,7 +301,6 @@ public sealed class RouterHostIntegrationTests : IClassFixture<RouterHostFixture
         }
     }
 
-    // Outside Development there is no generic management proxy, so each role-access route has to be forwarded by name.
     [Theory]
     [InlineData("GET", "/api/v1/admin/role-access/configuration")]
     [InlineData("GET", "/api/v1/admin/role-access/users")]
@@ -347,7 +346,7 @@ public sealed class RouterHostIntegrationTests : IClassFixture<RouterHostFixture
     }
 
     [Fact]
-    public async Task Admin_OtherManagementRoutes_AreNotForwardedOutsideDevelopment()
+    public async Task Admin_SettingsReads_AreForwardedOutsideDevelopment()
     {
         using RouterApplicationFactory factory = _fixture.CreateFactory(environment: Environments.Production);
         using HttpClient client = factory.CreateClient();
@@ -356,7 +355,7 @@ public sealed class RouterHostIntegrationTests : IClassFixture<RouterHostFixture
 
         using HttpResponseMessage response = await client.SendAsync(request);
 
-        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
     }
 
     [Fact]

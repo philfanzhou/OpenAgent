@@ -75,7 +75,7 @@ Skill 只允许本地持久化来源：数据库中的目录元数据和租户�
 ```text
 MCP 配置页 → PostgreSQL openagent.mcp_configurations
         │
-McpServerConfig.AgentIds（通用 / 专属 / 未归类）
+McpServerConfig.AgentIds（通用 / 指定 Agent）
         │
         ▼
 McpFeatureFactory → RuntimeMcpServer[]（按归属过滤、去重、逐 server 授权）
@@ -99,8 +99,8 @@ MCP server 与 Skill 目录条目都带 `AgentIds` 和 `IsClassified`（`McpServ
 |---|---|---|
 | `AgentIds = []` | 通用 | 对租户内所有 Agent 可用 |
 | `AgentIds = [a, b]` | 专属 | 只对列出的 Agent 可用 |
-| `AgentIds = null` 且 `IsClassified != true` | 未归类（存量） | 沿用引入归属前的行为：只在该 Agent 的 `Mcp.EnabledServerIds` / `Skills.EnabledSkills` 里才可用 |
-| `AgentIds = null` 且 `IsClassified = true` | 已解除归属 | 不对任何 Agent 生效 |
+| `AgentIds = null` 且 `IsClassified != true` | 存量记录 | 按租户内所有 Agent 的 `Mcp.EnabledServerIds` / `Skills.EnabledSkills` 汇总绑定。存在绑定时仅绑定方可用，否则通用 |
+| `AgentIds = null` 且 `IsClassified = true` | 已解除绑定 | 恢复通用，不再读取旧绑定 |
 
 - 解析入口：`McpFeatureFactory` 用 `IMcpConfigRepository.ListAsync` 取租户全部 server 再按规则过滤；`AgentSkillsProviderFactory.ResolveInstancesAsync` 对 `ISkillCatalogStore` 做同样处理。内联的 `Mcp.Servers` / `Skills.Instances` 保留为存量兼容：MCP 仅在没有注册表或 `EnabledServerIds` 为空时并入；Skill 按 Agent、类型与 ACL 过滤后并入，同名目录条目优先。
 - 旧绑定列表（`EnabledServerIds` / `EnabledSkills`）保留不清理，设置页原样回传，未归类条目靠它继续生效。条目一旦被写入归属，`IsClassified` 即为 `true`，此后解除归属不会再回落到旧绑定。

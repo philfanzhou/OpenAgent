@@ -21,7 +21,7 @@ internal static class FileCatalogEndpoints
         HttpContext context, CancellationToken cancellationToken,
         string source = "uploads", string keyword = "", int skip = 0, int take = 20)
     {
-        if (source is not ("uploads" or "outputs" or "shares") || keyword.Length > 256
+        if (source is not ("all" or "uploads" or "outputs" or "shares") || keyword.Length > 256
             || skip is < 0 or > int.MaxValue - 100 || take is < 1 or > 100)
         {
             throw new AgentException(AgentErrorCode.InvalidRequest, "Invalid file source, keyword or page.");

@@ -91,7 +91,7 @@ Agent、MCP、Skill 与 RAG 的管理 API 用同一份 Agent 名单计算当前�
 - **MCP 与 Skill**：归属的 Agent 全部无权限时资源不可见（列表不返回，按 ID 操作返回 404）；响应里的 `agentIds` 去掉无权限的 Agent，不泄露受限 Agent 的存在。归属写入只能增删自己有权限的 Agent，其余原样保留；删除资源要求对全部归属 Agent 都有权限，否则 403。合并规则见 [Agent 归属](../integrations/mcp-server.md#agent-归属)。
 - **RAG**：`GET /api/v1/admin/rag/instances` 只聚合有权限的 Agent；按 Agent 的读写端点对无权限的 Agent 返回 404。
 
-这组管理端点只在 Development 映射，生产环境的访问仍由既有的入口限制控制。运行时的聊天目录过滤与轮次授权沿用原有规则，不经过这里。
+设置入口对登录用户可见。写入和连接测试要求 Admin 权限。Skill 同名重传在写对象和发布前验证全部绑定，保留已有绑定。运行时的聊天目录过滤与轮次授权沿用原有规则，不经过这里。
 
 ## 租户校验（Tenant）
 

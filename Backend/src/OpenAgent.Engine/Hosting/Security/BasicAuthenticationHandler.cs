@@ -11,20 +11,22 @@ namespace OpenAgent.Engine.Hosting.Security;
 
 /// <summary>
 /// Validates Basic credentials for the built-in accounts. A configured
-/// BasicPassword overrides both built-in account passwords.
+/// BasicAdminPassword takes precedence over BasicPassword for admin.
 /// </summary>
 internal sealed class BasicAuthenticationHandler(
     IOptionsMonitor<AuthenticationSchemeOptions> options,
     ILoggerFactory logger,
     UrlEncoder encoder,
     IOptions<AgentAuthenticationOptions> authenticationOptions,
-    IHostEnvironment environment)
+    IHostEnvironment environment,
+    ILoginThrottle? loginThrottle = null)
     : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
 {
     internal const string SchemeName = "Basic";
 
     private readonly AgentAuthenticationOptions _authenticationOptions = authenticationOptions.Value;
     private readonly IHostEnvironment _environment = environment;
+    private readonly ILoginThrottle? _loginThrottle = loginThrottle;
 
     protected override Task<AuthenticateResult> HandleAuthenticateAsync()
     {
@@ -62,15 +64,30 @@ internal sealed class BasicAuthenticationHandler(
         string username = decoded[..separator];
         string password = decoded[(separator + 1)..];
 
+        // Check the lockout before running credential validation so that the
+        // constant-time comparison path is never reached while locked.
+        if (_loginThrottle is not null
+            && _loginThrottle.IsLockedOut(username, out TimeSpan retryAfter))
+        {
+            int seconds = Math.Max(1, (int)Math.Ceiling(retryAfter.TotalSeconds));
+            Response.Headers["Retry-After"] = seconds.ToString();
+            Response.Headers.WWWAuthenticate = $"Basic error=\"invalid_token\", "
+                + $"error_description=\"Account temporarily locked. Retry after {seconds} seconds.\"";
+            return Task.FromResult(AuthenticateResult.Fail(
+                $"Account temporarily locked due to repeated login failures. Retry after {seconds} seconds."));
+        }
+
         if (!BasicCredentials.IsValid(username, password, _authenticationOptions))
         {
+            _loginThrottle?.RecordFailure(username);
             return Task.FromResult(AuthenticateResult.Fail("Invalid username or password."));
         }
 
-        return Task.FromResult(Succeed(username, _authenticationOptions.BasicTenantId));
+        _loginThrottle?.RecordSuccess(username);
+        return Task.FromResult(Succeed(username, _authenticationOptions.BasicTenantId, verified: true));
     }
 
-    private AuthenticateResult Succeed(string username, string? tenantId)
+    private AuthenticateResult Succeed(string username, string? tenantId, bool verified = false)
     {
         string userId = string.IsNullOrWhiteSpace(username)
             ? _authenticationOptions.DevelopmentUserId
@@ -86,6 +103,12 @@ internal sealed class BasicAuthenticationHandler(
         {
             claims.Add(new Claim("tenant_id", tenantId));
             claims.Add(new Claim("tid", tenantId));
+        }
+
+        if (verified && username == "admin" && (_environment.IsDevelopment()
+            || !string.IsNullOrWhiteSpace(_authenticationOptions.BasicAdminPassword)))
+        {
+            claims.Add(new Claim(ClaimTypes.Role, "Admin"));
         }
 
         var identity = new ClaimsIdentity(claims, SchemeName);

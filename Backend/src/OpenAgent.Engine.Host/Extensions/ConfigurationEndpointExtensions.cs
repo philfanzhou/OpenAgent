@@ -18,7 +18,7 @@ namespace OpenAgent.Engine.Host.Extensions;
 
 /// <summary>
 /// /api/v1/admin 下的配置管理端点汇总门面（MCP / RAG / LLM / Agent 配置），统一迁移为
-/// Minimal API + TypedResults。仅开发环境映射。MCP/LLM/Agent 子域归
+/// Minimal API + TypedResults。由设置访问过滤器统一鉴权。MCP/LLM/Agent 子域归
 /// Endpoints/Admin/{Mcp,Models,Agents}；RAG 端点按任务范围限制保持现状，留在本文件。
 /// </summary>
 internal static class ConfigurationEndpointExtensions

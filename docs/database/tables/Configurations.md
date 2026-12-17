@@ -78,4 +78,4 @@ Agent 与 LLM 配置以 PostgreSQL 为事实源，共用 `OpenAgentDbContext`，
 | `AgentIds`、`IsClassified` | `mcp_configurations.DefinitionJson` 与 Skill 目录定义，均可空 | MCP server / Skill 的 Agent 归属：空数组通用，非空专属，`null` 且未归类时沿用旧绑定 |
 | `enabledServerIds`、`enabledSkills` | `agent_configurations.McpJson` / `SkillsJson` | 引入归属前的 Agent 绑定列表，保留不清理，供未归类条目继续生效；设置页原样回传 |
 
-四种取值的运行时语义见[资源归属](../../modules/capabilities.md#资源归属mcp--skill)。旧记录的 `AgentIds` 与 `IsClassified` 都是 `null`，升级后行为与引入归属前一致。迁移为 `AddRuntimeProfilesAndDurableLocalConfiguration`。迁移历史表固定为 `public.__EFMigrationsHistory`。
+四种取值的运行时语义见[资源归属](../../modules/capabilities.md#资源归属mcp--skill)。旧记录的 `AgentIds` 与 `IsClassified` 都是 `null`，升级后优先沿用旧绑定，无绑定则通用。迁移为 `AddRuntimeProfilesAndDurableLocalConfiguration`。迁移历史表固定为 `public.__EFMigrationsHistory`。

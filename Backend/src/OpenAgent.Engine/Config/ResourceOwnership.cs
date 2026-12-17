@@ -89,10 +89,10 @@ internal sealed class ResourceOwnership(
         }
         server.TenantId = tenantId;
         await mcp.SaveAsync(tenantId, server, cancellationToken).ConfigureAwait(false);
-        return Response(server, server.AgentIds, scope);
+        return Response(server, server.AgentIds ?? found?.Owners, scope);
     }
 
-    /// <summary>设置归属：空列表表示通用，null 表示解除全部可见归属（不对任何 Agent 生效）。</summary>
+    /// <summary>设置归属：空列表表示通用，null 同样恢复通用。</summary>
     internal async Task<McpServerConfig?> SetMcpAgentsAsync(
         string tenantId,
         string id,
@@ -131,16 +131,15 @@ internal sealed class ResourceOwnership(
     }
 
     /// <summary>已读取的 server 对调用方是否可见：归属里至少有一个 Agent 有权限。</summary>
-    internal async Task<bool> IsVisibleAsync(
+    internal async Task<McpServerConfig?> VisibleMcpAsync(
         string tenantId,
         McpServerConfig server,
         AccessScope scope,
         CancellationToken cancellationToken)
     {
         LegacyBindings legacy = await ReadLegacyBindingsAsync(tenantId, cancellationToken).ConfigureAwait(false);
-        return OwnershipRules.IsVisible(
-            OwnershipRules.Effective(server.AgentIds, server.IsClassified, legacy.McpOwners(server.Name)),
-            scope.Accessible);
+        var owners = OwnershipRules.Effective(server.AgentIds, server.IsClassified, legacy.McpOwners(server.Name));
+        return OwnershipRules.IsVisible(owners, scope.Accessible) ? Response(server, owners, scope) : null;
     }
 
     internal async Task<IReadOnlyList<SkillInstanceConfig>> ListSkillsAsync(
@@ -182,7 +181,7 @@ internal sealed class ResourceOwnership(
         CancellationToken cancellationToken) =>
         UpdateSkillAgentsAsync(tenantId, skillId, [agentId], append: true, scope, cancellationToken);
 
-    /// <summary>设置归属：空列表表示通用，null 表示解除全部可见归属（不对任何 Agent 生效）。</summary>
+    /// <summary>设置归属：空列表表示通用，null 同样恢复通用。</summary>
     internal Task<SkillInstanceConfig?> SetSkillAgentsAsync(
         string tenantId,
         string skillId,
@@ -211,22 +210,8 @@ internal sealed class ResourceOwnership(
         return entry.Skill;
     }
 
-    private async Task<LegacyBindings> ReadLegacyBindingsAsync(string tenantId, CancellationToken cancellationToken)
-    {
-        LegacyBindings bindings = new();
-        foreach (AgentConfigEntity entity in await agents.ListAsync(tenantId, cancellationToken).ConfigureAwait(false))
-        {
-            if (string.IsNullOrWhiteSpace(entity.AgentId))
-            {
-                continue;
-            }
-            foreach (string serverId in entity.Config.Mcp.EnabledServerIds)
-                bindings.BindMcp(entity.AgentId, serverId);
-            foreach (string skillId in entity.Config.Skills.EnabledSkills)
-                bindings.BindSkill(entity.AgentId, skillId);
-        }
-        return bindings;
-    }
+    private Task<LegacyBindings> ReadLegacyBindingsAsync(string tenantId, CancellationToken cancellationToken) =>
+        LegacyBindings.LoadAsync(agents, tenantId, cancellationToken);
 
     private async Task<(McpServerConfig Server, IReadOnlyList<string>? Owners)?> FindMcpAsync(
         string tenantId,
@@ -311,7 +296,7 @@ internal sealed class ResourceOwnership(
         return response;
     }
 
-    // 未归类保持为 null，不能与通用的空列表混淆。
+    // 目录旧绑定已在计算有效归属时解析，响应只暴露可见的 Agent。
     private static List<string>? Visible(IReadOnlyList<string>? owners, IReadOnlySet<string> accessible) =>
         owners == null ? null : [.. OwnershipRules.VisibleOwners(owners, accessible)];
 
