@@ -20,4 +20,7 @@ public sealed class AgentSummary
     public string Description { get; init; } = string.Empty;
     public int Status { get; init; }
     public string CurrentVersion { get; init; } = string.Empty;
+
+    /// <summary>Agent 的默认模型连接 Id；未设置时为空。</summary>
+    public string? DefaultLlmProfileId { get; init; }
 }

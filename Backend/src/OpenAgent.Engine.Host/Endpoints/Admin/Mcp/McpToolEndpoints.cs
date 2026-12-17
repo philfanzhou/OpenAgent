@@ -6,6 +6,8 @@ using OpenAgent.Application.Capabilities.Mcp;
 using OpenAgent.Contracts.Approvals;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Models;
+using OpenAgent.Contracts.Security;
+using OpenAgent.Engine.Config;
 using OpenAgent.Engine.Host.Middleware;
 
 namespace OpenAgent.Engine.Host.Endpoints.Admin.Mcp;
@@ -16,18 +18,29 @@ internal static class McpToolEndpoints
     internal sealed record Selection(string Name, bool Enabled);
     internal sealed record Trial(string Name, string AgentId, JsonElement Arguments, string? ApprovalId, bool? Confirm);
 
+    private static async Task<AccessScope> ScopeAsync(HttpContext context, CancellationToken ct) =>
+        await AgentAccess.ScopeAsync(context,
+            context.RequestServices.GetRequiredService<ResourceOwnership>(),
+            context.RequestServices.GetRequiredService<IRoleAccessStore>(), ct).ConfigureAwait(false);
+
     private static async Task<McpServerConfig?> ServerAsync(HttpContext context, string id, CancellationToken ct)
     {
         string tenant = AgentEndpointRequestMapper.RequireTenant(context);
         var server = await context.RequestServices.GetRequiredService<IMcpConfigRepository>()
             .GetCurrentAsync(tenant, id, ct).ConfigureAwait(false);
+        // 归属的 Agent 全部无权限的 server 与不存在同样处理。
         return server?.Name == id && (server.TenantId == tenant || string.IsNullOrEmpty(server.TenantId))
             && Uri.TryCreate(server.Url, UriKind.Absolute, out Uri? uri) && uri.Scheme is "http" or "https"
+            && await context.RequestServices.GetRequiredService<ResourceOwnership>()
+                .IsVisibleAsync(tenant, server, await ScopeAsync(context, ct).ConfigureAwait(false), ct).ConfigureAwait(false)
             ? server : null;
     }
 
-    private static bool Bound(AgentConfigEntity agent, string id, string tenant) =>
-        agent.TenantId == tenant && agent.Config.Mcp.EnabledServerIds.Contains(id, StringComparer.Ordinal);
+    // 与运行时同一规则：通用对所有 Agent 可用，专属只对列出的 Agent，未归类沿用旧绑定。
+    private static bool Available(McpServerConfig server, AgentConfigEntity agent, string tenant) =>
+        agent.TenantId == tenant
+        && AgentOwnership.IsAvailable(server, agent.AgentId,
+            agent.Config.Mcp.EnabledServerIds.Contains(server.Name, StringComparer.OrdinalIgnoreCase));
 
     internal static bool Supported(McpServerConfig server, string name, IReadOnlyList<McpToolDefinition> tools) =>
         McpServerName.IsValid(server.Name) && !string.IsNullOrEmpty(name)
@@ -59,7 +72,10 @@ internal static class McpToolEndpoints
         var server = await ServerAsync(context, id, ct).ConfigureAwait(false);
         if (server is null) return Results.NotFound();
         string tenant = AgentEndpointRequestMapper.RequireTenant(context);
-        var bound = (await agents.ListAsync(tenant, ct).ConfigureAwait(false)).Where(agent => Bound(agent, id, tenant))
+        // 只列出调用方有权限、且按归属可以使用这个 server 的 Agent。
+        AccessScope scope = await ScopeAsync(context, ct).ConfigureAwait(false);
+        var bound = (await agents.ListAsync(tenant, ct).ConfigureAwait(false))
+            .Where(agent => scope.Accessible.Contains(agent.AgentId) && Available(server, agent, tenant))
             .Select(agent => new { agent.AgentId, agent.Name }).ToArray();
         var catalog = await McpConnectionDiagnostic.TestAsync(new(server.Url), server.Type, server.ProtocolVersion, ct).ConfigureAwait(false);
         if (!catalog.Success) return Results.Problem(catalog.Error, statusCode: 502);
@@ -95,9 +111,11 @@ internal static class McpToolEndpoints
             return Results.BadRequest();
         string tenant = AgentEndpointRequestMapper.RequireTenant(context);
         var user = context.GetAgentRequest().User;
+        AccessScope scope = await ScopeAsync(context, ct).ConfigureAwait(false);
         var server = await ServerAsync(context, id, ct).ConfigureAwait(false);
         var agent = await agents.GetAsync(tenant, trial.AgentId, ct).ConfigureAwait(false);
-        if (server is null || agent is null || !Bound(agent, id, tenant) || server.DisabledTools.Contains(trial.Name))
+        if (server is null || agent is null || !scope.Accessible.Contains(agent.AgentId)
+            || !Available(server, agent, tenant) || server.DisabledTools.Contains(trial.Name))
             return Results.NotFound();
         if (!await authorization.CanInvokeAsync(user, trial.AgentId, id, trial.Name, ct).ConfigureAwait(false))
             return Results.Forbid();

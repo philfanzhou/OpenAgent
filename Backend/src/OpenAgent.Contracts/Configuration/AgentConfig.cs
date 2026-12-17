@@ -24,10 +24,18 @@ public class AgentConfig
     public OpenCodeConfig OpenCode { get; set; } = new();
 }
 
-/// <summary>OpenCode 运行时的 Agent 级配置；Model 为空表示未设置内嵌模型。</summary>
+/// <summary>
+/// OpenCode 运行时的 Agent 级模型配置；Model 为空表示未设置内嵌模型。
+/// </summary>
 public class OpenCodeConfig
 {
     public OpenCodeModelConfig? Model { get; set; }
+
+    /// <summary>
+    /// Agent 的默认模型连接（租户 LlmProviderProfile 的 Id）。请求未显式选择模型时
+    /// 优先使用；为空或引用的连接已不存在时回落到 Model。
+    /// </summary>
+    public string? DefaultLlmProfileId { get; set; }
 }
 
 /// <summary>Agent 级 OpenCode 模型连接；存储于 Agent 配置，响应脱敏 ApiKey。</summary>
@@ -107,6 +115,12 @@ public class McpServerConfig
     [JsonConverter(typeof(JsonStringEnumConverter))]
     public McpServerType Type { get; set; } = McpServerType.Http;
     public string? ProtocolVersion { get; set; }
+
+    /// <summary>归属的 Agent：空列表为通用，非空为专属；为 null 表示未归类。规则见 <see cref="AgentOwnership"/>。</summary>
+    public List<string>? AgentIds { get; set; }
+
+    /// <summary>归属是否已被显式设定。为 null 表示保存于归属功能之前且尚未归类，仍沿用 Agent 的旧绑定列表。</summary>
+    public bool? IsClassified { get; set; }
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter))]
@@ -212,6 +226,12 @@ public class SkillInstanceConfig
     public List<string> AllowedGroups { get; set; } = new();
     public List<string> AllowedTenantIds { get; set; } = new();
     public List<string> AllowedRoles { get; set; } = new();
+
+    /// <summary>目录项归属的 Agent：空列表为通用，非空为专属；为 null 表示未归类。规则见 <see cref="AgentOwnership"/>。</summary>
+    public List<string>? AgentIds { get; set; }
+
+    /// <summary>归属是否已被显式设定。为 null 表示保存于归属功能之前且尚未归类，仍沿用 Agent 的旧绑定列表。</summary>
+    public bool? IsClassified { get; set; }
 }
 
 public static class SkillTypes

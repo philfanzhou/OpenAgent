@@ -17,10 +17,11 @@ internal static class ConfigurationRedactor
     {
         if (config.Model is not { } model)
         {
-            return new OpenCodeConfig();
+            return new OpenCodeConfig { DefaultLlmProfileId = config.DefaultLlmProfileId };
         }
         return new OpenCodeConfig
         {
+            DefaultLlmProfileId = config.DefaultLlmProfileId,
             Model = new OpenCodeModelConfig
             {
                 ModelId = model.ModelId,
@@ -44,7 +45,9 @@ internal static class ConfigurationRedactor
         Name = server.Name,
         Url = server.Url,
         Type = server.Type,
-        ProtocolVersion = server.ProtocolVersion
+        ProtocolVersion = server.ProtocolVersion,
+        AgentIds = server.AgentIds == null ? null : [.. server.AgentIds],
+        IsClassified = server.IsClassified
     };
 
     internal static RagInstanceConfig RedactRag(RagInstanceConfig instance)

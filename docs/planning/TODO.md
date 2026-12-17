@@ -91,6 +91,14 @@
   验收证据：`dotnet build Backend/OpenAgent.sln` 非增量构建 0 错误、0 警告（与 `dev` 基线相同）；默认套件 1543 项通过、84 项门控跳过，架构门禁通过。真实 OpenCode 2.4.3（Windows + 本地确定性模型）全量套件：Engine.Tests 401 通过，Runtime.Tests 214 通过，失败的 25 项与未改动 `dev@7a0d353f` 的失败名单逐名一致（24 项为夹具清理时 `opencode.db-shm` / `.bun-*` 文件仍被占用的 `UnauthorizedAccessException`，1 项为 `ProviderTlsError_ClassifiesAsConnectionFailure` 轮次超时）。`SessionTitle_PushedByHarness_IsMappedToTitleUpdated` 在 2.4.3 与 1.19.3 上通过（1.19.3 断言不推送）。
   待验收：Linux 镜像 `runtime-tests` 回归；真实模型下首回合短回答的标题漏达率；EF Core `UpdateTitleAsync` 无数据库级自动测试；前端配套改动（收到 `title_updated` 后就地更新标题）已在本地工作区实现并通过 `pnpm check`（285 项测试及类型/生产构建），尚未提交；与草稿 PR #389 在 `AgentStreamEvent.cs` 等 9 个文件有重叠改动，`git merge-tree` 试合并无文本冲突，后合并的一方仍需复跑相关测试；兜底截断规则优化与手动重命名另行排期。
 
+## Agent 默认模型与资源归属
+
+- [ ] **AO01 Agent 默认模型、MCP/Skill 按 Agent 归属与权限过滤**（已提交到分支，待评审与验收）。负责人：zzyyu；后端基于 `origin/dev@d4dd10b8`、前端基于 OpenAgent.Chat 的 `origin/main@86f4768`，分支均为 `feat/agent-ownership-default-model`。起因：聊天切 Agent 不跟随模型；MCP/Skill 平铺全部条目，条目多后难以配置；无权限 Agent 的资源仍出现在设置页。
+  范围：Contracts 的 `OpenCodeConfig.DefaultLlmProfileId`、`AgentSummary.DefaultLlmProfileId`、`McpServerConfig`/`SkillInstanceConfig` 的 `AgentIds`/`IsClassified` 与规则 `AgentOwnership`；Application `AgentRuntimeResolver` 的模型解析顺序（请求 → Agent 默认 → 内嵌模型）、`McpFeatureFactory` 与 `AgentSkillsProviderFactory` 改为租户目录加归属过滤；Engine `ResourceOwnership`（取代并删除 `McpProfileManagementService`）；Host 的 Agent/MCP/Skill/RAG 管理端点按权限过滤，新增 `PUT /mcp/{id}/agents`、`PUT /skills/{skillId}/agents`、`GET /rag/instances`；与 PC13（#394）合并，MCP 工具管理的受影响 Agent 与试用资格改按归属规则判定并做同样的权限过滤。无数据库迁移。行为见[资源归属](../modules/capabilities.md#资源归属mcp--skill)、[Agent 归属](../integrations/mcp-server.md#agent-归属)、[MCP 工具管理](../integrations/mcp-tool-control.md)与[管理端按 Agent 权限过滤](../modules/security.md#管理端按-agent-权限过滤)。
+  验收证据：在 `origin/dev` 基线上 `dotnet build Backend/OpenAgent.sln` 0 警告 0 错误；全量测试 1630 通过 / 0 失败 / 88 项既有环境依赖跳过，架构门禁 23 项通过且未改白名单。新增测试：`ResourceOwnershipTests` 19 项、`ConfigurationEndpointTests.Ownership.cs` 5 项、`ConfigurationEndpointTests.Mcp.cs` 中工具管理与归属的集成 2 项、`McpFeatureFactoryTests` 与 `AgentSkillsProviderFactoryTests` 的归属用例、`AgentRuntimeResolverTests` 默认模型 3 项。前端在 `origin/main` 基线上 `pnpm check` 通过（360 项测试、类型检查与生产构建）。
+  待验收：真实浏览器下的设置页流程（按 Agent 分组、归属调整、切 Agent 换模型）与 PostgreSQL 存量数据（未归类条目的旧绑定换算），本机未跑全栈；管理端点仍只在 Development 映射。
+  未做：通用 RAG（RAG 仍内嵌在各 Agent 配置里，本次只做按 Agent 分组展示与权限过滤，通用化需要租户级目录与存量迁移）；`enabledServerIds`/`enabledSkills` 旧字段的清理。
+
 ## 已完成基线
 
 - [x] **B01 Core 第一批边界**：功能归域、模块 DI、MCP/Skill 扩展接口、Runner 客户端及产物发布复用、测试目录与依赖门禁。证据：[PR #158](https://github.com/philfanzhou/OpenAgent/pull/158)。

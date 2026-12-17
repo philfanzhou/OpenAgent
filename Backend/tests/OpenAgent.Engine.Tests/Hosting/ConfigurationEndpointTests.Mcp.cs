@@ -12,15 +12,16 @@ using Microsoft.Extensions.Logging;
 using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 using Moq;
-using OpenAgent.Contracts.Configuration;
-using OpenAgent.Contracts.Approvals;
-using OpenAgent.Contracts.Security;
-using OpenAgent.Capabilities.Security;
 using OpenAgent.Application.Capabilities.Mcp;
-using OpenAgent.Engine.Host.Endpoints.Admin.Mcp;
+using OpenAgent.Capabilities.Security;
+using OpenAgent.Contracts.Approvals;
+using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Models;
+using OpenAgent.Contracts.Security;
 using OpenAgent.Engine.Config;
+using OpenAgent.Engine.Tests.TestDoubles;
 using OpenAgent.Engine.Host.Extensions;
+using OpenAgent.Engine.Host.Endpoints.Admin.Mcp;
 using OpenAgent.Engine.Host.Middleware;
 using Xunit;
 
@@ -265,8 +266,12 @@ public partial class ConfigurationEndpointTests
         McpServerConfig saved = await admin.SaveAsync(name);
 
         Assert.Equal(name, saved.Name);
+        Assert.Equal([], saved.AgentIds);
         admin.Repository.Verify(repository => repository.SaveAsync("tenant-a",
             It.Is<McpServerConfig>(server => server.Name == name && server.Url == "https://example.test/mcp"), It.IsAny<CancellationToken>()), Times.Once);
+        // 保存前先确认 server 是否已存在及其归属：新 server 没有旧绑定，只多出两次读取。
+        admin.Repository.Verify(repository => repository.GetAsync("tenant-a", name, It.IsAny<CancellationToken>()), Times.Exactly(2));
+        admin.Repository.Verify(repository => repository.ListAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Theory]
@@ -280,10 +285,7 @@ public partial class ConfigurationEndpointTests
             {
                 Tools = duplicate ? [CatalogTool("search_docs"), CatalogTool("search.docs")] : [CatalogTool("search_docs")]
             }), enableCall: true);
-        var agents = new Mock<IAgentConfigRepository>();
         var bound = new AgentConfigEntity { AgentId = "a", TenantId = "tenant-a", Config = new() { Mcp = new() { EnabledServerIds = ["docs"] } } };
-        agents.Setup(a => a.GetAsync("tenant-a", "a", It.IsAny<CancellationToken>())).ReturnsAsync(bound);
-        agents.Setup(a => a.ListAsync("tenant-a", It.IsAny<CancellationToken>())).ReturnsAsync([bound, new() { TenantId = "other" }]);
         var auth = new Mock<IAgentAuthorizationService>();
         var approvals = new Mock<IToolApprovalStore>();
         ToolApprovalRecord? saved = null;
@@ -295,10 +297,11 @@ public partial class ConfigurationEndpointTests
             .ReturnsAsync(() => saved! with { State = ToolApprovalState.Approved }).ReturnsAsync((ToolApprovalRecord?)null);
         await using McpAdminHost admin = await McpAdminHost.StartAsync(services =>
         {
-            services.AddSingleton(agents.Object);
             services.AddSingleton<IMcpTrialAuthorization>(new McpTrialAuthorization(auth.Object));
             services.AddSingleton(approvals.Object);
         });
+        admin.Agents.Setup(a => a.GetAsync("tenant-a", "a", It.IsAny<CancellationToken>())).ReturnsAsync(bound);
+        admin.Agents.Setup(a => a.ListAsync("tenant-a", It.IsAny<CancellationToken>())).ReturnsAsync([bound, new() { TenantId = "other" }]);
         admin.Repository.Setup(r => r.GetCurrentAsync("tenant-a", "docs", It.IsAny<CancellationToken>()))
             .ReturnsAsync(new McpServerConfig { Name = "docs", Url = server.Url() });
         const string path = "/api/v1/admin/mcp/docs/tools";
@@ -340,6 +343,58 @@ public partial class ConfigurationEndpointTests
         Assert.DoesNotContain("secret", schema!.ToJsonString());
     }
 
+    [Fact]
+    public async Task ToolList_FollowsOwnershipAndTheCallersAgentPermissions()
+    {
+        await using McpTestServer server = await McpTestServer.StartAsync();
+        var legacy = new AgentConfigEntity { AgentId = "legacy", TenantId = "tenant-a", Config = new() { Mcp = new() { EnabledServerIds = ["bound"] } } };
+        var plain = new AgentConfigEntity { AgentId = "plain", TenantId = "tenant-a", Config = new() };
+        var denied = new AgentConfigEntity { AgentId = "denied", TenantId = "tenant-a", Config = new() };
+        McpServerConfig[] profiles =
+        [
+            new() { Name = "shared", Url = server.Url(), AgentIds = [], IsClassified = true },
+            new() { Name = "bound", Url = server.Url() },
+            new() { Name = "hidden", Url = server.Url(), AgentIds = ["denied"], IsClassified = true },
+        ];
+        await using McpAdminHost admin = await McpAdminHost.StartAsync(services =>
+            services.AddSingleton<IRoleAccessStore>(new DenyingRoleAccessStore(["denied"])));
+        admin.Agents.Setup(a => a.ListAsync("tenant-a", It.IsAny<CancellationToken>())).ReturnsAsync([legacy, plain, denied]);
+        foreach (var profile in profiles)
+            admin.Repository.Setup(r => r.GetCurrentAsync("tenant-a", profile.Name, It.IsAny<CancellationToken>())).ReturnsAsync(profile);
+
+        async Task<string[]> ListedAgentsAsync(string id) => (await admin.Client.GetFromJsonAsync<JsonElement>($"/api/v1/admin/mcp/{id}/tools"))!
+            .GetProperty("agents").EnumerateArray().Select(item => item.GetProperty("agentId").GetString()!).ToArray();
+
+        // 通用 server 对所有有权限的 Agent 开放；未归类的沿用旧绑定；无权限的 Agent 不出现。
+        Assert.Equal(new[] { "legacy", "plain" }, await ListedAgentsAsync("shared"));
+        Assert.Equal(new[] { "legacy" }, await ListedAgentsAsync("bound"));
+        // 归属的 Agent 全部无权限时与不存在同样返回 404。
+        Assert.Equal(HttpStatusCode.NotFound, (await admin.Client.GetAsync("/api/v1/admin/mcp/hidden/tools")).StatusCode);
+        admin.Repository.Verify(r => r.GetCurrentAsync("tenant-a", It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Exactly(3));
+    }
+
+    [Fact]
+    public async Task ToolTrial_AcceptsAnAgentWithoutLegacyBindingOnAGenericServer()
+    {
+        await using McpAdminHost admin = await McpAdminHost.StartAsync(services =>
+        {
+            services.AddSingleton<IMcpTrialAuthorization>(new McpTrialAuthorization(new Mock<IAgentAuthorizationService>().Object));
+            services.AddSingleton(new Mock<IToolApprovalStore>().Object);
+        });
+        var plain = new AgentConfigEntity { AgentId = "plain", TenantId = "tenant-a", Config = new() };
+        admin.Agents.Setup(a => a.ListAsync("tenant-a", It.IsAny<CancellationToken>())).ReturnsAsync([plain]);
+        admin.Agents.Setup(a => a.GetAsync("tenant-a", "plain", It.IsAny<CancellationToken>())).ReturnsAsync(plain);
+        admin.Repository.Setup(r => r.GetCurrentAsync("tenant-a", "shared", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new McpServerConfig { Name = "shared", Url = "https://example.test/mcp", AgentIds = [], IsClassified = true });
+
+        using HttpResponseMessage response = await admin.Client.PostAsJsonAsync("/api/v1/admin/mcp/shared/tools/test",
+            new { name = "search", agentId = "plain", arguments = new { query = "sample" } });
+
+        // 没有旧绑定的 Agent 也能试用通用 server：请求走到授权检查，未授权是 403 而不是 404。
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        admin.Repository.Verify(r => r.GetCurrentAsync("tenant-a", "shared", It.IsAny<CancellationToken>()), Times.Once);
+    }
+
     private static Tool CatalogTool(string name = "search") => new()
     {
         Name = name, Title = "Search title", Description = "Search the catalog",
@@ -353,10 +408,16 @@ public partial class ConfigurationEndpointTests
 
     private static JsonElement Schema(string json) => JsonSerializer.Deserialize<JsonElement>(json);
 
-    private sealed class McpAdminHost(WebApplication app, HttpClient client, Mock<IMcpConfigRepository> repository) : IAsyncDisposable
+    private sealed class McpAdminHost(
+        WebApplication app,
+        HttpClient client,
+        Mock<IMcpConfigRepository> repository,
+        Mock<IAgentConfigRepository> agents) : IAsyncDisposable
     {
         internal HttpClient Client { get; } = client;
         internal Mock<IMcpConfigRepository> Repository { get; } = repository;
+        // 归属判定与端点共用同一个 Agent 目录，测试里按需补充 Setup。
+        internal Mock<IAgentConfigRepository> Agents { get; } = agents;
 
         internal static async Task<McpAdminHost> StartAsync(Action<IServiceCollection>? configure = null)
         {
@@ -364,8 +425,23 @@ public partial class ConfigurationEndpointTests
             builder.WebHost.UseUrls("http://127.0.0.1:0");
             builder.Logging.ClearProviders();
             var repository = new Mock<IMcpConfigRepository>(MockBehavior.Strict);
-            builder.Services.AddSingleton(new McpProfileManagementService(repository.Object));
+            // 归属读写先读取已存定义与目录；只测试连接时这些调用不会发生。
+            repository.Setup(value => value.GetAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync((string _, string _, CancellationToken _) => (McpServerConfig?)null);
+            repository.Setup(value => value.ListAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync((string _, CancellationToken _) => (IReadOnlyList<McpServerConfig>)[]);
+            var agents = new Mock<IAgentConfigRepository>();
+            agents.Setup(value => value.ListAsync(It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync([]);
+            var roles = new Mock<IRoleAccessStore>();
+            roles.Setup(value => value.FindDeniedAgentsAsync(
+                    It.IsAny<string>(), It.IsAny<SsoIdentity?>(), It.IsAny<string[]>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync([]);
+            builder.Services.AddSingleton(new ResourceOwnership(
+                agents.Object, repository.Object, new InMemorySkillCatalogStore()));
             builder.Services.AddSingleton(repository.Object);
+            builder.Services.AddSingleton(agents.Object);
+            builder.Services.AddSingleton(roles.Object);
             configure?.Invoke(builder.Services);
             builder.Services.AddAuthentication("Test")
                 .AddScheme<AuthenticationSchemeOptions, TenantAuthenticationHandler>("Test", _ => { });
@@ -378,7 +454,7 @@ public partial class ConfigurationEndpointTests
             await app.StartAsync();
             var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()), Timeout = TimeSpan.FromSeconds(30) };
             client.DefaultRequestHeaders.Add("X-Test-Tenant", "tenant-a");
-            return new McpAdminHost(app, client, repository);
+            return new McpAdminHost(app, client, repository, agents);
         }
 
         internal async Task<McpServerConfig> SaveAsync(string name)

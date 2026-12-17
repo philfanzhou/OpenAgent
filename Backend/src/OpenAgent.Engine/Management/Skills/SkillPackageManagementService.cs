@@ -164,7 +164,10 @@ internal sealed class SkillPackageManagementService(
             PackageFormat = DirectoryPackageFormat,
             ObjectKey = stored.ObjectKey,
             Sha256 = storedIndexHash,
-            ResourceCount = metadata.ResourceCount
+            ResourceCount = metadata.ResourceCount,
+            // 重新上传沿用原有归属（含"未归类"）；未指定 Agent 的新 Skill 视为通用。
+            AgentIds = previous?.AgentIds ?? [],
+            IsClassified = previous?.IsClassified ?? true
         };
         if (publishCatalog && skillCatalog != null)
         {
@@ -336,7 +339,9 @@ internal sealed class SkillPackageManagementService(
             AllowedUserIds = skill.AllowedUserIds,
             AllowedGroups = skill.AllowedGroups,
             AllowedTenantIds = skill.AllowedTenantIds,
-            AllowedRoles = skill.AllowedRoles
+            AllowedRoles = skill.AllowedRoles,
+            AgentIds = skill.AgentIds,
+            IsClassified = skill.IsClassified
         };
         try
         {

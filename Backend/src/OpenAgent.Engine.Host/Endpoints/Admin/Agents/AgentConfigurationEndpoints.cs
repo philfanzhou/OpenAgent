@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Mvc;
 using OpenAgent.Contracts.Capabilities;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Models;
+using OpenAgent.Contracts.Security;
 using OpenAgent.Engine.Config;
 using OpenAgent.Engine.Host.Endpoints;
 using OpenAgent.Engine.Host.Middleware;
@@ -27,33 +28,45 @@ internal static class AgentConfigurationEndpoints
             .WithTags("Admin Agents");
     }
 
+    // 与聊天目录一致：当前用户无权限的 Agent 不出现在管理列表里。
     private static async Task<Ok<IReadOnlyList<AgentSummary>>> ListAgentsAsync(
         [FromServices] ConfigurationService configuration,
+        [FromServices] IRoleAccessStore roles,
         HttpContext context,
         CancellationToken cancellationToken)
     {
-        return TypedResults.Ok(await configuration
-            .ListAgentsAsync(RequireTenant(context), cancellationToken)
-            .ConfigureAwait(false));
+        string tenantId = RequireTenant(context);
+        IReadOnlyList<AgentSummary> agents = await configuration
+            .ListAgentsAsync(tenantId, cancellationToken)
+            .ConfigureAwait(false);
+        IReadOnlyList<string> denied = await roles.FindDeniedAgentsAsync(
+            tenantId, context.GetAgentRequest().User.SsoIdentity, agents.Select(agent => agent.AgentId).ToArray(),
+            cancellationToken).ConfigureAwait(false);
+        HashSet<string> deniedIds = [.. denied];
+        return TypedResults.Ok<IReadOnlyList<AgentSummary>>(agents.Where(agent => !deniedIds.Contains(agent.AgentId)).ToArray());
     }
 
     private static async Task<Results<Ok<AgentConfigEntity>, ProblemHttpResult>> GetAgentAsync(
         string agentId,
         [FromServices] ConfigurationService configuration,
+        [FromServices] IRoleAccessStore roles,
         HttpContext context,
         CancellationToken cancellationToken)
     {
+        string tenantId = RequireTenant(context);
         AgentConfigEntity? entity = await configuration
-            .GetAgentAsync(agentId, RequireTenant(context), cancellationToken)
+            .GetAgentAsync(agentId, tenantId, cancellationToken)
             .ConfigureAwait(false);
-        return entity == null
-            ? TypedResults.Problem(AgentProblemDetails.NotFound($"Agent '{agentId}' was not found.", context))
-            : TypedResults.Ok(ConfigurationRedactor.Redact(entity));
+        // 无权限的 Agent 与不存在同样返回 404，不泄露其配置。
+        if (entity == null || await IsDeniedAsync(roles, context, tenantId, agentId, cancellationToken).ConfigureAwait(false))
+            return AgentNotFound(context, agentId);
+        return TypedResults.Ok(ConfigurationRedactor.Redact(entity));
     }
 
     private static async Task<Results<Ok<AgentConfigEntity>, ProblemHttpResult>> SaveAgentAsync(
         [FromServices] ISkillCatalog skillCatalog,
         [FromServices] ConfigurationService configuration,
+        [FromServices] IRoleAccessStore roles,
         string agentId,
         [FromBody] AgentConfigEntity entity,
         HttpContext context,
@@ -63,6 +76,9 @@ internal static class AgentConfigurationEndpoints
         AgentConfigEntity? existing = await configuration
             .GetAgentAsync(agentId, tenantId, cancellationToken)
             .ConfigureAwait(false);
+        if (existing != null
+            && await IsDeniedAsync(roles, context, tenantId, agentId, cancellationToken).ConfigureAwait(false))
+            return AgentNotFound(context, agentId);
         if (!string.IsNullOrWhiteSpace(entity.TenantId)
             && !string.Equals(entity.TenantId, tenantId, StringComparison.Ordinal))
             return Forbidden(context, "agent.config.write");
@@ -75,6 +91,9 @@ internal static class AgentConfigurationEndpoints
         {
             openCodeModel.ApiKey = storedModel.ApiKey;
         }
+        if (await ValidateDefaultModelAsync(entity, configuration, tenantId, context, cancellationToken).ConfigureAwait(false)
+            is { } problem)
+            return problem;
         foreach (SkillInstanceConfig skill in entity.Config.Skills.Instances)
         {
             if (!string.IsNullOrWhiteSpace(skill.TenantId)
@@ -110,6 +129,41 @@ internal static class AgentConfigurationEndpoints
                 "The agent configuration changed concurrently. Retry with a fresh If-Match version.", context))
             : TypedResults.Ok(ConfigurationRedactor.Redact(saved));
     }
+
+    // 默认模型连接必须存在于本租户；引用悬空只可能来自直接调用 API，执行时会回落到内嵌模型。
+    private static async Task<ProblemHttpResult?> ValidateDefaultModelAsync(
+        AgentConfigEntity entity,
+        ConfigurationService configuration,
+        string tenantId,
+        HttpContext context,
+        CancellationToken cancellationToken)
+    {
+        string? profileId = entity.Config.OpenCode.DefaultLlmProfileId;
+        if (string.IsNullOrWhiteSpace(profileId))
+        {
+            entity.Config.OpenCode.DefaultLlmProfileId = null;
+            return null;
+        }
+        LlmProviderProfile? profile = await configuration.GetAsync(tenantId, profileId, cancellationToken)
+            .ConfigureAwait(false);
+        return profile == null
+            ? TypedResults.Problem(AgentProblemDetails.Invalid(
+                $"Default model profile '{profileId}' was not found.", context))
+            : null;
+    }
+
+    private static async Task<bool> IsDeniedAsync(
+        IRoleAccessStore roles,
+        HttpContext context,
+        string tenantId,
+        string agentId,
+        CancellationToken cancellationToken) =>
+        (await roles.FindDeniedAgentsAsync(
+            tenantId, context.GetAgentRequest().User.SsoIdentity, [agentId], cancellationToken).ConfigureAwait(false))
+        .Count > 0;
+
+    private static ProblemHttpResult AgentNotFound(HttpContext context, string agentId) =>
+        TypedResults.Problem(AgentProblemDetails.NotFound($"Agent '{agentId}' was not found.", context));
 
     private static ProblemHttpResult Forbidden(HttpContext context, string requiredScope) =>
         TypedResults.Problem(AgentProblemDetails.PermissionDenied(

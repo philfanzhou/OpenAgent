@@ -64,6 +64,18 @@ Agent 与 LLM 配置以 PostgreSQL 为事实源，共用 `OpenAgentDbContext`，
 
 ## Runtime 与本机持久化补充
 
-`runtime_configurations` 使用 `(TenantId, RuntimeId)` 复合主键及 `DefinitionJson jsonb`，保存 Runtime 名称、Provider 和 TurnTimeoutSeconds；资源绑定不在该记录中。`mcp_configurations` 使用 `(TenantId, Name)` 和 `DefinitionJson jsonb` 保存原有 MCP 定义。`Name` 由保存入口按[名称规则](../../integrations/mcp-server.md#名称规则)校验，库层没有对应约束，规则生效前的名称保持原样。运行时读取始终按当前认证租户过滤。
+`runtime_configurations` 使用 `(TenantId, RuntimeId)` 复合主键及 `DefinitionJson jsonb`，保存 Runtime 名称、Provider 和 TurnTimeoutSeconds；资源绑定不在该记录中。`mcp_configurations` 使用 `(TenantId, Name)` 和 `DefinitionJson jsonb` 保存 MCP 定义，含 Agent 归属 `AgentIds` 与 `IsClassified`。`Name` 由保存入口按[名称规则](../../integrations/mcp-server.md#名称规则)校验，库层没有对应约束，规则生效前的名称保持原样。运行时读取始终按当前认证租户过滤。
 
-`agent_configurations.OpenCodeJson jsonb NOT NULL DEFAULT '{}'` 持久化原有 Agent 内嵌模型连接，其中 API Key 由配置服务加密、读取时解密、管理端响应脱敏；原有 MCP/Skill 列和绑定不变。迁移为 `AddRuntimeProfilesAndDurableLocalConfiguration`。迁移历史表固定为 `public.__EFMigrationsHistory`。
+`agent_configurations.OpenCodeJson jsonb NOT NULL DEFAULT '{}'` 持久化 Agent 的 OpenCode 运行配置：原有内嵌模型连接的 API Key 由配置服务加密、读取时解密、管理端响应脱敏；`DefaultLlmProfileId` 是 Agent 的默认模型连接，引用 `llm_configurations` 的 `ProfileId`，保存时校验其存在，留空写 `null`。原有 MCP/Skill 列保留。
+
+### Agent 默认模型与资源归属
+
+两项都落在既有 jsonb 列里，没有新增迁移。
+
+| 字段 | 位置 | 含义 |
+|---|---|---|
+| `DefaultLlmProfileId` | `agent_configurations.OpenCodeJson`，可空 | 聊天切到该 Agent 时默认使用的模型连接；不存在时运行时回落到内嵌模型 |
+| `AgentIds`、`IsClassified` | `mcp_configurations.DefinitionJson` 与 Skill 目录定义，均可空 | MCP server / Skill 的 Agent 归属：空数组通用，非空专属，`null` 且未归类时沿用旧绑定 |
+| `enabledServerIds`、`enabledSkills` | `agent_configurations.McpJson` / `SkillsJson` | 引入归属前的 Agent 绑定列表，保留不清理，供未归类条目继续生效；设置页原样回传 |
+
+四种取值的运行时语义见[资源归属](../../modules/capabilities.md#资源归属mcp--skill)。旧记录的 `AgentIds` 与 `IsClassified` 都是 `null`，升级后行为与引入归属前一致。迁移为 `AddRuntimeProfilesAndDurableLocalConfiguration`。迁移历史表固定为 `public.__EFMigrationsHistory`。
