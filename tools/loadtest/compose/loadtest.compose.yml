@@ -25,7 +25,6 @@ x-engine-environment: &engine-environment
   FileAssets__ObjectStorage__SecretKey: loadtest-secret
   Authentication__AllowDevelopmentAnonymous: "true"
   Authentication__Mode: Basic
-  Authentication__EnableKeycloak: "false"
   Authentication__EnableApiKey: "false"
   # 被测运行时参数：默认值与 Engine appsettings.json 一致，场景可覆盖。
   OpenCode__MaxConcurrentTurns: "${LT_MAX_TURNS:-8}"
@@ -201,7 +200,6 @@ services:
       RouterSettings__RateLimiting__BurstCapacity: "${LT_RATE_BURST:-200}"
       Authentication__AllowDevelopmentAnonymous: "true"
       Authentication__Mode: Basic
-      Authentication__EnableKeycloak: "false"
       Authentication__EnableApiKey: "false"
     ports:
       - "127.0.0.1:5311:5001"

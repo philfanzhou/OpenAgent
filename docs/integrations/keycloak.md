@@ -28,7 +28,7 @@ scripts/deploy.sh
 与 Nginx 共用 `deploy/nginx/certs/`；自定义位置时，按[部署指南](../operations/deployment.md#证书数据卷与迁移)设置 Nginx 证书目录。
 Keycloak 容器内 HTTPS 端口固定为 `8443`，Router/Engine 仍通过容器网络内 HTTP discovery 访问 Keycloak。
 
-Realm、SPA Client、API audience、`tenant_id` claim 和 Organization 能力由 [openagent-realm.json](../../deploy/infrastructure/keycloak/realm/openagent-realm.json) 导入；用户、密码、邮箱和租户组织由业务管理员手动维护。
+Realm、OIDC Client、API audience、`tenant_id` claim 和 Organization 能力由 [openagent-realm.json](../../deploy/infrastructure/keycloak/realm/openagent-realm.json) 导入；用户、密码、邮箱和租户组织由业务管理员手动维护。
 
 当前仓库没有独立的 User Profile JSON；Realm 导入文件只负责 Realm、Client、Claim Mapper 和 Organization 能力。用户属性与租户组织由业务管理员按实际 Keycloak 策略维护。
 
@@ -49,18 +49,16 @@ docker compose -p openagent-app \
 ```dotenv
 ASPNETCORE_ENVIRONMENT=Production
 Authentication__Mode=JwtBearer
-Authentication__EnableKeycloak=true
 Authentication__AllowDevelopmentAnonymous=false
 Authentication__Audience=openagent-api
-Authentication__ClientId=openagent-chat
 Authentication__Authority=https://localhost:58081/realms/openagent
 Authentication__MetadataAddress=https://openagent-infrastructure-keycloak-1:8443/realms/openagent/.well-known/openid-configuration
 ```
 
 - `Authentication__Mode` 支持 Basic 与 JwtBearer。应用默认 Basic，当前部署示例显式选择 JWT；如改用 Basic，直接在共享 `.env` 设置 `Authentication__BasicPassword`，Production 下不能留空。
 - `Authentication__EnableApiKey=true` 时，Router 和 Engine 增加数据库中的第三方 Bearer API Key 认证，不访问 Keycloak；该开关与 `Authentication__Mode` 并存，不替换 Basic/JWT Bearer 方案。API Key 记录位于 `openagent.third_party_api_keys`。
-- `Authentication__EnableKeycloak` 控制 Keycloak/OIDC 登录入口。AD 只是 Keycloak 的一种身份源；接入真实 AD 时，需要在 Keycloak 中配置 LDAP/AD User Federation。本地 Realm 没有真实域控，因此只验证开关和登录链路。
-- `Authentication__Audience` 与 `Authentication__ClientId` 控制 JWT audience 与 OIDC client；生产元数据固定要求 HTTPS、时钟容差固定 60 秒。
+- 在 Chat 配置 `OIDC_ISSUER`、`OIDC_CLIENT_ID` 和 `OIDC_SCOPES=openid profile email organization`，注册回调 `https://chat.example.com/auth/callback` 和退出返回地址 `https://chat.example.com/`。
+- `Authentication__Audience` 指定 API 的 JWT 受众。
 - 共享配置 `Authentication__Authority` 是浏览器使用的公开 Issuer 地址；`Authentication__MetadataAddress` 是 Engine/Router 访问 discovery 的服务端地址。
 - Engine 和 Router 固定解析认证 token 中的租户 claim，并在 Agent/管理接口缺少租户时拒绝请求，不提供关闭租户隔离的配置。
 - 本地 Realm 已启用 Keycloak Organization。创建用户时，需要在用户属性中设置 `tenant_id`，并将用户加入同名 Organization；申请 `organization` scope 后，访问令牌会包含对应的 `tenant_id` 和 `organization` claim。
@@ -79,7 +77,7 @@ Authentication__MetadataAddress=https://openagent-infrastructure-keycloak-1:8443
 ## 验证
 
 ```bash
-curl -fsS http://localhost:55011/api/v1/auth/config
+curl -fsS -H 'X-OpenAgent-Request: 1' https://chat.example.com/auth/session
 curl -i http://localhost:55011/api/v1/agent/me
 ```
 

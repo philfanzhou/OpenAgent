@@ -13,7 +13,6 @@ using OpenAgent.Engine.Host.Health;
 using OpenAgent.Engine.Host.Middleware;
 using OpenAgent.Engine.Host.Streaming;
 using OpenAgent.Engine.Hosting;
-using OpenAgent.Engine.Hosting.Authentication;
 using OpenAgent.Framework;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -65,7 +64,6 @@ app.UseAgentErrorHandling();
 app.MapRuntimeToolBridge();
 app.UseMiddleware<AgentUserContextMiddleware>();
 app.UseMiddleware<EngineAdmissionMiddleware>();
-app.MapAgentAuthenticationEndpoints();
 var management = app.MapGroup("").RequireAuthorization()
     .AddEndpointFilter<OpenAgent.Engine.Host.Security.SettingsAccessFilter>();
 management.MapManagementEndpoints();

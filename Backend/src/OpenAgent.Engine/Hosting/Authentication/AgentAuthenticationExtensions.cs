@@ -25,9 +25,8 @@ internal static class AgentAuthenticationExtensions
             .Validate(
                 value => value.Mode != AgentAuthenticationMode.JwtBearer
                     || (!string.IsNullOrWhiteSpace(value.Authority)
-                        && !string.IsNullOrWhiteSpace(value.Audience)
-                        && !string.IsNullOrWhiteSpace(value.ClientId)),
-                "JWT Bearer authentication requires Authority, Audience, and ClientId.")
+                        && !string.IsNullOrWhiteSpace(value.Audience)),
+                "JWT Bearer authentication requires Authority and Audience.")
             .Validate(
                 value => value.ClockSkewSeconds is >= 0 and <= 300,
                 "Authentication ClockSkewSeconds must be between 0 and 300.")
@@ -40,11 +39,6 @@ internal static class AgentAuthenticationExtensions
             .ValidateOnStart();
         services.AddSingleton<IValidateOptions<AgentAuthenticationOptions>>(provider =>
             new AgentAuthenticationOptionsValidator(provider.GetService<IHostEnvironment>()));
-        // Shared singleton: the password token endpoint and the Basic
-        // authentication handler both count failures against it. Engine and
-        // Router both register this through AddAgentHost/AddAgentAuthentication.
-        services.TryAddSingleton<ILoginThrottle>(new MemoryLoginThrottle(options));
-
         string primaryScheme = options.Mode == AgentAuthenticationMode.Basic
             ? BasicAuthenticationHandler.SchemeName
             : JwtBearerDefaults.AuthenticationScheme;
@@ -52,6 +46,7 @@ internal static class AgentAuthenticationExtensions
         AuthenticationBuilder authentication = services.AddAuthentication(defaultScheme);
         if (options.Mode == AgentAuthenticationMode.Basic)
         {
+            services.TryAddSingleton<ILoginThrottle>(new MemoryLoginThrottle(options));
             authentication
                 .AddScheme<AuthenticationSchemeOptions, BasicAuthenticationHandler>(
                     BasicAuthenticationHandler.SchemeName, _ => { });

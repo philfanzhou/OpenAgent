@@ -1,6 +1,5 @@
 using OpenAgent.Contracts.Security;
 using OpenAgent.Engine.Hosting;
-using OpenAgent.Engine.Hosting.Authentication;
 using OpenAgent.Router;
 using OpenAgent.Router.Security;
 using OpenAgent.Router.Middleware;
@@ -77,7 +76,6 @@ app.UseWhen(
         branch.UseMiddleware<IdempotencyMiddleware>();
         branch.UseMiddleware<QueryCacheMiddleware>();
     });
-app.MapAgentAuthenticationEndpoints();
 app.MapRouterEndpoints();
 
 app.Run();

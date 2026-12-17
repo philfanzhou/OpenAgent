@@ -11,7 +11,6 @@ using OpenAgent.Engine.Hosting;
 using OpenAgent.Engine.Hosting.Authentication;
 using OpenAgent.Engine.Hosting.Security;
 using System.Net;
-using System.Net.Http.Json;
 using Xunit;
 
 namespace OpenAgent.Engine.Tests.Hosting;
@@ -213,7 +212,7 @@ public class LoginThrottleTests
     }
 
     [Fact]
-    public async Task PasswordTokenEndpoint_AfterThreeFailures_Returns401WithRetryAfterHeader()
+    public async Task BasicAuthentication_AfterThreeFailures_Returns401WithRetryAfterHeader()
     {
         await using WebApplication app = await StartApplicationAsync(new Dictionary<string, string?>
         {
@@ -226,13 +225,11 @@ public class LoginThrottleTests
 
         for (int i = 0; i < 3; i++)
         {
-            HttpResponseMessage failed = await client.PostAsJsonAsync(
-                "/api/v1/auth/password/token", new { username = "admin", password = "wrong" });
+            HttpResponseMessage failed = await AuthenticateAsync(client, "wrong");
             Assert.Equal(HttpStatusCode.Unauthorized, failed.StatusCode);
         }
 
-        HttpResponseMessage locked = await client.PostAsJsonAsync(
-            "/api/v1/auth/password/token", new { username = "admin", password = "admin" });
+        HttpResponseMessage locked = await AuthenticateAsync(client, "admin");
 
         Assert.Equal(HttpStatusCode.Unauthorized, locked.StatusCode);
         string? retryAfter = locked.Headers.TryGetValues("Retry-After", out var values)
@@ -243,7 +240,7 @@ public class LoginThrottleTests
     }
 
     [Fact]
-    public async Task PasswordTokenEndpoint_SuccessAfterFailures_ResetsCounter()
+    public async Task BasicAuthentication_SuccessAfterFailures_ResetsCounter()
     {
         await using WebApplication app = await StartApplicationAsync(new Dictionary<string, string?>
         {
@@ -254,22 +251,18 @@ public class LoginThrottleTests
 
         for (int i = 0; i < 2; i++)
         {
-            HttpResponseMessage failed = await client.PostAsJsonAsync(
-                "/api/v1/auth/password/token", new { username = "admin", password = "wrong" });
+            HttpResponseMessage failed = await AuthenticateAsync(client, "wrong");
             Assert.Equal(HttpStatusCode.Unauthorized, failed.StatusCode);
         }
 
-        HttpResponseMessage success = await client.PostAsJsonAsync(
-            "/api/v1/auth/password/token", new { username = "admin", password = "admin" });
+        HttpResponseMessage success = await AuthenticateAsync(client, "admin");
         Assert.Equal(HttpStatusCode.OK, success.StatusCode);
 
         // One more failure after the reset is not enough to lock out.
-        HttpResponseMessage failedAgain = await client.PostAsJsonAsync(
-            "/api/v1/auth/password/token", new { username = "admin", password = "wrong" });
+        HttpResponseMessage failedAgain = await AuthenticateAsync(client, "wrong");
         Assert.Equal(HttpStatusCode.Unauthorized, failedAgain.StatusCode);
 
-        HttpResponseMessage stillValid = await client.PostAsJsonAsync(
-            "/api/v1/auth/password/token", new { username = "admin", password = "admin" });
+        HttpResponseMessage stillValid = await AuthenticateAsync(client, "admin");
         Assert.Equal(HttpStatusCode.OK, stillValid.StatusCode);
     }
 
@@ -321,9 +314,16 @@ public class LoginThrottleTests
         WebApplication app = builder.Build();
         app.UseAuthentication();
         app.UseAuthorization();
-        app.MapAgentAuthenticationEndpoints();
+        app.MapGet("/api/v1/agent/me", () => Results.Ok()).RequireAuthorization();
         await app.StartAsync();
         return app;
+    }
+
+    private static Task<HttpResponseMessage> AuthenticateAsync(HttpClient client, string password)
+    {
+        client.DefaultRequestHeaders.Authorization = new("Basic",
+            Convert.ToBase64String(Encoding.UTF8.GetBytes($"admin:{password}")));
+        return client.GetAsync("/api/v1/agent/me");
     }
 
     private static Uri GetAddress(WebApplication app)

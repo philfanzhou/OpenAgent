@@ -3,6 +3,7 @@ export const FILES = [
   { id: 'shared', path: 'deploy/openagent/.env', label: '共享配置', description: 'Engine / Router 共用 · Redis、认证与遥测' },
   { id: 'engine', path: 'deploy/openagent/engine/.env', label: 'Engine', description: '数据库、文件存储与服务发现' },
   { id: 'router', path: 'deploy/openagent/router/.env', label: 'Router', description: 'Engine 路由与意图识别' },
+  { id: 'chat', path: 'deploy/openagent/chat/.env', label: 'Chat', description: '工作台公开地址与登录客户端' },
   { id: 'nginx', path: 'deploy/nginx/.env', label: 'Nginx', description: '入口端口、证书与维护页目录' },
 ];
 export const GROUP_DEFS = [
@@ -32,9 +33,10 @@ export const FIELDS = [
   field('auth', 'authority', '公开 Issuer / Realm URL', { env: 'Authentication__Authority', file: 'shared', default: 'https://agent.monolithicpower.com:8443/realms/openagent', cond: 'jwt', required: true, wide: true }),
   field('auth', 'metadataAddress', '内部 HTTPS Discovery URL', { env: 'Authentication__MetadataAddress', file: 'shared', default: 'https://openagent-infrastructure-keycloak-1:8443/realms/openagent/.well-known/openid-configuration', cond: 'jwt', wide: true }),
   field('auth', 'audience', 'Audience', { env: 'Authentication__Audience', file: 'shared', default: 'openagent-api', cond: 'jwt', required: true }),
-  field('auth', 'clientId', 'Client ID', { env: 'Authentication__ClientId', file: 'shared', default: 'openagent-chat', cond: 'jwt', required: true }),
-  field('auth', 'enableKeycloak', '启用 Keycloak 登录', { env: 'Authentication__EnableKeycloak', file: 'shared', type: 'switch', default: true, cond: 'jwt' }),
-  field('auth', 'basicUsername', 'Basic 用户名', { env: 'Authentication__BasicUsername', file: 'shared', default: 'admin', cond: 'basic', required: true }),
+  field('auth', 'chatOrigin', 'Chat 公开来源', { env: 'PUBLIC_ORIGIN', file: 'chat', default: 'https://chat.example.com', cond: 'jwt', required: true }),
+  field('auth', 'chatClient', 'Chat OIDC Client ID', { env: 'OIDC_CLIENT_ID', file: 'chat', default: 'openagent-chat', cond: 'jwt', required: true }),
+  field('auth', 'chatSecret', 'Chat 客户端密钥（仅机密客户端）', { env: 'OIDC_CLIENT_SECRET', file: 'chat', type: 'password', cond: 'jwt' }),
+  field('auth', 'chatScopes', 'Chat OIDC Scopes', { env: 'OIDC_SCOPES', file: 'chat', default: 'openid profile email organization', cond: 'jwt', required: true }),
   field('auth', 'basicTenantId', 'Basic 租户 ID', { env: 'Authentication__BasicTenantId', file: 'shared', default: 'development', cond: 'basic', required: true }),
   field('auth', 'basicPassword', 'Basic 密码', { env: 'Authentication__BasicPassword', file: 'shared', type: 'password', gen: true, cond: 'basic', required: true }),
   field('storage', 'fileAssetsEnabled', '启用文件资产', { env: 'FileAssets__Enabled', file: 'engine', type: 'switch', default: true }),
@@ -60,7 +62,7 @@ export const FIELDS = [
   field('advanced', 'heartbeatHost', '心跳内部主机', { env: 'Heartbeat__AdvertisedHost', file: 'engine', default: 'engine', required: true }),
   field('advanced', 'heartbeatPort', '心跳内部端口', { env: 'Heartbeat__AdvertisedPort', file: 'engine', type: 'port', default: 5208, required: true }),
   field('advanced', 'engineEndpoint', 'Router → Engine 地址', { env: 'RouterSettings__Routing__EngineEndpoint', file: 'router', default: 'http://engine:5208', required: true, wide: true }),
-  field('advanced', 'intentTimeout', '意图识别超时（ms）', { env: 'RouterSettings__IntentRecognition__TimeoutMs', file: 'router', type: 'number', min: 1, default: 30000, required: true }),
+  field('advanced', 'intentTimeout', '意图识别超时（ms）', { env: 'RouterSettings__IntentRecognition__TimeoutMs', file: 'router', type: 'number', min: 1, default: 5000, required: true }),
   field('advanced', 'intentKey', 'Intern-Decision API Key', { env: 'OPENAGENT_INTERN_DECISION_API_KEY', file: 'router', type: 'password' }),
   field('advanced', 'otlpEndpoint', 'OTLP 通用出口', { env: 'OTEL_EXPORTER_OTLP_ENDPOINT', file: 'shared' }),
   field('advanced', 'otlpHeaders', 'OTLP Headers', { env: 'OTEL_EXPORTER_OTLP_HEADERS', file: 'shared', type: 'password' }),
@@ -128,25 +130,30 @@ export function buildEnvs(values = {}) {
   }
   if (!/^[a-zA-Z0-9_.*:[\] -]+$/.test(form.serverName)) error('serverName', 'Server name 需为域名、IP 或空格分隔的名称');
   if (!/^\d+[kmg]?$/i.test(form.maxBodySize)) error('maxBodySize', '请求体上限需为数字及可选 k / m / g 单位');
-  if (form.authMode === 'Basic' && form.basicUsername.includes(':')) error('basicUsername', 'Basic 用户名不能含冒号');
   if (form.allowDevAnonymous && form.environment !== 'Development') error('allowDevAnonymous', '匿名访问仅适用于 Development');
-  for (const key of ['authority', 'metadataAddress', 's3ServiceUrl', 'shareBaseUrl', 'engineEndpoint', 'otlpEndpoint', 'tracesEndpoint', 's3ProbeUrl', 'keycloakProbeUrl', 'allowedOrigin']) {
+  if (form.authMode === 'JwtBearer' && !form.chatScopes.split(/\s+/).includes('openid')) error('chatScopes', '需包含 openid');
+  for (const key of ['chatOrigin', 'authority', 'metadataAddress', 's3ServiceUrl', 'shareBaseUrl', 'engineEndpoint', 'otlpEndpoint', 'tracesEndpoint', 's3ProbeUrl', 'keycloakProbeUrl', 'allowedOrigin']) {
     const f = FIELDS.find(f => f.key === key);
     if (!active(f, form) || !form[key]) continue;
     try {
       const url = new URL(form[key]);
       if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error();
+      if (key === 'chatOrigin' && (url.protocol !== 'https:' || url.pathname !== '/' || url.search || url.hash)) error(key, '请填写 HTTPS 来源，不含路径或参数');
       if (['authority', 'metadataAddress'].includes(key) && url.protocol !== 'https:') error(key, `${f.label}需使用 HTTPS`);
     } catch { error(key, `${f.label}需为完整 HTTP(S) 地址`); }
   }
   if (new Set(['chatPort', 'routerPort', 'enginePort'].map(key => form[key])).size !== 3) error('chatPort', 'Chat、Router、Engine 入口端口不能重复');
   const files = FILES.map(file => ({ ...file, lines: [`# ${file.path}`, '# 由 OpenAgent 部署向导生成；含凭据，请限制访问权限，切勿提交 Git。', ''] }));
   const append = (id, env, value) => files.find(f => f.id === id).lines.push(`${env}=${quoteEnv(value)}`);
+  if (form.authMode === 'JwtBearer') {
+    append('chat', 'PORT', '80');
+    append('chat', 'ROUTER_URL', 'http://router:5001');
+    append('chat', 'OIDC_ISSUER', form.authority);
+  }
   if (!['pgHost', 'pgPort', 'pgDatabase', 'pgUser', 'pgPassword', 'pgSslMode'].some(k => invalidKeys.has(k))) append('engine', 'ConnectionStrings__OpenAgentDatabase', postgresConnection(form));
   if (!['redisHost', 'redisPort', 'redisUser', 'redisPassword', 'redisDatabase'].some(k => invalidKeys.has(k))) append('shared', 'ConnectionStrings__Redis', redisConnection(form));
-  append('shared', 'Authentication__EnableKeycloak', form.authMode === 'JwtBearer' && form.enableKeycloak);
   for (const f of FIELDS) {
-    if (!f.env || f.key === 'enableKeycloak' || !active(f, form) || invalidKeys.has(f.key)) continue;
+    if (!f.env || !active(f, form) || invalidKeys.has(f.key)) continue;
     const value = form[f.key];
     if (value === '' && !f.required) continue;
     if (f.omitDefault && String(value) === String(f.default ?? false)) continue;

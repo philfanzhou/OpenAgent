@@ -39,6 +39,9 @@ services:
       retries: 30
 
   chat:
+    env_file:
+      - path: ./chat/.env
+        required: false
     image: openagent-chat:latest
     depends_on:
       router:

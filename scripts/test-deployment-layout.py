@@ -38,17 +38,21 @@ class DeploymentLayoutTests(DeploymentFixture):
         engine, router = [services[name]['environment'] for name in ('engine', 'router')]
         self.assertEqual(set(services), {'engine', 'router', 'chat'})
         for key in ('ASPNETCORE_ENVIRONMENT', 'ConnectionStrings__Redis', 'Authentication__Authority',
-                    'Authentication__Audience', 'Authentication__ClientId'):
+                    'Authentication__Audience'):
             self.assertEqual(engine[key], router[key])
         self.assertIn('Password=test-postgres-$literal#value', engine['ConnectionStrings__OpenAgentDatabase'])
         self.assertEqual(engine['Authentication__Mode'], 'JwtBearer')
-        self.assertEqual(engine['Authentication__EnableKeycloak'], 'true')
         self.assertEqual(engine['Authentication__MetadataAddress'], router['Authentication__MetadataAddress'])
         self.assertTrue(engine['Authentication__MetadataAddress'].startswith('https://'))
         self.assertNotIn('Cors__AllowedOrigins__0', engine)
         self.assertNotIn('ConnectionStrings__OpenAgentDatabase', router)
         self.assertNotIn('FileAssets__ObjectStorage__SecretKey', router)
-        self.assertFalse(services['chat'].get('environment'))
+        chat = services['chat']['environment']
+        self.assertEqual(chat['OIDC_ISSUER'], router['Authentication__Authority'])
+        self.assertEqual(chat['ROUTER_URL'], 'http://router:5001')
+        self.assertNotIn('ConnectionStrings__Redis', chat)
+        self.assertNotIn('OIDC_CLIENT_ID', router)
+        self.assertNotIn('OIDC_CLIENT_ID', engine)
         self.assertFalse(any('SECRET' in key or 'PASSWORD' in key for key in self.config('nginx')['services']['nginx']['environment']))
 
     def test_runtime_overrides_remain_supported(self):
@@ -108,13 +112,14 @@ class DeploymentLayoutTests(DeploymentFixture):
 
     def test_basic_configuration_can_be_shared_explicitly(self):
         with (self.tmp / 'openagent/.env').open('a') as stream:
-            stream.write('\nAuthentication__Mode=Basic\nAuthentication__EnableKeycloak=false\n'
+            stream.write('\nAuthentication__Mode=Basic\n'
                          'Authentication__BasicPassword=test-basic-password\n')
-        for service in self.config('openagent')['services'].values():
-            env = service.get('environment', {})
-            if env:
-                self.assertEqual(env['Authentication__Mode'], 'Basic')
-                self.assertEqual(env['Authentication__BasicPassword'], 'test-basic-password')
+        services = self.config('openagent')['services']
+        for name in ('engine', 'router'):
+            env = services[name]['environment']
+            self.assertEqual(env['Authentication__Mode'], 'Basic')
+            self.assertEqual(env['Authentication__BasicPassword'], 'test-basic-password')
+        self.assertNotIn('Authentication__BasicPassword', services['chat']['environment'])
 
 
 BACKEND = '''import http.server, os, threading, time

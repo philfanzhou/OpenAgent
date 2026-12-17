@@ -3,8 +3,7 @@ namespace OpenAgent.Engine.Hosting.Authentication;
 /// <summary>
 /// Tracks consecutive login failures per username and applies a temporary
 /// lockout once the configured threshold is reached. Implementations must be
-/// thread safe; register as a singleton so all authentication entry points
-/// (token endpoint and Basic handler) share the same counters.
+/// thread safe so Basic requests within one host share the same counters.
 /// </summary>
 public interface ILoginThrottle
 {
