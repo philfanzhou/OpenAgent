@@ -30,7 +30,13 @@ Keycloak 容器内 HTTPS 端口固定为 `8443`，Router/Engine 仍通过容器�
 
 Realm、OIDC Client、API audience、`tenant_id` claim 和 Organization 能力由 [openagent-realm.json](../../deploy/infrastructure/keycloak/realm/openagent-realm.json) 导入；用户、密码、邮箱和租户组织由业务管理员手动维护。
 
-当前仓库没有独立的 User Profile JSON；Realm 导入文件只负责 Realm、Client、Claim Mapper 和 Organization 能力。用户属性与租户组织由业务管理员按实际 Keycloak 策略维护。
+在 Realm Settings → User Profile 中定义单值字符串属性 `tenant_id`，只允许管理员编辑。管理员为每个用户设置该值，禁止用户通过注册或个人资料自行切换租户。Chat 客户端的 `tenant-id` 映射器从该属性读取租户，无默认值。
+
+### 已有 Realm 迁移
+
+首次导入以外，重启不会覆盖已有 Realm。先备份现有配置，核对用户、组织和历史业务数据的租户归属，逐个补齐用户属性。然后在 `openagent-chat` 的专属客户端范围中，将原固定声明映射器替换为 **User Attribute**。User Attribute 和 Token Claim Name 都填写 `tenant_id`，类型选 String，关闭多值，启用 Access Token、ID Token 和 UserInfo。确认没有其他映射器继续发放固定的 `tenant_id` 或冲突的 `tid`。
+
+安排用户重新登录，并在旧令牌失效后验证不同租户账号的访问范围。配置变更不会改写已签发的令牌，也不会迁移历史数据。
 
 停止应用时只删除应用容器，不影响 PostgreSQL、Redis、MinIO 数据：
 
@@ -61,7 +67,7 @@ Authentication__MetadataAddress=https://openagent-infrastructure-keycloak-1:8443
 - `Authentication__Audience` 指定 API 的 JWT 受众。
 - 共享配置 `Authentication__Authority` 是浏览器使用的公开 Issuer 地址；`Authentication__MetadataAddress` 是 Engine/Router 访问 discovery 的服务端地址。
 - Engine 和 Router 固定解析认证 token 中的租户 claim，并在 Agent/管理接口缺少租户时拒绝请求，不提供关闭租户隔离的配置。
-- 本地 Realm 已启用 Keycloak Organization。创建用户时，需要在用户属性中设置 `tenant_id`，并将用户加入同名 Organization；申请 `organization` scope 后，访问令牌会包含对应的 `tenant_id` 和 `organization` claim。
+- 本地 Realm 已启用 Organization。`organization` scope 可提供组织信息，租户声明由独立的用户属性映射器生成。
 - 邮箱由 Keycloak 用户资料维护，并通过 OIDC `email` scope 返回。
 
 退出登录会调用 Keycloak 的 OIDC end-session endpoint，并在下一次登录时发送 `prompt=login`，避免浏览器保留 Keycloak SSO 会话导致“退出后直接进入”。
@@ -83,4 +89,4 @@ curl -i http://localhost:55011/api/v1/agent/me
 
 第二个请求应为 `401`。在管理台手动创建用户和 Organization 后，浏览器登录应显示 JWT 中配置的用户名、邮箱和租户。
 
-手动创建时，用户属性 `tenant_id`、Organization 属性 `tenant_id` 和 Organization alias 应保持一致；否则 OpenAgent 会因为缺少可信租户 Claim 拒绝 Agent/管理请求。
+使用组织管理时，管理员应核对用户属性与组织归属。平台依据令牌中的 `tenant_id` 或 `tid` 授权，不自动比对 Organization alias。缺少可信租户声明时，Router 对 Agent 和管理请求返回 403。

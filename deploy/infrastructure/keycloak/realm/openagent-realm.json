@@ -49,10 +49,11 @@
         {
           "name": "tenant-id",
           "protocol": "openid-connect",
-          "protocolMapper": "oidc-hardcoded-claim-mapper",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
           "config": {
             "claim.name": "tenant_id",
-            "claim.value": "development",
+            "user.attribute": "tenant_id",
+            "multivalued": "false",
             "jsonType.label": "String",
             "id.token.claim": "true",
             "access.token.claim": "true",

@@ -1,4 +1,5 @@
 """Compose layout checks; OPENAGENT_TEST_NGINX=1 additionally runs isolated Docker checks."""
+import json
 import os
 from pathlib import Path
 import runpy
@@ -15,6 +16,19 @@ _helpers = runpy.run_path(str(Path(__file__).with_name('test-deployment-scripts.
 DeploymentFixture = _helpers['DeploymentFixture']
 REAL_DOCKER = _helpers['REAL_DOCKER']
 clean_environment = _helpers['clean_environment']
+
+
+class KeycloakRealmTests(unittest.TestCase):
+    def test_chat_tenant_claim_uses_user_attribute_without_fallback(self):
+        path = Path(__file__).resolve().parents[1] / 'deploy/infrastructure/keycloak/realm/openagent-realm.json'
+        realm = json.loads(path.read_text())
+        chat = next(client for client in realm['clients'] if client['clientId'] == 'openagent-chat')
+        mapper, = [m for m in chat['protocolMappers'] if m['config'].get('claim.name') == 'tenant_id']
+        self.assertEqual(mapper['protocolMapper'], 'oidc-usermodel-attribute-mapper')
+        self.assertEqual(mapper['config']['user.attribute'], 'tenant_id')
+        self.assertEqual(mapper['config']['access.token.claim'], 'true')
+        self.assertEqual(mapper['config']['multivalued'], 'false')
+        self.assertNotIn('claim.value', mapper['config'])
 
 
 @unittest.skipUnless(REAL_DOCKER, 'requires Docker Compose CLI')
