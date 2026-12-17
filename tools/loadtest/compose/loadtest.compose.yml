@@ -23,7 +23,6 @@ x-engine-environment: &engine-environment
   FileAssets__ObjectStorage__ForcePathStyle: "true"
   FileAssets__ObjectStorage__AccessKey: loadtest
   FileAssets__ObjectStorage__SecretKey: loadtest-secret
-  Engine__AllowMockAgent: "true"
   Authentication__AllowDevelopmentAnonymous: "true"
   Authentication__Mode: Basic
   Authentication__EnableKeycloak: "false"

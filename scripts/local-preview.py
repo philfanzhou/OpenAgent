@@ -89,9 +89,7 @@ def start(args):
     env = dict(os.environ, ASPNETCORE_ENVIRONMENT='Development', ASPNETCORE_URLS=backend_url,
                OpenCode__Executable=executable, Cors__AllowedOrigins__0=web_url,
                ConnectionStrings__Redis='', ConnectionStrings__OpenAgentDatabase=connection,
-               LocalDevelopment__FileStorageRoot=str(data_root / 'objects'),
-               VITE_OPENAGENT_CONNECTION_MODE='engine',
-               VITE_OPENAGENT_ROUTER_BASE_URL=backend_url, VITE_OPENAGENT_ENGINE_BASE_URL=backend_url)
+               LocalDevelopment__FileStorageRoot=str(data_root / 'objects'))
     processes = []
     handles = []
     try:

@@ -32,7 +32,6 @@ services:
       FileAssets__ObjectStorage__AccessKey: ${OPENAGENT_S3_ACCESS_KEY:-openagent}
       FileAssets__ObjectStorage__SecretKey: ${OPENAGENT_S3_SECRET_KEY:-openagent-secret}
       FileAssets__Share__PublicBaseUrl: ${OPENAGENT_SHARE_PUBLIC_BASE_URL:-}
-      Engine__AllowMockAgent: "true"
       Heartbeat__AdvertisedHost: preview-engine-${PREVIEW_SLUG:-dev}
       Heartbeat__AdvertisedPort: "5208"
       Authentication__AllowDevelopmentAnonymous: "${PREVIEW_ALLOW_ANONYMOUS:-true}"
