@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Authorization;
 using System.IdentityModel.Tokens.Jwt;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
@@ -30,9 +31,19 @@ internal static class AgentAuthenticationExtensions
             .Validate(
                 value => value.ClockSkewSeconds is >= 0 and <= 300,
                 "Authentication ClockSkewSeconds must be between 0 and 300.")
+            .Validate(
+                value => value.LoginMaxFailures is >= 1 and <= 100,
+                "Authentication LoginMaxFailures must be between 1 and 100.")
+            .Validate(
+                value => value.LoginLockoutSeconds is >= 1 and <= 86400,
+                "Authentication LoginLockoutSeconds must be between 1 and 86400.")
             .ValidateOnStart();
         services.AddSingleton<IValidateOptions<AgentAuthenticationOptions>>(provider =>
             new AgentAuthenticationOptionsValidator(provider.GetService<IHostEnvironment>()));
+        // Shared singleton: the password token endpoint and the Basic
+        // authentication handler both count failures against it. Engine and
+        // Router both register this through AddAgentHost/AddAgentAuthentication.
+        services.TryAddSingleton<ILoginThrottle>(new MemoryLoginThrottle(options));
 
         string primaryScheme = options.Mode == AgentAuthenticationMode.Basic
             ? BasicAuthenticationHandler.SchemeName

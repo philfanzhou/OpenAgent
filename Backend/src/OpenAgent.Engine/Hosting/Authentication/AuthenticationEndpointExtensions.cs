@@ -67,11 +67,25 @@ public static class AuthenticationEndpointExtensions
                         "username_and_password_required", context));
                 }
 
+                // Shared singleton with the Basic authentication handler so
+                // every failed attempt counts toward the lockout.
+                ILoginThrottle? throttle = context.RequestServices.GetService<ILoginThrottle>();
+                if (throttle is not null
+                    && throttle.IsLockedOut(request.Username, out TimeSpan retryAfter))
+                {
+                    SetRetryAfterHeader(context, retryAfter);
+                    return TypedResults.Problem(AgentProblemDetails.AuthenticationRequired(
+                        LockedOutMessage(retryAfter), context));
+                }
+
                 if (!BasicCredentials.IsValid(request.Username, request.Password, options))
                 {
+                    throttle?.RecordFailure(request.Username);
                     return TypedResults.Problem(AgentProblemDetails.AuthenticationRequired(
                         "Invalid username or password.", context));
                 }
+
+                throttle?.RecordSuccess(request.Username);
 
                 string basicCredential = Convert.ToBase64String(
                     Encoding.UTF8.GetBytes($"{request.Username}:{request.Password}"));
@@ -88,4 +102,14 @@ public static class AuthenticationEndpointExtensions
 
         return endpoints;
     }
+
+    internal static void SetRetryAfterHeader(HttpContext context, TimeSpan retryAfter)
+    {
+        int seconds = Math.Max(1, (int)Math.Ceiling(retryAfter.TotalSeconds));
+        context.Response.Headers["Retry-After"] = seconds.ToString();
+    }
+
+    internal static string LockedOutMessage(TimeSpan retryAfter) =>
+        $"Account temporarily locked due to repeated login failures. Retry after "
+        + $"{Math.Max(1, (int)Math.Ceiling(retryAfter.TotalSeconds))} seconds.";
 }
