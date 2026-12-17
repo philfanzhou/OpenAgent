@@ -5,6 +5,8 @@ services:
     restart: unless-stopped
     env_file:
       - ./.env
+    environment:
+      OPENAGENT_CHAT_MODE: ${OPENAGENT_CHAT_MODE:-legacy}
     ports:
       - "${OPENAGENT_CHAT_PORT}:8081"
       - "${OPENAGENT_ROUTER_PORT}:8082"

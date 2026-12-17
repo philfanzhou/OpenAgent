@@ -1,4 +1,5 @@
 """Compose layout checks; OPENAGENT_TEST_NGINX=1 additionally runs isolated Docker checks."""
+import json
 import os
 from pathlib import Path
 import runpy
@@ -19,6 +20,36 @@ clean_environment = _helpers['clean_environment']
 
 @unittest.skipUnless(REAL_DOCKER, 'requires Docker Compose CLI')
 class DeploymentLayoutTests(DeploymentFixture):
+    def test_bff_override_keeps_secrets_on_chat_and_uses_public_share_origin(self):
+        with (self.tmp / 'openagent/chat/.env').open('a') as stream:
+            stream.write('\nOIDC_CLIENT_SECRET=fixture-bff-secret\n')
+        compose = self.tmp / 'openagent'
+        environment = {
+            **clean_environment(),
+            'OPENAGENT_CHAT_MODE': 'bff',
+            'OPENAGENT_CHAT_BFF_IMAGE': 'openagent-chat:verified-bff',
+            'OPENAGENT_CHAT_PUBLIC_ORIGIN': 'https://chat.example.test',
+        }
+        output = subprocess.check_output(
+            [REAL_DOCKER, 'compose', '--env-file', str(compose / '.env'), '--file',
+             str(compose / 'docker-compose.yml'), '--file', str(compose / 'docker-compose.bff.yml'),
+             'config', '--format', 'json'], env=environment, text=True)
+        services = json.loads(output)['services']
+        self.assertEqual(services['chat']['image'], 'openagent-chat:verified-bff')
+        self.assertEqual(services['chat']['deploy']['replicas'], 1)
+        env = services['chat']['environment']
+        self.assertEqual((env['PORT'], env['PUBLIC_ORIGIN'], env['ROUTER_URL'], env['DEV_BASIC']),
+                         ('8080', 'https://chat.example.test', 'http://router:5001', 'false'))
+        self.assertEqual(env['OIDC_CLIENT_SECRET'], 'fixture-bff-secret')
+        self.assertNotIn('OIDC_CLIENT_SECRET', services['engine']['environment'])
+        self.assertNotIn('OIDC_CLIENT_SECRET', services['router']['environment'])
+        self.assertEqual(services['engine']['environment']['FileAssets__Share__PublicBaseUrl'],
+                         'https://chat.example.test')
+        nginx = self.config('nginx', environment)['services']['nginx']['environment']
+        self.assertEqual(nginx['OPENAGENT_CHAT_MODE'], 'bff')
+        self.assertNotIn('OIDC_CLIENT_SECRET', nginx)
+        self.assertEqual(self.config('openagent')['services']['chat']['image'], 'openagent-chat:latest')
+
     def test_names_and_images_ignore_old_environment_overrides(self):
         overrides = {name: 'ignored-override' for name in (
             'OPENAGENT_COMPOSE_PROJECT', 'OPENAGENT_NGINX_PROJECT', 'OPENAGENT_NGINX_NETWORK',

@@ -39,11 +39,11 @@ services:
       Authentication__Mode: ${OPENAGENT_AUTH_MODE:-Basic}
       Authentication__EnableKeycloak: "${OPENAGENT_AUTH_ENABLE_KEYCLOAK:-false}"
       Authentication__EnableApiKey: "${OPENAGENT_AUTH_ENABLE_API_KEY:-false}"
-      Authentication__Authority: http://localhost:${OPENAGENT_KEYCLOAK_PORT:-58081}/realms/openagent
-      Authentication__MetadataAddress: http://host.docker.internal:${OPENAGENT_KEYCLOAK_PORT:-58081}/realms/openagent/.well-known/openid-configuration
+      Authentication__Authority: ${OPENAGENT_PREVIEW_CHAT_OIDC_ISSUER:-http://localhost:${OPENAGENT_KEYCLOAK_PORT:-58081}/realms/openagent}
+      Authentication__MetadataAddress: ${OPENAGENT_AUTH_METADATA_ADDRESS:-http://host.docker.internal:${OPENAGENT_KEYCLOAK_PORT:-58081}/realms/openagent/.well-known/openid-configuration}
       Authentication__Audience: openagent-api
       Authentication__ClientId: openagent-chat
-      Authentication__RequireHttpsMetadata: "false"
+      Authentication__RequireHttpsMetadata: "${OPENAGENT_AUTH_REQUIRE_HTTPS_METADATA:-false}"
       Authentication__ClockSkewSeconds: "60"
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -86,11 +86,11 @@ services:
       Authentication__Mode: ${OPENAGENT_AUTH_MODE:-Basic}
       Authentication__EnableKeycloak: "${OPENAGENT_AUTH_ENABLE_KEYCLOAK:-false}"
       Authentication__EnableApiKey: "${OPENAGENT_AUTH_ENABLE_API_KEY:-false}"
-      Authentication__Authority: http://localhost:${OPENAGENT_KEYCLOAK_PORT:-58081}/realms/openagent
-      Authentication__MetadataAddress: http://host.docker.internal:${OPENAGENT_KEYCLOAK_PORT:-58081}/realms/openagent/.well-known/openid-configuration
+      Authentication__Authority: ${OPENAGENT_PREVIEW_CHAT_OIDC_ISSUER:-http://localhost:${OPENAGENT_KEYCLOAK_PORT:-58081}/realms/openagent}
+      Authentication__MetadataAddress: ${OPENAGENT_AUTH_METADATA_ADDRESS:-http://host.docker.internal:${OPENAGENT_KEYCLOAK_PORT:-58081}/realms/openagent/.well-known/openid-configuration}
       Authentication__Audience: openagent-api
       Authentication__ClientId: openagent-chat
-      Authentication__RequireHttpsMetadata: "false"
+      Authentication__RequireHttpsMetadata: "${OPENAGENT_AUTH_REQUIRE_HTTPS_METADATA:-false}"
       Authentication__ClockSkewSeconds: "60"
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -113,8 +113,17 @@ services:
     depends_on:
       router:
         condition: service_healthy
+    environment:
+      PORT: "${PREVIEW_CHAT_INTERNAL_PORT:-80}"
+      PUBLIC_ORIGIN: ${OPENAGENT_PREVIEW_CHAT_PUBLIC_ORIGIN:-}
+      ROUTER_URL: http://router:5001
+      DEV_BASIC: "false"
+      OIDC_ISSUER: ${OPENAGENT_PREVIEW_CHAT_OIDC_ISSUER:-}
+      OIDC_CLIENT_ID: ${OPENAGENT_PREVIEW_CHAT_OIDC_CLIENT_ID:-}
+      OIDC_CLIENT_SECRET: ${OPENAGENT_PREVIEW_CHAT_OIDC_CLIENT_SECRET:-}
+      OIDC_SCOPES: ${OPENAGENT_PREVIEW_CHAT_OIDC_SCOPES:-openid profile email}
     ports:
-      - "${PREVIEW_CHAT_PORT:-8090}:80"
+      - "${PREVIEW_CHAT_BIND_ADDRESS:-0.0.0.0}:${PREVIEW_CHAT_PORT:-8090}:${PREVIEW_CHAT_INTERNAL_PORT:-80}"
 
 networks:
   preview-redis:

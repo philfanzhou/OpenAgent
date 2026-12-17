@@ -18,7 +18,8 @@ PREVIEW_DIR=".preview"
 LOCK_FILE="$PREVIEW_DIR/lock"
 ALLOC_FILE="$PREVIEW_DIR/allocations"
 COMPOSE_FILE="deploy/openagent/preview.compose.yml"
-OPENAGENT_CHAT_REF="$(cat deploy/openagent/chat-image)"
+explicit_chat_image="${OPENAGENT_CHAT_REF:-}"
+OPENAGENT_CHAT_REF="${OPENAGENT_CHAT_REF:-$(cat deploy/openagent/chat-image)}"
 export OPENAGENT_CHAT_REF
 
 # 端口区间（避开主实例 engine 5208 / router 5001 / chat 8081）
@@ -90,7 +91,7 @@ PREVIEW_REDIS_DB=$redis_db
 OPENAGENT_POSTGRES_PORT=$pg_port
 OPENAGENT_MINIO_PORT=$minio_port
 OPENAGENT_OTLP_ENDPOINT=http://host.docker.internal:4317
-OPENAGENT_SHARE_PUBLIC_BASE_URL=http://localhost:$engine_port
+OPENAGENT_SHARE_PUBLIC_BASE_URL=${OPENAGENT_SHARE_PUBLIC_BASE_URL:-http://localhost:$engine_port}
 EOF
 }
 
@@ -114,6 +115,24 @@ used_ports() { awk -F'\t' -v c="$1" 'NR>0 {print $c}' "$ALLOC_FILE" 2>/dev/null 
 cmd_up() {
   local slug="$2"
   validate_slug "$slug"
+  local chat_probe=/ chat_origin=''
+  case "${OPENAGENT_PREVIEW_CHAT_MODE:-legacy}" in
+    legacy) ;;
+    bff)
+      [[ -n "$explicit_chat_image" && -n "${OPENAGENT_PREVIEW_CHAT_OIDC_CLIENT_ID:-}" ]] \
+        || die 'BFF preview requires OPENAGENT_CHAT_REF and an OIDC client ID'
+      [[ "${OPENAGENT_PREVIEW_CHAT_PUBLIC_ORIGIN:-}" =~ ^https://[^/?#@[:space:]]+/?$ && "${OPENAGENT_PREVIEW_CHAT_OIDC_ISSUER:-}" == https://* ]] \
+        || die 'BFF preview requires a public HTTPS Chat origin and HTTPS OIDC issuer'
+      chat_origin="${OPENAGENT_PREVIEW_CHAT_PUBLIC_ORIGIN%/}"
+      chat_probe=/bff/live
+      export PREVIEW_CHAT_INTERNAL_PORT=8080 PREVIEW_CHAT_BIND_ADDRESS=127.0.0.1
+      export OPENAGENT_AUTH_MODE=JwtBearer OPENAGENT_AUTH_ENABLE_KEYCLOAK=true
+      export PREVIEW_ALLOW_ANONYMOUS=false OPENAGENT_AUTH_REQUIRE_HTTPS_METADATA=true
+      export OPENAGENT_AUTH_METADATA_ADDRESS="${OPENAGENT_AUTH_METADATA_ADDRESS:-${OPENAGENT_PREVIEW_CHAT_OIDC_ISSUER%/}/.well-known/openid-configuration}"
+      export OPENAGENT_SHARE_PUBLIC_BASE_URL="$chat_origin"
+      ;;
+    *) die 'OPENAGENT_PREVIEW_CHAT_MODE must be legacy or bff' ;;
+  esac
   local opencode_version_file opencode_version
   opencode_version_file="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)/Backend/opencode.version"
   [[ -f "$opencode_version_file" ]] || die "OpenCode version file does not exist: $opencode_version_file"
@@ -158,16 +177,16 @@ cmd_up() {
 
   local i
   for i in $(seq 1 90); do
-    curl -sf -o /dev/null "http://localhost:$chat_port/" && break
+    curl -sf -o /dev/null "http://127.0.0.1:$chat_port$chat_probe" && break
     sleep 2
   done
-  curl -sf -o /dev/null "http://localhost:$chat_port/" \
-    || die "预览 chat 未就绪: http://localhost:$chat_port"
+  curl -sf -o /dev/null "http://127.0.0.1:$chat_port$chat_probe" \
+    || die "预览 chat 未就绪: http://127.0.0.1:$chat_port$chat_probe"
 
   cat <<EOF
 
 ==> 预览就绪: '$slug'
-  预览(前端): http://localhost:${chat_port}
+  预览(前端): ${chat_origin:-http://localhost:${chat_port}}
   Router:     http://localhost:${router_port}
   Engine:     http://localhost:${engine_port}
   Ready 检查: http://localhost:${engine_port}/health/ready

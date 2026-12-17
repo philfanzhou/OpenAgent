@@ -1,0 +1,16 @@
+# Coupled with OPENAGENT_CHAT_MODE=bff in deploy/nginx/.env.
+services:
+  engine:
+    environment:
+      FileAssets__Share__PublicBaseUrl: ${OPENAGENT_CHAT_PUBLIC_ORIGIN:?Set the public HTTPS Chat origin}
+  chat:
+    image: ${OPENAGENT_CHAT_BFF_IMAGE:?Set the tested Chat BFF image}
+    env_file:
+      - ./chat/.env
+    environment:
+      PORT: "8080"
+      PUBLIC_ORIGIN: ${OPENAGENT_CHAT_PUBLIC_ORIGIN:?Set the public HTTPS Chat origin}
+      ROUTER_URL: http://router:5001
+      DEV_BASIC: "false"
+    deploy:
+      replicas: 1

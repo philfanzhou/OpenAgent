@@ -167,6 +167,38 @@ if args[0] == 'compose':
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(any('openagent-app' in call for call in calls))
 
+    def enable_bff(self):
+        with (self.tmp / 'nginx/.env').open('a') as stream:
+            stream.write('\nOPENAGENT_CHAT_MODE=bff\nOPENAGENT_CHAT_BFF_IMAGE=openagent-chat:verified-bff\n'
+                         'OPENAGENT_CHAT_PUBLIC_ORIGIN=https://chat.example.test\n')
+
+    def test_deploy_bff_switches_both_stacks_and_preserves_legacy_rollback(self):
+        self.enable_bff()
+        result, calls = self.run_script('deploy.sh', 'check')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(any('up' in call for call in calls))
+        self.assertTrue(any('deploy/openagent/docker-compose.bff.yml' in call for call in calls))
+        for action in ('nginx', 'app'):
+            result, calls = self.run_script('deploy.sh', action)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(calls, [])
+        result, calls = self.run_script('deploy.sh', 'all')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len([call for call in calls if 'up' in call]), 2)
+        with (self.tmp / 'nginx/.env').open('a') as stream:
+            stream.write('\nOPENAGENT_CHAT_MODE=legacy\n')
+        result, calls = self.run_script('deploy.sh', 'all')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(any('deploy/openagent/docker-compose.bff.yml' in call for call in calls))
+
+    def test_deploy_bff_rejects_missing_settings_before_docker(self):
+        with (self.tmp / 'nginx/.env').open('a') as stream:
+            stream.write('\nOPENAGENT_CHAT_MODE=bff\n')
+        result, calls = self.run_script('deploy.sh', 'all')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('HTTPS OPENAGENT_CHAT_PUBLIC_ORIGIN', result.stderr)
+        self.assertEqual(calls, [])
+
     def test_nginx_certificate_path_can_be_absolute(self):
         with (self.tmp / 'nginx/.env').open('a') as stream:
             stream.write(f"\nOPENAGENT_TLS_CERT_DIR='{self.tmp / 'nginx/certs'}'\n")

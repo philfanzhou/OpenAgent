@@ -143,3 +143,15 @@ MinIO 启用 TLS 后健康检查与 `minio-init` 建桶仍然可用，TLS 回退
 健康检查命令必须自带超时且总耗时要短于 Docker 的 `timeout`：被超时强杀的 exec 在部分 Docker 版本下会残留 `/run/containerd` 下的文件并耗尽 `/run` 的 inode，表现为全机健康检查失败、容器无法重建（上游 [moby/moby#48908](https://github.com/moby/moby/issues/48908) 未修复）。出现该症状时先用 `df -i /run` 和 `/run/containerd` 下的文件数确认。
 完整变量与默认值见 [环境变量指南](environment-variables.md)，认证见 [Keycloak](../integrations/keycloak.md)，
 遥测见 [可观测性](../overview/Observability.md)，OpenCode 的原生工具与版本验证见 [运行时](../integrations/opencode-runtime.md)。
+
+### 可选：将 Chat 切换到同源 BFF
+
+默认不变：`OPENAGENT_CHAT_MODE=legacy`，静态 Chat 镜像监听 80，原有同源 Router 入口仍可用。启用 BFF 时，使用一套已验收的 **Chat BFF 镜像 + 本仓库部署配置**，不要只换镜像。
+
+1. 保留上一版静态 Chat 镜像与 Nginx 配置。运行 `scripts/deploy.sh init`；在 `deploy/openagent/chat/.env` 填写自己的 `OIDC_ISSUER`、`OIDC_CLIENT_ID`、scopes 与（仅机密客户端需要的）密钥。不要把密钥放进 Nginx 配置。公开 PKCE 客户端不需要密钥。
+2. 在 IdP 注册「公开 Chat HTTPS origin + `/bff/callback`」及同 origin 的退出地址 `/`，并核对刷新令牌和 Router 所需的 audience、租户与角色声明。BFF 机器需能访问该可信 Issuer。Chat 使用 `http://router:5001`，Engine 给新分享生成同一公开地址。只通过这一个真实 HTTPS origin 登录，不用备用域名或者内部端口登录。
+3. 在 `deploy/nginx/.env` 设置 `OPENAGENT_CHAT_MODE=bff`、`OPENAGENT_CHAT_PUBLIC_ORIGIN`（精确到 scheme/host/port）与 `OPENAGENT_CHAT_BFF_IMAGE`（使用已验收的镜像 digest）。先 `scripts/deploy.sh check`，进入维护窗口，再 `scripts/deploy.sh all`。Nginx 将 Chat 入口的页面、`/bff/` 和 `/api/` 一起转给 8080，保留请求 Origin、关闭流和上传缓冲。独立 Router / Engine 入口不变。
+4. 留在维护窗口，验证登录及刷新、发送流式消息和停止、上传、下载、新旧匿名分享和撤销、退出。开启维护页时公开入口会返回 503，需从受控验收入口做 smoke，或在验证窗口暂时移开维护页。只允许一个 BFF 实例；进程重启后需要重新登录。
+5. 回退时把 `OPENAGENT_CHAT_MODE` 改回 `legacy` 并运行 `scripts/deploy.sh all`，恢复 80 与旧同源 Router 路由。之前保留的静态镜像和 Engine 数据卷继续使用；不执行 `down -v`。如变更过外部分享域名，保留旧域名和原下载路由直到链接自然到期。
+
+并行预览默认仍使用原静态镜像。只有明确设置 `OPENAGENT_PREVIEW_CHAT_MODE=bff`、`OPENAGENT_CHAT_REF`、`OPENAGENT_PREVIEW_CHAT_PUBLIC_ORIGIN`、`OPENAGENT_PREVIEW_CHAT_OIDC_ISSUER` 和 `OPENAGENT_PREVIEW_CHAT_OIDC_CLIENT_ID` 时才启用 BFF；机密客户端的密钥由运行环境安全注入 `OPENAGENT_PREVIEW_CHAT_OIDC_CLIENT_SECRET`。BFF 模式将 Chat 宿主端口绑定到回环，并以 `/bff/live` 检查进程。需要预先为该端口配置公开 HTTPS 入口并在 IdP 注册；不要沿用 Basic/匿名预览环境。

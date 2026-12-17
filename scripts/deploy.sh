@@ -9,7 +9,7 @@ action="${1:-all}"
 case "$action" in
   init)
     umask 077
-    for directory in deploy/openagent deploy/openagent/{engine,router} deploy/nginx; do
+    for directory in deploy/openagent deploy/openagent/{engine,router,chat} deploy/nginx; do
       file="$directory/.env"
       if [[ ! -e "$file" && ! -L "$file" ]]; then
         (set -o noclobber; cat "$file.example" > "$file")
@@ -25,13 +25,26 @@ case "$action" in
   *) echo "unknown action: $action" >&2; exit 1 ;;
 esac
 
-if [[ "$action" != app ]]; then
-  [[ -f deploy/nginx/.env ]] || { echo 'Run scripts/deploy.sh init first.' >&2; exit 1; }
-  # Only Nginx's shell-compatible public settings are read for certificate preflight.
-  # Application env_files (connection strings and credentials) are parsed by Compose only.
+if [[ -f deploy/nginx/.env ]]; then
+  # Only this public file is read by the shell. Compose alone reads OIDC secrets.
   set -a
   source deploy/nginx/.env
   set +a
+fi
+export OPENAGENT_CHAT_MODE="${OPENAGENT_CHAT_MODE:-legacy}"
+case "$OPENAGENT_CHAT_MODE" in
+  legacy) ;;
+  bff)
+    [[ "$action" == all || "$action" == check ]] || { echo 'Use scripts/deploy.sh all or check to switch both Chat stacks together.' >&2; exit 1; }
+    [[ "${OPENAGENT_CHAT_PUBLIC_ORIGIN:-}" =~ ^https://[^/?#@[:space:]]+/?$ ]] || { echo 'BFF mode requires an exact HTTPS OPENAGENT_CHAT_PUBLIC_ORIGIN.' >&2; exit 1; }
+    [[ -n "${OPENAGENT_CHAT_BFF_IMAGE:-}" && -f deploy/openagent/chat/.env ]] || { echo 'BFF mode requires a tested image and deploy/openagent/chat/.env.' >&2; exit 1; }
+    export OPENAGENT_CHAT_PUBLIC_ORIGIN="${OPENAGENT_CHAT_PUBLIC_ORIGIN%/}" OPENAGENT_CHAT_BFF_IMAGE
+    ;;
+  *) echo 'OPENAGENT_CHAT_MODE must be legacy or bff.' >&2; exit 1 ;;
+esac
+
+if [[ "$action" != app ]]; then
+  [[ -f deploy/nginx/.env ]] || { echo 'Run scripts/deploy.sh init first.' >&2; exit 1; }
   cert_dir="$OPENAGENT_TLS_CERT_DIR"
   [[ "$cert_dir" = /* ]] || cert_dir="$repo_root/deploy/nginx/$cert_dir"
   [[ -s "$cert_dir/tls.crt" && -s "$cert_dir/tls.key" ]] \
@@ -42,7 +55,11 @@ compose() {
   local stack="$1" project=openagent-app
   shift
   [[ "$stack" != nginx ]] || project=openagent-nginx
-  docker compose --project-name "$project" --env-file "deploy/$stack/.env" --file "deploy/$stack/docker-compose.yml" "$@"
+  local -a files=(--file "deploy/$stack/docker-compose.yml")
+  if [[ "$stack" == openagent && "$OPENAGENT_CHAT_MODE" == bff ]]; then
+    files+=(--file deploy/openagent/docker-compose.bff.yml)
+  fi
+  docker compose --project-name "$project" --env-file "deploy/$stack/.env" "${files[@]}" "$@"
 }
 for stack in "${stacks[@]}"; do compose "$stack" config --quiet; done
 if owner="$(docker network inspect openagent --format '{{index .Labels "com.docker.compose.project"}}/{{index .Labels "com.docker.compose.network"}}' 2>/dev/null)"; then
