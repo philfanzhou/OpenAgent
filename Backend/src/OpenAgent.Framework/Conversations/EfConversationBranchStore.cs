@@ -96,9 +96,10 @@ internal sealed class EfConversationBranchStore(
             {
                 MessageId = Guid.NewGuid().ToString("N"), Sequence = ++sequence, Role = original.Role,
                 Content = original.Content, Timestamp = original.Timestamp, ModelId = original.ModelId, FileIds = ids,
-                Metadata = ids.Length == 0 ? null : new ConversationMessageMetadata
+                Metadata = ids.Length == 0 && original.Metadata?.LlmProfileId == null ? null : new ConversationMessageMetadata
                 {
-                    Files = ids.Select(id => assets[id]).Select(f =>
+                    LlmProfileId = original.Metadata?.LlmProfileId,
+                    Files = ids.Length == 0 ? null : ids.Select(id => assets[id]).Select(f =>
                         new MessageFileMetadata(f.FileId, f.FileName, f.MediaType, f.Length, f.ObjectKey)).ToList()
                 }
             };

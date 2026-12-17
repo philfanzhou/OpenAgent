@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using OpenAgent.Contracts.Conversation;
+using OpenAgent.Contracts.Requests;
 
 namespace OpenAgent.Runtime.OpenCode;
 
@@ -11,6 +12,90 @@ namespace OpenAgent.Runtime.OpenCode;
 /// </summary>
 internal static class OpenCodeSessionDatabase
 {
+    // OpenCode 1.x 的 usage_update 描述上下文占用。以发起 prompt 前的行号为界，
+    // 只累加当前会话本轮新增的模型调用（含工具调用前后的多次推理）。
+    internal static long? LastRow(string database)
+    {
+        try
+        {
+            using SqliteConnection connection = OpenReadOnly(database);
+            using SqliteCommand command = connection.CreateCommand();
+            command.CommandText = "SELECT COALESCE(MAX(rowid), 0) FROM message";
+            return (long?)command.ExecuteScalar();
+        }
+        catch (SqliteException) { return null; }
+    }
+
+    private static SqliteConnection OpenReadOnly(string database)
+    {
+        SqliteConnection connection = new(new SqliteConnectionStringBuilder
+        {
+            DataSource = database, Mode = SqliteOpenMode.ReadOnly, Pooling = false, DefaultTimeout = 1
+        }.ToString());
+        try
+        {
+            connection.Open();
+            return connection;
+        }
+        catch
+        {
+            connection.Dispose();
+            throw;
+        }
+    }
+
+    internal static TokenUsage? ReadUsage(string database, string sessionId, long after)
+    {
+        try
+        {
+            using SqliteConnection connection = OpenReadOnly(database);
+            using SqliteCommand command = connection.CreateCommand();
+            command.CommandText = """
+                SELECT json_extract(data, '$.tokens') FROM message
+                WHERE session_id = $session AND rowid > $after AND json_extract(data, '$.role') = 'assistant'
+                """;
+            command.Parameters.AddWithValue("$session", sessionId);
+            command.Parameters.AddWithValue("$after", after);
+            using SqliteDataReader reader = command.ExecuteReader();
+            int input = 0, output = 0, cached = 0, reasoning = 0, total = 0;
+            checked
+            {
+                while (reader.Read())
+                {
+                    if (reader.IsDBNull(0)) return null;
+                    using JsonDocument document = JsonDocument.Parse(reader.GetString(0));
+                    JsonElement tokens = document.RootElement;
+                    JsonElement cache = tokens.GetProperty("cache");
+                    int read = Count(cache, "read");
+                    int thinking = Count(tokens, "reasoning");
+                    int prompt = Count(tokens, "input") + read + Count(cache, "write");
+                    int completion = Count(tokens, "output") + thinking;
+                    int reported = Count(tokens, "total");
+                    if (reported == 0 || reported != prompt + completion) return null;
+                    input += prompt;
+                    output += completion;
+                    cached += read;
+                    reasoning += thinking;
+                    total += reported;
+                }
+            }
+            return total == 0 ? null : new TokenUsage
+            {
+                PromptTokens = input, CompletionTokens = output, TotalTokens = total,
+                CachedInputTokens = cached, ReasoningTokens = reasoning
+            };
+        }
+        catch (Exception error) when (error is SqliteException or JsonException or InvalidOperationException
+            or KeyNotFoundException or OverflowException or FormatException)
+        {
+            // 原生库不可读或计数不完整时，保留上下文快照，不影响正常回复。
+            return null;
+        }
+
+        static int Count(JsonElement obj, string key) =>
+            obj.GetProperty(key).TryGetInt32(out int count) && count >= 0 ? count : throw new FormatException();
+    }
+
     /// <summary>
     /// 按导出命令相同的 JSON 形状组装结果，再交给既有的解析逻辑，保证两条路径读出同样的摘要。
     /// 文件不存在、表结构不符等情况抛出 <see cref="SqliteException"/>，由调用方决定是否回退到导出命令。

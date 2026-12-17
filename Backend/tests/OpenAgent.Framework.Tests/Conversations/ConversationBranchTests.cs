@@ -106,6 +106,24 @@ public sealed class ConversationBranchTests
     }
 
     [Fact]
+    public async Task BranchReload_RetainsModelChoiceWithoutExecutionMetadata()
+    {
+        await Seed();
+        await using var db = factory.CreateDbContext();
+        var answer = await db.ConversationMessages.SingleAsync(m => m.MessageId == "m5");
+        db.Entry(answer).Property(m => m.MetadataJson).CurrentValue = """{"llmProfileId":"work","reasoning":"private","extensions":{"turnId":"parent"}}""";
+        await db.SaveChangesAsync();
+
+        var result = await Branches().CreateAsync("tenant", "source", new("m5", "branch", Guid.NewGuid()));
+        var branch = await Store(new()).GetRecordAsync("tenant", result.ConversationId!);
+        var metadata = branch!.Messages.Last().Metadata;
+        Assert.Equal("work", metadata?.LlmProfileId);
+        Assert.Null(metadata!.Reasoning);
+        Assert.False(metadata.Extensions?.ContainsKey("turnId") == true);
+        Assert.DoesNotContain("parent", System.Text.Json.JsonSerializer.Serialize(metadata));
+    }
+
+    [Fact]
     public async Task RejectsForeignOwnersToolAnchorsPendingReceiptsAndMissingFiles()
     {
         await Seed();
