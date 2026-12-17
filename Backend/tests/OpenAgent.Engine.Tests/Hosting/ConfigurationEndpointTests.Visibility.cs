@@ -1,3 +1,6 @@
+using OpenAgent.Engine.Config;
+using OpenAgent.Engine.Host.Endpoints.Admin.Mcp;
+using OpenAgent.Engine.Tests.TestDoubles;
 using Microsoft.AspNetCore.Http;
 using System.Net;
 using System.Net.Http.Json;
@@ -40,6 +43,11 @@ public partial class ConfigurationEndpointTests
         builder.Services.AddSingleton(roles.Object);
         builder.Services.AddSingleton(agents.Object);
         builder.Services.AddSingleton(repo.Object);
+        var mcp = new InMemoryMcpConfigRepository();
+        foreach (string name in new[] { "allowed", "hidden", "common", "explicit" })
+            mcp.Seed("t", new McpServerConfig { Name = name, Url = "https://example.test", AgentIds = name == "explicit" ? ["allowed"] : null });
+        builder.Services.AddSingleton<IMcpConfigRepository>(mcp);
+        builder.Services.AddSingleton(new ResourceOwnership(repo.Object, mcp, new InMemorySkillCatalogStore()));
         builder.Services.AddAuthentication("Test").AddScheme<AuthenticationSchemeOptions, TenantAuthenticationHandler>("Test", _ => { });
         builder.Services.AddAuthorization();
         await using var app = builder.Build();
@@ -50,20 +58,18 @@ public partial class ConfigurationEndpointTests
         group.MapGet("/agents", () => "unfiltered");
         group.MapGet("/agents/{agentId}", (string agentId) => agentId);
         group.MapGet("/rag", (string agentId) => agentId);
-        group.MapGet("/mcp", () => Microsoft.AspNetCore.Http.TypedResults.Ok(
-            new[] { new McpServerConfig { Name = "allowed" }, new McpServerConfig { Name = "hidden" } }));
-        group.MapGet("/mcp/{id}/tools", (string id) => id);
-        group.MapDelete("/mcp/{id}", (string id) => id);
+        group.MapMcpConfigurationEndpoints();
         await app.StartAsync();
         using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single() + "/api/v1/admin/") };
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("agents")).StatusCode);
         client.DefaultRequestHeaders.Add("X-Test-Tenant", "t");
         Assert.Equal("allowed", Assert.Single((await client.GetFromJsonAsync<AgentSummary[]>("agents"))!).AgentId);
-        Assert.Equal("allowed", Assert.Single((await client.GetFromJsonAsync<McpServerConfig[]>("mcp"))!).Name);
+        Assert.Equal(["allowed", "common", "explicit"],
+            (await client.GetFromJsonAsync<McpServerConfig[]>("mcp"))!.Select(item => item.Name));
         Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("agents/allowed")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("agents/hidden")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("rag?agentId=hidden")).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("mcp/hidden/tools")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("mcp/hidden/tools")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.DeleteAsync("mcp/allowed")).StatusCode);
     }
 }

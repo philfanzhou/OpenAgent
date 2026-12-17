@@ -83,6 +83,60 @@ public sealed class AgentRuntimeResolverTests
     }
 
     [Fact]
+    public async Task ResolveAsync_NoSelection_PrefersAgentDefaultModelProfile()
+    {
+        AgentConfig config = new()
+        {
+            OpenCode = new OpenCodeConfig
+            {
+                DefaultLlmProfileId = "profile-1",
+                Model = new OpenCodeModelConfig { ModelId = "inline-model", Endpoint = "https://inline.test", ApiKey = "inline-key" }
+            }
+        };
+        AgentRuntimeResolver resolver = CreateResolver(config, Profile());
+
+        AgentRuntimeProfile result = await resolver.ResolveAsync(
+            "agent-1", string.Empty, User(), CancellationToken.None);
+
+        Assert.Equal("profile-1", result.Model.Provider);
+        Assert.Equal("model-1", result.Model.ModelId);
+        Assert.Equal("test-key", result.Model.ApiKey);
+    }
+
+    [Fact]
+    public async Task ResolveAsync_MissingDefaultModelProfile_FallsBackToInlineModel()
+    {
+        // 默认模型连接被删除后引用悬空：回落到内嵌模型，而不是让 Agent 无法执行。
+        AgentConfig config = new()
+        {
+            OpenCode = new OpenCodeConfig
+            {
+                DefaultLlmProfileId = "deleted",
+                Model = new OpenCodeModelConfig { ModelId = "inline-model", Endpoint = "https://inline.test", ApiKey = "inline-key" }
+            }
+        };
+        AgentRuntimeResolver resolver = CreateResolver(config, Profile());
+
+        AgentRuntimeProfile result = await resolver.ResolveAsync(
+            "agent-1", string.Empty, User(), CancellationToken.None);
+
+        Assert.Equal("inline-model", result.Model.ModelId);
+        Assert.Equal("inline-key", result.Model.ApiKey);
+    }
+
+    [Fact]
+    public async Task ResolveAsync_MissingDefaultModelProfileAndNoInlineModel_Throws()
+    {
+        AgentConfig config = new() { OpenCode = new OpenCodeConfig { DefaultLlmProfileId = "deleted" } };
+        AgentRuntimeResolver resolver = CreateResolver(config, Profile());
+
+        AgentException exception = await Assert.ThrowsAsync<AgentException>(
+            () => resolver.ResolveAsync("agent-1", string.Empty, User(), CancellationToken.None));
+
+        Assert.Equal(AgentErrorCode.MissingRequiredField, exception.ErrorCode);
+    }
+
+    [Fact]
     public async Task ResolveAsync_ProfileSelection_OverridesAgentOpenCodeModel()
     {
         AgentConfig config = new()

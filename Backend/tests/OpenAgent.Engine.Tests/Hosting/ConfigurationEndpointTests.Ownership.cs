@@ -1,0 +1,367 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using Moq;
+using OpenAgent.Contracts.Capabilities;
+using OpenAgent.Contracts.Configuration;
+using OpenAgent.Contracts.Models;
+using OpenAgent.Contracts.Responses;
+using OpenAgent.Contracts.Security;
+using OpenAgent.Contracts.Skills;
+using OpenAgent.Engine.Abstractions;
+using OpenAgent.Engine.Config;
+using OpenAgent.Engine.Host.Endpoints.Admin.Skills;
+using OpenAgent.Engine.Host.Endpoints.Agents;
+using OpenAgent.Engine.Host.Extensions;
+using OpenAgent.Engine.Host.Middleware;
+using OpenAgent.Engine.Tests.TestDoubles;
+using Xunit;
+
+namespace OpenAgent.Engine.Tests.Hosting;
+
+public partial class ConfigurationEndpointTests
+{
+    [Fact]
+    public async Task McpRoutes_NewServerIsGenericAndInvisibleServersStayInvisible()
+    {
+        await using OwnershipHost host = await OwnershipHost.StartAsync();
+        host.Agents.Seed("tenant-a", "agent-a");
+        host.Agents.Seed("tenant-a", "agent-b");
+        using HttpResponseMessage created = await host.Client.PutAsJsonAsync("/api/v1/admin/mcp/tools",
+            new McpServerConfig { Name = "tools", Url = "https://tools.test/mcp" });
+        created.EnsureSuccessStatusCode();
+        Assert.Equal([], (await created.Content.ReadFromJsonAsync<McpServerConfig>())!.AgentIds);
+
+        using HttpResponseMessage unknown = await host.Client.PutAsJsonAsync("/api/v1/admin/mcp/tools/agents",
+            new { agentIds = new[] { "missing-agent" } });
+        // 归属只能指向本租户内存在且当前用户有权限的 Agent。
+        Assert.Equal(HttpStatusCode.BadRequest, unknown.StatusCode);
+
+        using HttpResponseMessage assigned = await host.Client.PutAsJsonAsync("/api/v1/admin/mcp/tools/agents",
+            new { agentIds = new[] { "agent-a" } });
+        assigned.EnsureSuccessStatusCode();
+        Assert.Equal(["agent-a"], (await assigned.Content.ReadFromJsonAsync<McpServerConfig>())!.AgentIds);
+
+        using HttpResponseMessage shared = await host.Client.PutAsJsonAsync("/api/v1/admin/mcp/shared",
+            new McpServerConfig { Name = "shared", Url = "https://shared.test/mcp", AgentIds = ["agent-a", "agent-b"] });
+        shared.EnsureSuccessStatusCode();
+        Assert.Equal(["agent-a", "agent-b"], (await shared.Content.ReadFromJsonAsync<McpServerConfig>())!.AgentIds);
+
+        host.Denied.Add("agent-a");
+
+        // agent-a 变为受限后：只归属它的 server 消失、读不到也改不了；共享的 server 仍可见但不带 agent-a。
+        using JsonDocument listed = JsonDocument.Parse(await host.Client.GetStringAsync("/api/v1/admin/mcp"));
+        Assert.Equal("shared", Assert.Single(listed.RootElement.EnumerateArray()).GetProperty("name").GetString());
+        Assert.Equal("agent-b", Assert.Single(listed.RootElement[0].GetProperty("agentIds").EnumerateArray()).GetString());
+        Assert.Equal(HttpStatusCode.NotFound, (await host.Client.GetAsync("/api/v1/admin/mcp/tools")).StatusCode);
+        using HttpResponseMessage unassign = await host.Client.PutAsJsonAsync("/api/v1/admin/mcp/tools/agents",
+            new { agentIds = Array.Empty<string>() });
+        Assert.Equal(HttpStatusCode.NotFound, unassign.StatusCode);
+        using HttpResponseMessage denied = await host.Client.PutAsJsonAsync("/api/v1/admin/mcp/shared/agents",
+            new { agentIds = new[] { "agent-a" } });
+        Assert.Equal(HttpStatusCode.BadRequest, denied.StatusCode);
+    }
+
+    [Fact]
+    public async Task AgentRoutes_PersistDefaultModelAndHideRestrictedAgents()
+    {
+        await using OwnershipHost host = await OwnershipHost.StartAsync();
+        host.Llms.Seed("tenant-a", "primary");
+        host.Agents.Seed("tenant-a", "restricted");
+        host.Denied.Add("restricted");
+        AgentConfigEntity entity = new()
+        {
+            AgentId = "support",
+            Name = "Support",
+            Config = new AgentConfig { OpenCode = new OpenCodeConfig { DefaultLlmProfileId = "primary" } }
+        };
+
+        using HttpResponseMessage saved = await host.Client.PutAsJsonAsync("/api/v1/admin/agents/support/config", entity);
+        saved.EnsureSuccessStatusCode();
+        using JsonDocument config = JsonDocument.Parse(await host.Client.GetStringAsync("/api/v1/admin/agents/support"));
+        Assert.Equal("primary", config.RootElement.GetProperty("config").GetProperty("openCode")
+            .GetProperty("defaultLlmProfileId").GetString());
+
+        entity.Config.OpenCode.DefaultLlmProfileId = "missing";
+        using HttpResponseMessage rejected = await host.Client.PutAsJsonAsync("/api/v1/admin/agents/support/config", entity);
+        Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+
+        using JsonDocument agents = JsonDocument.Parse(await host.Client.GetStringAsync("/api/v1/admin/agents"));
+        JsonElement support = Assert.Single(agents.RootElement.EnumerateArray());
+        Assert.Equal("support", support.GetProperty("agentId").GetString());
+        Assert.Equal("primary", support.GetProperty("defaultLlmProfileId").GetString());
+        Assert.Equal(HttpStatusCode.NotFound, (await host.Client.GetAsync("/api/v1/admin/agents/restricted")).StatusCode);
+        entity.AgentId = "restricted";
+        Assert.Equal(HttpStatusCode.NotFound,
+            (await host.Client.PutAsJsonAsync("/api/v1/admin/agents/restricted/config", entity)).StatusCode);
+    }
+
+    [Fact]
+    public async Task AgentCatalog_ExposesDefaultModelProfile()
+    {
+        await using OwnershipHost host = await OwnershipHost.StartAsync();
+        host.Agents.Seed("tenant-a", "support", config => config.OpenCode.DefaultLlmProfileId = "primary");
+
+        using JsonDocument catalog = JsonDocument.Parse(await host.Client.GetStringAsync("/api/v1/agent/agents"));
+
+        Assert.Equal("primary", Assert.Single(catalog.RootElement.EnumerateArray()).GetProperty("defaultLlmProfileId").GetString());
+    }
+
+    [Fact]
+    public async Task SkillRoutes_UploadWithAgentAndFilterCatalogByAgentAccess()
+    {
+        await using OwnershipHost host = await OwnershipHost.StartAsync();
+        host.Agents.Seed("tenant-a", "agent-a");
+        // 与真实实现一致：上传即写入目录，新 Skill 默认通用。
+        host.Packages.Setup(service => service.UploadAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<string>(), It.IsAny<Stream>(), It.IsAny<CancellationToken>(), It.IsAny<SkillUploadScope>()))
+            .Returns(async (string tenantId, string _, string fileName, string _, Stream _, CancellationToken _, SkillUploadScope scope) =>
+            {
+                SkillInstanceConfig skill = new()
+                {
+                    Id = Path.GetFileNameWithoutExtension(fileName), Name = Path.GetFileNameWithoutExtension(fileName),
+                    TenantId = tenantId, Type = SkillTypes.AgentSkill, AgentIds = scope.AgentId is { } id ? [id] : [], IsClassified = true
+                };
+                await host.Skills.PublishAsync(skill);
+                return new SkillPackageUploadResult(skill);
+            });
+
+        using HttpResponseMessage owned = await host.UploadSkillAsync("lookup.zip", "agent-a");
+        owned.EnsureSuccessStatusCode();
+        Assert.Equal(["agent-a"], (await owned.Content.ReadFromJsonAsync<SkillUploadResponse>())!.Skill!.AgentIds);
+        using HttpResponseMessage generic = await host.UploadSkillAsync("generic.zip");
+        generic.EnsureSuccessStatusCode();
+        Assert.Equal([], (await generic.Content.ReadFromJsonAsync<SkillUploadResponse>())!.Skill!.AgentIds);
+
+        using HttpResponseMessage unassigned = await host.Client.PutAsJsonAsync("/api/v1/admin/skills/lookup/agents",
+            new { agentIds = (string[]?)null });
+        unassigned.EnsureSuccessStatusCode();
+        Assert.Equal([], (await unassigned.Content.ReadFromJsonAsync<SkillInstanceConfig>())!.AgentIds);
+
+        host.Skills.Seed(new SkillInstanceConfig
+        {
+            Id = "hidden", Name = "hidden", TenantId = "tenant-a", Type = SkillTypes.AgentSkill,
+            AgentIds = ["agent-a"], IsClassified = true
+        });
+        host.Denied.Add("agent-a");
+
+        using JsonDocument listed = JsonDocument.Parse(await host.Client.GetStringAsync("/api/v1/admin/skills"));
+        Assert.Equal(["generic", "lookup"], listed.RootElement.EnumerateArray().Select(item => item.GetProperty("skillId").GetString()));
+        using HttpResponseMessage invisible = await host.Client.PutAsJsonAsync("/api/v1/admin/skills/hidden/agents",
+            new { agentIds = Array.Empty<string>() });
+        Assert.Equal(HttpStatusCode.NotFound, invisible.StatusCode);
+        // 归属里有无权限的 Agent 时不能上传给它。
+        using HttpResponseMessage deniedUpload = await host.UploadSkillAsync("denied.zip", "agent-a");
+        Assert.Equal(HttpStatusCode.BadRequest, deniedUpload.StatusCode);
+    }
+
+    [Fact]
+    public async Task RagRoutes_ListInstancesOnlyForAccessibleAgents()
+    {
+        await using OwnershipHost host = await OwnershipHost.StartAsync();
+        host.Agents.Seed("tenant-a", "agent-a",
+            config => config.Rag.Instances.Add(new RagInstanceConfig { Id = "kb-a", Name = "A", ApiKey = "v1.protected" }));
+        host.Agents.Seed("tenant-a", "agent-b",
+            config => config.Rag.Instances.Add(new RagInstanceConfig { Id = "kb-b", Name = "B" }));
+        host.Denied.Add("agent-b");
+
+        using JsonDocument listed = JsonDocument.Parse(await host.Client.GetStringAsync("/api/v1/admin/rag/instances"));
+
+        JsonElement instance = Assert.Single(listed.RootElement.EnumerateArray());
+        Assert.Equal("agent-a", instance.GetProperty("agentId").GetString());
+        Assert.Equal("kb-a", instance.GetProperty("instance").GetProperty("id").GetString());
+        Assert.Equal(string.Empty, instance.GetProperty("instance").GetProperty("apiKey").GetString());
+        Assert.Equal(HttpStatusCode.NotFound,
+            (await host.Client.GetAsync("/api/v1/admin/rag?agentId=agent-b")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound,
+            (await host.Client.DeleteAsync("/api/v1/admin/rag/kb-b?agentId=agent-b")).StatusCode);
+    }
+
+    [Fact]
+    public async Task SharedRag_IsVisibleWithoutDisclosingStorageAgent()
+    {
+        await using OwnershipHost host = await OwnershipHost.StartAsync();
+        host.Agents.Seed("tenant-a", "agent-a", _ => { });
+        host.Agents.Seed("tenant-a", "agent-b", config =>
+        {
+            config.Rag.Instances.Add(new RagInstanceConfig { Id = "shared", AgentIds = ["agent-a", "agent-b"] });
+            config.Rag.Instances.Add(new RagInstanceConfig { Id = "private", AgentIds = ["agent-b"] });
+        });
+        host.Denied.Add("agent-b");
+
+        string json = await host.Client.GetStringAsync("/api/v1/admin/rag/instances");
+        Assert.Contains("shared", json, StringComparison.Ordinal);
+        Assert.DoesNotContain("private", json, StringComparison.Ordinal);
+        Assert.DoesNotContain("agent-b", json, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Catalogs_ExposeOnlyGenericOrIntersectingBindingsEvenWhenNoAgentIsAccessible()
+    {
+        await using OwnershipHost host = await OwnershipHost.StartAsync();
+        host.Agents.Seed("tenant-a", "alpha");
+        host.Agents.Seed("tenant-a", "beta", config =>
+        {
+            config.Rag.Instances.Add(new RagInstanceConfig { Id = "common", AgentIds = [] });
+            config.Rag.Instances.Add(new RagInstanceConfig { Id = "shared", AgentIds = ["alpha", "beta"] });
+            config.Rag.Instances.Add(new RagInstanceConfig { Id = "hidden", AgentIds = ["beta"] });
+        });
+        Dictionary<string, List<string>> scopes = new()
+        {
+            ["common"] = [], ["shared"] = ["alpha", "beta"], ["hidden"] = ["beta"]
+        };
+        foreach (var (id, owners) in scopes)
+        {
+            host.Skills.Seed(new SkillInstanceConfig
+            {
+                Id = id, Name = id, TenantId = "tenant-a", Type = SkillTypes.AgentSkill, AgentIds = owners
+            });
+            using var response = await host.Client.PutAsJsonAsync($"/api/v1/admin/mcp/{id}",
+                new McpServerConfig { Name = id, Url = "https://example.test/mcp", AgentIds = owners });
+            response.EnsureSuccessStatusCode();
+        }
+
+        host.Denied.Add("beta");
+        foreach (string resource in new[] { "skills", "mcp", "rag/instances" })
+        {
+            string url = $"/api/v1/admin/{resource}";
+            string visible = await host.Client.GetStringAsync(url);
+            Assert.Contains("common", visible, StringComparison.Ordinal);
+            Assert.Contains("shared", visible, StringComparison.Ordinal);
+            Assert.DoesNotContain("hidden", visible, StringComparison.Ordinal);
+            Assert.DoesNotContain("beta", visible, StringComparison.Ordinal);
+            host.Denied.Add("alpha");
+            using var generic = JsonDocument.Parse(await host.Client.GetStringAsync(url));
+            Assert.Contains("common", Assert.Single(generic.RootElement.EnumerateArray()).GetRawText(), StringComparison.Ordinal);
+            host.Denied.Remove("alpha");
+        }
+        Assert.Equal(HttpStatusCode.NotFound, (await host.Client.GetAsync("/api/v1/admin/skills/hidden")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await host.Client.GetAsync("/api/v1/admin/skills/hidden/source")).StatusCode);
+    }
+
+    private sealed class OwnershipHost : IAsyncDisposable
+    {
+        private WebApplication? _app;
+
+        internal HttpClient Client { get; } = new() { BaseAddress = new Uri("http://127.0.0.1:1") };
+        internal HashSet<string> Denied { get; } = new(StringComparer.Ordinal);
+        internal InMemoryAgentConfigRepository Agents { get; } = new();
+        internal InMemorySkillCatalogStore Skills { get; } = new();
+        internal InMemoryLlmConfigRepository Llms { get; } = new();
+        internal Mock<ISkillPackageManagementService> Packages { get; } = new();
+
+        internal static async Task<OwnershipHost> StartAsync()
+        {
+            WebApplicationBuilder builder = WebApplication.CreateBuilder();
+            builder.WebHost.UseUrls("http://127.0.0.1:0");
+            builder.Logging.ClearProviders();
+            OwnershipHost host = new();
+            builder.Services.AddSingleton(host.Agents);
+            builder.Services.AddSingleton<IAgentConfigRepository>(host.Agents);
+            builder.Services.AddSingleton(host.Skills);
+            builder.Services.AddSingleton<ISkillCatalogStore>(host.Skills);
+            builder.Services.AddSingleton<ISkillCatalog>(host.Skills);
+            builder.Services.AddSingleton(host.Llms);
+            builder.Services.AddSingleton<ILlmConfigRepository>(host.Llms);
+            builder.Services.AddSingleton(host.Packages.Object);
+            builder.Services.AddSingleton<ISkillPackageManagementService>(host.Packages.Object);
+            InMemoryMcpConfigRepository mcp = new();
+            builder.Services.AddSingleton(mcp);
+            builder.Services.AddSingleton<IMcpConfigRepository>(mcp);
+            builder.Services.AddSingleton(new ResourceOwnership(host.Agents, mcp, host.Skills));
+            ConfigurationService configuration = new(
+                host.Agents, host.Llms, new FakeRedisConnectionProvider { IsAvailable = false },
+                Options.Create(new AgentConfigSourceOptions()),
+                new ConfigurationSecretResolver(new ConfigurationBuilder().Build()),
+                NullLogger<ConfigurationService>.Instance);
+            builder.Services.AddSingleton(configuration);
+            builder.Services.AddSingleton<IAgentConfigProvider>(configuration);
+            builder.Services.AddSingleton<IRoleAccessStore>(new DenyingRoleAccessStore(host.Denied));
+            builder.Services.AddAuthentication("Test")
+                .AddScheme<AuthenticationSchemeOptions, TenantAuthenticationHandler>("Test", _ => { });
+            builder.Services.AddAuthorization();
+            host._app = builder.Build();
+            host._app.UseAuthentication();
+            host._app.UseAuthorization();
+            host._app.UseMiddleware<AgentUserContextMiddleware>();
+            host._app.MapConfigurationEndpoints();
+            host._app.MapManagementEndpoints();
+            host._app.MapGroup("/api/v1/agent").RequireAuthorization().MapAgentCatalog();
+            await host._app.StartAsync();
+            host.Client.BaseAddress = new Uri(host._app.Urls.Single());
+            host.Client.DefaultRequestHeaders.Add("X-Test-Tenant", "tenant-a");
+            return host;
+        }
+
+        internal async Task<HttpResponseMessage> UploadSkillAsync(string fileName, string? agentId = null)
+        {
+            using MultipartFormDataContent form = new();
+            if (agentId != null)
+            {
+                form.Add(new StringContent(agentId), "agentId");
+            }
+            form.Add(new StringContent("name: x\ndescription: x\n---\n# x"), "file", fileName);
+            return await Client.PostAsync("/api/v1/admin/skills/packages", form);
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            Client.Dispose();
+            if (_app != null)
+            {
+                await _app.DisposeAsync();
+            }
+        }
+    }
+
+    private sealed class DenyingRoleAccessStore(HashSet<string> denied) : IRoleAccessStore
+    {
+        public Task<IReadOnlyList<string>> FindDeniedAgentsAsync(
+            string tenantId, SsoIdentity? identity, string[] agentIds, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<string>>(agentIds.Where(denied.Contains).ToArray());
+
+        public Task<bool> RegisterSsoUserAsync(string tenantId, SsoIdentity identity, string username, string? email = null,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        public Task<bool> IsAdministratorAsync(string tenantId, SsoIdentity identity,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        public Task<UserRolePage> ListUsersAsync(string tenantId, string? search, Guid? roleId, bool unassigned, int skip,
+            int take, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        public Task<UserRoleSummary> SummarizeUsersAsync(string tenantId, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<IReadOnlyList<AccessRole>> ListRolesAsync(string tenantId, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<IReadOnlyList<AgentRolePolicy>> ListPoliciesAsync(string tenantId,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        public Task<AccessRole?> CreateRoleAsync(string tenantId, string name, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<RoleAccessWriteResult> SetUserRoleAsync(string tenantId, Guid userId, Guid? roleId, long expectedRevision,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        public Task<RoleAccessWriteResult> CreateInvitationAsync(string tenantId, string login, Guid roleId,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        public Task<RoleAccessWriteResult> SetInvitationRoleAsync(string tenantId, Guid invitationId, Guid roleId,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        public Task<bool> DeleteInvitationAsync(string tenantId, Guid invitationId,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        public Task<RoleAccessWriteResult> SavePolicyAsync(string tenantId, AgentRolePolicy policy,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    }
+}

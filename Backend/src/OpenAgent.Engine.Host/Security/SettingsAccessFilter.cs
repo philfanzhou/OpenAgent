@@ -6,8 +6,6 @@ using OpenAgent.Engine.Host.Middleware;
 
 namespace OpenAgent.Engine.Host.Security;
 
-internal sealed record SettingsVisibility(HashSet<string> DeniedAgents);
-
 /// <summary>Settings and chat share the tenant's Agent visibility policy.</summary>
 internal sealed class SettingsAccessFilter : IEndpointFilter
 {
@@ -53,23 +51,8 @@ internal sealed class SettingsAccessFilter : IEndpointFilter
         }
         else
         {
-            bool mcp = request.Path.StartsWithSegments("/api/v1/admin/mcp");
-            if (!mcp && !request.Path.StartsWithSegments("/api/v1/admin/skills"))
-                return await next(invocation).ConfigureAwait(false);
-            key = request.RouteValues[mcp ? "id" : "skillId"] as string;
-            // Read bindings once without resolving credentials for every Agent.
-            var repository = context.RequestServices.GetRequiredService<IAgentConfigRepository>();
-            var agents = await repository.ListAsync(tenant, ct).ConfigureAwait(false);
-            var denied = await roles.FindDeniedAgentsAsync(tenant, user.SsoIdentity,
-                agents.Select(a => a.AgentId).ToArray(), ct).ConfigureAwait(false);
-            var visibility = new SettingsVisibility(denied.ToHashSet(StringComparer.Ordinal));
-            context.Features.Set(visibility);
-            if (admin && denied.Count == 0) return await next(invocation).ConfigureAwait(false);
-            foreach (var agent in agents)
-            {
-                if (agent.TenantId != tenant || visibility.DeniedAgents.Contains(agent.AgentId)) continue;
-                ids.UnionWith(mcp ? agent.Config.Mcp.EnabledServerIds : agent.Config.Skills.EnabledSkills);
-            }
+            // MCP 和 Skill 端点根据资源的完整归属过滤，不能再按旧绑定二次裁剪。
+            return await next(invocation).ConfigureAwait(false);
         }
 
         if (key != null)
@@ -79,8 +62,6 @@ internal sealed class SettingsAccessFilter : IEndpointFilter
         var inner = (result as INestedHttpResult)?.Result ?? result;
         return (inner as IValueHttpResult)?.Value switch
         {
-            IEnumerable<McpServerConfig> servers => Results.Ok(servers.Where(s => ids.Contains(s.Name))),
-            IEnumerable<SkillInstanceConfig> skills => Results.Ok(skills.Where(s => ids.Contains(s.Id))),
             IEnumerable<LlmProviderProfile> models => Results.Ok(models.Where(m => ids.Contains(m.Id))),
             _ when inner is IStatusCodeHttpResult { StatusCode: >= 400 } => result,
             _ => Results.Forbid()

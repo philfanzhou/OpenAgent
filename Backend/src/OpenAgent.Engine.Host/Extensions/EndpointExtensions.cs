@@ -53,10 +53,11 @@ internal static class EndpointExtensions
         {
             context.Response.Headers.CacheControl = "no-store";
             IAgentUserContext user = context.GetAgentRequest().User;
-            bool canManageAgentRoles = user is { IsAuthenticated: true, SsoIdentity: { } identity }
+            bool canManageAgentRoles = RoleAccessIdentity.IsBasicAdministrator(context.User, user.TenantId)
+                || (user is { IsAuthenticated: true, SsoIdentity: { } identity }
                 && await roles.RegisterSsoUserAsync(Endpoints.AgentEndpointRequestMapper.RequireTenant(context),
                     identity, RoleAccessIdentity.DisplayName(context.User, identity),
-                    RoleAccessIdentity.VerifiedEmail(context.User), cancellationToken).ConfigureAwait(false);
+                    RoleAccessIdentity.VerifiedEmail(context.User), cancellationToken).ConfigureAwait(false));
             return TypedResults.Ok(new MeResponse
             {
                 CanManageAgentRoles = canManageAgentRoles,

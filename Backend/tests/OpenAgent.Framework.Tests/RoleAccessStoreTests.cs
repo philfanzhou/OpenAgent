@@ -298,6 +298,25 @@ public sealed class RoleAccessStoreTests
             ? $"Set {ConnectionVariable} to a migrated PostgreSQL test database."
             : null;
 
+    [RoleDatabaseFact]
+    public async Task AgentAccess_RequiresMatchingRoleEvenForTenantAdministrator()
+    {
+        await using RoleDatabase database = new();
+        string tenant = database.NewTenant();
+        var admin = new SsoIdentity(Issuer, "admin");
+        var member = new SsoIdentity(Issuer, "member");
+        Assert.True(await database.Store.RegisterSsoUserAsync(tenant, admin, "admin"));
+        Guid role = await database.CreateRoleAsync(tenant, "reader");
+        await database.InsertPreAssignmentAsync(tenant, "member", role);
+        await database.Store.RegisterSsoUserAsync(tenant, member, "member");
+        await database.RestrictAsync(tenant, "private", role);
+
+        string[] agents = ["public", "private"];
+        Assert.Empty(await database.Store.FindDeniedAgentsAsync(tenant, member, agents));
+        Assert.Equal(["private"], await database.Store.FindDeniedAgentsAsync(tenant, admin, agents));
+        Assert.Equal(["private"], await database.Store.FindDeniedAgentsAsync(tenant, null, agents));
+    }
+
     private sealed class RoleDatabaseFactAttribute : FactAttribute
     {
         public RoleDatabaseFactAttribute() => Skip = SkipReason;
@@ -346,6 +365,18 @@ public sealed class RoleAccessStoreTests
         internal async Task<List<UserRoleAssignment>> ListPreAssignmentsAsync(string tenant, string? login = null) =>
             (await ListUsersAsync(tenant, login)).Where(user => user.Pending).ToList();
 
+        internal async Task RestrictAsync(string tenant, string agentId, Guid roleId)
+        {
+            await using OpenAgentDbContext database = await _contexts.CreateDbContextAsync();
+            database.AgentConfigurations.Add(new AgentConfigurationEntity
+            {
+                TenantId = tenant, AgentId = agentId, Name = agentId, UpdatedAt = DateTimeOffset.UtcNow
+            });
+            await database.SaveChangesAsync();
+            Assert.Equal(RoleAccessWriteResult.Saved,
+                await Store.SavePolicyAsync(tenant, new AgentRolePolicy(agentId, true, [roleId], 0)));
+        }
+
         /// <summary>Writes a pre-assignment directly, standing in for one created concurrently with a sign-in.</summary>
         internal async Task InsertPreAssignmentAsync(string tenant, string login, Guid roleId)
         {
@@ -364,6 +395,7 @@ public sealed class RoleAccessStoreTests
             string[] tenants = [.. Tenants];
             await database.AgentRolePermissions.Where(item => tenants.Contains(item.TenantId)).ExecuteDeleteAsync();
             await database.AgentRolePolicies.Where(item => tenants.Contains(item.TenantId)).ExecuteDeleteAsync();
+            await database.AgentConfigurations.Where(item => tenants.Contains(item.TenantId)).ExecuteDeleteAsync();
             await database.RoleAccessAdministrators.Where(item => tenants.Contains(item.TenantId)).ExecuteDeleteAsync();
             await database.SsoUserInvitations.Where(item => tenants.Contains(item.TenantId)).ExecuteDeleteAsync();
             await database.SsoUserRoles.Where(item => tenants.Contains(item.TenantId)).ExecuteDeleteAsync();

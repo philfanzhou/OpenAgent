@@ -1,3 +1,4 @@
+using Moq;
 using OpenAgent.Contracts.Capabilities;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Security;
@@ -82,6 +83,88 @@ public sealed class McpFeatureFactoryTests
         // 注册表里不存在的 id 不报错；EnabledServerIds 仍优先于内联配置。
         Assert.Empty(feature.McpServers);
     }
+
+    [Fact]
+    public async Task CreateAsync_GenericAndOwnedServers_NeedNoLegacyBinding()
+    {
+        var repository = new StubRepository(
+            Server("generic", []),
+            Server("owned", [AgentId]),
+            Server("foreign", ["agent-2"]),
+            Server("unassigned", null));
+        McpFeatureFactory factory = CreateFactory(new AllowAllAgentAuthorizationService(), repository);
+
+        AgentFeature feature = await factory.CreateAsync(AgentId, new AgentConfig(), User, CancellationToken.None);
+
+        Assert.Equal(["generic", "owned"], feature.McpServers.Select(server => server.Name).Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public async Task CreateAsync_LegacyDirectory_OnlyUnboundResourcesBecomeGeneric()
+    {
+        var agents = new Moq.Mock<IAgentConfigRepository>();
+        agents.Setup(a => a.ListAsync(Moq.It.IsAny<string>(), Moq.It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new OpenAgent.Contracts.Models.AgentConfigEntity
+            {
+                AgentId = "other",
+                Config = new AgentConfig { Mcp = new() { EnabledServerIds = ["legacy"] }, Skills = new() { EnabledSkills = ["legacy"] } }
+            }]);
+        var repository = new StubRepository(Server("free", null), Server("legacy", null));
+        var factory = new McpFeatureFactory(new AgentAuthorizationGate(new AllowAllAgentAuthorizationService()), repository, agents.Object);
+        var feature = await factory.CreateAsync(AgentId, new AgentConfig(), User, CancellationToken.None);
+        Assert.Equal("free", Assert.Single(feature.McpServers).Name);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CreateAsync_UnclassifiedServer_FollowsLegacyBinding(bool legacyBound)
+    {
+        // 未归类的 server 保持升级前的行为：只对旧绑定列表里点名的 Agent 可用。
+        var repository = new StubRepository(Server("legacy", null));
+        McpFeatureFactory factory = CreateFactory(new AllowAllAgentAuthorizationService(), repository);
+        AgentConfig config = new() { Mcp = new McpConfig { EnabledServerIds = legacyBound ? ["legacy"] : [] } };
+
+        AgentFeature feature = await factory.CreateAsync(AgentId, config, User, CancellationToken.None);
+
+        Assert.Equal(legacyBound, feature.McpServers.Count == 1);
+    }
+
+    [Fact]
+    public async Task CreateAsync_ReclassifiedServer_IgnoresLegacyBinding()
+    {
+        // 归属改为其他 Agent 之后，旧绑定列表不再让 server 对本 Agent 可用。
+        var repository = new StubRepository(Server("moved", ["agent-2"]));
+        McpFeatureFactory factory = CreateFactory(new AllowAllAgentAuthorizationService(), repository);
+        AgentConfig config = new() { Mcp = new McpConfig { EnabledServerIds = ["moved"] } };
+
+        AgentFeature feature = await factory.CreateAsync(AgentId, config, User, CancellationToken.None);
+
+        Assert.Empty(feature.McpServers);
+    }
+
+    [Fact]
+    public async Task CreateAsync_NoLegacyIds_IncludesInlineServersAlongsideCatalog()
+    {
+        var repository = new StubRepository(Server("generic", []));
+        McpFeatureFactory factory = CreateFactory(new AllowAllAgentAuthorizationService(), repository);
+        AgentConfig config = new()
+        {
+            Mcp = new McpConfig { Servers = [Server("inline", null)] }
+        };
+
+        AgentFeature feature = await factory.CreateAsync(AgentId, config, User, CancellationToken.None);
+
+        Assert.Equal(["generic", "inline"], feature.McpServers.Select(server => server.Name));
+    }
+
+    private static McpServerConfig Server(string name, List<string>? agentIds) => new()
+    {
+        Name = name,
+        Url = $"https://{name}.test/mcp",
+        TenantId = "tenant-1",
+        AgentIds = agentIds
+    };
 
     [Fact]
     public async Task CreateAsync_DifferentTenantServer_IsNotExposed()
