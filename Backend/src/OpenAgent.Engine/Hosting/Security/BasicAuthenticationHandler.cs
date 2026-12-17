@@ -11,7 +11,7 @@ namespace OpenAgent.Engine.Hosting.Security;
 
 /// <summary>
 /// Validates Basic credentials for the built-in accounts. A configured
-/// BasicPassword overrides both built-in account passwords.
+/// BasicAdminPassword takes precedence over BasicPassword for admin.
 /// </summary>
 internal sealed class BasicAuthenticationHandler(
     IOptionsMonitor<AuthenticationSchemeOptions> options,
@@ -84,10 +84,10 @@ internal sealed class BasicAuthenticationHandler(
         }
 
         _loginThrottle?.RecordSuccess(username);
-        return Task.FromResult(Succeed(username, _authenticationOptions.BasicTenantId));
+        return Task.FromResult(Succeed(username, _authenticationOptions.BasicTenantId, verified: true));
     }
 
-    private AuthenticateResult Succeed(string username, string? tenantId)
+    private AuthenticateResult Succeed(string username, string? tenantId, bool verified = false)
     {
         string userId = string.IsNullOrWhiteSpace(username)
             ? _authenticationOptions.DevelopmentUserId
@@ -103,6 +103,12 @@ internal sealed class BasicAuthenticationHandler(
         {
             claims.Add(new Claim("tenant_id", tenantId));
             claims.Add(new Claim("tid", tenantId));
+        }
+
+        if (verified && username == "admin" && (_environment.IsDevelopment()
+            || !string.IsNullOrWhiteSpace(_authenticationOptions.BasicAdminPassword)))
+        {
+            claims.Add(new Claim(ClaimTypes.Role, "Admin"));
         }
 
         var identity = new ClaimsIdentity(claims, SchemeName);

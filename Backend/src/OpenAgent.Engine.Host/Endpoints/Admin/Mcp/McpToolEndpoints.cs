@@ -7,10 +7,10 @@ using OpenAgent.Contracts.Approvals;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Models;
 using OpenAgent.Engine.Host.Middleware;
+using OpenAgent.Engine.Host.Security;
 
 namespace OpenAgent.Engine.Host.Endpoints.Admin.Mcp;
 
-// Only mapped inside the existing authenticated development configuration group.
 internal static class McpToolEndpoints
 {
     internal sealed record Selection(string Name, bool Enabled);
@@ -59,7 +59,9 @@ internal static class McpToolEndpoints
         var server = await ServerAsync(context, id, ct).ConfigureAwait(false);
         if (server is null) return Results.NotFound();
         string tenant = AgentEndpointRequestMapper.RequireTenant(context);
-        var bound = (await agents.ListAsync(tenant, ct).ConfigureAwait(false)).Where(agent => Bound(agent, id, tenant))
+        var visibility = context.Features.Get<SettingsVisibility>();
+        var bound = (await agents.ListAsync(tenant, ct).ConfigureAwait(false))
+            .Where(agent => Bound(agent, id, tenant) && visibility?.DeniedAgents.Contains(agent.AgentId) != true)
             .Select(agent => new { agent.AgentId, agent.Name }).ToArray();
         var catalog = await McpConnectionDiagnostic.TestAsync(new(server.Url), server.Type, server.ProtocolVersion, ct).ConfigureAwait(false);
         if (!catalog.Success) return Results.Problem(catalog.Error, statusCode: 502);

@@ -116,14 +116,31 @@ public class BasicAuthenticationHandlerTests
         Assert.False(result.Succeeded);
     }
 
+    [Theory]
+    [InlineData("admin:dedicated", true, true)]
+    [InlineData("admin:admin", false, false)]
+    [InlineData("test:test", true, false)]
+    public async Task ProductionAdmin_RequiresDedicatedCredential(string credential, bool valid, bool admin)
+    {
+        using ServiceProvider provider = CreateProvider(Environments.Production, adminPassword: "dedicated");
+        var context = new DefaultHttpContext { RequestServices = provider };
+        context.Request.Headers.Authorization = $"Basic {Convert.ToBase64String(Encoding.UTF8.GetBytes(credential))}";
+
+        AuthenticateResult result = await context.AuthenticateAsync(BasicAuthenticationHandler.SchemeName);
+
+        Assert.Equal(valid, result.Succeeded);
+        Assert.Equal(admin, result.Principal?.IsInRole("Admin") == true);
+    }
+
     private static ServiceProvider CreateProvider(
-        string environmentName, string? password = null, bool allowAnonymous = false)
+        string environmentName, string? password = null, bool allowAnonymous = false, string? adminPassword = null)
     {
         var configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["Authentication:Mode"] = "Basic",
                 ["Authentication:AllowDevelopmentAnonymous"] = allowAnonymous.ToString(),
+                ["Authentication:BasicAdminPassword"] = adminPassword,
                 ["Authentication:BasicPassword"] = password,
                 ["Authentication:BasicTenantId"] = "tenant-a"
             })
