@@ -19,6 +19,19 @@ namespace OpenAgent.Engine.Tests.Hosting;
 
 public class JwtBearerAuthenticationTests
 {
+    [Theory]
+    [InlineData("Basic", "Admin", "tenant-1", true)]
+    [InlineData("Basic", "Admin", "tenant-2", false)]
+    [InlineData("Basic", "User", "tenant-1", false)]
+    [InlineData("Bearer", "Admin", "tenant-1", false)]
+    [InlineData("ApiKey", "Admin", "tenant-1", false)]
+    public void BasicAdministrator_RequiresRoleAndTenantOnVerifiedBasicIdentity(
+        string scheme, string role, string tenant, bool expected)
+    {
+        var identity = new ClaimsIdentity([new Claim("tenant_id", "tenant-1"), new Claim(ClaimTypes.Role, role)], scheme);
+        Assert.Equal(expected, RoleAccessIdentity.IsBasicAdministrator(new ClaimsPrincipal(identity), tenant));
+    }
+
     private const string Issuer = "https://identity.example";
     private const string Audience = "openagent-api";
     private static readonly SymmetricSecurityKey SigningKey = new(

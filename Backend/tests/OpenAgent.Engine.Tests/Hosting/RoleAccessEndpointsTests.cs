@@ -38,7 +38,7 @@ public sealed class RoleAccessEndpointsTests : IAsyncDisposable
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Logging.ClearProviders();
         builder.Services.AddSingleton(_store.Object);
-        // The admin filter only trusts an SSO identity, which is read from the Bearer scheme.
+        // Exercise the SSO administrator path using the Bearer scheme.
         builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddScheme<
             AuthenticationSchemeOptions, BearerAuthenticationHandler>(JwtBearerDefaults.AuthenticationScheme, _ => { });
         builder.Services.AddAuthorization();

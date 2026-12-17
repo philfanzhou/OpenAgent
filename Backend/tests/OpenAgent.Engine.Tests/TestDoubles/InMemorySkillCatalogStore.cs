@@ -1,0 +1,48 @@
+using System.Text.Json;
+using OpenAgent.Contracts.Capabilities;
+using OpenAgent.Contracts.Configuration;
+using OpenAgent.Engine.Abstractions;
+
+namespace OpenAgent.Engine.Tests.TestDoubles;
+
+/// <summary>
+/// 内存 Skill 目录。与 PostgreSQL 实现一致，每次读取都返回独立副本，调用方改写读取结果
+/// 不会影响已保存的定义。
+/// </summary>
+internal sealed class InMemorySkillCatalogStore : ISkillCatalogStore
+{
+    private readonly Dictionary<(string TenantId, string SkillId), SkillInstanceConfig> _skills = [];
+
+    internal void Seed(SkillInstanceConfig skill) => _skills[(skill.TenantId, skill.Id)] = skill;
+
+    public Task<IReadOnlyList<SkillInstanceConfig>> ListAsync(
+        string tenantId,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<SkillInstanceConfig>>(_skills.Values
+            .Where(skill => skill.TenantId == tenantId)
+            .OrderBy(skill => skill.Id, StringComparer.Ordinal)
+            .Select(Clone)
+            .ToArray());
+
+    public Task<SkillInstanceConfig?> GetAsync(
+        string tenantId,
+        string skillId,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(_skills.TryGetValue((tenantId, skillId), out SkillInstanceConfig? skill) ? Clone(skill) : null);
+
+    public Task PublishAsync(SkillInstanceConfig skill, CancellationToken cancellationToken = default)
+    {
+        skill.TenantId ??= string.Empty;
+        _skills[(skill.TenantId, skill.Id)] = Clone(skill);
+        return Task.CompletedTask;
+    }
+
+    public Task RemoveAsync(string tenantId, string skillId, CancellationToken cancellationToken = default)
+    {
+        _skills.Remove((tenantId, skillId));
+        return Task.CompletedTask;
+    }
+
+    private static SkillInstanceConfig Clone(SkillInstanceConfig skill) =>
+        JsonSerializer.Deserialize<SkillInstanceConfig>(JsonSerializer.Serialize(skill))!;
+}

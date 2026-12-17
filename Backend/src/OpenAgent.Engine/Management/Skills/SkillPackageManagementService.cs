@@ -14,7 +14,8 @@ internal sealed class SkillPackageManagementService(
     ConfigurationService agentConfigs,
     IFileObjectStore objectStore,
     ILogger<SkillPackageManagementService> logger,
-    ISkillCatalogStore? skillCatalog = null) : ISkillPackageManagementService
+    ISkillCatalogStore? skillCatalog = null,
+    IAgentConfigRepository? agents = null) : ISkillPackageManagementService
 {
     private const string SkillMarkdownFileName = "SKILL.md";
     private const string DirectoryPackageFormat = "directory";
@@ -106,8 +107,9 @@ internal sealed class SkillPackageManagementService(
         string fileName,
         string mediaType,
         Stream package,
-        CancellationToken cancellationToken) =>
-        UploadCoreAsync(tenantId, userId, fileName, mediaType, package, cancellationToken, publishCatalog: true);
+        CancellationToken cancellationToken,
+        SkillUploadScope? scope = null) =>
+        UploadCoreAsync(tenantId, userId, fileName, mediaType, package, cancellationToken, publishCatalog: true, scope);
 
     internal Task<SkillPackageUploadResult> UploadAsync(
         string tenantId,
@@ -126,7 +128,8 @@ internal sealed class SkillPackageManagementService(
         string mediaType,
         Stream package,
         CancellationToken cancellationToken,
-        bool publishCatalog)
+        bool publishCatalog,
+        SkillUploadScope? scope = null)
     {
         byte[] content = await ReadPackageAsync(package, cancellationToken).ConfigureAwait(false);
         bool isMarkdown = string.Equals(Path.GetExtension(fileName), ".md", StringComparison.OrdinalIgnoreCase);
@@ -146,6 +149,32 @@ internal sealed class SkillPackageManagementService(
                 tenantId,
                 metadata.Name,
                 cancellationToken).ConfigureAwait(false);
+        // 先验证已有目录项的全部归属，再写对象和发布目录，避免短暂发布为通用。
+        List<string>? owners = previous == null ? [] : previous.AgentIds;
+        if (scope != null)
+        {
+            if (previous is { AgentIds: null, IsClassified: not true })
+            {
+                if (agents == null) throw new InvalidOperationException("无法核对历史绑定。");
+                var legacy = await LegacyBindings.LoadAsync(agents, tenantId, cancellationToken).ConfigureAwait(false);
+                owners = [.. legacy.SkillOwners(previous).Order(StringComparer.Ordinal)];
+            }
+            owners ??= [];
+            if (owners.Any(id => !scope.AccessibleAgents.Contains(id)))
+                throw new ResourceOwnershipException("无法覆盖其他 Agent 使用的 Skill。", forbidden: true);
+            if (scope.AgentIds != null)
+            {
+                if (scope.AgentIds.Any(id => !scope.AccessibleAgents.Contains(id)))
+                    throw new ResourceOwnershipException("无权绑定此 Agent。", forbidden: true);
+                owners = [.. scope.AgentIds.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
+            }
+            else if (!string.IsNullOrWhiteSpace(scope.AgentId))
+            {
+                if (!scope.AccessibleAgents.Contains(scope.AgentId))
+                    throw new ResourceOwnershipException("无权绑定此 Agent。", forbidden: true);
+                owners = [.. owners.Append(scope.AgentId).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
+            }
+        }
         (FileObjectReference stored, string storedIndexHash) = await StorePackageAsync(
             tenantId, userId, mediaType, files, cancellationToken).ConfigureAwait(false);
 
@@ -164,7 +193,10 @@ internal sealed class SkillPackageManagementService(
             PackageFormat = DirectoryPackageFormat,
             ObjectKey = stored.ObjectKey,
             Sha256 = storedIndexHash,
-            ResourceCount = metadata.ResourceCount
+            ResourceCount = metadata.ResourceCount,
+            // 重新上传沿用原有归属；未指定 Agent 的新 Skill 视为通用。
+            AgentIds = owners,
+            IsClassified = owners != null ? true : previous?.IsClassified
         };
         if (publishCatalog && skillCatalog != null)
         {
@@ -273,7 +305,8 @@ internal sealed class SkillPackageManagementService(
         string userId,
         string skillId,
         string markdown,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IReadOnlyList<string>? agentIds = null)
     {
         if (skillCatalog == null) return null;
         SkillInstanceConfig? skill = await skillCatalog.GetAsync(
@@ -336,7 +369,9 @@ internal sealed class SkillPackageManagementService(
             AllowedUserIds = skill.AllowedUserIds,
             AllowedGroups = skill.AllowedGroups,
             AllowedTenantIds = skill.AllowedTenantIds,
-            AllowedRoles = skill.AllowedRoles
+            AllowedRoles = skill.AllowedRoles,
+            AgentIds = agentIds == null ? skill.AgentIds : [.. agentIds],
+            IsClassified = agentIds != null ? true : skill.IsClassified
         };
         try
         {
