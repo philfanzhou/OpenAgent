@@ -185,6 +185,68 @@ public partial class ConfigurationEndpointTests
             (await host.Client.DeleteAsync("/api/v1/admin/rag/kb-b?agentId=agent-b")).StatusCode);
     }
 
+    [Fact]
+    public async Task SharedRag_IsVisibleWithoutDisclosingStorageAgent()
+    {
+        await using OwnershipHost host = await OwnershipHost.StartAsync();
+        host.Agents.Seed("tenant-a", "agent-a", _ => { });
+        host.Agents.Seed("tenant-a", "agent-b", config =>
+        {
+            config.Rag.Instances.Add(new RagInstanceConfig { Id = "shared", AgentIds = ["agent-a", "agent-b"] });
+            config.Rag.Instances.Add(new RagInstanceConfig { Id = "private", AgentIds = ["agent-b"] });
+        });
+        host.Denied.Add("agent-b");
+
+        string json = await host.Client.GetStringAsync("/api/v1/admin/rag/instances");
+        Assert.Contains("shared", json, StringComparison.Ordinal);
+        Assert.DoesNotContain("private", json, StringComparison.Ordinal);
+        Assert.DoesNotContain("agent-b", json, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Catalogs_ExposeOnlyGenericOrIntersectingBindingsEvenWhenNoAgentIsAccessible()
+    {
+        await using OwnershipHost host = await OwnershipHost.StartAsync();
+        host.Agents.Seed("tenant-a", "alpha");
+        host.Agents.Seed("tenant-a", "beta", config =>
+        {
+            config.Rag.Instances.Add(new RagInstanceConfig { Id = "common", AgentIds = [] });
+            config.Rag.Instances.Add(new RagInstanceConfig { Id = "shared", AgentIds = ["alpha", "beta"] });
+            config.Rag.Instances.Add(new RagInstanceConfig { Id = "hidden", AgentIds = ["beta"] });
+        });
+        Dictionary<string, List<string>> scopes = new()
+        {
+            ["common"] = [], ["shared"] = ["alpha", "beta"], ["hidden"] = ["beta"]
+        };
+        foreach (var (id, owners) in scopes)
+        {
+            host.Skills.Seed(new SkillInstanceConfig
+            {
+                Id = id, Name = id, TenantId = "tenant-a", Type = SkillTypes.AgentSkill, AgentIds = owners
+            });
+            using var response = await host.Client.PutAsJsonAsync($"/api/v1/admin/mcp/{id}",
+                new McpServerConfig { Name = id, Url = "https://example.test/mcp", AgentIds = owners });
+            response.EnsureSuccessStatusCode();
+        }
+
+        host.Denied.Add("beta");
+        foreach (string resource in new[] { "skills", "mcp", "rag/instances" })
+        {
+            string url = $"/api/v1/admin/{resource}";
+            string visible = await host.Client.GetStringAsync(url);
+            Assert.Contains("common", visible, StringComparison.Ordinal);
+            Assert.Contains("shared", visible, StringComparison.Ordinal);
+            Assert.DoesNotContain("hidden", visible, StringComparison.Ordinal);
+            Assert.DoesNotContain("beta", visible, StringComparison.Ordinal);
+            host.Denied.Add("alpha");
+            using var generic = JsonDocument.Parse(await host.Client.GetStringAsync(url));
+            Assert.Contains("common", Assert.Single(generic.RootElement.EnumerateArray()).GetRawText(), StringComparison.Ordinal);
+            host.Denied.Remove("alpha");
+        }
+        Assert.Equal(HttpStatusCode.NotFound, (await host.Client.GetAsync("/api/v1/admin/skills/hidden")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await host.Client.GetAsync("/api/v1/admin/skills/hidden/source")).StatusCode);
+    }
+
     private sealed class OwnershipHost : IAsyncDisposable
     {
         private WebApplication? _app;

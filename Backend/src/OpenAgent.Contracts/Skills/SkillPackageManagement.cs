@@ -2,7 +2,7 @@ using OpenAgent.Contracts.Configuration;
 
 namespace OpenAgent.Contracts.Skills;
 
-public sealed record SkillUploadScope(IReadOnlySet<string> AccessibleAgents, string? AgentId);
+public sealed record SkillUploadScope(IReadOnlySet<string> AccessibleAgents, string? AgentId, IReadOnlyList<string>? AgentIds = null);
 
 /// <summary>
 /// Skill 包管理的纯命令/结果契约：宿主只负责解析 HTTP 请求与租户身份，
@@ -36,7 +36,8 @@ public interface ISkillPackageManagementService
         string userId,
         string skillId,
         string markdown,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        IReadOnlyList<string>? agentIds = null);
 
     Task<bool> DeleteCatalogAsync(
         string tenantId,
@@ -56,7 +57,7 @@ public interface ISkillPackageManagementService
         CancellationToken cancellationToken);
 }
 
-public sealed record SkillMarkdownUpdateRequest(string Markdown);
+public sealed record SkillMarkdownUpdateRequest(string Markdown, List<string>? AgentIds = null);
 
 public sealed record SkillPackageInstallResult(
     SkillInstanceConfig? Skill,

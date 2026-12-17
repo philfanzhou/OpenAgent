@@ -162,7 +162,13 @@ internal sealed class SkillPackageManagementService(
             owners ??= [];
             if (owners.Any(id => !scope.AccessibleAgents.Contains(id)))
                 throw new ResourceOwnershipException("无法覆盖其他 Agent 使用的 Skill。", forbidden: true);
-            if (!string.IsNullOrWhiteSpace(scope.AgentId))
+            if (scope.AgentIds != null)
+            {
+                if (scope.AgentIds.Any(id => !scope.AccessibleAgents.Contains(id)))
+                    throw new ResourceOwnershipException("无权绑定此 Agent。", forbidden: true);
+                owners = [.. scope.AgentIds.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
+            }
+            else if (!string.IsNullOrWhiteSpace(scope.AgentId))
             {
                 if (!scope.AccessibleAgents.Contains(scope.AgentId))
                     throw new ResourceOwnershipException("无权绑定此 Agent。", forbidden: true);
@@ -299,7 +305,8 @@ internal sealed class SkillPackageManagementService(
         string userId,
         string skillId,
         string markdown,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IReadOnlyList<string>? agentIds = null)
     {
         if (skillCatalog == null) return null;
         SkillInstanceConfig? skill = await skillCatalog.GetAsync(
@@ -363,8 +370,8 @@ internal sealed class SkillPackageManagementService(
             AllowedGroups = skill.AllowedGroups,
             AllowedTenantIds = skill.AllowedTenantIds,
             AllowedRoles = skill.AllowedRoles,
-            AgentIds = skill.AgentIds,
-            IsClassified = skill.IsClassified
+            AgentIds = agentIds == null ? skill.AgentIds : [.. agentIds],
+            IsClassified = agentIds != null ? true : skill.IsClassified
         };
         try
         {

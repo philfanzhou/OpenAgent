@@ -8,7 +8,11 @@ internal static class ConfigurationRedactor
     internal static AgentConfigEntity Redact(AgentConfigEntity entity)
     {
         entity.Config.Mcp = RedactMcp(entity.Config.Mcp);
-        entity.Config.Rag.Instances = entity.Config.Rag.Instances.Select(RedactRag).ToList();
+        entity.Config.Rag.Instances = entity.Config.Rag.Instances
+            .Where(item => item.IsAvailableTo(entity.AgentId, entity.AgentId))
+            .Select(RedactRag).ToList();
+        foreach (var item in entity.Config.Rag.Instances.Where(item => item.AgentIds is { Count: > 0 }))
+            item.AgentIds = [entity.AgentId];
         entity.Config.OpenCode = RedactOpenCode(entity.Config.OpenCode);
         return entity;
     }
@@ -55,6 +59,7 @@ internal static class ConfigurationRedactor
         return new RagInstanceConfig
         {
             Id = instance.Id,
+            AgentIds = instance.AgentIds,
             Name = instance.Name,
             Enabled = instance.Enabled,
             Type = instance.Type,

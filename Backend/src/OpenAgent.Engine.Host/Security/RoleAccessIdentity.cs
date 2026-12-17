@@ -1,11 +1,18 @@
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using OpenAgent.Contracts.Security;
+using OpenAgent.Engine.Hosting.Security;
 
 namespace OpenAgent.Engine.Host.Security;
 
 internal static class RoleAccessIdentity
 {
+    // 只信任 Basic 处理器在验证凭据后签发的同一身份上的 Admin 角色。
+    internal static bool IsBasicAdministrator(ClaimsPrincipal principal, string? tenantId) =>
+        !string.IsNullOrWhiteSpace(tenantId) && principal.Identities.Any(identity =>
+            identity.IsAuthenticated && identity.AuthenticationType == BasicAuthenticationHandler.SchemeName
+            && identity.HasClaim("tenant_id", tenantId) && identity.HasClaim(identity.RoleClaimType, "Admin"));
+
     internal static SsoIdentity? Read(ClaimsPrincipal principal)
     {
         ClaimsIdentity? identity = GetBearerIdentity(principal);

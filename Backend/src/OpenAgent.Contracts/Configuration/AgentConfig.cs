@@ -174,6 +174,12 @@ internal class McpServersConverter : JsonConverter<List<McpServerConfig>>
 
 public class RagInstanceConfig
 {
+    /// <summary>空数组为通用。旧版未写入此字段时仅原 Agent 可用。</summary>
+    public List<string>? AgentIds { get; set; }
+
+    public bool IsAvailableTo(string agentId, string sourceAgentId) =>
+        AgentIds == null ? agentId == sourceAgentId : AgentIds.Count == 0 || AgentIds.Contains(agentId, StringComparer.Ordinal);
+
     public string Id { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public bool Enabled { get; set; } = true;

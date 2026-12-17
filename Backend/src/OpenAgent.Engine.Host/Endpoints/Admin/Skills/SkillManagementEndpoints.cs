@@ -146,7 +146,8 @@ internal static class SkillManagementEndpoints
                 context.GetAgentRequest().User.UserId,
                 skillId,
                 request.Markdown,
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken,
+                request.AgentIds == null ? null : OwnershipRules.Merge(request.AgentIds, null, scope)).ConfigureAwait(false);
             if (skill == null)
                 return SkillNotFound(context, skillId);
             var saved = await ownership.GetSkillAsync(RequireTenant(context), skillId, scope, cancellationToken).ConfigureAwait(false);
@@ -216,7 +217,8 @@ internal static class SkillManagementEndpoints
                 string.IsNullOrWhiteSpace(file.ContentType) ? GenericMediaType : file.ContentType,
                 stream,
                 cancellationToken,
-                new SkillUploadScope(scope.Accessible, agentId)).ConfigureAwait(false);
+                new SkillUploadScope(scope.Accessible, agentId,
+                    form.ContainsKey("agentIds") ? form["agentIds"].Where(id => !string.IsNullOrWhiteSpace(id)).Select(id => id!).ToArray() : null)).ConfigureAwait(false);
             SkillInstanceConfig skill = result.Skill;
             return TypedResults.Ok(new SkillUploadResponse
             {

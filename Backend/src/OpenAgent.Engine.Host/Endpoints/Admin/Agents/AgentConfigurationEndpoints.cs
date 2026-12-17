@@ -117,11 +117,12 @@ internal static class AgentConfigurationEndpoints
                 return TypedResults.Problem(AgentProblemDetails.Invalid(
                     $"Skill '{skillId}' is not available to this tenant.", context));
         }
-        AgentConfigEntity merged = MergeSecrets(existing, entity);
+        // 独立的 RAG 资源只允许通过资源明细修改，避免 Agent 表单回写过期授权。
+        entity.Config.Rag.Instances = existing?.Config.Rag.Instances ?? [];
         AgentConfigEntity? saved = await configuration.SaveAgentAsync(
             agentId,
             tenantId,
-            merged,
+            entity,
             context.Request.Headers.IfMatch.FirstOrDefault() ?? entity.CurrentVersion,
             cancellationToken).ConfigureAwait(false);
         return saved == null
@@ -171,24 +172,4 @@ internal static class AgentConfigurationEndpoints
 
     private static string RequireTenant(HttpContext context) =>
         AgentEndpointRequestMapper.RequireTenant(context);
-
-    private static AgentConfigEntity MergeSecrets(
-        AgentConfigEntity? existing,
-        AgentConfigEntity requested)
-    {
-        foreach (RagInstanceConfig requestedRag in requested.Config.Rag.Instances)
-        {
-            RagInstanceConfig? existingRag = existing?.Config.Rag.Instances.FirstOrDefault(item =>
-                string.Equals(item.Id, requestedRag.Id, StringComparison.OrdinalIgnoreCase));
-            if (existingRag != null && (string.IsNullOrWhiteSpace(requestedRag.ApiKey)
-                || requestedRag.ApiKey.StartsWith("***", StringComparison.Ordinal)))
-            {
-                requestedRag.ApiKey = existingRag.ApiKey;
-                if (string.IsNullOrWhiteSpace(requestedRag.ApiKeySecretRef))
-                    requestedRag.ApiKeySecretRef = existingRag.ApiKeySecretRef;
-            }
-        }
-
-        return requested;
-    }
 }

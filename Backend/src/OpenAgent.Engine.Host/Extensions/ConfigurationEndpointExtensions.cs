@@ -80,10 +80,16 @@ internal static class ConfigurationEndpointExtensions
         List<AgentRagInstance> instances = [];
         foreach (AgentConfigEntity entity in await agentConfigs.ListAsync(tenantId, cancellationToken).ConfigureAwait(false))
         {
-            if (!scope.Accessible.Contains(entity.AgentId))
-                continue;
-            instances.AddRange(entity.Config.Rag.Instances.Select(instance =>
-                new AgentRagInstance(entity.AgentId, ConfigurationRedactor.RedactRag(instance))));
+            bool canEditSource = scope.Accessible.Contains(entity.AgentId);
+            foreach (var instance in entity.Config.Rag.Instances)
+            {
+                var owners = instance.AgentIds ?? [entity.AgentId];
+                if (!OwnershipRules.IsVisible(owners, scope.Accessible)) continue;
+                var visible = ConfigurationRedactor.RedactRag(instance);
+                visible.AgentIds = [.. OwnershipRules.VisibleOwners(owners, scope.Accessible)];
+                // 可调用共享资源，但不泄露无权管理的存储 Agent。
+                instances.Add(new AgentRagInstance(canEditSource ? entity.AgentId : string.Empty, visible));
+            }
         }
         return TypedResults.Ok<IReadOnlyList<AgentRagInstance>>(instances);
     }
@@ -101,14 +107,14 @@ internal static class ConfigurationEndpointExtensions
         string tenantId = RequireTenant(context);
         if (!await CanUseAgentAsync(ownership, roles, context, tenantId, agentId, cancellationToken).ConfigureAwait(false))
             return AgentNotFound(context, agentId);
-        AgentConfigEntity? entity = await configuration
-            .GetAgentAsync(agentId, tenantId, cancellationToken).ConfigureAwait(false);
-        return entity == null ? AgentNotFound(context, agentId) : TypedResults.Ok(new RagConfig
-        {
-            Enabled = entity.Config.Rag.Enabled,
-            EnabledRagInstanceIds = [.. entity.Config.Rag.EnabledRagInstanceIds],
-            Instances = entity.Config.Rag.Instances.Select(ConfigurationRedactor.RedactRag).ToList()
-        });
+        var config = await configuration.GetConfigAsync(agentId, tenantId, cancellationToken).ConfigureAwait(false);
+        if (config == null) return AgentNotFound(context, agentId);
+        var scope = await AgentAccess.ScopeAsync(context, ownership, roles, cancellationToken).ConfigureAwait(false);
+        var rag = config.Rag;
+        rag.Instances = rag.Instances.Select(ConfigurationRedactor.RedactRag).ToList();
+        foreach (var item in rag.Instances)
+            item.AgentIds = [.. OwnershipRules.VisibleOwners(item.AgentIds ?? [agentId], scope.Accessible)];
+        return TypedResults.Ok(rag);
     }
 
     private static async Task<Results<Ok<RagInstanceConfig>, ProblemHttpResult>> SaveRagAsync(
@@ -133,6 +139,13 @@ internal static class ConfigurationEndpointExtensions
         instance.Id = id;
         RagInstanceConfig? current = existing.Config.Rag.Instances.FirstOrDefault(item =>
             string.Equals(item.Id, id, StringComparison.OrdinalIgnoreCase));
+        var scope = await AgentAccess.ScopeAsync(context, ownership, roles, cancellationToken).ConfigureAwait(false);
+        if (current?.AgentIds?.Any(owner => !scope.Accessible.Contains(owner)) == true)
+            return Forbidden(context, AgentConfigWriteScope);
+        instance.AgentIds ??= current?.AgentIds ?? (current == null ? [] : [agentId]);
+        if (instance.AgentIds.Any(owner => !scope.Accessible.Contains(owner)))
+            return TypedResults.Problem(AgentProblemDetails.Invalid("请选择可管理的 Agent。", context));
+        instance.AgentIds = instance.AgentIds.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList();
         if (current != null && (string.IsNullOrWhiteSpace(instance.ApiKey)
             || instance.ApiKey.StartsWith("***", StringComparison.Ordinal)))
         {
@@ -144,8 +157,7 @@ internal static class ConfigurationEndpointExtensions
             string.Equals(item.Id, id, StringComparison.OrdinalIgnoreCase));
         if (index >= 0) existing.Config.Rag.Instances[index] = instance;
         else existing.Config.Rag.Instances.Add(instance);
-        if (instance.Enabled && !existing.Config.Rag.EnabledRagInstanceIds.Contains(id, StringComparer.OrdinalIgnoreCase))
-            existing.Config.Rag.EnabledRagInstanceIds.Add(id);
+        existing.Config.Rag.EnabledRagInstanceIds.RemoveAll(value => string.Equals(value, id, StringComparison.OrdinalIgnoreCase));
         AgentConfigEntity? saved = await configuration.SaveAgentAsync(
             agentId, tenantId, existing, context.Request.Headers.IfMatch.FirstOrDefault(), cancellationToken)
             .ConfigureAwait(false);
@@ -173,6 +185,10 @@ internal static class ConfigurationEndpointExtensions
             .GetAgentAsync(agentId, tenantId, cancellationToken).ConfigureAwait(false);
         if (existing == null)
             return AgentNotFound(context, agentId);
+        var scope = await AgentAccess.ScopeAsync(context, ownership, roles, cancellationToken).ConfigureAwait(false);
+        if (existing.Config.Rag.Instances.Any(item => string.Equals(item.Id, id, StringComparison.OrdinalIgnoreCase)
+            && item.AgentIds?.Any(owner => !scope.Accessible.Contains(owner)) == true))
+            return Forbidden(context, AgentConfigWriteScope);
         int removed = existing.Config.Rag.Instances.RemoveAll(item =>
             string.Equals(item.Id, id, StringComparison.OrdinalIgnoreCase));
         if (removed == 0)

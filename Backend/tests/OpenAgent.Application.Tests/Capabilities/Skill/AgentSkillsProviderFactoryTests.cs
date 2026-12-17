@@ -96,6 +96,12 @@ public class AgentSkillsProviderFactoryTests
         await using AgentSkillsRuntime runtime = await fixture.CreateRuntimeAsync(catalog, new SkillsConfig());
 
         Assert.Equal(["skill-generic", "skill-owned"], runtime.Skills.Select(skill => skill.Name).Order(StringComparer.Ordinal));
+        AIFunction reader = GetTool(runtime, "read_skill_file");
+        await Assert.ThrowsAsync<InvalidOperationException>(async () => await reader.InvokeAsync(new AIFunctionArguments
+        {
+            ["skill"] = "skill-foreign",
+            ["path"] = "SKILL.md"
+        }));
     }
 
     [Fact]

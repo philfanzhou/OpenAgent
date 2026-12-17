@@ -57,8 +57,32 @@ public sealed class ConfigurationService : IAgentConfigProvider, ILlmConfigProvi
         {
             return null;
         }
+        // 使用当前目录重新计算授权，不能从目标 Agent 的缓存复用已撤销的外部授权。
+        var sources = await _agents.ListAsync(tenantId, cancellationToken).ConfigureAwait(false);
+        entity.Config.Rag = BuildRagView(agentId, entity.Config.Rag, sources);
         await ResolveAgentSecretsAsync(entity, cancellationToken).ConfigureAwait(false);
         return entity.Config;
+    }
+
+    internal static RagConfig BuildRagView(string agentId, RagConfig local, IReadOnlyList<AgentConfigEntity> sources)
+    {
+        var current = sources.FirstOrDefault(source => source.AgentId == agentId)?.Config.Rag ?? local;
+        var instances = current.Instances.Where(item => item.IsAvailableTo(agentId, agentId))
+            .Concat(sources.Where(source => source.AgentId != agentId)
+                .SelectMany(source => source.Config.Rag.Instances
+                    .Where(item => item.IsAvailableTo(agentId, source.AgentId))))
+            .DistinctBy(item => item.Id, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (current.Instances.All(item => item.AgentIds == null) && instances.All(item => item.AgentIds == null))
+            return current;
+        if (!current.Enabled)
+            instances.RemoveAll(item => item.AgentIds == null);
+        return new RagConfig
+        {
+            Enabled = instances.Any(item => item.Enabled),
+            Instances = instances,
+            EnabledRagInstanceIds = instances.Where(item => item.Enabled).Select(item => item.Id).ToList()
+        };
     }
 
     public async Task<IReadOnlyList<AgentSummary>> ListAgentsAsync(

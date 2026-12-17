@@ -70,6 +70,8 @@ Claims 模式按资源类型和动作判断。平台托管的 Agent 另有按具
 
 ### SSO 用户角色与 Agent 可见性
 
+Basic 模式下，经凭据验证且具有系统 Admin 角色的账号可管理当前租户的角色与 Agent 访问策略。该权限不占用 SSO 首登管理员名额，不授予受限 Agent 的使用权。普通 Basic 账号和开发匿名身份不能管理角色。
+
 每个租户首位成功登录工作台并完成登记的 SSO 用户自动成为该租户的角色管理员。工作台读取 `GET /api/v1/agent/me` 时，Engine 按当前认证租户、JWT 的 `iss` 与 `sub` 登记用户，并用同一个 PostgreSQL 事务初始化角色管理员、处理预分配。同租户并发登记时仅一人获得权限，多实例和服务重启后继续使用已保存的管理员。已有部署在应用迁移后，以首位成功完成登记的 SSO 用户为准。
 
 1. 管理员打开「设置 → 用户与角色」，新建业务角色。
@@ -89,7 +91,7 @@ Agent、MCP、Skill 与 RAG 的管理 API 用同一份 Agent 名单计算当前�
 
 - **Agent 配置**：`GET /api/v1/admin/agents` 只返回有权限的 Agent，按 ID 读取或保存无权限的 Agent 返回 404。
 - **MCP 与 Skill**：归属的 Agent 全部无权限时资源不可见（列表不返回，按 ID 操作返回 404）；响应里的 `agentIds` 去掉无权限的 Agent，不泄露受限 Agent 的存在。归属写入只能增删自己有权限的 Agent，其余原样保留；删除资源要求对全部归属 Agent 都有权限，否则 403。合并规则见 [Agent 归属](../integrations/mcp-server.md#agent-归属)。
-- **RAG**：`GET /api/v1/admin/rag/instances` 只聚合有权限的 Agent；按 Agent 的读写端点对无权限的 Agent 返回 404。
+- **RAG**：`GET /api/v1/admin/rag/instances` 按实例的 `agentIds` 过滤。通用实例和至少绑定一个可访问 Agent 的实例可见。存储该实例的 Agent 无权访问时，列表隐藏其 ID，资源只读。修改或删除须能管理原绑定的所有 Agent 和存储该实例的 Agent。
 
 设置入口对登录用户可见。写入和连接测试要求 Admin 权限。Skill 同名重传在写对象和发布前验证全部绑定，保留已有绑定。运行时的聊天目录过滤与轮次授权沿用原有规则，不经过这里。
 
