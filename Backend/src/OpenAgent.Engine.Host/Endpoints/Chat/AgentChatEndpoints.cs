@@ -11,20 +11,21 @@ internal static class AgentChatEndpoints
 {
     // Set to false to restore stateless intent recognition without changing the Provider contract.
     private const bool PersistIntentConversations = true;
+    private const string AgentTag = "Agent";
 
     internal static void MapAgentChat(this RouteGroupBuilder group)
     {
         group.MapPost("/chat", ExecuteAsync)
             .WithName("Chat")
-            .WithTags("Agent");
+            .WithTags(AgentTag);
 
         group.MapPost("/chat/intent", ExecuteIntentAsync)
             .WithName("IntentRecognition")
-            .WithTags("Agent");
+            .WithTags(AgentTag);
 
         group.MapPost("/chat/stream", ExecuteStreamAsync)
             .WithName("ChatStream")
-            .WithTags("Agent");
+            .WithTags(AgentTag);
 
     }
 

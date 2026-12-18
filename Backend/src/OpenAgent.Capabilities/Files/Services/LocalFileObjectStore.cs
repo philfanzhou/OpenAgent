@@ -72,7 +72,7 @@ internal sealed class LocalFileObjectStore : IFileObjectStore
         byte[] buffer = new byte[65536];
         if (input.Length > maxBytes)
         {
-            throw new AgentException(AgentErrorCode.InvalidRequest, "File object exceeds the configured byte limit.");
+            throw ByteLimitExceeded();
         }
         int read;
         while ((read = await input.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) != 0)
@@ -80,7 +80,7 @@ internal sealed class LocalFileObjectStore : IFileObjectStore
             maxBytes -= read;
             if (maxBytes < 0)
             {
-                throw new AgentException(AgentErrorCode.InvalidRequest, "File object exceeds the configured byte limit.");
+                throw ByteLimitExceeded();
             }
             await destination.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
         }
@@ -92,6 +92,9 @@ internal sealed class LocalFileObjectStore : IFileObjectStore
         File.Delete(Resolve(objectKey));
         return Task.CompletedTask;
     }
+
+    private static AgentException ByteLimitExceeded() =>
+        new(AgentErrorCode.InvalidRequest, "File object exceeds the configured byte limit.");
 
     private string Resolve(string key)
     {

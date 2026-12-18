@@ -11,6 +11,7 @@ namespace OpenAgent.Runtime.Acp.Rpc;
 /// <summary>双向 RPC 连接。读取循环只做路由，耗时处理器独立执行，避免反向调用死锁。</summary>
 public sealed class AcpRpcConnection(IAcpTransport transport, AcpConnectionOptions? options = null) : IAsyncDisposable
 {
+    private const string ConnectionClosedMessage = "ACP connection closed.";
     public static ActivitySource ActivitySource { get; } = new("OpenAgent.Runtime.Acp");
     private static readonly Meter Meter = new("OpenAgent.Runtime.Acp");
     private static readonly Counter<long> Requests = Meter.CreateCounter<long>("acp.rpc.requests");
@@ -135,7 +136,7 @@ public sealed class AcpRpcConnection(IAcpTransport transport, AcpConnectionOptio
         }
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
         {
-            throw new IOException("ACP connection closed.", _failure);
+            throw new IOException(ConnectionClosedMessage, _failure);
         }
         finally
         {
@@ -240,7 +241,7 @@ public sealed class AcpRpcConnection(IAcpTransport transport, AcpConnectionOptio
         }
         finally
         {
-            Exception failure = _failure ?? new IOException("ACP connection closed.");
+            Exception failure = _failure ?? new IOException(ConnectionClosedMessage);
             foreach (TaskCompletionSource<JsonElement> item in _pending.Values)
             {
                 item.TrySetException(failure);
@@ -504,7 +505,7 @@ public sealed class AcpRpcConnection(IAcpTransport transport, AcpConnectionOptio
 
         if (_lifetime.IsCancellationRequested || _disposed != 0)
         {
-            throw new IOException("ACP connection closed.", _failure);
+            throw new IOException(ConnectionClosedMessage, _failure);
         }
     }
     public async ValueTask DisposeAsync()

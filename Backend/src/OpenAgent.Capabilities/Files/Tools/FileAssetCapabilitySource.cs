@@ -122,7 +122,7 @@ internal sealed class FileAssetCapabilitySource(
             return ToolResult.Error(
                 "Provide exactly one of 'fileId' or 'objectKey' — not both, not neither.",
                 InvalidArguments,
-                hint: "Call list_files to discover fileIds.");
+                hint: DiscoverFileIdsHint);
         }
         if (executionContext.Scope == null)
         {
@@ -162,7 +162,7 @@ internal sealed class FileAssetCapabilitySource(
                 return ToolResult.Error(
                     "The file does not exist, is not ready, or is not referenced by the current conversation.",
                     NotFound,
-                    hint: "Call list_files to check which files are available.");
+                    hint: CheckAvailableFilesHint);
             }
             if (!FileMediaTypeCatalog.IsTextMediaType(asset.MediaType))
             {
@@ -225,6 +225,9 @@ internal sealed class FileAssetCapabilitySource(
         "Parse it with the harness execution tools, "
         + "hand it to an external tool via create_file_transfer_url, or deliver it to the user via publish_files.";
 
+    private const string DiscoverFileIdsHint = "Call list_files to discover fileIds.";
+    private const string CheckAvailableFilesHint = "Call list_files to check which files are available.";
+
     private const string ChunkedReadHint =
         "Read it in chunks with the harness execution tools "
         + "(e.g. by line ranges or byte offsets) and print only the relevant part.";
@@ -273,7 +276,7 @@ internal sealed class FileAssetCapabilitySource(
             return ToolResult.Error(
                 "'fileId' is a required argument.",
                 InvalidArguments,
-                hint: "Call list_files to discover fileIds.");
+                hint: DiscoverFileIdsHint);
         }
         if (executionContext.Scope == null)
         {
@@ -314,7 +317,7 @@ internal sealed class FileAssetCapabilitySource(
                 return ToolResult.Error(
                     "The file does not exist, is not ready, or is not referenced by the current conversation.",
                     NotFound,
-                    hint: "Call list_files to check which files are available.");
+                    hint: CheckAvailableFilesHint);
             }
 
             FileShareMode? mode = null;
@@ -487,7 +490,7 @@ internal sealed class FileAssetCapabilitySource(
             return ToolResult.Error(
                 exchange?.Enabled == true ? "Provide at least one fileId or outputs/ path." : "'fileIds' is a required argument; provide at least one file ID.",
                 InvalidArguments,
-                hint: "Call list_files to discover fileIds.");
+                hint: DiscoverFileIdsHint);
         }
         if (paths.Count > 0 && exchange?.Enabled != true)
         {
@@ -513,7 +516,7 @@ internal sealed class FileAssetCapabilitySource(
                     return ToolResult.Error(
                         "One or more files do not exist, are not ready, or do not belong to the current user.",
                         NotFound,
-                        hint: "Call list_files to check which files are available.");
+                        hint: CheckAvailableFilesHint);
                 }
                 assets.Add(asset);
             }

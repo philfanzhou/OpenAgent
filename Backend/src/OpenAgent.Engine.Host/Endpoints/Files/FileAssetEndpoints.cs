@@ -12,26 +12,28 @@ namespace OpenAgent.Engine.Host.Endpoints.Files;
 
 internal static class FileAssetEndpoints
 {
+    private const string FileTag = "File";
+
     internal static void MapFileAssets(this RouteGroupBuilder group)
     {
         group.MapPost("/files", UploadAsync)
             .DisableAntiforgery()
             .WithName("UploadFileAsset")
-            .WithTags("File");
+            .WithTags(FileTag);
         // 字面路由 /files/object 必须先于参数路由 /files/{fileId} 注册，
         // 不依赖路由优先级兜底。
         group.MapGet("/files/object", ObjectContentAsync)
             .WithName("GetObjectAssetContent")
-            .WithTags("File");
+            .WithTags(FileTag);
         group.MapGet("/files/{fileId}", GetAsync)
             .WithName("GetFileAsset")
-            .WithTags("File");
+            .WithTags(FileTag);
         group.MapGet("/files/{fileId}/content", ContentAsync)
             .WithName("GetFileAssetContent")
-            .WithTags("File");
+            .WithTags(FileTag);
         group.MapGet("/files/{fileId}/download", DownloadAsync)
             .WithName("DownloadFileAsset")
-            .WithTags("File");
+            .WithTags(FileTag);
         group.MapFileCatalog();
         group.MapFileShareLinks();
     }

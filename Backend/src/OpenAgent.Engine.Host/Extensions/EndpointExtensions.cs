@@ -16,6 +16,8 @@ namespace OpenAgent.Engine.Host.Extensions;
 
 internal static class EndpointExtensions
 {
+    private const string AgentTag = "Agent";
+
     public static IEndpointConventionBuilder MapAgentEndpoints(
         this IEndpointRouteBuilder endpoints,
         string pattern = "/api/v1/agent")
@@ -37,14 +39,14 @@ internal static class EndpointExtensions
             var models = await catalog.ListAsync(Endpoints.AgentEndpointRequestMapper.RequireTenant(context),
                 context.GetAgentRequest().User, ct).ConfigureAwait(false);
             return TypedResults.Ok(new { models });
-        }).WithName("AvailableAgentModels").WithTags("Agent");
+        }).WithName("AvailableAgentModels").WithTags(AgentTag);
 
         group.MapGet("/runtimes", ([FromServices] IConfiguredRuntimeProfiles? profiles, HttpContext context) =>
         {
             string tenantId = Endpoints.AgentEndpointRequestMapper.RequireTenant(context);
             IReadOnlyList<RuntimeProfile> configured = profiles?.ListForTenant(tenantId) ?? [];
             return TypedResults.Ok(configured);
-        }).WithName("AvailableAgentRuntimes").WithTags("Agent");
+        }).WithName("AvailableAgentRuntimes").WithTags(AgentTag);
 
         group.MapGet("/me", async (
             HttpContext context,
@@ -74,7 +76,7 @@ internal static class EndpointExtensions
             });
         })
         .WithName("CurrentAgentUser")
-        .WithTags("Agent");
+        .WithTags(AgentTag);
 
         return group;
     }

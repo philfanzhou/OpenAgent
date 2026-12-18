@@ -11,6 +11,8 @@ namespace OpenAgent.Runtime;
 /// <summary>Atomic receipt snapshots on the Engine session volume. The OS releases the writer lease on process exit.</summary>
 internal sealed class ConversationTurnJournal(IOptions<OpenCodeOptions> options) : IConversationTurnJournal
 {
+    private const string RunningState = "running";
+
     private readonly string _sessionStateRoot = options.Value.SessionStateRoot;
 
     private string DirectoryFor(string tenant, string user, string conversation)
@@ -28,7 +30,7 @@ internal sealed class ConversationTurnJournal(IOptions<OpenCodeOptions> options)
         string directory = DirectoryFor(turn.TenantId, turn.UserId, turn.ConversationId!);
         OpenCodeWorkspace.CreatePrivateDirectory(directory);
         var snapshot = new ConversationTurn(turnId.ToString("N"), turn.TraceId, input,
-            DateTimeOffset.UtcNow, "running", []);
+            DateTimeOffset.UtcNow, RunningState, []);
         return new Writer(directory, snapshot);
     }
 
@@ -40,15 +42,15 @@ internal sealed class ConversationTurnJournal(IOptions<OpenCodeOptions> options)
         foreach (string path in Directory.EnumerateFiles(directory, "*.json"))
         {
             ConversationTurn turn = Load(path);
-            if (turn.State == "running" && !WriterIsLive(Path.ChangeExtension(path, ".lock")))
+            if (turn.State == RunningState && !WriterIsLive(Path.ChangeExtension(path, ".lock")))
             {
                 // A normal finish may have raced the first read and released its lease.
                 turn = Load(path);
-                if (turn.State == "running") turn = turn with { State = "interrupted" };
+                if (turn.State == RunningState) turn = turn with { State = "interrupted" };
             }
-            if (turn.State == "running" && turn.Steps.Any(step => step.State == "waiting"))
+            if (turn.State == RunningState && turn.Steps.Any(step => step.State == "waiting"))
                 turn = turn with { State = "waiting_approval" };
-            if (turn.State is not ("running" or "waiting_approval"))
+            if (turn.State is not (RunningState or "waiting_approval"))
             {
                 turn = turn with
                 {
@@ -99,7 +101,7 @@ internal sealed class ConversationTurnJournal(IOptions<OpenCodeOptions> options)
         {
             lock (_gate)
             {
-                if (_turn.State != "running") return null;
+                if (_turn.State != RunningState) return null;
                 if (item.Type == AgentStreamEventType.ExecutionStatus)
                 {
                     Save(_turn with { QueueMilliseconds = item.QueueMilliseconds });
@@ -121,7 +123,7 @@ internal sealed class ConversationTurnJournal(IOptions<OpenCodeOptions> options)
         {
             lock (_gate)
             {
-                if (_turn.State == "running")
+                if (_turn.State == RunningState)
                     Save(_turn with { State = "failed", ErrorCode = code, EndedAt = DateTimeOffset.UtcNow });
             }
         }
@@ -131,7 +133,7 @@ internal sealed class ConversationTurnJournal(IOptions<OpenCodeOptions> options)
             string id = Guid.NewGuid().ToString("N");
             lock (_gate)
             {
-                if (_turn.State != "running") throw new InvalidOperationException("Turn already ended.");
+                if (_turn.State != RunningState) throw new InvalidOperationException("Turn already ended.");
                 Save(_turn with { Operations = [.. _turn.Operations, new(id, name, "pending", null)] });
             }
             return id;
@@ -150,7 +152,7 @@ internal sealed class ConversationTurnJournal(IOptions<OpenCodeOptions> options)
         {
             lock (_gate)
             {
-                if (_turn.State == "running") Save(_turn with { State = state, EndedAt = DateTimeOffset.UtcNow });
+                if (_turn.State == RunningState) Save(_turn with { State = state, EndedAt = DateTimeOffset.UtcNow });
             }
         }
 

@@ -10,6 +10,8 @@ namespace OpenAgent.Runtime;
 /// </param>
 internal sealed class AcpEventMapper(string? toolNamePrefix = null, string? sessionId = null, string? modelId = null)
 {
+    private const string CompletedStatus = "completed";
+    private const string FailedStatus = "failed";
     private readonly Dictionary<string, ToolState> _tools = [];
     private readonly AcpCompactionMapper _compactions = new(sessionId ?? "unknown", modelId);
 
@@ -54,10 +56,10 @@ internal sealed class AcpEventMapper(string? toolNamePrefix = null, string? sess
                 ToolState state = new(call.Name ?? call.Title, call.RawInput, call.Content, call.RawOutput);
                 _tools[call.ToolCallId] = state;
                 yield return Call(call.ToolCallId, state);
-                if (call.Status is "completed" or "failed")
+                if (call.Status is CompletedStatus or FailedStatus)
                 {
                     state.Completed = true;
-                    yield return Result(call.ToolCallId, state, call.Status == "failed");
+                    yield return Result(call.ToolCallId, state, call.Status == FailedStatus);
                 }
                 break;
             case ToolCallUpdate patch:
@@ -86,10 +88,10 @@ internal sealed class AcpEventMapper(string? toolNamePrefix = null, string? sess
                 {
                     yield return Call(patch.ToolCallId, current, isUpdate: true);
                 }
-                if (!current.Completed && patch.Status.Value is "completed" or "failed")
+                if (!current.Completed && patch.Status.Value is CompletedStatus or FailedStatus)
                 {
                     current.Completed = true;
-                    yield return Result(patch.ToolCallId, current, patch.Status.Value == "failed");
+                    yield return Result(patch.ToolCallId, current, patch.Status.Value == FailedStatus);
                 }
                 break;
             case PlanUpdate plan:

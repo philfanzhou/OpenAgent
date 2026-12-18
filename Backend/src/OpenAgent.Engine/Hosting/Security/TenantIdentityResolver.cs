@@ -7,15 +7,19 @@ namespace OpenAgent.Engine.Hosting.Security;
 
 public static class TenantIdentityResolver
 {
+    private const string TenantIdClaimType = "tenant_id";
+    private const string TenantIdAliasClaimType = "tid";
+    private const string ConflictingTenantClaimsMessage = "Authenticated identity contains conflicting tenant claims.";
+
     public static string? Resolve(
         ClaimsPrincipal principal,
         IHeaderDictionary headers)
     {
         string? claimTenantId = ResolveSingle(
             principal.Claims
-                .Where(claim => claim.Type is "tenant_id" or "tid")
+                .Where(claim => claim.Type is TenantIdClaimType or TenantIdAliasClaimType)
                 .Select(claim => claim.Value),
-            "Authenticated identity contains conflicting tenant claims.");
+            ConflictingTenantClaimsMessage);
         string? headerTenantId = ResolveHeader(headers);
 
         if (claimTenantId != null
@@ -32,9 +36,9 @@ public static class TenantIdentityResolver
 
     public static string? ResolveClaimsOnly(ClaimsPrincipal principal) => ResolveSingle(
         principal.Claims
-            .Where(claim => claim.Type is "tenant_id" or "tid")
+            .Where(claim => claim.Type is TenantIdClaimType or TenantIdAliasClaimType)
             .Select(claim => claim.Value),
-        "Authenticated identity contains conflicting tenant claims.");
+        ConflictingTenantClaimsMessage);
 
     private static string? ResolveHeader(IHeaderDictionary headers) => ResolveSingle(
         headers["X-Tenant-Id"].Concat(headers["X-TenantId"]),
