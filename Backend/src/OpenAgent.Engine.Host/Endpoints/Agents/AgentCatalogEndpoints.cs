@@ -2,7 +2,6 @@ using Microsoft.AspNetCore.Mvc;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Security;
 using OpenAgent.Engine.Host.Endpoints;
-using OpenAgent.Engine.Host.Middleware;
 
 namespace OpenAgent.Engine.Host.Endpoints.Agents;
 
@@ -25,10 +24,6 @@ internal static class AgentCatalogEndpoints
         string tenantId = AgentEndpointRequestMapper.RequireTenant(context);
         IReadOnlyList<AgentSummary> agents = await configProvider.ListAgentsAsync(tenantId, cancellationToken)
             .ConfigureAwait(false);
-        IReadOnlyList<string> denied = await roles.FindDeniedAgentsAsync(
-            tenantId, context.GetAgentRequest().User.SsoIdentity, agents.Select(agent => agent.AgentId).ToArray(),
-            cancellationToken).ConfigureAwait(false);
-        HashSet<string> deniedIds = denied.ToHashSet(StringComparer.Ordinal);
-        return agents.Where(agent => !deniedIds.Contains(agent.AgentId)).ToArray();
+        return await AgentAccess.FilterAsync(context, roles, agents, cancellationToken).ConfigureAwait(false);
     }
 }

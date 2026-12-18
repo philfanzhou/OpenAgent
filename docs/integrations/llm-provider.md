@@ -20,9 +20,10 @@ Agent 不再绑定 Provider 或 Model。执行请求携带 `llmProfileId`，`Age
 
 ```text
 AgentRequest(agentId, llmProfileId, tenantId)
+  -> IAgentAuthorizationService (Agent 访问范围)
   -> IAgentConfigProvider
   -> ILlmConfigProvider
-  -> AgentAuthorizationGate
+  -> IAgentAuthorizationService (模型使用权限)
   -> RuntimeAgentExecutor
   -> OpenCodeRuntime -> ACP session/prompt
   -> OpenCode（模型调用、工具循环与自动压缩）

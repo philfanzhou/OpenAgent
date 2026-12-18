@@ -14,13 +14,13 @@ namespace OpenAgent.Application.Tooling.Discovery;
 internal sealed class CapabilityToolFactory
 {
     private readonly IReadOnlyList<ICapabilitySource> _sources;
-    private readonly AgentAuthorizationGate _authorization;
+    private readonly IAgentAuthorizationService _authorization;
     private readonly ILogger<CapabilityToolFactory> _logger;
     private readonly IHostEnvironment? _environment;
 
     public CapabilityToolFactory(
         IEnumerable<ICapabilitySource> sources,
-        AgentAuthorizationGate authorization,
+        IAgentAuthorizationService authorization,
         ILogger<CapabilityToolFactory> logger,
         IHostEnvironment? environment = null)
     {

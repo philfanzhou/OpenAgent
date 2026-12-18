@@ -15,6 +15,7 @@ using Moq;
 using OpenAgent.Contracts.Security;
 using OpenAgent.Engine.Host.Endpoints.Admin.Roles;
 using OpenAgent.Engine.Host.Middleware;
+using OpenAgent.Engine.Host.Security;
 using Xunit;
 
 namespace OpenAgent.Engine.Tests.Hosting;
@@ -32,8 +33,8 @@ public sealed class RoleAccessEndpointsTests : IAsyncDisposable
 
     public RoleAccessEndpointsTests()
     {
-        _store.Setup(store => store.IsAdministratorAsync("tenant-1", Administrator, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(true);
+        _store.Setup(store => store.GetAssignedRoleAsync("tenant-1", Administrator, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AccessRole(AccessRole.AdminId, "Admin"));
         WebApplicationBuilder builder = WebApplication.CreateBuilder();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Logging.ClearProviders();
@@ -41,7 +42,7 @@ public sealed class RoleAccessEndpointsTests : IAsyncDisposable
         // Exercise the SSO administrator path using the Bearer scheme.
         builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddScheme<
             AuthenticationSchemeOptions, BearerAuthenticationHandler>(JwtBearerDefaults.AuthenticationScheme, _ => { });
-        builder.Services.AddAuthorization();
+        builder.Services.AddPlatformAdminPolicy();
         _app = builder.Build();
         _app.UseAuthentication();
         _app.UseAuthorization();
@@ -77,8 +78,8 @@ public sealed class RoleAccessEndpointsTests : IAsyncDisposable
     [Fact]
     public async Task GetUsers_TenantComesFromTheToken_NotFromAnotherTenantsStore()
     {
-        _store.Setup(store => store.IsAdministratorAsync("tenant-2", Administrator, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(true);
+        _store.Setup(store => store.GetAssignedRoleAsync("tenant-2", Administrator, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AccessRole(AccessRole.AdminId, "Admin"));
         _store.Setup(store => store.ListUsersAsync("tenant-2", null, null, false, 0, 25, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new UserRolePage([], false));
         _client.DefaultRequestHeaders.Add("X-Test-Tenant", "tenant-2");
@@ -113,8 +114,8 @@ public sealed class RoleAccessEndpointsTests : IAsyncDisposable
     [Fact]
     public async Task Routes_WithoutAdministratorRole_Return403AndKeepTheStoreUntouched()
     {
-        _store.Setup(store => store.IsAdministratorAsync("tenant-1", Administrator, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(false);
+        _store.Setup(store => store.GetAssignedRoleAsync("tenant-1", Administrator, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AccessRole(Finance, "Admin"));
 
         using HttpResponseMessage created = await _client.PostAsJsonAsync($"{Base}/invitations", new { login = "wangwu", roleId = Finance });
         using HttpResponseMessage listed = await _client.GetAsync($"{Base}/users");

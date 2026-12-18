@@ -1,30 +1,31 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using OpenAgent.Contracts.Security;
+using OpenAgent.Contracts.Configuration;
 using OpenAgent.Router.Models;
 using OpenAgent.Router.Observability;
 using StackExchange.Redis;
 
 namespace OpenAgent.Router.Security;
 
-internal sealed class AgentVisibilityService : IAgentVisibilityService
+internal sealed class AgentVisibilityService : IAgentAccessControl
 {
     private readonly ILogger<AgentVisibilityService> _logger;
     private readonly IConnectionMultiplexer? _redis;
     private static readonly TimeSpan SnapshotLifetime = TimeSpan.FromSeconds(30);
     private readonly ConcurrentDictionary<string, AclSnapshot> _cache = new(StringComparer.Ordinal);
-    private readonly AgentConfigAccessor _configAccessor;
     private readonly TimeProvider _clock;
+    private readonly IHttpContextAccessor? _http;
 
     public AgentVisibilityService(
         ILogger<AgentVisibilityService> logger,
         IConnectionMultiplexer? redis = null,
-        TimeProvider? clock = null)
+        TimeProvider? clock = null, IHttpContextAccessor? http = null)
     {
         _logger = logger;
         _redis = redis;
+        _http = http;
         _clock = clock ?? TimeProvider.System;
-        _configAccessor = new AgentConfigAccessor(redis, logger);
     }
 
     public async Task<bool> IsAgentVisibleToUserAsync(string agentId, IAgentUserContext userContext, CancellationToken cancellationToken = default)
@@ -37,6 +38,13 @@ internal sealed class AgentVisibilityService : IAgentVisibilityService
         }
 
         bool allowed = IsAllowedForUser(acl, userContext);
+        if (!allowed && !userContext.IsApiKey && acl.AllowedRoles.Count > 0
+            && _http?.HttpContext is { } context && ReferenceEquals(context.Features.Get<IAgentUserContext>(), userContext))
+        {
+            var reader = context.RequestServices.GetRequiredService<EngineRoleReader>();
+            var roles = await reader.ReadAsync(context, userContext, cancellationToken).ConfigureAwait(false);
+            allowed = acl.AllowedRoles.Intersect(roles).Any();
+        }
         if (!allowed)
         {
             RouterMeter.RecordAclDenial();
@@ -45,14 +53,32 @@ internal sealed class AgentVisibilityService : IAgentVisibilityService
         return allowed;
     }
 
-    public async Task<List<string>> GetPublishedAgentIdsAsync(CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<AgentSummary>> GetAuthorizedAgentsAsync(
+        IAgentUserContext userContext, IReadOnlyList<AgentSummary> agents, CancellationToken cancellationToken)
     {
-        return await _configAccessor.GetPublishedAgentIdsAsync(cancellationToken);
-    }
-
-    public async Task<string?> GetAgentConfigAsync(string agentId, CancellationToken cancellationToken = default)
-    {
-        return await _configAccessor.GetAgentConfigAsync(agentId, cancellationToken);
+        if (_redis == null) return agents;
+        List<AgentSummary> authorized = [];
+        AgentRoutingException? unavailable = null;
+        foreach (AgentSummary agent in agents)
+        {
+            try
+            {
+                if (await IsAgentVisibleToUserAsync(agent.AgentId, userContext, cancellationToken).ConfigureAwait(false))
+                    authorized.Add(agent);
+            }
+            catch (AgentRoutingException error) when (error.Code == RouterErrorCodes.AgentAuthorizationUnavailable)
+            {
+                unavailable ??= error;
+                // Never grant access on lookup failure. Keep independently authorized entries usable.
+                RouterMeter.RecordAclDenial();
+            }
+        }
+        if (unavailable != null)
+        {
+            if (authorized.Count == 0) throw unavailable;
+            RouterLog.PartialCatalog(_logger);
+        }
+        return authorized;
     }
 
     private async Task<AgentAclEntry?> GetAclEntryAsync(string agentId, CancellationToken cancellationToken)
@@ -107,10 +133,10 @@ internal sealed class AgentVisibilityService : IAgentVisibilityService
             && acl.AllowedTenantIds.Count == 0
             && acl.AllowedRoles.Count == 0
         || acl.AllowedUserIds.Contains(userContext.UserId)
-        || userContext.Groups != null
+        || userContext.IsApiKey && userContext.Groups != null
             && acl.AllowedGroups.Intersect(userContext.Groups).Any()
         || userContext.TenantId != null
             && acl.AllowedTenantIds.Contains(userContext.TenantId)
-        || userContext.Roles != null
+        || userContext.IsApiKey && userContext.Roles != null
             && acl.AllowedRoles.Intersect(userContext.Roles).Any();
 }

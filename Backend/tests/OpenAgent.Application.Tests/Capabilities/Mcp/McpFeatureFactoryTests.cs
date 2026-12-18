@@ -26,7 +26,7 @@ public sealed class McpFeatureFactoryTests
         var secrets = new Mock<IAgentSecretResolver>(MockBehavior.Strict);
         secrets.Setup(item => item.ResolveAsync("tenant-1", "v1.protected", It.IsAny<CancellationToken>()))
             .ReturnsAsync("test-token");
-        var factory = new McpFeatureFactory(new AgentAuthorizationGate(new AllowAllAgentAuthorizationService()),
+        var factory = new McpFeatureFactory(new AllowAllAgentAuthorizationService(),
             repository, secrets: secrets.Object);
         var feature = await factory.CreateAsync(AgentId, new AgentConfig(), User, default);
         var server = Assert.Single(feature.McpServers);
@@ -130,7 +130,7 @@ public sealed class McpFeatureFactoryTests
                 Config = new AgentConfig { Mcp = new() { EnabledServerIds = ["legacy"] }, Skills = new() { EnabledSkills = ["legacy"] } }
             }]);
         var repository = new StubRepository(Server("free", null), Server("legacy", null));
-        var factory = new McpFeatureFactory(new AgentAuthorizationGate(new AllowAllAgentAuthorizationService()), repository, agents.Object);
+        var factory = new McpFeatureFactory(new AllowAllAgentAuthorizationService(), repository, agents.Object);
         var feature = await factory.CreateAsync(AgentId, new AgentConfig(), User, CancellationToken.None);
         Assert.Equal("free", Assert.Single(feature.McpServers).Name);
     }
@@ -221,7 +221,7 @@ public sealed class McpFeatureFactoryTests
     private static McpFeatureFactory CreateFactory(
         IAgentAuthorizationService authorization,
         IMcpConfigRepository? repository = null) =>
-        new(new AgentAuthorizationGate(authorization), repository);
+        new(authorization, repository);
 
     private sealed class StubRepository(params McpServerConfig[] servers) : IMcpConfigRepository
     {
