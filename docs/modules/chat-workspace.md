@@ -107,4 +107,4 @@ S06–S10 的实现位于独立 Chat 仓库。类型归属调整以手写 HTTP/S
 
 五个 PR 各自通过 226 项前端测试、类型检查、生产构建及 CI 容器冒烟。运行 `pnpm test` 和 `pnpm build` 可复核。
 合入顺序为 Chat #4 → #5，以及 #4 → #6 → #7 → #8。源码回退时按相反依赖顺序撤销对应的合并提交；
-已经发布的环境可将 `deploy/openagent/chat-image` 恢复到上次验收的镜像摘要并按部署流程重启 Chat。
+回滚时将之前验收的镜像重新标记为本地 `openagent-chat:latest`，再运行 `scripts/deploy.sh app` 重建有变化的容器。

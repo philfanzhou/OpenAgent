@@ -45,6 +45,8 @@ class DeploymentLayoutTests(DeploymentFixture):
         self.assertEqual(app['networks']['infrastructure']['name'], 'openagent-infrastructure')
         for name in ('engine', 'router', 'chat'):
             self.assertEqual(app['services'][name]['image'], 'openagent-' + name + ':latest')
+            self.assertEqual(app['services'][name]['pull_policy'], 'never')
+            self.assertNotIn('build', app['services'][name])
         self.assertEqual(nginx['services']['nginx']['image'], 'nginx:latest')
 
     def test_shared_configuration_and_secret_scoping(self):
@@ -151,6 +153,7 @@ class DeploymentLayoutTests(DeploymentFixture):
         services = json.loads(subprocess.check_output([
             REAL_DOCKER, 'compose', '--env-file', str(app / '.env.example'),
             '-f', str(app / 'preview.compose.yml'), 'config', '--format', 'json'], env=env))['services']
+        self.assertEqual(services['chat']['image'], 'chat:test')
         chat = services['chat']['environment']
         self.assertEqual(chat['OPENAGENT_CHAT_PUBLIC_ORIGIN'], 'http://localhost:8129')
         self.assertEqual(chat['OPENAGENT_CHAT_ROUTER_URL'], env['OPENAGENT_CHAT_ROUTER_URL'])

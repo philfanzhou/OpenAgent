@@ -68,14 +68,14 @@ Nginx Compose 仅直接引用入口文件中的字段；默认值集中在其 .e
 ## 镜像构建与 OpenCode
 
 ```bash
-scripts/build-images.sh               # 构建 Engine、Router，并拉取锁定的 Chat 镜像
+scripts/build-images.sh               # 构建 Engine、Router，并拉取 Chat 最新正式版并更新本地 latest
 scripts/build-images.sh ./dist/images # 额外导出一个 openagent-images.tar
 ```
 
 Engine 的 OpenCode 版本从 `Backend/opencode.version` 读取并经 `OPENCODE_VERSION` 构建参数传入，
 保留平台版本 label。升级版本先修改锁文件，并运行 Engine Dockerfile 的 `runtime-tests` 真实进程门禁。
 从 1.x 升到 2.x 前，在停写后备份 `OpenCode:SessionStateRoot`。使用同一状态卷的 Engine 应统一 OpenCode 大版本。2.x 可迁移旧版原生数据库，回退时使用升级前备份的原生状态。运行时检测到检查点由更高的大版本写入、平台检查点已推进或原生恢复被拒绝时，会回放平台历史重建会话。
-在 `deploy/openagent/.env` 配置 `OPENAGENT_CHAT_PUBLIC_ORIGIN`，JwtBearer 模式另填 `OPENAGENT_CHAT_OIDC_CLIENT_ID`。Compose 复用后端的模式和公开 Issuer。默认上游是 `http://router:5001`，自定义时填写 `OPENAGENT_CHAT_ROUTER_URL`。Nginx 通过 `chat:8080` 代理工作台、登录和 API。升级前确认 `deploy/openagent/chat-image` 已锁定配套镜像。详见[变量迁移清单](environment-variables.md#chat-环境变量迁移清单)。
+在 `deploy/openagent/.env` 配置 `OPENAGENT_CHAT_PUBLIC_ORIGIN`，JwtBearer 模式另填 `OPENAGENT_CHAT_OIDC_CLIENT_ID`。Compose 复用后端的模式和公开 Issuer。默认上游是 `http://router:5001`，自定义时填写 `OPENAGENT_CHAT_ROUTER_URL`。Nginx 通过 `chat:8080` 代理工作台、登录和 API。正式 Compose 仅使用本地镜像。导入 RC 后按[指定版本部署](releases.md#部署指定版本)切换标签，跳过构建步骤。详见[变量迁移清单](environment-variables.md#chat-环境变量迁移清单)。
 
 本地并行预览使用 `deploy/openagent/.env.preview`，按共享文件的键名配置认证，公开来源由脚本按端口生成。JwtBearer 要求浏览器与容器均可访问 HTTPS Issuer，回调为 `http://localhost:<预览端口>/auth/callback`。可设置 `OPENAGENT_CHAT_REF` 使用本机构建的配套镜像。
 Windows 在 WSL 中执行同一套 Bash 脚本，不再维护重复 PowerShell 实现或跨宿主 Docker 模式分支。

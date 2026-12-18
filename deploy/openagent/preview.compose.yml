@@ -104,7 +104,7 @@ services:
       OPENAGENT_CHAT_OIDC_CLIENT_ID: ${OPENAGENT_CHAT_OIDC_CLIENT_ID:-}
       OPENAGENT_CHAT_OIDC_CLIENT_SECRET: ${OPENAGENT_CHAT_OIDC_CLIENT_SECRET:-}
       OPENAGENT_CHAT_OIDC_SCOPES: ${OPENAGENT_CHAT_OIDC_SCOPES:-openid profile email organization}
-    image: ${OPENAGENT_CHAT_REF:?Use scripts/preview.sh or set OPENAGENT_CHAT_REF from deploy/openagent/chat-image}
+    image: ${OPENAGENT_CHAT_REF:-ghcr.io/philfanzhou/openagent.chat:latest}
     # WSL 空闲关机后，下次启动 Docker 时自动拉回预览。
     restart: unless-stopped
     depends_on:

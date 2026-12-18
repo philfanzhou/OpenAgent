@@ -10,6 +10,7 @@ x-backend-environment: &backend-environment
 services:
   engine:
     image: openagent-engine:latest
+    pull_policy: never
     environment: *backend-environment
     env_file:
       - ./.env
@@ -28,6 +29,7 @@ services:
 
   router:
     image: openagent-router:latest
+    pull_policy: never
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
@@ -58,6 +60,7 @@ services:
       OPENAGENT_CHAT_OIDC_CLIENT_SECRET: ${OPENAGENT_CHAT_OIDC_CLIENT_SECRET:-}
       OPENAGENT_CHAT_OIDC_SCOPES: ${OPENAGENT_CHAT_OIDC_SCOPES:-openid profile email organization}
     image: openagent-chat:latest
+    pull_policy: never
     depends_on:
       router:
         condition: service_healthy
