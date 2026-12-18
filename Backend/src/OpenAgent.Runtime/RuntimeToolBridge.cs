@@ -27,6 +27,7 @@ namespace OpenAgent.Runtime;
 internal sealed class RuntimeToolBridge : IAsyncDisposable
 {
     internal const string BridgePath = "/runtime-tools";
+    private const string BearerPrefix = "Bearer ";
 
     // 认证中间件按请求解析出的注册经执行上下文传给 MCP 处理器；未认证请求到不了处理器。
     private static readonly AsyncLocal<BridgeRequest?> Current = new();
@@ -55,7 +56,7 @@ internal sealed class RuntimeToolBridge : IAsyncDisposable
         // 会话身份随注册进入 AsyncLocal 通道，MCP 处理器把它打到工具请求 span 上，
         // 审计网关据此把工具调用关联到会话（否则工具 span 是无身份的孤儿 trace）。
         _registrations[token] = new Registration(tools, turnCancellation, conversationId, userId, username, agentId);
-        List<EnvVariable> headers = [new("Authorization", "Bearer " + token)];
+        List<EnvVariable> headers = [new("Authorization", BearerPrefix + token)];
         if (parent is { IdFormat: ActivityIdFormat.W3C, Id: { } parentId })
         {
             headers.Add(new("traceparent", parentId));
@@ -187,8 +188,8 @@ internal sealed class RuntimeToolBridge : IAsyncDisposable
         }
         // bearer 命中本轮注册才放行；已取消或已释放的轮次持有旧 token 同样拒绝。
         string header = context.Request.Headers.Authorization.ToString();
-        Registration? registration = header.StartsWith("Bearer ", StringComparison.Ordinal)
-            && _registrations.GetValueOrDefault(header["Bearer ".Length..]) is { } matched
+        Registration? registration = header.StartsWith(BearerPrefix, StringComparison.Ordinal)
+            && _registrations.GetValueOrDefault(header[BearerPrefix.Length..]) is { } matched
             && !matched.TurnCancellation.IsCancellationRequested
                 ? matched
                 : null;

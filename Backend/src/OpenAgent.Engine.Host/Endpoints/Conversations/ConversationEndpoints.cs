@@ -14,41 +14,43 @@ namespace OpenAgent.Engine.Host.Endpoints.Conversations;
 
 internal static class ConversationEndpoints
 {
+    private const string ConversationTag = "Conversation";
+
     internal static void MapConversations(this RouteGroupBuilder group)
     {
         group.MapDirectory();
         group.MapGet("/conversations", ListAsync)
             .WithName("ListConversations")
-            .WithTags("Conversation");
+            .WithTags(ConversationTag);
 
         group.MapGet("/conversations/search", SearchAsync)
             .WithName("SearchConversations")
-            .WithTags("Conversation");
+            .WithTags(ConversationTag);
 
         group.MapGet("/conversations/{conversationId}", GetAsync)
             .WithName("GetConversation")
-            .WithTags("Conversation");
+            .WithTags(ConversationTag);
 
         group.MapDelete("/conversations/{conversationId}", DeleteAsync)
             .WithName("DeleteConversation")
-            .WithTags("Conversation");
+            .WithTags(ConversationTag);
 
         group.MapGet("/conversations/{conversationId}/stream", ResumeStreamAsync)
             .WithName("ResumeConversationStream")
-            .WithTags("Conversation");
+            .WithTags(ConversationTag);
 
         group.MapPost("/conversations/{conversationId}/branches", BranchAsync)
             .WithName("CreateConversationBranch")
-            .WithTags("Conversation");
+            .WithTags(ConversationTag);
 
         group.MapPost("/conversations/{conversationId}/cancel", CancelAsync)
             .WithName("CancelConversation")
-            .WithTags("Conversation");
+            .WithTags(ConversationTag);
 
 
         group.MapGet("/conversations/{conversationId}/llm-interactions", ListInteractionsAsync)
             .WithName("ListConversationLlmInteractions")
-            .WithTags("Conversation");
+            .WithTags(ConversationTag);
     }
 
     private static async Task<IReadOnlyList<ConversationRecord>> ListAsync(

@@ -7,6 +7,8 @@ namespace OpenAgent.Framework.Persistence.Mapping;
 
 internal sealed class AgentConfigurationEntityConfiguration : IEntityTypeConfiguration<AgentConfigurationEntity>
 {
+    private const string JsonbColumnType = "jsonb";
+
     public void Configure(EntityTypeBuilder<AgentConfigurationEntity> entity)
     {
         entity.ToTable("agent_configurations");
@@ -14,11 +16,11 @@ internal sealed class AgentConfigurationEntityConfiguration : IEntityTypeConfigu
         entity.Property(item => item.AgentId).HasMaxLength(256);
         entity.Property(item => item.TenantId).HasMaxLength(256);
         entity.Property(item => item.Status).HasConversion<string>().HasMaxLength(32);
-        entity.Property(item => item.ContextPolicyJson).HasColumnType("jsonb");
-        entity.Property(item => item.McpJson).HasColumnType("jsonb");
-        entity.Property(item => item.RagJson).HasColumnType("jsonb");
-        entity.Property(item => item.OpenCodeJson).HasColumnType("jsonb").HasDefaultValue("{}");
-        entity.Property(item => item.SkillsJson).HasColumnType("jsonb");
+        entity.Property(item => item.ContextPolicyJson).HasColumnType(JsonbColumnType);
+        entity.Property(item => item.McpJson).HasColumnType(JsonbColumnType);
+        entity.Property(item => item.RagJson).HasColumnType(JsonbColumnType);
+        entity.Property(item => item.OpenCodeJson).HasColumnType(JsonbColumnType).HasDefaultValue("{}");
+        entity.Property(item => item.SkillsJson).HasColumnType(JsonbColumnType);
         entity.Property(item => item.Version).IsConcurrencyToken();
         entity.HasIndex(item => new { item.TenantId, item.UpdatedAt });
         entity.HasData(

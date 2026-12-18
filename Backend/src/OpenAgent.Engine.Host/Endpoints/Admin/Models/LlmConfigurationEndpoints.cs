@@ -11,27 +11,29 @@ namespace OpenAgent.Engine.Host.Endpoints.Admin.Models;
 
 internal static class LlmConfigurationEndpoints
 {
+    private const string AdminLlmTag = "Admin LLM";
+
     internal static void MapLlmConfigurationEndpoints(this RouteGroupBuilder group)
     {
         group.MapGet("/llm", ListModelsAsync)
             .WithName("ListLlmProfiles")
-            .WithTags("Admin LLM");
+            .WithTags(AdminLlmTag);
 
         group.MapGet("/llm/{id}", GetModelAsync)
             .WithName("GetLlmProfile")
-            .WithTags("Admin LLM");
+            .WithTags(AdminLlmTag);
 
         group.MapPut("/llm/{id}", SaveModelAsync)
             .WithName("SaveLlmProfile")
-            .WithTags("Admin LLM");
+            .WithTags(AdminLlmTag);
 
         group.MapDelete("/llm/{id}", DeleteModelAsync)
             .WithName("DeleteLlmProfile")
-            .WithTags("Admin LLM");
+            .WithTags(AdminLlmTag);
 
         group.MapPost("/llm/test-connection", TestModelAsync)
             .WithName("TestLlmConnection")
-            .WithTags("Admin LLM");
+            .WithTags(AdminLlmTag);
     }
 
     private static async Task<Results<Ok<IReadOnlyList<LlmProviderProfile>>, ProblemHttpResult>> ListModelsAsync(
@@ -57,7 +59,7 @@ internal static class LlmConfigurationEndpoints
             .GetAsync(RequireTenant(context), id, cancellationToken)
             .ConfigureAwait(false);
         return profile == null
-            ? TypedResults.Problem(AgentProblemDetails.NotFound($"LLM profile '{id}' was not found.", context))
+            ? LlmProfileNotFound(context, id)
             : TypedResults.Ok(ConfigurationRedactor.RedactLlm(profile));
     }
 
@@ -93,7 +95,7 @@ internal static class LlmConfigurationEndpoints
     {
         return await configuration.DeleteLlmAsync(id, RequireTenant(context), cancellationToken).ConfigureAwait(false)
             ? TypedResults.NoContent()
-            : TypedResults.Problem(AgentProblemDetails.NotFound($"LLM profile '{id}' was not found.", context));
+            : LlmProfileNotFound(context, id);
     }
 
     private static async Task<Results<Ok<LlmConnectionTestResult>, ProblemHttpResult>> TestModelAsync(
@@ -177,6 +179,9 @@ internal static class LlmConfigurationEndpoints
             });
         }
     }
+
+    private static ProblemHttpResult LlmProfileNotFound(HttpContext context, string id) =>
+        TypedResults.Problem(AgentProblemDetails.NotFound($"LLM profile '{id}' was not found.", context));
 
     private static string RequireTenant(HttpContext context) =>
         AgentEndpointRequestMapper.RequireTenant(context);

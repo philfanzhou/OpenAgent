@@ -12,23 +12,25 @@ namespace OpenAgent.Engine.Host.Endpoints.Approvals;
 /// </summary>
 internal static class ApprovalEndpoints
 {
+    private const string ConversationTag = "Conversation";
+
     internal static void MapApprovals(this RouteGroupBuilder group)
     {
         group.MapGet("/conversations/{conversationId}/approvals", ListAsync)
             .WithName("ListConversationApprovals")
-            .WithTags("Conversation");
+            .WithTags(ConversationTag);
 
         group.MapGet("/conversations/{conversationId}/approvals/{approvalId}", GetAsync)
             .WithName("GetConversationApproval")
-            .WithTags("Conversation");
+            .WithTags(ConversationTag);
 
         group.MapPost("/conversations/{conversationId}/approvals/{approvalId}/approve", DecideAsync)
             .WithName("ApproveConversationApproval")
-            .WithTags("Conversation");
+            .WithTags(ConversationTag);
 
         group.MapPost("/conversations/{conversationId}/approvals/{approvalId}/deny", DecideAsync)
             .WithName("DenyConversationApproval")
-            .WithTags("Conversation");
+            .WithTags(ConversationTag);
     }
 
     private static async Task<IResult> ListAsync(

@@ -13,19 +13,22 @@ namespace OpenAgent.Engine.Host.Endpoints.Admin.Agents;
 
 internal static class AgentConfigurationEndpoints
 {
+    private const string AdminAgentsTag = "Admin Agents";
+    private const string AgentConfigWriteScope = "agent.config.write";
+
     internal static void MapAgentConfigurationEndpoints(this RouteGroupBuilder group)
     {
         group.MapGet("/agents", ListAgentsAsync)
             .WithName("ListAgentConfigs")
-            .WithTags("Admin Agents");
+            .WithTags(AdminAgentsTag);
 
         group.MapGet("/agents/{agentId}", GetAgentAsync)
             .WithName("GetAgentConfig")
-            .WithTags("Admin Agents");
+            .WithTags(AdminAgentsTag);
 
         group.MapPut("/agents/{agentId}/config", SaveAgentAsync)
             .WithName("SaveAgentConfig")
-            .WithTags("Admin Agents");
+            .WithTags(AdminAgentsTag);
     }
 
     // 与聊天目录一致：当前用户无权限的 Agent 不出现在管理列表里。
@@ -81,7 +84,7 @@ internal static class AgentConfigurationEndpoints
             return AgentNotFound(context, agentId);
         if (!string.IsNullOrWhiteSpace(entity.TenantId)
             && !string.Equals(entity.TenantId, tenantId, StringComparison.Ordinal))
-            return Forbidden(context, "agent.config.write");
+            return Forbidden(context, AgentConfigWriteScope);
         entity.TenantId = tenantId;
         entity.Config.TenantId = tenantId;
         // OpenCode 内嵌模型的密钥在响应中已脱敏：保存时空值/掩码不覆盖已存密钥。
@@ -98,7 +101,7 @@ internal static class AgentConfigurationEndpoints
         {
             if (!string.IsNullOrWhiteSpace(skill.TenantId)
                 && !string.Equals(skill.TenantId, tenantId, StringComparison.Ordinal))
-                return Forbidden(context, "agent.config.write");
+                return Forbidden(context, AgentConfigWriteScope);
             skill.TenantId = tenantId;
         }
         foreach (string skillId in entity.Config.Skills.EnabledSkills)

@@ -11,7 +11,7 @@ namespace OpenAgent.Engine.Host.Streaming;
 internal static class StreamingPayloadFactory
 {
     private const string TypePrefix = "https://error.agent.com";
-    private const string ContextOverflowType = "https://error.agent.com/context-length-exceeded";
+    private const string ContextOverflowType = $"{TypePrefix}/context-length-exceeded";
 
     public static StreamingErrorPayload CreateErrorPayload(
         Exception exception,
