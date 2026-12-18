@@ -167,7 +167,6 @@ public class JwtBearerAuthenticationTests
                 ["Authentication:Mode"] = "JwtBearer",
                 ["Authentication:Authority"] = Issuer,
                 ["Authentication:Audience"] = Audience,
-                ["Authentication:ClientId"] = "openagent-chat",
                 ["Authentication:ClockSkewSeconds"] = "0"
             }).Build();
         var services = new ServiceCollection();

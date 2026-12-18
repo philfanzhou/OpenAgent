@@ -6,20 +6,11 @@ using OpenAgent.Framework.Persistence;
 namespace OpenAgent.Framework.Conversations;
 
 /// <summary>
-/// 大模型交互日志的 PostgreSQL 持久化。日志表只追加：写入失败会抛给
-/// 调用方（记录器负责降级为警告），查询按 (StartedAt, CallIndex) 升序分页。
+/// 按租户、会话读取历史交互日志，按 (StartedAt, CallIndex) 升序分页。
 /// </summary>
 internal sealed class EfCoreLlmInteractionStore(
     IDbContextFactory<OpenAgentDbContext> contexts) : ILlmInteractionStore
 {
-    public async Task RecordAsync(LlmInteractionRecord record, CancellationToken cancellationToken = default)
-    {
-        await using OpenAgentDbContext context = await contexts.CreateDbContextAsync(cancellationToken)
-            .ConfigureAwait(false);
-        context.LlmInteractions.Add(ToEntity(record));
-        await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-    }
-
     public async Task<IReadOnlyList<LlmInteractionRecord>> ListAsync(
         string tenantId,
         string conversationId,
@@ -39,33 +30,6 @@ internal sealed class EfCoreLlmInteractionStore(
             .ConfigureAwait(false);
         return entities.Select(ToRecord).ToList().AsReadOnly();
     }
-
-    private static LlmInteractionEntity ToEntity(LlmInteractionRecord record) => new()
-    {
-        InteractionId = record.InteractionId,
-        TenantId = record.TenantId,
-        UserId = record.UserId,
-        ConversationId = record.ConversationId,
-        TraceId = record.TraceId,
-        AgentId = record.AgentId,
-        Source = (int)record.Source,
-        Provider = record.Provider,
-        ApiFormat = record.ApiFormat,
-        ModelId = record.ModelId,
-        Streamed = record.Streamed,
-        CallIndex = record.CallIndex,
-        RequestJson = record.RequestJson,
-        ResponseJson = record.ResponseJson,
-        PromptTokens = record.TokenUsage?.PromptTokens,
-        CompletionTokens = record.TokenUsage?.CompletionTokens,
-        TotalTokens = record.TokenUsage?.TotalTokens,
-        CachedInputTokens = record.TokenUsage?.CachedInputTokens,
-        ReasoningTokens = record.TokenUsage?.ReasoningTokens,
-        Status = (int)record.Status,
-        ErrorMessage = record.ErrorMessage,
-        StartedAt = record.StartedAt,
-        DurationMs = record.DurationMs
-    };
 
     private static LlmInteractionRecord ToRecord(LlmInteractionEntity entity) => new()
     {

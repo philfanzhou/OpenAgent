@@ -1,10 +1,9 @@
 # Chat 工作台
 
-[OpenAgent.Chat](https://github.com/philfanzhou/OpenAgent.Chat) 是面向开发、联调和平台管理的 Vue 单页工作台。浏览器可选择通过 OpenAgent Router 访问，也可在开发联调时直连单个 Engine。
+OpenAgent.Chat 由 Vue 工作台和同源 ASP.NET Core 10 服务组成。
 
 ```text
-Browser -> OpenAgent.Router -> Engine or third-party Agent Provider
-Browser ---------------------> Engine
+Browser -> OpenAgent.Chat -> OpenAgent.Router -> Engine or third-party Agent Provider
 ```
 
 ## 功能
@@ -14,7 +13,7 @@ Browser ---------------------> Engine
 - 附件上传、会话搜索、详情读取和删除；
 - 失败响应下的“重试”：在当前会话重新发送上一条问题及附件，保留失败尝试和未发送草稿；连接中断但后端仍在运行时改为重连，不重复执行；
 - 刷新、重新登录或再次打开运行中的会话时恢复 SSE；后端已完成时直接展示持久化结果；
-- Router/Engine 连接、诊断、LLM、Agent、MCP、Skill、RAG 设置；
+- 服务诊断、LLM、Agent、MCP、Skill、RAG 设置；
 - 独立登录页、登录态恢复、OIDC PKCE、登出、401/403 状态和受保护页面跳转；
 - 深浅主题和响应式布局。
 - 每条 assistant 响应展示模型与 input/output/total Token；右侧 Inspector 展示当前会话累计。
@@ -23,7 +22,7 @@ Browser ---------------------> Engine
 
 当前登录工作区在内存中为每个会话和新对话保留独立草稿与附件，登出清空。历史详情使用 `metadata.llmProfileId` 和 `metadata.extensions.runtimeProfileId` 恢复选择，空字符串代表默认配置。旧消息只有模型 ID 时，匹配到唯一连接才恢复。
 
-前端请求统一由 [OpenAgent.Chat 的 API 层](https://github.com/philfanzhou/OpenAgent.Chat/blob/main/src/api.ts) 根据当前模式发送到 Router 或 Engine。Router 模式聚合各 Provider 的可见 Agent、支持 `Auto` 意图选择并转发聊天；Engine 模式直接使用 Engine Agent 目录，要求显式选择 Agent。Router 地址、Engine 地址与当前模式分别持久化，切换时互不覆盖。
+浏览器使用同源相对路径。Chat 服务端向固定上游转发请求，Router 聚合可见 Agent 并支持自动意图路由。
 
 ## Router 接口
 
@@ -36,7 +35,6 @@ Browser ---------------------> Engine
 - `GET /api/v1/agent/models` 返回可用连接的 ID、名称、模型 ID、上下文容量和宿主管理功能开关，无端点和密钥。聊天省略 `llmProfileId` 时，意图与执行 Agent 分别使用自己的内嵌配置。
 - [会话审批](approvals.md)列表、详情、批准和拒绝，均要求登录。
 - 通用 `/api/v1/admin/{**path}` 代理只在 Development 注册，角色管理继续使用独立路由。
-- `GET /api/v1/auth/config` 与 Basic 模式下的 `POST /api/v1/auth/password/token` 由 Router 本地提供。
 
 实现入口：
 
@@ -57,9 +55,9 @@ Router 是浏览器流量的信任边界。转发前会清除客户端提交的 
 
 ## 开发与安全边界
 
-当前 Basic 认证只用于 Development 联调，它不校验真实密码，且在非 Development 环境启动失败。生产环境必须配置 OIDC/OAuth2 企业 IdP，Router 和 Engine 验证 JWT issuer、audience、签名与有效期。管理接口仍只在 Development 映射。
+本地开发可启用 Basic。生产 Chat 通过企业 IdP 登录，Router 和 Engine 验证 JWT 的签发方、受众、签名和有效期。
 
-凭据不会持久化；token 与 OIDC 临时参数仅保存在当前标签页的 `sessionStorage`，连接模式、地址和租户配置可保存在 `localStorage`。token 绑定登录端点，退出或 401 会清理敏感会话信息；Bearer 模式的租户来自服务端 claim。直连 Engine 会绕过 Router 权限边界，只适合受控网络或开发联调。
+Chat 在内存中保存令牌和 PKCE 状态，浏览器通过 HttpOnly Cookie 恢复会话。退出或当前令牌被拒绝时清除会话。
 
 ## 本地运行
 
@@ -68,10 +66,11 @@ Router 是浏览器流量的信任边界。转发前会清除客户端提交的 
 ```bash
 cd ../OpenAgent.Chat
 pnpm install
+cp .env.example .env.local
 pnpm dev
 ```
 
-在设置窗口分别填写 Router 地址（例如 `http://localhost:5001`）和 Engine 地址（例如 `http://localhost:5208`），选择连接模式，再填写租户并登录。
+按本机 Router 地址调整 `.env.local` 的 `ROUTER_URL`，仅在本机开发时使用 `DEV_BASIC=true`。
 
 ## 验证
 

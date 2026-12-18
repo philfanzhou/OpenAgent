@@ -1,4 +1,5 @@
 """Compose layout checks; OPENAGENT_TEST_NGINX=1 additionally runs isolated Docker checks."""
+import json
 import os
 from pathlib import Path
 import runpy
@@ -15,6 +16,19 @@ _helpers = runpy.run_path(str(Path(__file__).with_name('test-deployment-scripts.
 DeploymentFixture = _helpers['DeploymentFixture']
 REAL_DOCKER = _helpers['REAL_DOCKER']
 clean_environment = _helpers['clean_environment']
+
+
+class KeycloakRealmTests(unittest.TestCase):
+    def test_chat_tenant_claim_uses_user_attribute_without_fallback(self):
+        path = Path(__file__).resolve().parents[1] / 'deploy/infrastructure/keycloak/realm/openagent-realm.json'
+        realm = json.loads(path.read_text())
+        chat = next(client for client in realm['clients'] if client['clientId'] == 'openagent-chat')
+        mapper, = [m for m in chat['protocolMappers'] if m['config'].get('claim.name') == 'tenant_id']
+        self.assertEqual(mapper['protocolMapper'], 'oidc-usermodel-attribute-mapper')
+        self.assertEqual(mapper['config']['user.attribute'], 'tenant_id')
+        self.assertEqual(mapper['config']['access.token.claim'], 'true')
+        self.assertEqual(mapper['config']['multivalued'], 'false')
+        self.assertNotIn('claim.value', mapper['config'])
 
 
 @unittest.skipUnless(REAL_DOCKER, 'requires Docker Compose CLI')
@@ -38,17 +52,21 @@ class DeploymentLayoutTests(DeploymentFixture):
         engine, router = [services[name]['environment'] for name in ('engine', 'router')]
         self.assertEqual(set(services), {'engine', 'router', 'chat'})
         for key in ('ASPNETCORE_ENVIRONMENT', 'ConnectionStrings__Redis', 'Authentication__Authority',
-                    'Authentication__Audience', 'Authentication__ClientId'):
+                    'Authentication__Audience'):
             self.assertEqual(engine[key], router[key])
         self.assertIn('Password=test-postgres-$literal#value', engine['ConnectionStrings__OpenAgentDatabase'])
         self.assertEqual(engine['Authentication__Mode'], 'JwtBearer')
-        self.assertEqual(engine['Authentication__EnableKeycloak'], 'true')
         self.assertEqual(engine['Authentication__MetadataAddress'], router['Authentication__MetadataAddress'])
         self.assertTrue(engine['Authentication__MetadataAddress'].startswith('https://'))
         self.assertNotIn('Cors__AllowedOrigins__0', engine)
         self.assertNotIn('ConnectionStrings__OpenAgentDatabase', router)
         self.assertNotIn('FileAssets__ObjectStorage__SecretKey', router)
-        self.assertFalse(services['chat'].get('environment'))
+        chat = services['chat']['environment']
+        self.assertEqual(chat['OIDC_ISSUER'], router['Authentication__Authority'])
+        self.assertEqual(chat['ROUTER_URL'], 'http://router:5001')
+        self.assertNotIn('ConnectionStrings__Redis', chat)
+        self.assertNotIn('OIDC_CLIENT_ID', router)
+        self.assertNotIn('OIDC_CLIENT_ID', engine)
         self.assertFalse(any('SECRET' in key or 'PASSWORD' in key for key in self.config('nginx')['services']['nginx']['environment']))
 
     def test_runtime_overrides_remain_supported(self):
@@ -108,13 +126,14 @@ class DeploymentLayoutTests(DeploymentFixture):
 
     def test_basic_configuration_can_be_shared_explicitly(self):
         with (self.tmp / 'openagent/.env').open('a') as stream:
-            stream.write('\nAuthentication__Mode=Basic\nAuthentication__EnableKeycloak=false\n'
+            stream.write('\nAuthentication__Mode=Basic\n'
                          'Authentication__BasicPassword=test-basic-password\n')
-        for service in self.config('openagent')['services'].values():
-            env = service.get('environment', {})
-            if env:
-                self.assertEqual(env['Authentication__Mode'], 'Basic')
-                self.assertEqual(env['Authentication__BasicPassword'], 'test-basic-password')
+        services = self.config('openagent')['services']
+        for name in ('engine', 'router'):
+            env = services[name]['environment']
+            self.assertEqual(env['Authentication__Mode'], 'Basic')
+            self.assertEqual(env['Authentication__BasicPassword'], 'test-basic-password')
+        self.assertNotIn('Authentication__BasicPassword', services['chat']['environment'])
 
 
 BACKEND = '''import http.server, os, threading, time

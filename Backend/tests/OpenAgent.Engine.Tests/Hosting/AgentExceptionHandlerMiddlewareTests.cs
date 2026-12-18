@@ -178,23 +178,26 @@ public class AgentExceptionHandlerMiddlewareTests
         Assert.DoesNotContain("at ", payload);
     }
 
-    [Fact]
-    public async Task InvokeAsync_AgentException_ErrorBodyCarriesErrorCodeAndSymbolicCode()
+    [Theory]
+    [InlineData(OpenAgent.Contracts.Requests.AgentErrorCode.TenantMismatch, "tenant-mismatch")]
+    [InlineData(OpenAgent.Contracts.Requests.AgentErrorCode.TenantNotFound, "tenant-not-found")]
+    public async Task InvokeAsync_TenantDenied_ReturnsForbiddenWithErrorCode(
+        OpenAgent.Contracts.Requests.AgentErrorCode code, string symbolicCode)
     {
         var context = new DefaultHttpContext();
         context.Request.Path = "/chat";
         context.Response.Body = new MemoryStream();
 
         var middleware = CreateMiddleware(_ => throw new OpenAgent.Contracts.Security.AgentException(
-            OpenAgent.Contracts.Requests.AgentErrorCode.TenantMismatch, "tenant does not match"));
+            code, "tenant access denied"));
 
         await middleware.InvokeAsync(context);
 
         Assert.Equal(StatusCodes.Status403Forbidden, context.Response.StatusCode);
         context.Response.Body.Seek(0, SeekOrigin.Begin);
         var payload = await new StreamReader(context.Response.Body).ReadToEndAsync();
-        Assert.Contains("\"errorCode\":5001", payload);
-        Assert.Contains("tenant-mismatch", payload);
+        Assert.Contains($"\"errorCode\":{(int)code}", payload);
+        Assert.Contains(symbolicCode, payload);
     }
 
     [Fact]

@@ -87,20 +87,19 @@ def start(args):
     backend_url = f'http://127.0.0.1:{args.engine_port}'
     web_url = f'http://127.0.0.1:{args.web_port}'
     env = dict(os.environ, ASPNETCORE_ENVIRONMENT='Development', ASPNETCORE_URLS=backend_url,
-               OpenCode__Executable=executable, Cors__AllowedOrigins__0=web_url,
+               OpenCode__Executable=executable,
                ConnectionStrings__Redis='', ConnectionStrings__OpenAgentDatabase=connection,
-               LocalDevelopment__FileStorageRoot=str(data_root / 'objects'),
-               VITE_OPENAGENT_CONNECTION_MODE='engine',
-               VITE_OPENAGENT_ROUTER_BASE_URL=backend_url, VITE_OPENAGENT_ENGINE_BASE_URL=backend_url)
+               LocalDevelopment__FileStorageRoot=str(data_root / 'objects'))
+    web_env = dict(os.environ, PUBLIC_ORIGIN=web_url, ROUTER_URL=backend_url, DEV_BASIC="true")
     processes = []
     handles = []
     try:
         for name, command, cwd in (
             ('engine', ['dotnet', 'run', '--no-build', '--no-launch-profile', '--project', 'Backend/src/OpenAgent.Engine.Host'], ROOT),
-            ('web', ['pnpm', 'dev', '--host', '127.0.0.1', '--port', str(args.web_port), '--strictPort'], frontend),
+            ('web', ['pnpm', 'dev'], frontend),
         ):
             with (STATE / f'{name}.log').open('w') as log:
-                process = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                process = subprocess.Popen(command, cwd=cwd, env=web_env if name == "web" else env, stdin=subprocess.DEVNULL,
                                            stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
             handles.append(process)
             processes.append({'name': name, 'pid': process.pid})

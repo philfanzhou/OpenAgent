@@ -53,7 +53,6 @@ test('Basic mode switches fields and requires password without exporting JWT set
   form.basicPassword = ' secret ';
   const map = outputMap(form).shared;
   assert.equal(map.Authentication__Mode, 'Basic');
-  assert.equal(map.Authentication__EnableKeycloak, 'false');
   assert.equal(map.Authentication__Authority, undefined);
   assert.equal(map.Authentication__MetadataAddress, undefined);
   assert.equal(map.Authentication__BasicPassword, "' secret '");
@@ -82,7 +81,7 @@ for (const [key, value] of [
 });
 
 const hasCompose = spawnSync('docker', ['compose', 'version'], { stdio: 'ignore' }).status === 0;
-test('real Compose parses four files, preserves literal credentials and keeps service ownership', { skip: !hasCompose }, () => {
+test('real Compose parses service files, preserves literal credentials and keeps service ownership', { skip: !hasCompose }, () => {
   const dir = mkdtempSync(join(tmpdir(), 'deploy-wizard-'));
   try {
     for (const name of ['openagent', 'nginx']) {
@@ -90,7 +89,7 @@ test('real Compose parses four files, preserves literal credentials and keeps se
       cpSync(join(root, 'deploy', name, 'docker-compose.yml'), join(dir, 'deploy', name, 'docker-compose.yml'));
     }
     const secret = `  p;$literal#'"\\tail  `;
-    const form = complete({ pgPassword: secret, redisPassword: `p=$literal#'"\\tail`, s3SecretKey: secret, certDir: './certs with spaces', otlpHeaders: 'Authorization=Bearer $token#literal', tracesHeaders: 'Authorization=Bearer $trace#literal', intentKey: secret });
+    const form = complete({ chatSecret: secret, pgPassword: secret, redisPassword: `p=$literal#'"\\tail`, s3SecretKey: secret, certDir: './certs with spaces', otlpHeaders: 'Authorization=Bearer $token#literal', tracesHeaders: 'Authorization=Bearer $trace#literal', intentKey: secret });
     const generated = buildEnvs(form);
     assert.deepEqual(generated.errors, []);
     for (const file of generated.files) {
@@ -116,10 +115,14 @@ test('real Compose parses four files, preserves literal credentials and keeps se
     assert.equal(engine.OPENAGENT_INTERN_DECISION_API_KEY, undefined);
     assert.equal(engine.OTEL_EXPORTER_OTLP_HEADERS, form.otlpHeaders);
     assert.equal(router.OTEL_EXPORTER_OTLP_TRACES_HEADERS, form.tracesHeaders);
-    assert.equal(services.chat.environment, undefined);
+    assert.equal(services.chat.environment.OIDC_CLIENT_SECRET, secret);
+    assert.equal(services.chat.environment.OIDC_ISSUER, router.Authentication__Authority);
+    assert.equal(engine.OIDC_CLIENT_SECRET, undefined);
+    assert.equal(router.OIDC_CLIENT_SECRET, undefined);
+    assert.equal(services.chat.environment.ConnectionStrings__Redis, undefined);
     const nginx = config('nginx').services.nginx;
     assert.equal(nginx.volumes.find(v => v.target === '/etc/nginx/tls').source, join(dir, 'deploy/nginx/certs with spaces'));
-    assert.deepEqual(nginx.ports.map(p => Number(p.published)), [8081, 8082, 8083]);
+    assert.deepEqual(nginx.ports.map(p => Number(p.published)), [8081, 8082, 8083, 9181, 9182]);
     const shell = spawnSync('bash', ['-c', 'source "$1"; printf "%s" "$OPENAGENT_TLS_CERT_DIR"', '_', join(dir, 'deploy/nginx/.env')], { encoding: 'utf8' });
     assert.equal(shell.status, 0, shell.stderr);
     assert.equal(shell.stdout, form.certDir);

@@ -28,7 +28,6 @@ CHAT_BASE=8090
 ENGINE_MAX=5299
 ROUTER_MAX=5099
 CHAT_MAX=8199
-REDIS_DB_MAX=15
 
 # 共享基础设施宿主端口（由 read_infra_ports 覆盖，仅 up 需要）
 pg_port=5432
@@ -80,13 +79,14 @@ write_env_file() {
   local line
   local slug engine_port router_port chat_port redis_db
   IFS= read -r line
+  # 分配记录的第 5 列是 Redis DB 序号。预览固定复用主实例 DB 0（见 preview.compose.yml），
+  # 该列只用于保持记录格式，读入即可，不再写入 env 文件。
   IFS=$'\t' read -r slug engine_port router_port chat_port redis_db <<<"$line"
   cat > "$PREVIEW_DIR/$slug.env" <<EOF
 PREVIEW_SLUG=$slug
 PREVIEW_ENGINE_PORT=$engine_port
 PREVIEW_ROUTER_PORT=$router_port
 PREVIEW_CHAT_PORT=$chat_port
-PREVIEW_REDIS_DB=$redis_db
 OPENAGENT_POSTGRES_PORT=$pg_port
 OPENAGENT_MINIO_PORT=$minio_port
 OPENAGENT_OTLP_ENDPOINT=http://host.docker.internal:4317

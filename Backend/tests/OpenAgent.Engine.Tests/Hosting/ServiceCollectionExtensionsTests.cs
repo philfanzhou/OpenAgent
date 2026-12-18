@@ -103,7 +103,6 @@ public class ServiceCollectionExtensionsTests
                 ["Authentication:Authority"] = "https://identity.example",
                 ["Authentication:MetadataAddress"] = "http://keycloak:8080/realms/openagent/.well-known/openid-configuration",
                 ["Authentication:Audience"] = "openagent-api",
-                ["Authentication:ClientId"] = "openagent-chat"
             })
             .Build();
         var services = new ServiceCollection();
@@ -135,7 +134,6 @@ public class ServiceCollectionExtensionsTests
                 ["Authentication:Mode"] = "JwtBearer",
                 ["Authentication:Authority"] = "https://identity.example",
                 ["Authentication:Audience"] = "openagent-api",
-                ["Authentication:ClientId"] = "openagent-chat"
             })
             .Build();
         var services = new ServiceCollection();
@@ -167,7 +165,6 @@ public class ServiceCollectionExtensionsTests
                 ["Authentication:EnableApiKey"] = "true",
                 ["Authentication:Authority"] = "https://identity.example",
                 ["Authentication:Audience"] = "openagent-api",
-                ["Authentication:ClientId"] = "openagent-chat"
             })
             .Build();
         var services = new ServiceCollection();

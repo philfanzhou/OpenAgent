@@ -32,17 +32,14 @@ services:
       FileAssets__ObjectStorage__AccessKey: ${OPENAGENT_S3_ACCESS_KEY:-openagent}
       FileAssets__ObjectStorage__SecretKey: ${OPENAGENT_S3_SECRET_KEY:-openagent-secret}
       FileAssets__Share__PublicBaseUrl: ${OPENAGENT_SHARE_PUBLIC_BASE_URL:-}
-      Engine__AllowMockAgent: "true"
       Heartbeat__AdvertisedHost: preview-engine-${PREVIEW_SLUG:-dev}
       Heartbeat__AdvertisedPort: "5208"
       Authentication__AllowDevelopmentAnonymous: "${PREVIEW_ALLOW_ANONYMOUS:-true}"
       Authentication__Mode: ${OPENAGENT_AUTH_MODE:-Basic}
-      Authentication__EnableKeycloak: "${OPENAGENT_AUTH_ENABLE_KEYCLOAK:-false}"
       Authentication__EnableApiKey: "${OPENAGENT_AUTH_ENABLE_API_KEY:-false}"
       Authentication__Authority: http://localhost:${OPENAGENT_KEYCLOAK_PORT:-58081}/realms/openagent
       Authentication__MetadataAddress: http://host.docker.internal:${OPENAGENT_KEYCLOAK_PORT:-58081}/realms/openagent/.well-known/openid-configuration
       Authentication__Audience: openagent-api
-      Authentication__ClientId: openagent-chat
       Authentication__RequireHttpsMetadata: "false"
       Authentication__ClockSkewSeconds: "60"
     extra_hosts:
@@ -84,12 +81,10 @@ services:
       RouterSettings__IntentRecognition__TimeoutMs: "5000"
       Authentication__AllowDevelopmentAnonymous: "${PREVIEW_ALLOW_ANONYMOUS:-true}"
       Authentication__Mode: ${OPENAGENT_AUTH_MODE:-Basic}
-      Authentication__EnableKeycloak: "${OPENAGENT_AUTH_ENABLE_KEYCLOAK:-false}"
       Authentication__EnableApiKey: "${OPENAGENT_AUTH_ENABLE_API_KEY:-false}"
       Authentication__Authority: http://localhost:${OPENAGENT_KEYCLOAK_PORT:-58081}/realms/openagent
       Authentication__MetadataAddress: http://host.docker.internal:${OPENAGENT_KEYCLOAK_PORT:-58081}/realms/openagent/.well-known/openid-configuration
       Authentication__Audience: openagent-api
-      Authentication__ClientId: openagent-chat
       Authentication__RequireHttpsMetadata: "false"
       Authentication__ClockSkewSeconds: "60"
     extra_hosts:
@@ -107,6 +102,9 @@ services:
       retries: 30
 
   chat:
+    env_file:
+      - path: ./chat/.env.preview
+        required: false
     image: ${OPENAGENT_CHAT_REF:?Use scripts/preview.sh or set OPENAGENT_CHAT_REF from deploy/openagent/chat-image}
     # WSL 空闲关机后，下次启动 Docker 时自动拉回预览。
     restart: unless-stopped
