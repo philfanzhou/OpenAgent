@@ -5,7 +5,7 @@ OpenAgent 是基于 .NET 10 与 ASP.NET Core 的多服务 Agent 平台。当前�
 ## 当前部署与调用边界
 
 ```text
-Chat（浏览器）→ Router（HTTP 网关）→ Engine.Host（HTTP/SSE 宿主）
+浏览器 → Chat 服务 → Router（HTTP 网关）→ Engine.Host（HTTP/SSE 宿主）
                                       ├─ Application：执行协调、会话、模型授权与工具适配
                                       ├─ Capabilities：文件、RAG、内置工具与调用授权
                                       ├─ Runtime：ACP SDK → OpenCode 子进程 → LLM API
@@ -23,19 +23,19 @@ Contracts：跨项目的纯接口、配置、DTO 与无 SDK 的能力定义
 
 ## 外部依赖与数据主责
 
-| 依赖 | 用途与主责 |
-|---|---|
-| OpenCode / ACP SDK | 默认聊天推理、流式输出与工具迭代 |
-| Microsoft.Extensions.AI / Provider SDK | 工具（`AIFunction`）与摘要客户端的底层抽象 |
-| LLM API | 模型推理、流式输出与函数调用 |
-| MCP Server | 工具发现、调用与资源读取 |
-| RAG 服务 | Qdrant/RagFlow 检索增强 |
-| PostgreSQL | 会话、消息、配置与文件资产元数据的持久化事实源 |
-| S3 兼容对象存储 | 文件原始字节和 Skill 包对象；本地采用 MinIO |
-| Redis | 缓存、分布式协调、服务发现与配置通知 |
-| 身份提供方 | 生产 HTTP 身份认证；权限执行边界见安全文档 |
+| 依赖 | 接口与职责 | 故障或权限边界 |
+|---|---|---|
+| [OpenCode](../integrations/opencode-runtime.md) / [Pi](../integrations/pi-runtime.md) | ACP 驱动聊天、流式输出和工具迭代 | 原生工具由宿主按运行时放行 |
+| [LLM API](../integrations/llm-provider.md) | Microsoft.Extensions.AI 提供工具抽象，Provider SDK 调用摘要与压缩服务 | 调用失败保留 Provider 异常 |
+| [MCP Server](../integrations/mcp-server.md) | 平台维护配置与绑定，harness 经 ACP 接收定义并连接 HTTP 或 SSE 服务 | 传输与工具调用生命周期由 harness 和 MCP SDK 管理 |
+| [Skill](../modules/capabilities.md) | 从 S3 解包目录或文件系统物化临时目录，供 harness 发现和 `read_skill_file` 读取 | 宿主不直接执行脚本 |
+| [RAG](../integrations/rag-service.md) | QdrantAdapter 和 RagFlowAdapter 通过 HTTP REST 检索 | 检索失败返回空结果，主流程继续 |
+| [PostgreSQL](../database/README.md) | Npgsql / EF Core 持久化会话、消息、配置和文件引用 | 持久化失败返回错误，不用内存数据替代 |
+| [S3 兼容存储](../integrations/file-assets.md) | 文件原始字节、预览、下载与 Skill 包 | 未配置或写入失败时文件端点返回依赖错误 |
+| [Redis](DataOwnership.md#redis-键与生命周期) | 缓存、服务发现与分布式协调 | Agent 和 LLM 配置缓存不可用时回源数据库 |
+| [身份提供方](../modules/security.md) | 生产 HTTP 身份认证 | 平台执行授权检查 |
 
-完整数据边界见 [DataOwnership](DataOwnership.md)，配置和失败语义见 [集成索引](../integrations/README.md)。
+联调时按[集成索引](../integrations/README.md)查配置，按[可观测性](Observability.md)关联日志。持久化边界见[数据所有权](DataOwnership.md)，执行错误见[执行模块](../modules/execution.md)。
 
 ## 功能范围
 
