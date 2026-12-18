@@ -94,11 +94,12 @@ class DeploymentLayoutTests(DeploymentFixture):
         nginx_service = nginx['services']['nginx']
         self.assertEqual(nginx_service['volumes'][1]['source'], str(self.tmp / 'nginx/certs'))
         changed = self.config('nginx', {'OPENAGENT_CHAT_PORT': '18081', 'OPENAGENT_ROUTER_PORT': '18082',
-                                         'OPENAGENT_ENGINE_PORT': '18083', 'OPENAGENT_CHAT_FRP_PORT': '19181',
-                                         'OPENAGENT_ROUTER_FRP_PORT': '19182'})['services']['nginx']
+                                         'OPENAGENT_ENGINE_PORT': '18083'})['services']['nginx']
         self.assertEqual({(port['target'], str(port['published'])) for port in changed['ports']},
-                         {(8081, '18081'), (8082, '18082'), (8083, '18083'),
-                          (9181, '19181'), (9182, '19182')})
+                         {(8081, '18081'), (8082, '18082'), (8083, '18083')})
+        self.assertNotIn('extra_hosts', nginx_service)
+        self.assertEqual({v['target'] for v in nginx_service['volumes']},
+                         {'/etc/nginx/templates/default.conf.template', '/etc/nginx/tls', '/etc/nginx/maintenance'})
         self.assertNotIn('depends_on', nginx_service)
         self.assertFalse(any(service.get('ports') for service in app['services'].values()))
 

@@ -136,7 +136,7 @@ test('real Compose parses service files, preserves literal credentials and keeps
     assert.equal(services.chat.environment.ConnectionStrings__Redis, undefined);
     const nginx = config('nginx').services.nginx;
     assert.equal(nginx.volumes.find(v => v.target === '/etc/nginx/tls').source, join(dir, 'deploy/nginx/certs with spaces'));
-    assert.deepEqual(nginx.ports.map(p => Number(p.published)), [8081, 8082, 8083, 9181, 9182]);
+    assert.deepEqual(nginx.ports.map(p => Number(p.published)), [8081, 8082, 8083]);
     const shell = spawnSync('bash', ['-c', 'source "$1"; printf "%s" "$OPENAGENT_TLS_CERT_DIR"', '_', join(dir, 'deploy/nginx/.env')], { encoding: 'utf8' });
     assert.equal(shell.status, 0, shell.stderr);
     assert.equal(shell.stdout, form.certDir);
