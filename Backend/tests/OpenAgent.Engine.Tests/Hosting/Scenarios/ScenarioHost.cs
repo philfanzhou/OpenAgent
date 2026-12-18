@@ -107,7 +107,7 @@ internal sealed class ScenarioHost : IAsyncDisposable
     {
         _unhandledHook = (_, args) =>
         {
-            if (args.Exception is AgentException or InvalidOperationException or KeyNotFoundException or ArgumentException
+            if (args.Exception is NullReferenceException or AgentException or InvalidOperationException or KeyNotFoundException or ArgumentException
                 && Unhandled.Count < 4)
             {
                 Unhandled.Enqueue(args.Exception.GetType().Name + ": " + args.Exception.Message + "\n" + args.Exception.StackTrace);
@@ -261,7 +261,6 @@ internal sealed class ScenarioHost : IAsyncDisposable
         // 当前用户上下文沿用生产注册（Scoped HttpCurrentUserContext）；会话存储换成进程内实现。
         ScenarioConversationStore store = prior?.Store ?? new ScenarioConversationStore();
         builder.Services.AddSingleton(store);
-        builder.Services.AddSingleton<IConversationStore>(store);
         builder.Services.AddSingleton<IConversationStore>(store);
         builder.Services.AddSingleton<ConversationRunRegistry>();
         builder.Services.AddHostedService(services => services.GetRequiredService<ConversationRunRegistry>());

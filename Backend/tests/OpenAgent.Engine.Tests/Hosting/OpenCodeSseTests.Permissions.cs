@@ -35,6 +35,7 @@ public sealed partial class OpenCodeSseTests
     private static void AssertCompleted(SseResult result, ScenarioHost? host = null)
     {
         string diagnostics = host?.Diagnostics(result) ?? result.Body;
+        Assert.True(result.StatusCode == HttpStatusCode.OK, diagnostics);
         Assert.True(!result.Has("error"), diagnostics);
         Assert.True(result.Single("done").GetProperty("done").GetBoolean(), diagnostics);
     }
