@@ -400,7 +400,7 @@ public sealed class SseToolStreamingTests
             return ParseSse(body);
         }
 
-        private static List<(string Event, JsonElement Data)> ParseSse(string body)
+        internal static List<(string Event, JsonElement Data)> ParseSse(string body)
         {
             var frames = new List<(string Event, JsonElement Data)>();
             string? currentEvent = null;

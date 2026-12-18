@@ -76,5 +76,6 @@ Backend/src/
 
 - `InternalsVisibleTo` 用于测试访问 — 在假设 `internal` 可见性前先检查 `.csproj`
 - 构建/测试：`dotnet build Backend/OpenAgent.sln`、`dotnet test Backend/OpenAgent.sln`
+- 场景回归：编号场景在 `OpenCodeSseTests` 分部文件中用 `TestCategory` / `Scenario` 特征标注；新增场景必须同步 `scripts/scenario-summary.py` 的 `MANIFEST` 与 [覆盖矩阵](docs/operations/scenario-regression.md)，并经 `sh scripts/test-scenarios.sh` 运行
 - 包版本统一在 `Backend/Directory.Packages.props` 管理，`.csproj` 中不写 `Version`
 - 警告不全局压制；仅对预览/实验性 API（MAAI001/OPENAI001）做必要 NoWarn

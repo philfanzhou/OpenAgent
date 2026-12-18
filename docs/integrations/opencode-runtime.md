@@ -180,7 +180,7 @@ dotnet test Backend/tests/OpenAgent.Runtime.Tests
 dotnet test Backend/tests/OpenAgent.Engine.Tests --filter FullyQualifiedName~OpenCodeSseTests
 ```
 
-测试启动临时 Kestrel 模型服务，使用假 key 与确定性响应，覆盖中文/历史、平台工具回喂、取消、错误脱敏，以及 HTTP/SSE → 会话保存 → 续聊。未设置变量时显式跳过真实进程场景，普通边界测试继续运行；不依赖 PostgreSQL/Redis/外部模型账户。
+测试启动临时 Kestrel 模型服务，使用假 key 与确定性响应，覆盖中文/历史、平台工具回喂、取消、错误脱敏，以及 HTTP/SSE → 会话保存 → 续聊。未设置变量时显式跳过真实进程场景，普通边界测试继续运行；不依赖 PostgreSQL/Redis/外部模型账户。`OpenCodeSseTests` 同时承载按权限、模型、Skill、MCP、RAG、文件、会话与组合分类的编号场景，分类运行、必测门禁与覆盖矩阵见 [场景回归测试](../operations/scenario-regression.md)。
 
 Linux 可通过 Dockerfile 的独立测试阶段复现相同链路：
 
