@@ -149,6 +149,20 @@ public class JwtBearerAuthenticationTests
         Assert.Null(RoleAccessIdentity.VerifiedEmail(principal));
     }
 
+    [Theory]
+    [InlineData("gty", "client-credentials")]
+    [InlineData("grant_type", "client_credentials")]
+    [InlineData("idtyp", "app")]
+    public async Task MachineTokenCannotStartAWorkspaceSession(string type, string value)
+    {
+        using ServiceProvider provider = CreateProvider();
+        var context = new DefaultHttpContext { RequestServices = provider };
+        string token = CreateToken(DateTime.UtcNow.AddMinutes(5), new Claim(type, value), new Claim("roles", "Admin"));
+        context.Request.Headers.Authorization = $"Bearer {token}";
+        var result = await context.AuthenticateAsync(JwtBearerDefaults.AuthenticationScheme);
+        Assert.False(result.Succeeded);
+    }
+
     [Fact]
     public async Task AuthenticateAsync_ExpiredToken_IsRejected()
     {

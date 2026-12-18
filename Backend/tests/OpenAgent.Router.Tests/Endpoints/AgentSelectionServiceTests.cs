@@ -12,6 +12,21 @@ namespace OpenAgent.Router.Tests.Endpoints;
 public class AgentSelectionServiceTests
 {
     [Fact]
+    public async Task SelectAsync_AuthorizationUnavailable_IsolatesProviders()
+    {
+        var engine = new StubProvider("self-engine", [Agent("finance")]);
+        var partner = new StubProvider("partner", [Agent("general")]);
+        var control = new UnavailableFinanceAccessControl();
+        var service = CreateService([engine, partner], accessControls: [control]);
+        Assert.Equal("partner", (await service.SelectAsync("hello", null, "general", default))?.ProviderId);
+
+        var isolated = CreateService([engine], accessControls: [control]);
+        var failure = await Assert.ThrowsAsync<AgentRoutingException>(
+            () => isolated.SelectAsync("hello", null, "finance", default));
+        Assert.Equal(RouterErrorCodes.AgentAuthorizationUnavailable, failure.Code);
+    }
+
+    [Fact]
     public async Task SelectAsync_ExplicitAgent_ResolvesAuthorizedProvider()
     {
         var engine = new StubProvider("self-engine", [Agent("general")]);
@@ -365,6 +380,17 @@ public class AgentSelectionServiceTests
             CallCount++;
             return Task.FromResult(result);
         }
+    }
+
+    private sealed class UnavailableFinanceAccessControl : IAgentAccessControl
+    {
+        public Task<IReadOnlyList<AgentSummary>> GetAuthorizedAgentsAsync(
+            IAgentUserContext userContext,
+            IReadOnlyList<AgentSummary> agents,
+            CancellationToken cancellationToken) =>
+            agents.Any(agent => agent.AgentId == "finance")
+                ? throw new AgentRoutingException(503, RouterErrorCodes.AgentAuthorizationUnavailable, "offline")
+                : Task.FromResult(agents);
     }
 
     private sealed class AllowOnlyAccessControl(string agentId) : IAgentAccessControl

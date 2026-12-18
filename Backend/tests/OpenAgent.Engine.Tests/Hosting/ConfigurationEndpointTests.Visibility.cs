@@ -48,6 +48,7 @@ public partial class ConfigurationEndpointTests
         app.MapAgentEndpoints();
         await app.StartAsync();
         using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/api/v1/agent/current-roles")).StatusCode);
         const string report = "/api/v1/agent/health-report";
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync(report)).StatusCode);
         client.DefaultRequestHeaders.Add("X-Test-Tenant", "t");

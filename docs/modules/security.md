@@ -34,6 +34,10 @@
 
 ### 第三方 API Key 模式
 
+工作台 JWT 仅用于用户身份。Router 和 Engine 拒绝带有 `idtyp=app` 或 `gty`、`grant_type` 值为 `client_credentials`、`client-credentials` 的令牌，防止机器身份参与用户登记和首位管理员初始化。未标明身份类型的机器令牌无法可靠区分，部署时应在身份提供方为工作台配置仅限用户的 audience。机器集成使用平台 API Key。
+
+Router 查询角色失败或返回的租户、用户不匹配时，目录排除无法确认权限的 Agent，保留同一或其他服务商中独立通过授权的 Agent。如果发生授权服务故障且没有可返回的 Agent，目录返回 HTTP 503。单独检查受影响的 Agent 时仍拒绝放行。
+
 第三方 API Key 是独立于 Basic/JWT Bearer 的新增认证方案，可以与原有方案并存。第三方集成只需开启 `Authentication:EnableApiKey`（默认关闭）；API Key 和其绑定的用户、租户、权限全部保存在 PostgreSQL 的 `openagent.third_party_api_keys` 表中；Router 将 Bearer 凭据交给内部 Engine 查询，明文 Key 不进入配置文件或代码库。
 
 请求只支持 `Authorization: Bearer <api-key>`。当前迁移包含两个仅用于本地演示的种子：`oa_demo_tenant_a_2026` 和 `oa_demo_tenant_b_2026`，分别绑定 `tenant-a` 和 `tenant-b`，权限为 `agent.execute model.invoke`，且默认 `IsEnabled=false`；本地联调时需在数据库中显式启用。生产部署必须替换种子凭据或保持禁用。

@@ -58,10 +58,25 @@ internal sealed class AgentVisibilityService : IAgentAccessControl
     {
         if (_redis == null) return agents;
         List<AgentSummary> authorized = [];
+        AgentRoutingException? unavailable = null;
         foreach (AgentSummary agent in agents)
         {
-            if (await IsAgentVisibleToUserAsync(agent.AgentId, userContext, cancellationToken).ConfigureAwait(false))
-                authorized.Add(agent);
+            try
+            {
+                if (await IsAgentVisibleToUserAsync(agent.AgentId, userContext, cancellationToken).ConfigureAwait(false))
+                    authorized.Add(agent);
+            }
+            catch (AgentRoutingException error) when (error.Code == RouterErrorCodes.AgentAuthorizationUnavailable)
+            {
+                unavailable ??= error;
+                // Never grant access on lookup failure. Keep independently authorized entries usable.
+                RouterMeter.RecordAclDenial();
+            }
+        }
+        if (unavailable != null)
+        {
+            if (authorized.Count == 0) throw unavailable;
+            RouterLog.PartialCatalog(_logger);
         }
         return authorized;
     }

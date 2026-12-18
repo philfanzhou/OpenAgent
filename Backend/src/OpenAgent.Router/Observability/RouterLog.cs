@@ -54,6 +54,9 @@ internal static partial class RouterLog
 
     #region --- AgentVisibilityService ---
 
+    [LoggerMessage(EventId = 3008, Level = LogLevel.Warning, Message = "Agent catalog omitted entries with unavailable authorization")]
+    public static partial void PartialCatalog(ILogger logger);
+
     [LoggerMessage(EventId = 3009, Level = LogLevel.Warning, Message = "Failed to read ACL entry for {AgentId} via Redis")]
     public static partial void ReadAclEntryFailed(ILogger logger, Exception exception, string agentId);
 

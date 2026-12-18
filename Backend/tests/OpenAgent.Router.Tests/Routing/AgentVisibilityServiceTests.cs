@@ -48,6 +48,7 @@ public sealed class AgentVisibilityServiceTests
 
     [Theory]
     [InlineData("t", "u", true)]
+    [InlineData("offline", "u", false)]
     [InlineData("other", "u", false)]
     [InlineData("t", "other", false)]
     public async Task RouterRoleAclUsesOnlyMatchingEngineAssignment(string tenant, string subject, bool matches)
@@ -85,6 +86,11 @@ public sealed class AgentVisibilityServiceTests
         if (!matches)
         {
             await Assert.ThrowsAsync<AgentRoutingException>(() => service.IsAgentVisibleToUserAsync("sales", user));
+            db.Setup(d => d.StringGetAsync("agent:acl:public", CommandFlags.None)).ReturnsAsync(RedisValue.Null);
+            var visible = await service.GetAuthorizedAgentsAsync(user,
+                [new() { AgentId = "sales" }, new() { AgentId = "public" }], default);
+            Assert.Equal("public", Assert.Single(visible).AgentId);
+            Assert.Equal(1, handler.Calls);
             return;
         }
         Assert.True(await service.IsAgentVisibleToUserAsync("sales", user));
@@ -98,6 +104,7 @@ public sealed class AgentVisibilityServiceTests
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             Calls++;
+            if (tenant == "offline") throw new HttpRequestException("offline");
             Assert.Equal("/api/v1/agent/current-roles", request.RequestUri!.AbsolutePath);
             Assert.Equal("Bearer test-token", request.Headers.Authorization?.ToString());
             return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)

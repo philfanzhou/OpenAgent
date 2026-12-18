@@ -29,10 +29,21 @@ internal sealed class PlatformAgentAuthorizationService(IRoleAccessStore roles) 
         };
         if (!supported) return false;
 
-        var denied = _denied.GetOrAdd((userContext.TenantId, userContext.PlatformIdentity, request.AgentId), key =>
+        cancellationToken.ThrowIfCancellationRequested();
+        var lookup = (userContext.TenantId, userContext.PlatformIdentity, request.AgentId);
+        var denied = _denied.GetOrAdd(lookup, key =>
             new Lazy<Task<IReadOnlyList<string>>>(() => roles.FindDeniedAgentsAsync(
                 key.Tenant, key.Identity, [key.Agent], cancellationToken)));
-        return (await denied.Value.ConfigureAwait(false)).Count == 0;
+        try
+        {
+            return (await denied.Value.ConfigureAwait(false)).Count == 0;
+        }
+        catch
+        {
+            // A concurrent caller may already have replaced this failed lookup.
+            _denied.TryRemove(new(lookup, denied));
+            throw;
+        }
     }
 
     private static bool HasApiKeyGrant(AgentAuthorizationRequest request, IAgentUserContext userContext)

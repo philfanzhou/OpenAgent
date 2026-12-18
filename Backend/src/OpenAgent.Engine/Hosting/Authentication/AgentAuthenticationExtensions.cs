@@ -71,6 +71,18 @@ internal static class AgentAuthenticationExtensions
                         // Keep identity and profile fields. Business grants come only from OpenAgent.
                         if (context.Principal?.Identity is System.Security.Claims.ClaimsIdentity identity)
                         {
+                            // Only user tokens may enter workspace registration (including first-admin setup).
+                            if (identity.Claims.Any(c => c.Type switch
+                            {
+                                "gty" or "grant_type" => c.Value is "client_credentials" or "client-credentials",
+                                "idtyp" => c.Value == "app",
+                                _ => false
+                            }))
+                            {
+                                context.Fail("Application credentials must use the platform API key scheme.");
+                                return Task.CompletedTask;
+                            }
+
                             foreach (var claim in identity.Claims.Where(c => c.Type is
                                 "role" or "roles" or "group" or "groups" or "permissions" or "scope" or "scp"
                                 or System.Security.Claims.ClaimTypes.Role).ToArray())

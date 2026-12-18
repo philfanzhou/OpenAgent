@@ -15,6 +15,7 @@ internal sealed class AgentCatalogService(
         CancellationToken cancellationToken)
     {
         List<AgentCatalogEntry> entries = [];
+        AgentRoutingException? unavailable = null;
         bool hasAvailableProvider = false;
         foreach (IAgentProvider provider in providers.Providers)
         {
@@ -42,12 +43,20 @@ internal sealed class AgentCatalogService(
             IReadOnlyList<AgentSummary> authorized = catalog.Agents
                 .Where(agent => !string.IsNullOrWhiteSpace(agent.AgentId))
                 .ToArray();
-            foreach (IAgentAccessControl accessControl in _accessControls)
+            try
             {
-                authorized = await accessControl.GetAuthorizedAgentsAsync(
-                    requestContext.UserContext,
-                    authorized,
-                    cancellationToken).ConfigureAwait(false);
+                foreach (IAgentAccessControl accessControl in _accessControls)
+                {
+                    authorized = await accessControl.GetAuthorizedAgentsAsync(
+                        requestContext.UserContext,
+                        authorized,
+                        cancellationToken).ConfigureAwait(false);
+                }
+            }
+            catch (AgentRoutingException error) when (error.Code == RouterErrorCodes.AgentAuthorizationUnavailable)
+            {
+                unavailable ??= error;
+                continue;
             }
 
             entries.AddRange(authorized.Select(agent => new AgentCatalogEntry(
@@ -59,6 +68,8 @@ internal sealed class AgentCatalogService(
         {
             throw ProviderUnavailable();
         }
+
+        if (entries.Count == 0 && unavailable != null) throw unavailable;
 
         string? conflict = entries
             .GroupBy(entry => entry.Agent.AgentId, StringComparer.OrdinalIgnoreCase)

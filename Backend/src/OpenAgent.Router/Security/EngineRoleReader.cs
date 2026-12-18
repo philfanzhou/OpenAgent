@@ -29,7 +29,7 @@ internal sealed class EngineRoleReader(IHttpClientFactory clients, IRouteTable r
                 throw Unavailable();
             return result.Roles;
         }
-        catch (Exception ex) when (ex is HttpRequestException or System.Text.Json.JsonException
+        catch (Exception ex) when (ex is HttpRequestException or System.Text.Json.JsonException or NotSupportedException
             || ex is OperationCanceledException && !ct.IsCancellationRequested)
         {
             throw Unavailable();

@@ -47,6 +47,26 @@ public class AgentAuthorizationExtensionsTests
             new("a1", AgentResourceType.Agent, "a1", "execute"), key, default));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task FailedLookupIsNotReused(bool canceled)
+    {
+        var roles = new Moq.Mock<IRoleAccessStore>(Moq.MockBehavior.Strict);
+        var first = canceled
+            ? Task.FromCanceled<IReadOnlyList<string>>(new CancellationToken(true))
+            : Task.FromException<IReadOnlyList<string>>(new IOException("database offline"));
+        roles.SetupSequence(r => r.FindDeniedAgentsAsync("t1", null, Moq.It.IsAny<string[]>(), Moq.It.IsAny<CancellationToken>()))
+            .Returns(first).Returns(Task.FromResult<IReadOnlyList<string>>([]));
+        var service = new PlatformAgentAuthorizationService(roles.Object);
+        Task Check() => service.EnsureAgentAuthorizedAsync("a1", Context(), default);
+        if (canceled) await Assert.ThrowsAnyAsync<OperationCanceledException>(Check);
+        else await Assert.ThrowsAsync<IOException>(Check);
+        await Check();
+        await Check();
+        roles.Verify(r => r.FindDeniedAgentsAsync("t1", null, Moq.It.IsAny<string[]>(), Moq.It.IsAny<CancellationToken>()), Moq.Times.Exactly(2));
+    }
+
     [Fact]
     public async Task EnsureAgentAuthorizedAsync_Deny_ThrowsAgentException()
     {
