@@ -118,7 +118,7 @@ Basic 使用账号密码登录，内置双账号 `admin` / `test`（默认密码
 | `ConversationCache__ConnectionString` | E | 空 | 专用缓存连接串，优先于 `ConnectionStrings__Redis` |
 | `ConfigurationStore__RedisCacheTtlSeconds` | E | `300` | Agent/LLM 配置的 Redis 缓存 TTL |
 
-Redis 行为细节见 [Redis 集成](../integrations/redis-engine.md)。
+Redis 行为细节见 [Redis 集成](../overview/DataOwnership.md#redis-键与生命周期)。
 
 ### 5.4 认证（Engine 与 Router 共用）
 

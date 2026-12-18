@@ -91,12 +91,6 @@ harness 原生连接外部 MCP server
 - 故障隔离：解析失败或未授权的 server 被跳过，不影响其余 server 透传。
 - 平台不代理聊天中的外部 MCP 连接，也不复制 MCP 协议或工具执行逻辑；设置页诊断使用官方 SDK 的独立短连接。
 
-## RAG 的可见与调用范围
-
-`RagInstanceConfig.AgentIds` 随实例保存在原配置的 JSON 中。空数组表示通用，非空列表可指定多个 Agent。历史实例缺少该字段时只对原 Agent 可用。在资源明细中清空绑定并保存会显式写入空数组。保存 Agent 配置保留原有资源，不覆盖实例明细。
-
-每轮开始时，`ConfigurationService` 按目标 Agent 从同租户实例构建可用列表。实例停用和用户 ACL 继续生效。新建实例请使用租户内唯一的 ID，历史同 ID 的实例优先使用目标 Agent 本地记录。
-
 ## 资源归属（MCP / Skill）
 
 MCP server 与 Skill 目录条目都带 `AgentIds` 和 `IsClassified`（`McpServerConfig` / `SkillInstanceConfig`，随定义保存在各自的 JSON 列里，见[配置表](../database/tables/Configurations.md#runtime-与本机持久化补充)）。归属决定一个 Agent 能否使用该资源，规则在 `Backend/src/OpenAgent.Contracts/Configuration/AgentOwnership.cs`，运行时与管理端共用同一套判断：
@@ -115,7 +109,15 @@ MCP server 与 Skill 目录条目都带 `AgentIds` 和 `IsClassified`（`McpServ
 
 ## RAG
 
-RAG 业务实现位于 Capabilities，经 Application 适配为模型可调用的工具参与执行，是否被调用由模型和工具链路共同决定。多实例检索、适配器扩展（`IRagAdapter`）与基于用户上下文的 ACL 权限过滤均已落地。
+### RAG 的可见与调用范围
+
+`RagInstanceConfig.AgentIds` 随实例保存在原配置的 JSON 中。空数组表示通用，非空列表可指定多个 Agent。历史实例缺少该字段时只对原 Agent 可用。在资源明细中清空绑定并保存会显式写入空数组。保存 Agent 配置保留原有资源，不覆盖实例明细。
+
+每轮开始时，`ConfigurationService` 按目标 Agent 从同租户实例构建可用列表。实例停用和用户 ACL 继续生效。新建实例请使用租户内唯一的 ID，历史同 ID 的实例优先使用目标 Agent 本地记录。
+
+### 检索适配器
+
+`RagService` 根据 `IRagRegistry` 中的实例配置与用户 ACL 过滤可见范围，按类型选择 `IRagAdapter`，通过 `IHttpClientFactory` 访问实例配置的地址。
 
 | Adapter | Type | Index | Search |
 |---------|------|-------|--------|

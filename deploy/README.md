@@ -12,4 +12,4 @@
 | [infrastructure/docker-compose.yml](infrastructure/docker-compose.yml) | PostgreSQL、Redis 及可选的 MinIO 和 Keycloak |
 | [Keycloak Realm](infrastructure/keycloak/openagent-realm.json) | 首次启动时导入的登录客户端与声明映射 |
 | [可选审计采集器](openagent/audit-collector.compose.yml) | 独立启动，读取 [Collector 配置](openagent/audit-collector.yaml) |
-| [openagent/preview.compose.yml](openagent/preview.compose.yml) | 开发预览，见 [预览指南](../docs/operations/parallel-previews.md) |
+| [openagent/preview.compose.yml](openagent/preview.compose.yml) | 开发预览，见 [预览指南](../docs/operations/local-preview.md#并行预览实例) |

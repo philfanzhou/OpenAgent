@@ -43,7 +43,7 @@ harness（OpenCode）原生连接外部 MCP server
 - 写入即归类：任一归属写入把 `isClassified` 置为 `true`，之后解除归属不会再回落到 Agent 的旧 `EnabledServerIds` 列表。
 - 可见性：归属的 Agent 全部无权限时，server 不出现在列表里，按 ID 读取、保存、改归属和删除都返回 404。有权限 Agent 集合的计算与生效环境见[权限评估](../modules/security.md#管理端按-agent-权限过滤)。
 - Skill 目录使用同一套规则：`GET /api/v1/admin/skills`、`PUT /skills/{skillId}/agents`、`DELETE /skills/{skillId}`。`POST /skills/packages` 可带表单字段 `agentId`，上传的 Skill 追加归属该 Agent；不带时新 Skill 为通用，重新上传沿用原有归属。`POST /skills/{agentId}/packages` 与 `DELETE /skills/{agentId}/{skillId}` 现在等价于“上传到目录并归属该 Agent”与“解除该 Agent 的归属”，不再写 Agent 配置里的内联实例。
-- 工具管理端点（`/mcp/{id}/tools`）沿用同一套可见性与归属规则：server 不可见返回 404，受影响的 Agent 与试用资格按归属计算，见 [MCP 工具管理](mcp-tool-control.md)。
+- 工具管理端点（`/mcp/{id}/tools`）沿用同一套可见性与归属规则：server 不可见返回 404，受影响的 Agent 与试用资格按归属计算，见 [MCP 工具管理](#mcp-工具管理)。
 
 ## 名称规则
 
@@ -86,6 +86,16 @@ WHERE char_length("Name") NOT BETWEEN 1 AND 32
 2026-12-03（名称规则与运行时归一）：单元与端点测试覆盖名称校验、冲突后缀、保留名、大小写和末尾换行。macOS 上的 OpenCode 2.4.3 和 1.19.3 通过回环 MCP 测试，大小写混合名称可调用，同时绑定的同名服务器各自收到一次调用，保留名不会覆盖平台工具。Pi ACP 0.1.8 的平台工具桥及取消测试通过。存量查询在隔离的 PostgreSQL 17 上用合成数据验证，含 33 字符和末尾换行的记录均被查出。生产存量数据待盘点。
 
 2026-12-17（Agent 归属与权限过滤，基于 `origin/dev` 与 PC13 合并后）：`ResourceOwnershipTests` 19 项覆盖有效归属换算、可见性、合并与删除保护；`ConfigurationEndpointTests.Ownership.cs` 5 项在真实 Kestrel 上覆盖列表过滤、404、400/403 与归属写入，`ConfigurationEndpointTests.Mcp.cs` 另有 2 项覆盖工具管理按归属与权限列出受影响 Agent、通用 server 可被没有旧绑定的 Agent 试用；`McpFeatureFactoryTests` 与 `AgentSkillsProviderFactoryTests` 覆盖通用、专属、他人专属、未归类有无旧绑定与内联保留。前端在 `origin/main` 基线上 `pnpm check` 通过（360 项测试、类型检查与生产构建）。后续本地浏览器已验证绑定、恢复通用及重新读取，旧版 PostgreSQL 升级场景待复核。
+
+## MCP 工具管理
+
+仅沿用开发环境的认证管理组。工具标识由租户、注册表 ID 与原始工具名组成。旧的内联配置不参与注册表启停。服务端按配置记录 disabledTools，启动新轮次时直读持久层，正在执行的会话保留原配置。旧 JSON 缺字段即全启用。普通配置编辑通过原 JSON 做并发校验，冲突后重读并保留最新停用列表，最多重试一次。无需新增列。回退前请先解绑仍需停用工具的服务器，旧版忽略禁用列表。
+
+- GET /api/v1/admin/mcp/{id}/tools 遍历全部发现页，返回参数结构、受影响的 Agent 和支持情况。受影响的 Agent 按运行时同一套归属规则计算：通用的对所有 Agent 生效，专属的只对列出的 Agent，旧记录有绑定时沿用旧绑定，无绑定时通用（见[资源归属](../modules/capabilities.md#资源归属mcp--skill)），并且只含调用方有权限的 Agent。server 归属的 Agent 全部无权限时与不存在同样返回 404。发现失败返回 502，成功且没有工具返回空数组。
+- PUT 同路径提交 name、enabled，重新发现并验证后按原文档条件更新。名称冲突、含通配符、无法保留原拼写或过长时不提供单工具开关。定义保存（PUT /api/v1/admin/mcp/{id}）和归属调整不改动停用列表。
+- POST 同路径下的 /test 提交 name、agentId 和 arguments，获得两分钟有效的 approvalId。再次提交原参数、approvalId 与 confirm，确认后才允许执行。Agent 必须按归属可以使用该 server 且对调用方可见，否则 404。两次请求均检查租户、用户、Agent、MCP 和工具授权。申请审批及确认执行时均重新发现并检查原始名称和归一化冲突，目录不再支持该工具时停止调用。沿用审批表条件更新，重复确认返回 409。远端响应正文不回显，结果只含耗时、成功状态及内容块数量。若请求中断或超时，先核实外部结果。
+
+OpenCode 1.19.6 的 MCP 注册名使用同一冲突分配逻辑，通配放行后再应用精确拒绝。Pi ACP 0.1.8 与 Pi 1.6.0 对 HTTP 使用原生扩展注册 toolExposure.hidden，不再通过 session/new 重复注册受限服务器。Pi 不支持旧 SSE。平台工具桥保持独立。验证可设置 OPENAGENT_TEST_OPENCODE 与 OPENAGENT_TEST_PI_ACP，运行 Runtime.Tests 的 ToolPolicy 用例，连接本地模拟模型与两个同名工具服务，分别检查启用、停用以及重启后恢复。
 
 ## Limits
 - 当前 server 定义仅 URL/类型，鉴权头为后续项；凭据由 harness 进程直接持有

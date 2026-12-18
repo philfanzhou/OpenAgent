@@ -53,58 +53,23 @@ Router 是浏览器流量的信任边界。转发前会清除客户端提交的 
 
 活动执行与重放缓冲只保留在原 Engine 进程中；正常结束后移除，最终消息继续由现有会话存储保存。此机制覆盖页面刷新和重新登录，不提供 Engine 重启后的执行续跑；Router 重连沿用会话路由亲和性。
 
-## 开发与安全边界
+## 联调与验证
+
+按 [Chat 本地开发指南](https://github.com/philfanzhou/OpenAgent.Chat/blob/main/README.md#本地开发) 启动同源服务，登录后从诊断页检查 Router 健康状态、身份、Agent 目录和会话。生产登录、Cookie、代理及单实例限制见 [Chat 运行时配置](https://github.com/philfanzhou/OpenAgent.Chat/blob/main/README.md#sso-和运行时配置)。
 
 Chat 根据 `GET /auth/session` 返回的模式展示登录页。Basic 显示账号密码表单，JwtBearer 跳转企业 IdP。Router 和 Engine 验证请求凭据。
 
-Chat 在内存中保存令牌和 PKCE 状态，浏览器通过 HttpOnly Cookie 恢复会话。退出或当前令牌被拒绝时清除会话。
-
-## 本地运行
-
-以下命令从 OpenAgent 仓库根目录执行，两个仓库 clone 在同一父目录下。
-
-```bash
-cd ../OpenAgent.Chat
-pnpm install
-cp .env.example .env.local
-pnpm dev
-```
-
 按本机 Router 地址调整 `.env.local` 的 `OPENAGENT_CHAT_ROUTER_URL`，将 `OPENAGENT_CHAT_AUTH_MODE` 设为后端的 `Authentication__Mode`。只有 JwtBearer 需要配置 `OPENAGENT_CHAT_OIDC_ISSUER` 和 `OPENAGENT_CHAT_OIDC_CLIENT_ID`。
 
-## 验证
+回滚时将之前验收的镜像重新标记为本地 `openagent-chat:latest`，再运行 `scripts/deploy.sh app` 重建有变化的容器。
 
-```bash
-dotnet build Backend/OpenAgent.sln -c Release --no-restore
-dotnet test Backend/OpenAgent.sln -c Release --no-build
-
-cd ../OpenAgent.Chat
-pnpm test
-pnpm build
-```
-
-前端诊断页可检查当前 Router 或 Engine 的 Live、Ready、Agent Catalog、Identity 和 Conversations。Vite 可能报告第三方 PURE 注释和大 Chunk 提示，目前不影响构建结果。
-
-会话重试与恢复的针对性验证：
+后端会话恢复回归命令如下。前端在 Chat 仓库运行 `pnpm check`。
 
 ```sh
 dotnet test Backend/tests/OpenAgent.Engine.Tests/OpenAgent.Engine.Tests.csproj --filter 'FullyQualifiedName~ConversationRunRegistryTests|FullyQualifiedName~ConversationRecoveryEndpointTests|FullyQualifiedName~ConversationOwnershipEndpointTests|FullyQualifiedName~ConversationRouteTests|FullyQualifiedName~HostingTests.MapAgentEndpoints|FullyQualifiedName~AgentStreamWriterTests|FullyQualifiedName~SseToolStreamingTests|FullyQualifiedName~ExecutionUserContextTests|FullyQualifiedName~AgentUserContextMiddlewareTests'
 dotnet test Backend/tests/OpenAgent.Router.Tests/OpenAgent.Router.Tests.csproj --filter FullyQualifiedName~ConversationRecoveryProxyTests
-cd ../OpenAgent.Chat
-pnpm exec vitest run src/composables/useChatStreaming.test.ts src/composables/useConversationState.test.ts src/composables/useConversationStreams.test.ts src/composables/useAuthentication.test.ts src/api.test.ts src/moduleBoundaries.test.ts
-pnpm build
 ```
 
 本地已覆盖订阅断开不取消已开始的生成、未开始即无人订阅时延迟取消、重连窗口内重新订阅不取消、显式取消以带状态的 `done` 收尾、事件重放、显式停止与删除等待收尾、跨租户／用户拒绝访问，以及恢复读取与持久化并发。浏览器使用真实聊天组件及受控数据验证了重试保留草稿、刷新后重连、完成结果恢复和 375px 重试按钮布局；未进行真实模型推理或外部身份提供方登录的端到端验证。
 
 在 Linux amd64 远端隔离 Docker 栈中，已用真实 OpenCode 1.19.3、PostgreSQL、Engine、Router 和 Chat 完成部署验收。浏览器覆盖失败重试且保留草稿、生成中刷新、退出后重新登录续接、退出期间已完成结果恢复与再次刷新；模型端计数证明重连场景各只触发一次模型请求，失败后手动重试共两次。API 另覆盖跨用户拒绝重连／取消、并发提交返回 409、完成后重连返回 204、显式停止先持久化 Cancelled 再返回。模型响应来自独立确定性端点，不使用外部付费模型，也未验收 OIDC 身份提供方。
-
-## 工作台结构调整的验收与回退
-
-S06–S10 的实现位于独立 Chat 仓库。类型归属调整以手写 HTTP/SSE DTO 为基线，页面展示类型单独维护。Agent 编辑由页面注入能力绑定；
-聊天与会话目录通过页面传入的选择、读取和恢复回调协作。文件域处理带身份的文件读取，Markdown 接收图片解析函数。面板折叠、宽度和拖拽归 app。
-这些变更处于 PR 评审阶段。[实现与依赖索引](../planning/TODO.md)
-
-五个 PR 各自通过 226 项前端测试、类型检查、生产构建及 CI 容器冒烟。运行 `pnpm test` 和 `pnpm build` 可复核。
-合入顺序为 Chat #4 → #5，以及 #4 → #6 → #7 → #8。源码回退时按相反依赖顺序撤销对应的合并提交；
-回滚时将之前验收的镜像重新标记为本地 `openagent-chat:latest`，再运行 `scripts/deploy.sh app` 重建有变化的容器。

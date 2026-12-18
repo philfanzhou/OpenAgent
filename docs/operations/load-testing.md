@@ -56,7 +56,7 @@ python3 tools/loadtest/scripts/lt.py compare before after
 
 - 成功指收到 `done` 且没有 `error` 事件；时延只统计成功请求；首 token 指第一个 `content` 事件。
 - 每次运行一个结果目录（已被 gitignore）：逐请求的 `requests-*.csv`、资源与指标采样 `resources.ndjson` 和 `metrics.ndjson`、Engine 与 Router 日志，以及记录被测镜像和运行参数的 `manifest.json`。
-- Engine 与 Router 的环境变量和 [并行预览](parallel-previews.md) 的 compose 对齐，但不导出 OTLP，避免把压测数据写进共享的观测后端。
+- Engine 与 Router 的环境变量和 [并行预览](local-preview.md#并行预览实例) 的 compose 对齐，但不导出 OTLP，避免把压测数据写进共享的观测后端。
 
 ## 局限
 
