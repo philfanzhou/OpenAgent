@@ -1,6 +1,6 @@
 # LlmInteractionLogs
 
-`openagent.llm_interaction_logs` 记录每一次发往大模型的交互日志（含工具循环的多次迭代与上下文压缩摘要调用），主键 `InteractionId`，外键级联删除指向 `openagent.conversations`（`ConversationId` 可空，兼容无会话上下文的调用）。表只追加，不做更新。
+`openagent.llm_interaction_logs` 保存旧版模型交互日志（含工具循环的多次迭代与上下文压缩摘要调用），主键 `InteractionId`，外键级联删除指向 `openagent.conversations`（`ConversationId` 可空，兼容无会话上下文的调用）。当前 ACP 执行链路仅支持查询历史日志。
 
 ## 字段定义（C# 契约）
 
@@ -35,10 +35,7 @@
 
 ## 安全与保留
 
-- 载荷写入前经过脱敏投影：API Key 永不参与序列化；`DataContent` 二进制仅记录媒体类型与字节数占位符（附件字节永不落日志）；超长单字段按 `LlmInteraction:MaxContentLength`（默认 100_000 字符）截断。
-- 记录失败只降级为警告日志，绝不影响对话主流程。
-- 保留策略跟随会话软删除（数据保留供审计）；当前不做自动清理。
-- 可通过 `LlmInteraction:Enabled=false` 关闭。
+- 查询按租户和会话隔离，继续保留历史记录，不自动清理。
 
 ## 相关迁移
 

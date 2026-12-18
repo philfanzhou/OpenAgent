@@ -225,7 +225,6 @@ Redis 行为细节见 [Redis 集成](../integrations/redis-engine.md)。
 | 变量 | 默认 | 作用 |
 |---|---|---|
 | `Llm__NetworkTimeoutSeconds` | `900`（0=不限） | 模型 SDK 网络超时（适配推理模型长停顿） |
-| `LlmInteraction__Enabled` / `__MaxContentLength` | `true` / `100000` | LLM 交互日志（落 PostgreSQL）及单字段截断 |
 | `ConversationStore__DefaultModelContextTokens` / `__TitleTruncateLength` / `__EnableAutoCompaction` | `1000` / `50` / `false` | 上下文窗口回退值、标题截取、自动压缩 |
 | `AgentExecution__ToolCallTimeoutSeconds` | `300` | 工具调用超时 |
 | `AgentExecution__ReadToolResultCharBudget` / `__ExecutionToolResultCharBudget` / `__DefaultToolResultCharBudget` | `80000` / `40000` / `60000` | 工具结果字符预算 |
