@@ -9,7 +9,7 @@ action="${1:-all}"
 case "$action" in
   init)
     umask 077
-    for directory in deploy/openagent deploy/openagent/{engine,router,chat} deploy/nginx; do
+    for directory in deploy/openagent deploy/openagent/{engine,router} deploy/nginx; do
       file="$directory/.env"
       if [[ ! -e "$file" && ! -L "$file" ]]; then
         (set -o noclobber; cat "$file.example" > "$file")

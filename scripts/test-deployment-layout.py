@@ -65,8 +65,8 @@ class DeploymentLayoutTests(DeploymentFixture):
         self.assertEqual(chat['OPENAGENT_CHAT_OIDC_ISSUER'], router['Authentication__Authority'])
         self.assertEqual(chat['OPENAGENT_CHAT_ROUTER_URL'], 'http://router:5001')
         self.assertNotIn('ConnectionStrings__Redis', chat)
-        self.assertNotIn('OPENAGENT_CHAT_OIDC_CLIENT_ID', router)
-        self.assertNotIn('OPENAGENT_CHAT_OIDC_CLIENT_ID', engine)
+        self.assertFalse(router.get('OPENAGENT_CHAT_OIDC_CLIENT_ID'))
+        self.assertFalse(engine.get('OPENAGENT_CHAT_OIDC_CLIENT_ID'))
         self.assertFalse(any('SECRET' in key or 'PASSWORD' in key for key in self.config('nginx')['services']['nginx']['environment']))
 
     def test_runtime_overrides_remain_supported(self):
@@ -134,11 +134,11 @@ class DeploymentLayoutTests(DeploymentFixture):
         self.assertNotIn('Authentication__BasicPassword', chat)
 
     def test_chat_router_url_is_runtime_configuration(self):
-        with (self.tmp / 'openagent/chat/.env').open('a') as stream:
+        with self.env_file.open('a') as stream:
             stream.write('\nOPENAGENT_CHAT_ROUTER_URL=https://gateway.example.test/agent\n')
         services = self.config('openagent')['services']
         self.assertEqual(services['chat']['environment']['OPENAGENT_CHAT_ROUTER_URL'], 'https://gateway.example.test/agent')
-        self.assertNotIn('OPENAGENT_CHAT_ROUTER_URL', services['router']['environment'])
+        self.assertFalse(services['router']['environment'].get('OPENAGENT_CHAT_ROUTER_URL'))
 
     def test_preview_uses_oidc_and_allocated_port(self):
         app = self.tmp / 'openagent'
@@ -146,7 +146,7 @@ class DeploymentLayoutTests(DeploymentFixture):
                'OPENAGENT_CHAT_REF': 'chat:test', 'OPENAGENT_CHAT_OIDC_CLIENT_SECRET': 'test-only',
                'OPENAGENT_CHAT_ROUTER_URL': 'https://gateway.example.test/api-base'}
         services = json.loads(subprocess.check_output([
-            REAL_DOCKER, 'compose', '--env-file', str(app / 'chat/.env.example'),
+            REAL_DOCKER, 'compose', '--env-file', str(app / '.env.example'),
             '-f', str(app / 'preview.compose.yml'), 'config', '--format', 'json'], env=env))['services']
         chat = services['chat']['environment']
         self.assertEqual(chat['OPENAGENT_CHAT_PUBLIC_ORIGIN'], 'http://localhost:8129')
@@ -174,7 +174,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         else:
             self.wfile.write(os.environ['RESPONSE'].encode())
     def log_message(self, *args): pass
-for port in (80, 5001, 5208):
+for port in (8080, 5001, 5208):
     threading.Thread(target=http.server.ThreadingHTTPServer(('0.0.0.0', port), Handler).serve_forever, daemon=True).start()
 threading.Event().wait()
 '''
@@ -263,6 +263,16 @@ class NginxDeploymentTests(DeploymentFixture):
             result.exception.close()
         backend = self.start_backend('first-instance')
         self.wait_for_body('first-instance')
+        with self.request(self.ports[0], '/api/v1/share/private-share-id?token=private-query') as response:
+            self.assertEqual(response.read(), b'first-instance')
+        with self.request(self.ports[0], '/auth/callback?code=private-code') as response:
+            self.assertEqual(response.read(), b'first-instance')
+        logs = self.docker('logs', self.nginx)
+        self.assertIn('/auth/callback', logs)
+        self.assertNotIn('private-code', logs)
+        self.assertIn('/api/v1/share/[redacted]', logs)
+        self.assertNotIn('private-share-id', logs)
+        self.assertNotIn('private-query', logs)
         # Verify streaming on the Router entry, not just a buffered completed response.
         started = time.monotonic()
         with self.request(self.ports[1], '/stream') as stream:

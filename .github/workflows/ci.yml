@@ -54,8 +54,11 @@ jobs:
         run: |
           export OPENAGENT_CHAT_REF="$(cat deploy/openagent/chat-image)"
           [[ "$OPENAGENT_CHAT_REF" =~ ^ghcr\.io/philfanzhou/openagent\.chat@sha256:[[:xdigit:]]{64}$ ]]
-          docker compose --env-file deploy/openagent/chat/.env.example -f deploy/openagent/preview.compose.yml config --images | grep -Fx "$OPENAGENT_CHAT_REF"
-          docker run --detach --name chat --env-file deploy/openagent/chat/.env.example -e OPENAGENT_CHAT_AUTH_MODE=JwtBearer -e "OPENAGENT_CHAT_OIDC_SCOPES=openid profile email" --health-interval=1s --publish 127.0.0.1:8090:80 "$OPENAGENT_CHAT_REF"
+          docker compose --env-file deploy/openagent/.env.example -f deploy/openagent/preview.compose.yml config --images | grep -Fx "$OPENAGENT_CHAT_REF"
+          docker run --detach --name chat --health-interval=1s --publish 127.0.0.1:8090:8080 \
+            -e OPENAGENT_CHAT_AUTH_MODE=JwtBearer -e OPENAGENT_CHAT_PUBLIC_ORIGIN=https://chat.example \
+            -e OPENAGENT_CHAT_ROUTER_URL=http://router:5001 -e OPENAGENT_CHAT_OIDC_ISSUER=https://idp.example \
+            -e OPENAGENT_CHAT_OIDC_CLIENT_ID=openagent-chat "$OPENAGENT_CHAT_REF"
           timeout 40 bash -c 'until [[ $(docker inspect -f "{{.State.Health.Status}}" chat) == healthy ]]; do sleep 1; done'
           curl -fsS http://127.0.0.1:8090/ | grep -F 'id="app"'
           curl -fsS -H 'X-OpenAgent-Request: 1' http://127.0.0.1:8090/auth/session | grep -F '"authenticated":false'

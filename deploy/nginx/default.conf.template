@@ -1,9 +1,14 @@
+# Share identifiers are credentials. Do not log the path token or query string.
+map $uri $openagent_log_uri {
+    ~*^/api/v1/share/ /api/v1/share/[redacted];
+    default $uri;
+}
+
 log_format openagent_json escape=json
-    '{"time":"$time_iso8601","remote_addr":"$remote_addr","request":"$request_method $uri $server_protocol",'
+    '{"time":"$time_iso8601","remote_addr":"$remote_addr","request":"$request_method $openagent_log_uri $server_protocol",'
     '"status":$status,"request_time":$request_time,"upstream_response_time":"$upstream_response_time",'
     '"traceparent":"$http_traceparent","trace_id":"$http_x_trace_id"}';
 
-access_log /dev/stdout openagent_json;
 error_log /dev/stderr warn;
 
 # Docker DNS resolves services again after application containers are recreated.
@@ -12,7 +17,7 @@ resolver 127.0.0.11 valid=10s ipv6=off;
 
 upstream openagent_chat {
     zone openagent_chat 64k;
-    server chat:80 resolve;
+    server chat:8080 resolve;
 }
 
 upstream openagent_router {
@@ -31,6 +36,7 @@ map $uri $openagent_engine_entry_upstream {
 }
 
 server {
+    access_log /dev/stdout openagent_json;
     listen 8081 ssl;
     server_name ${OPENAGENT_NGINX_SERVER_NAME};
 
@@ -68,6 +74,7 @@ server {
 }
 
 server {
+    access_log /dev/stdout openagent_json;
     listen 8082 ssl;
     server_name ${OPENAGENT_NGINX_SERVER_NAME};
 
@@ -97,6 +104,7 @@ server {
 }
 
 server {
+    access_log /dev/stdout openagent_json;
     listen 8083 ssl;
     server_name ${OPENAGENT_NGINX_SERVER_NAME};
 

@@ -6,14 +6,14 @@
 # 共享基础设施（主栈容器）通过 host.docker.internal 直连：
 #   postgres / redis / minio 必须在主 openagent 栈中运行并发布到宿主机。
 # 测试环境：预览直接复用主实例的 Redis DB 0，共享 agent 目录等应用数据。
-# 登录方式由 OPENAGENT_CHAT_AUTH_MODE 统一指定。JwtBearer 要求浏览器及容器均可访问 HTTPS Issuer。
+# 登录方式由 Authentication__Mode 统一指定。JwtBearer 要求浏览器及容器均可访问 HTTPS Issuer。
 x-auth: &auth
   Authentication__AllowDevelopmentAnonymous: "false"
-  Authentication__Mode: ${OPENAGENT_CHAT_AUTH_MODE:-JwtBearer}
+  Authentication__Mode: ${Authentication__Mode:-JwtBearer}
   Authentication__BasicPassword: ${Authentication__BasicPassword:-}
   Authentication__EnableApiKey: "${OPENAGENT_AUTH_ENABLE_API_KEY:-false}"
-  Authentication__Authority: ${OPENAGENT_CHAT_OIDC_ISSUER:-}
-  Authentication__Audience: openagent-api
+  Authentication__Authority: ${Authentication__Authority:-}
+  Authentication__Audience: ${Authentication__Audience:-openagent-api}
   Authentication__RequireHttpsMetadata: "true"
   Authentication__ClockSkewSeconds: "60"
 
@@ -98,14 +98,13 @@ services:
 
   chat:
     environment:
-      OPENAGENT_CHAT_AUTH_MODE: ${OPENAGENT_CHAT_AUTH_MODE:-JwtBearer}
-      OPENAGENT_CHAT_LISTEN_PORT: "80"
+      OPENAGENT_CHAT_AUTH_MODE: ${Authentication__Mode:-JwtBearer}
       OPENAGENT_CHAT_PUBLIC_ORIGIN: http://localhost:${PREVIEW_CHAT_PORT:-8090}
       OPENAGENT_CHAT_ROUTER_URL: ${OPENAGENT_CHAT_ROUTER_URL:-http://router:5001}
-      OPENAGENT_CHAT_OIDC_ISSUER: ${OPENAGENT_CHAT_OIDC_ISSUER:-}
+      OPENAGENT_CHAT_OIDC_ISSUER: ${Authentication__Authority:-}
       OPENAGENT_CHAT_OIDC_CLIENT_ID: ${OPENAGENT_CHAT_OIDC_CLIENT_ID:-}
       OPENAGENT_CHAT_OIDC_CLIENT_SECRET: ${OPENAGENT_CHAT_OIDC_CLIENT_SECRET:-}
-      OPENAGENT_CHAT_OIDC_SCOPES: ${OPENAGENT_CHAT_OIDC_SCOPES:-openid profile email}
+      OPENAGENT_CHAT_OIDC_SCOPES: ${OPENAGENT_CHAT_OIDC_SCOPES:-openid profile email organization}
     image: ${OPENAGENT_CHAT_REF:?Use scripts/preview.sh or set OPENAGENT_CHAT_REF from deploy/openagent/chat-image}
     # WSL 空闲关机后，下次启动 Docker 时自动拉回预览。
     restart: unless-stopped
@@ -113,7 +112,7 @@ services:
       router:
         condition: service_healthy
     ports:
-      - "${PREVIEW_CHAT_PORT:-8090}:80"
+      - "${PREVIEW_CHAT_PORT:-8090}:8080"
 
 networks:
   preview-redis:

@@ -7,6 +7,7 @@
 # 9182 stays as a direct ops listener for the backup tunnel.
 # ---------------------------------------------------------------------------
 server {
+    access_log /dev/stdout openagent_json;
     listen 9181 ssl;
     server_name ops.quantumzhou.com;
     ssl_certificate /etc/nginx/tls-le/tls.crt;
@@ -39,6 +40,7 @@ server {
 }
 
 server {
+    access_log /dev/stdout openagent_json;
     listen 9181 ssl;
     server_name chat.quantumzhou.com;
     ssl_certificate /etc/nginx/tls-le/tls.crt;
@@ -86,6 +88,7 @@ server {
 
 # Default/fallback for 9181: any other Host (frp-sea.com backup) -> Chat.
 server {
+    access_log /dev/stdout openagent_json;
     listen 9181 ssl default_server;
     ssl_certificate /etc/nginx/tls-le/tls.crt;
     ssl_certificate_key /etc/nginx/tls-le/tls.key;
@@ -113,6 +116,7 @@ server {
 }
 
 server {
+    access_log /dev/stdout openagent_json;
     listen 9182 ssl;
     server_name ops.quantumzhou.com;
     ssl_certificate /etc/nginx/tls-le/tls.crt;

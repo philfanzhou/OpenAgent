@@ -17,6 +17,8 @@
 ## 使用（WSL）
 
 ```bash
+# 在 deploy/openagent/.env.preview 配置 Authentication__Mode 及对应认证参数。
+# Basic 设置 Authentication__BasicPassword，JwtBearer 设置 Authentication__Authority 与 OPENAGENT_CHAT_OIDC_CLIENT_ID。
 # 先加载受保护的部署变量（至少包含 PostgreSQL/MinIO 凭据）
 set -a; source .env; set +a
 
@@ -37,6 +39,6 @@ wsl -e bash -lc 'cd /mnt/d/Code/Agent.Matrix && bash scripts/preview.sh cleanup'
 
 ## 注意
 
-- 每个预览都从当前 worktree 构建 Engine 和 Router，Chat 使用 `deploy/openagent/chat-image` 锁定的独立镜像。在 Chat 登录页选择该实例输出的 Router 或 Engine 地址。
+- 每个预览都从当前 worktree 构建 Engine 和 Router，Chat 使用 `deploy/openagent/chat-image` 锁定的独立镜像。默认连接预览栈内的 Router。可通过 OPENAGENT_CHAT_REF 指定配套的本地镜像。
 - 并行建议不超过 2~3 个（每个含 3 个容器）。
 - 共享同一个 postgres 库：若某 worktree 改动 EF 模型/迁移，会影响共享 schema，需谨慎。
