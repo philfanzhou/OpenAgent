@@ -53,7 +53,10 @@ RUN chown -R ${APP_UID}:${APP_UID} /src /home/app
 ENV HOME=/home/app
 USER $APP_UID
 RUN OPENAGENT_TEST_OPENCODE=/usr/local/bin/opencode dotnet test Backend/tests/OpenAgent.Runtime.Tests --no-restore --nologo
-RUN OPENAGENT_TEST_OPENCODE=/usr/local/bin/opencode dotnet test Backend/tests/OpenAgent.Engine.Tests --no-restore --nologo --filter FullyQualifiedName~OpenCodeSseTests
+RUN OPENAGENT_TEST_OPENCODE=/usr/local/bin/opencode dotnet test Backend/tests/OpenAgent.Engine.Tests --no-restore --nologo \
+    --filter FullyQualifiedName~OpenCodeSseTests --logger "trx;LogFileName=opencode-sse.trx" --results-directory /tmp/sse-results \
+    && { grep -Eq '<Counters .*passed="[1-9][0-9]*"' /tmp/sse-results/opencode-sse.trx \
+        || { echo "No OpenCode SSE tests passed. Check the test filter and runtime prerequisites." >&2; exit 1; }; }
 
 # 显式选择才构建的容量测试目标：生产镜像不安装 ps，也不运行负载测试。
 FROM runtime-tests AS capacity-tests

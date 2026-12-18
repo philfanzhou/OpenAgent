@@ -1,0 +1,33 @@
+name: OpenCode regression
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    name: OpenCode runtime regression gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Read pinned OpenCode version
+        run: |
+          version="$(tr -d '[:space:]' < Backend/opencode.version)"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Backend/opencode.version must contain a strict semver, got '$version'"
+            exit 1
+          fi
+          echo "OPENCODE_VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Run real OpenCode regression inside image build
+        run: |
+          docker build \
+            --build-arg OPENCODE_VERSION="$OPENCODE_VERSION" \
+            --target runtime-tests \
+            --file Backend/src/OpenAgent.Engine.Host/Dockerfile \
+            .

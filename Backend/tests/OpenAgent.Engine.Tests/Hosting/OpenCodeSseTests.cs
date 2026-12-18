@@ -162,7 +162,7 @@ public sealed class OpenCodeSseTests
             Assert.Contains(record.Messages, message => message.Role == "assistant" && message.Content == "平台工具调用完成");
             Assert.DoesNotContain(record.Messages, message => message.TokenUsage != null);
             var assistant = record.Messages.Last(message => message.Role == "assistant");
-            Assert.Equal("test-profile", assistant.Metadata?.LlmProfileId);
+            Assert.Equal(DirectStreamProfileId, assistant.Metadata?.LlmProfileId);
             Assert.True(assistant.Metadata?.ContextWindow is null or { Size: > 0, Used: >= 0 });
             var second = await host.PostStreamAsync("real-acp-conversation");
             Assert.DoesNotContain(second, frame => frame.Event == "error");
