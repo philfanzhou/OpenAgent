@@ -62,11 +62,11 @@ class DeploymentLayoutTests(DeploymentFixture):
         self.assertNotIn('ConnectionStrings__OpenAgentDatabase', router)
         self.assertNotIn('FileAssets__ObjectStorage__SecretKey', router)
         chat = services['chat']['environment']
-        self.assertEqual(chat['OIDC_ISSUER'], router['Authentication__Authority'])
-        self.assertEqual(chat['ROUTER_URL'], 'http://router:5001')
+        self.assertEqual(chat['OPENAGENT_CHAT_OIDC_ISSUER'], router['Authentication__Authority'])
+        self.assertEqual(chat['OPENAGENT_CHAT_ROUTER_URL'], 'http://router:5001')
         self.assertNotIn('ConnectionStrings__Redis', chat)
-        self.assertNotIn('OIDC_CLIENT_ID', router)
-        self.assertNotIn('OIDC_CLIENT_ID', engine)
+        self.assertNotIn('OPENAGENT_CHAT_OIDC_CLIENT_ID', router)
+        self.assertNotIn('OPENAGENT_CHAT_OIDC_CLIENT_ID', engine)
         self.assertFalse(any('SECRET' in key or 'PASSWORD' in key for key in self.config('nginx')['services']['nginx']['environment']))
 
     def test_runtime_overrides_remain_supported(self):
@@ -124,16 +124,40 @@ class DeploymentLayoutTests(DeploymentFixture):
         self.assertNotIn('OPENAGENT_INTERN_DECISION_API_KEY', app['engine']['environment'])
         self.assertEqual(app['router']['environment']['OPENAGENT_INTERN_DECISION_API_KEY'], 'intent-test-token')
 
-    def test_basic_configuration_can_be_shared_explicitly(self):
-        with (self.tmp / 'openagent/.env').open('a') as stream:
-            stream.write('\nAuthentication__Mode=Basic\n'
-                         'Authentication__BasicPassword=test-basic-password\n')
+    def test_chat_uses_backend_mode_without_receiving_password(self):
+        with self.env_file.open('a') as stream:
+            stream.write('\nAuthentication__Mode=Basic\nAuthentication__BasicPassword=test-only\n')
         services = self.config('openagent')['services']
+        chat = services['chat']['environment']
+        self.assertEqual(chat['OPENAGENT_CHAT_AUTH_MODE'], 'Basic')
+        self.assertEqual(chat['OPENAGENT_CHAT_AUTH_MODE'], services['router']['environment']['Authentication__Mode'])
+        self.assertNotIn('Authentication__BasicPassword', chat)
+
+    def test_chat_router_url_is_runtime_configuration(self):
+        with (self.tmp / 'openagent/chat/.env').open('a') as stream:
+            stream.write('\nOPENAGENT_CHAT_ROUTER_URL=https://gateway.example.test/agent\n')
+        services = self.config('openagent')['services']
+        self.assertEqual(services['chat']['environment']['OPENAGENT_CHAT_ROUTER_URL'], 'https://gateway.example.test/agent')
+        self.assertNotIn('OPENAGENT_CHAT_ROUTER_URL', services['router']['environment'])
+
+    def test_preview_uses_oidc_and_allocated_port(self):
+        app = self.tmp / 'openagent'
+        env = {**clean_environment(), 'OPENAGENT_REDIS_PASSWORD': 'test', 'PREVIEW_CHAT_PORT': '8129',
+               'OPENAGENT_CHAT_REF': 'chat:test', 'OPENAGENT_CHAT_OIDC_CLIENT_SECRET': 'test-only',
+               'OPENAGENT_CHAT_ROUTER_URL': 'https://gateway.example.test/api-base'}
+        services = json.loads(subprocess.check_output([
+            REAL_DOCKER, 'compose', '--env-file', str(app / 'chat/.env.example'),
+            '-f', str(app / 'preview.compose.yml'), 'config', '--format', 'json'], env=env))['services']
+        chat = services['chat']['environment']
+        self.assertEqual(chat['OPENAGENT_CHAT_PUBLIC_ORIGIN'], 'http://localhost:8129')
+        self.assertEqual(chat['OPENAGENT_CHAT_ROUTER_URL'], env['OPENAGENT_CHAT_ROUTER_URL'])
+        self.assertEqual(chat['OPENAGENT_CHAT_OIDC_CLIENT_SECRET'], 'test-only')
         for name in ('engine', 'router'):
-            env = services[name]['environment']
-            self.assertEqual(env['Authentication__Mode'], 'Basic')
-            self.assertEqual(env['Authentication__BasicPassword'], 'test-basic-password')
-        self.assertNotIn('Authentication__BasicPassword', services['chat']['environment'])
+            service = services[name]['environment']
+            self.assertEqual(service['Authentication__Mode'], 'JwtBearer')
+            self.assertEqual(service['Authentication__AllowDevelopmentAnonymous'], 'false')
+            self.assertEqual(service['Authentication__Authority'], chat['OPENAGENT_CHAT_OIDC_ISSUER'])
+            self.assertNotIn('OPENAGENT_CHAT_OIDC_CLIENT_SECRET', service)
 
 
 BACKEND = '''import http.server, os, threading, time

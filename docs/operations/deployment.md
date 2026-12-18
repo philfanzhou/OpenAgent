@@ -17,7 +17,7 @@ scripts/deploy.sh
 数据库连接串、S3 API 地址和凭据直接填入 Engine 文件；入口主机和端口直接填入 Nginx 文件。
 可选项全部注释并说明用途。默认保留当前 dev Compose 的 Production + JwtBearer / Keycloak 选择；
 共享文件中的公开 Issuer、内部 HTTPS discovery 和 Audience 必须匹配现有 IdP。
-应用 appsettings 自身默认 Basic，与部署选择不同；如改用 Basic，须同时设置共享文件中的模式和密码。
+Compose 从共享文件读取 `Authentication__Mode` 并将其作为 `OPENAGENT_CHAT_AUTH_MODE` 注入 Chat。Basic 展示密码表单，JwtBearer 使用 OIDC。切换模式后重建三个服务。Basic 密码只配置在后端共享文件中。
 
 先准备已有基础设施和有效证书，再运行部署。脚本只使用本地镜像，不自动 build / pull。
 默认先部署 Nginx 并由其创建网络，再启动业务并等待健康检查，也可分开执行：
@@ -49,6 +49,8 @@ Engine/Router 另加入既有 `openagent-infrastructure` 网络。项目、网�
 应用的三个文件直接填写 .NET 原生 `__` 配置，由 Compose `env_file` 加载；不再有顶层 `deploy/.env` 或 S3/数据库别名转译。
 应用 Compose 显式使用 `deploy/openagent/.env` 作为 CLI 环境文件，避免隐式读取工作目录中的其他 `.env`。
 Nginx 的 `.env` 同时供其 Compose `--env-file`（端口、挂载）与容器 `env_file`（模板）使用，部署脚本仅读它做证书预检。
+默认入口只需要主证书。使用本机隧道时，在 `deploy/nginx/certs-le/` 同时放入 `tls.crt` 和 `tls.key`，重启 Nginx 后启用 9181 和 9182 的 TLS 监听。
+
 端口变量只控制宿主机发布端口；Nginx 容器内固定监听 Chat `8081`、Router `8082`、Engine `8083`，修改外部端口无需改模板。
 原生服务值可包含连接串分号；含 `$`、`#` 的值用单引号包裹，不要用 shell source 应用文件。
 修改运行配置后重新部署即可生效。共享认证与遥测字段仅注入 Engine/Router，数据库与 S3 密钥只注入 Engine。
@@ -75,7 +77,9 @@ scripts/build-images.sh ./dist/images # 额外导出一个 openagent-images.tar
 Engine 的 OpenCode 版本从 `Backend/opencode.version` 读取并经 `OPENCODE_VERSION` 构建参数传入，
 保留平台版本 label。升级版本先修改锁文件，并运行 Engine Dockerfile 的 `runtime-tests` 真实进程门禁。
 从 1.x 升到 2.x 前，在停写后备份 `OpenCode:SessionStateRoot`。使用同一状态卷的 Engine 应统一 OpenCode 大版本。2.x 可迁移旧版原生数据库，回退时使用升级前备份的原生状态。运行时检测到检查点由更高的大版本写入、平台检查点已推进或原生恢复被拒绝时，会回放平台历史重建会话。
-Chat 服务端版本需配套升级。复制 `deploy/openagent/chat/.env.example` 到同目录 `.env` 并配置实际来源、Router 和 OIDC 客户端。Nginx 通过 chat:80 代理工作台、认证和 API。旧静态镜像不支持服务端会话，发布前需将 `deploy/openagent/chat-image` 更新为配套验证过的镜像摘要。预览单独使用 `deploy/openagent/chat/.env.preview`，需配置对应公开来源和回调，使用 JWT 模式的 Router。
+Chat 服务端版本需配套升级。复制 `deploy/openagent/chat/.env.example` 到同目录 `.env` 并配置实际来源、Router 和 OIDC 客户端。Nginx 通过 chat:80 代理工作台、认证和 API。旧静态镜像不支持服务端会话，发布前需将 `deploy/openagent/chat-image` 更新为配套验证过的镜像摘要。修改 Chat 的 `OPENAGENT_CHAT_ROUTER_URL` 可指定后端 API 基址（默认 `http://router:5001`），重建 Chat 容器即可生效，无需重新构建前端。
+
+本地联调可将 `OPENAGENT_CHAT_REF` 指向本机构建的配套 Chat 镜像。预览将 `deploy/openagent/chat/.env.example` 复制为同目录的 `.env.preview`，设置 `OPENAGENT_CHAT_AUTH_MODE`。Basic 模式通过后端环境变量 `Authentication__BasicPassword` 指定密码。JwtBearer 模式配置浏览器与容器均可访问的 HTTPS `OPENAGENT_CHAT_OIDC_ISSUER`、客户端和 `OPENAGENT_CHAT_ROUTER_URL`。预览脚本按分配端口生成公开来源，覆盖文件中的 OPENAGENT_CHAT_LISTEN_PORT 和 OPENAGENT_CHAT_PUBLIC_ORIGIN。向 IdP 注册 `http://localhost:<预览端口>/auth/callback`。
 Windows 在 WSL 中执行同一套 Bash 脚本，不再维护重复 PowerShell 实现或跨宿主 Docker 模式分支。
 发布仓库中的镜像须先拉取/导入并 retag 为上述固定本地名称；入口镜像也需提前准备。版本规则与发版步骤见[版本与发布](releases.md)。
 

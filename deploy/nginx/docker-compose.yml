@@ -9,14 +9,15 @@ services:
       - "${OPENAGENT_CHAT_PORT}:8081"
       - "${OPENAGENT_ROUTER_PORT}:8082"
       - "${OPENAGENT_ENGINE_PORT}:8083"
-      # local-deploy: plain-HTTP listeners for SakuraFrp TCP tunnels (no valid
-      # cert possible through a raw TCP tunnel).
+      # Local TLS listeners for SakuraFrp tunnels.
       - "${OPENAGENT_CHAT_FRP_PORT:-9181}:9181"
       - "${OPENAGENT_ROUTER_FRP_PORT:-9182}:9182"
     volumes:
       - ./default.conf.template:/etc/nginx/templates/default.conf.template:ro
       - ${OPENAGENT_TLS_CERT_DIR}:/etc/nginx/tls:ro
       # local-deploy: Let's Encrypt 证书（chat/ops.quantumzhou.com），供 frp 隧道监听口使用
+      - ./19-tunnels.sh:/docker-entrypoint.d/19-tunnels.sh:ro
+      - ./tunnels.conf.template:/etc/nginx/tunnels.conf.template:ro
       - ./certs-le:/etc/nginx/tls-le:ro
       - ${OPENAGENT_MAINTENANCE_DIR}:/etc/nginx/maintenance:ro
     networks:

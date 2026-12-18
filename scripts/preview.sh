@@ -18,7 +18,7 @@ PREVIEW_DIR=".preview"
 LOCK_FILE="$PREVIEW_DIR/lock"
 ALLOC_FILE="$PREVIEW_DIR/allocations"
 COMPOSE_FILE="deploy/openagent/preview.compose.yml"
-OPENAGENT_CHAT_REF="$(cat deploy/openagent/chat-image)"
+OPENAGENT_CHAT_REF="${OPENAGENT_CHAT_REF:-$(cat deploy/openagent/chat-image)}"
 export OPENAGENT_CHAT_REF
 
 # 端口区间（避开主实例 engine 5208 / router 5001 / chat 8081）
@@ -112,6 +112,7 @@ pick_next() {
 used_ports() { awk -F'\t' -v c="$1" 'NR>0 {print $c}' "$ALLOC_FILE" 2>/dev/null || true; }
 
 cmd_up() {
+  [[ -f deploy/openagent/chat/.env.preview ]] || die "请先按 chat/.env.example 配置 deploy/openagent/chat/.env.preview"
   local slug="$2"
   validate_slug "$slug"
   local opencode_version_file opencode_version
@@ -151,9 +152,9 @@ cmd_up() {
   fi
 
   echo "==> 构建并启动预览 '$slug' (engine=$engine_port router=$router_port chat=$chat_port redis_db=$redis_db)"
-  docker compose -f "$COMPOSE_FILE" --env-file "$PREVIEW_DIR/$slug.env" \
+  docker compose -f "$COMPOSE_FILE" --env-file deploy/openagent/chat/.env.preview --env-file "$PREVIEW_DIR/$slug.env" \
     -p "openagent-preview-$slug" build --build-arg "OPENCODE_VERSION=$opencode_version"
-  docker compose -f "$COMPOSE_FILE" --env-file "$PREVIEW_DIR/$slug.env" \
+  docker compose -f "$COMPOSE_FILE" --env-file deploy/openagent/chat/.env.preview --env-file "$PREVIEW_DIR/$slug.env" \
     -p "openagent-preview-$slug" up -d --no-build
 
   local i
@@ -168,6 +169,7 @@ cmd_up() {
 
 ==> 预览就绪: '$slug'
   预览(前端): http://localhost:${chat_port}
+  OIDC 回调:  http://localhost:${chat_port}/auth/callback
   Router:     http://localhost:${router_port}
   Engine:     http://localhost:${engine_port}
   Ready 检查: http://localhost:${engine_port}/health/ready
@@ -189,12 +191,9 @@ cmd_down() {
   IFS=$'\t' read -r slug engine_port router_port chat_port redis_db <<<"$line"
 
   if docker ps -a --format '{{.Names}}' | grep -q "^openagent-preview-$slug-engine-1$"; then
-    if [[ -f "$PREVIEW_DIR/$slug.env" ]]; then
-      docker compose -f "$COMPOSE_FILE" --env-file "$PREVIEW_DIR/$slug.env" \
-        -p "openagent-preview-$slug" down -v --rmi local
-    else
-      docker compose -f "$COMPOSE_FILE" -p "openagent-preview-$slug" down -v --rmi local
-    fi
+    # Teardown needs only the project name, not live login or Redis credentials.
+    OPENAGENT_REDIS_PASSWORD=unused docker compose -f "$COMPOSE_FILE" --env-file deploy/openagent/chat/.env.example \
+      -p "openagent-preview-$slug" down -v --rmi local
   fi
 
   exec 9>"$LOCK_FILE"

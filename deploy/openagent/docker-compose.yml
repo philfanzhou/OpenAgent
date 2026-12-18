@@ -40,8 +40,9 @@ services:
 
   chat:
     env_file:
-      - path: ./chat/.env
-        required: false
+      - ./chat/.env
+    environment:
+      OPENAGENT_CHAT_AUTH_MODE: ${Authentication__Mode:?Set Authentication__Mode in deploy/openagent/.env}
     image: openagent-chat:latest
     depends_on:
       router:
