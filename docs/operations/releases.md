@@ -3,7 +3,8 @@
 ## 分支规则
 
 - `main` 是发布分支，受保护：只能通过 PR 合并，禁止直接推送、强推和删除，对管理员同样生效。
-- 合入 `main` 前 CI 的两项检查（`Backend build and test`、`Frontend build and test`）必须通过，且分支要与 `main` 保持最新。拆分后的前端检查验证平台实际引用的 Chat 镜像，前端源码测试在 OpenAgent.Chat 仓库执行。
+- 本仓 CI 分别执行 .NET 构建与测试、部署脚本及 Compose 配置校验。部署校验只解析本仓配置，不下载 Chat 源码或镜像。Chat 的构建、测试、镜像验证与发布由 OpenAgent.Chat 仓库负责。
+- 合入 `main` 前分支须保持最新并通过两项必需检查。部署校验通常显示为 `Deployment configuration`，面向 `main` 时沿用分支保护要求的名称 `Frontend build and test`。
 - `main` 上的 PR 目前不要求审批，作者可以自己合并；未解决的评论会阻止合并。
 - `dev` 是日常集成分支，不受保护：可以直接推送，PR 也不必等 CI 通过就能合并。CI 仍会在 PR 和推送时运行，结果仅供参考。
 

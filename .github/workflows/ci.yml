@@ -26,12 +26,6 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
-      - name: Test image build and offline deployment commands
-        run: python3 scripts/test-deployment-scripts.py
-
-      - name: Test Compose deployment layout
-        run: python3 scripts/test-deployment-layout.py
-
       - name: Restore dependencies
         run: dotnet restore Backend/OpenAgent.sln
 
@@ -41,49 +35,19 @@ jobs:
       - name: Run tests
         run: dotnet test Backend/OpenAgent.sln --configuration Release --no-build --no-restore --nologo --verbosity normal
 
-  frontend:
-    # Keep the required check name while validating the artifact consumed by this repository.
-    name: Frontend build and test
+  deployment:
+    # main requires this historical check name until its protection rule is renamed.
+    name: ${{ (github.base_ref || github.ref_name) == 'main' && 'Frontend build and test' || 'Deployment configuration' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Resolve paired Chat feature branch
-        id: chat
-        if: github.ref_type == 'branch' || github.event_name == 'pull_request'
-        env:
-          BRANCH: ${{ github.head_ref || github.ref_name }}
-        run: |
-          case "$BRANCH" in main|dev) exit 0 ;; esac
-          ref="refs/heads/$BRANCH"
-          sha=$(git ls-remote --heads https://github.com/philfanzhou/OpenAgent.Chat.git "$ref" | awk -v ref="$ref" '$2 == ref {print $1}')
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v4
-        if: steps.chat.outputs.sha != ''
-        with:
-          repository: philfanzhou/OpenAgent.Chat
-          ref: ${{ steps.chat.outputs.sha }}
-          path: chat-src
-          persist-credentials: false
-      - name: Verify Chat image and preview configuration
-        env:
-          OPENAGENT_REDIS_PASSWORD: preview-test
-          CHAT_SHA: ${{ steps.chat.outputs.sha }}
-        run: |
-          chat_image=ghcr.io/philfanzhou/openagent.chat:latest
-          docker compose --env-file deploy/openagent/.env.example -f deploy/openagent/preview.compose.yml config --images | grep -Fx "$chat_image"
-          if [[ -n "$CHAT_SHA" ]]; then
-            chat_image="openagent-chat:ci-$CHAT_SHA"
-            docker build -t "$chat_image" chat-src
-          else
-            docker pull "$chat_image"
-          fi
-          docker run --pull never --detach --name chat --health-interval=1s --publish 127.0.0.1:8090:8080 \
-            -e OPENAGENT_CHAT_AUTH_MODE=JwtBearer -e OPENAGENT_CHAT_PUBLIC_ORIGIN=https://chat.example \
-            -e OPENAGENT_CHAT_ROUTER_URL=http://router:5001 -e OPENAGENT_CHAT_OIDC_ISSUER=https://idp.example \
-            -e OPENAGENT_CHAT_OIDC_CLIENT_ID=openagent-chat "$chat_image"
-          timeout 40 bash -c 'until [[ $(docker inspect -f "{{.State.Health.Status}}" chat) == healthy ]]; do sleep 1; done'
-          curl -fsS http://127.0.0.1:8090/ | grep -F 'id="app"'
-          curl -fsS -H 'X-OpenAgent-Request: 1' http://127.0.0.1:8090/auth/session | grep -F '"authenticated":false'
+
+      - name: Check Docker Compose availability
+        run: docker compose version
+
+      - name: Test build and offline deployment commands with a Docker stub
+        run: python3 scripts/test-deployment-scripts.py
+
+      - name: Test Compose deployment layout
+        run: python3 scripts/test-deployment-layout.py

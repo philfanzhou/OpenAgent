@@ -145,6 +145,14 @@ class DeploymentLayoutTests(DeploymentFixture):
         self.assertEqual(services['chat']['environment']['OPENAGENT_CHAT_ROUTER_URL'], 'https://gateway.example.test/agent')
         self.assertFalse(services['router']['environment'].get('OPENAGENT_CHAT_ROUTER_URL'))
 
+    def test_preview_defaults_to_latest_chat_without_pulling(self):
+        app = self.tmp / 'openagent'
+        images = subprocess.check_output([
+            REAL_DOCKER, 'compose', '--env-file', str(app / '.env.example'),
+            '-f', str(app / 'preview.compose.yml'), 'config', '--images'],
+            env={**clean_environment(), 'OPENAGENT_REDIS_PASSWORD': 'test'}, text=True)
+        self.assertIn('ghcr.io/philfanzhou/openagent.chat:latest', images.splitlines())
+
     def test_preview_uses_oidc_and_allocated_port(self):
         app = self.tmp / 'openagent'
         env = {**clean_environment(), 'OPENAGENT_REDIS_PASSWORD': 'test', 'PREVIEW_CHAT_PORT': '8129',

@@ -130,7 +130,7 @@ jobs:
             --label "org.opencontainers.image.version=${GITHUB_REF_NAME#v}"
             --label "org.opencontainers.image.revision=$GITHUB_SHA"
           )
-          # Engine 内嵌钉住版本的 OpenCode；Chat 的后台连接在浏览器中配置。
+          # Engine 内嵌指定版本的 OpenCode。
           if [[ "${{ matrix.name }}" == "engine" ]]; then
             build_args+=(--build-arg "OPENCODE_VERSION=$OPENCODE_VERSION")
             labels+=(--label "io.openagent.opencode-version=$OPENCODE_VERSION")
