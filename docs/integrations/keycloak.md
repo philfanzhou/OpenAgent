@@ -21,14 +21,14 @@ scripts/deploy.sh
 - 工作台：`https://localhost:8081`
 - Keycloak 管理台：`https://localhost:58081/admin/`
 - Keycloak Realm：`openagent`
-- 管理员：默认值为 `admin/admin`，仅适用于本地临时环境；生产环境请覆盖 `OPENAGENT_KEYCLOAK_ADMIN_USERNAME` / `OPENAGENT_KEYCLOAK_ADMIN_PASSWORD`
+- 管理员：默认用户名为 `admin`，可通过 `OPENAGENT_KEYCLOAK_ADMIN_USERNAME` 修改。启动前必须设置 `OPENAGENT_KEYCLOAK_ADMIN_PASSWORD`
 - 用户和租户组织：不在 Realm 文件中预置，需要在管理台手动创建
 
 公开地址固定使用 HTTPS。基础设施配置保持不变，Keycloak 的 PEM 证书 `tls.crt`、私钥 `tls.key`
 与 Nginx 共用 `deploy/nginx/certs/`；自定义位置时，按[部署指南](../operations/deployment.md#证书数据卷与迁移)设置 Nginx 证书目录。
-Keycloak 容器内 HTTPS 端口固定为 `8443`，Router/Engine 仍通过容器网络内 HTTP discovery 访问 Keycloak。
+Keycloak 容器内 HTTPS 端口固定为 `8443`，默认按公开 Issuer 发现元数据。内部地址不同时可显式指定受信任的 HTTPS discovery 地址。
 
-Realm、OIDC Client、API audience、`tenant_id` claim 和 Organization 能力由 [openagent-realm.json](../../deploy/infrastructure/keycloak/realm/openagent-realm.json) 导入；用户、密码、邮箱和租户组织由业务管理员手动维护。
+Realm、OIDC Client、API audience、`tenant_id` claim 和 Organization 能力由 [openagent-realm.json](../../deploy/infrastructure/keycloak/openagent-realm.json) 导入；用户、密码、邮箱和租户组织由业务管理员手动维护。
 
 在 Realm Settings → User Profile 中定义单值字符串属性 `tenant_id`，只允许管理员编辑。管理员为每个用户设置该值，禁止用户通过注册或个人资料自行切换租户。Chat 客户端的 `tenant-id` 映射器从该属性读取租户，无默认值。
 
@@ -57,13 +57,14 @@ ASPNETCORE_ENVIRONMENT=Production
 Authentication__Mode=JwtBearer
 Authentication__AllowDevelopmentAnonymous=false
 Authentication__Audience=openagent-api
-Authentication__Authority=https://localhost:58081/realms/openagent
-Authentication__MetadataAddress=https://openagent-infrastructure-keycloak-1:8443/realms/openagent/.well-known/openid-configuration
+Authentication__Authority=https://sso.example.com/realms/openagent
+OPENAGENT_CHAT_PUBLIC_ORIGIN=https://chat.example.com
+OPENAGENT_CHAT_OIDC_CLIENT_ID=openagent-chat
 ```
 
 - `Authentication__Mode` 支持 Basic 与 JwtBearer。应用默认 Basic，当前部署示例显式选择 JWT；如改用 Basic，直接在共享 `.env` 设置 `Authentication__BasicPassword`，Production 下不能留空。
 - `Authentication__EnableApiKey=true` 时，Router 和 Engine 增加数据库中的第三方 Bearer API Key 认证，不访问 Keycloak；该开关与 `Authentication__Mode` 并存，不替换 Basic/JWT Bearer 方案。API Key 记录位于 `openagent.third_party_api_keys`。
-- 在 Chat 配置 `OIDC_ISSUER`、`OIDC_CLIENT_ID` 和 `OIDC_SCOPES=openid profile email organization`，注册回调 `https://chat.example.com/auth/callback` 和退出返回地址 `https://chat.example.com/`。
+- 在共享配置中填写 `Authentication__Authority` 和 `OPENAGENT_CHAT_OIDC_CLIENT_ID`，Compose 默认申请 `openid profile email organization`，注册回调 `https://chat.example.com/auth/callback` 和退出返回地址 `https://chat.example.com/`。
 - `Authentication__Audience` 指定 API 的 JWT 受众。
 - 共享配置 `Authentication__Authority` 是浏览器使用的公开 Issuer 地址；`Authentication__MetadataAddress` 是 Engine/Router 访问 discovery 的服务端地址。
 - Engine 和 Router 固定解析认证 token 中的租户 claim，并在 Agent/管理接口缺少租户时拒绝请求，不提供关闭租户隔离的配置。

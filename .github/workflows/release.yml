@@ -130,7 +130,7 @@ jobs:
             --label "org.opencontainers.image.version=${GITHUB_REF_NAME#v}"
             --label "org.opencontainers.image.revision=$GITHUB_SHA"
           )
-          # Engine 内嵌钉住版本的 OpenCode；Chat 的后台连接在浏览器中配置。
+          # Engine 内嵌指定版本的 OpenCode。
           if [[ "${{ matrix.name }}" == "engine" ]]; then
             build_args+=(--build-arg "OPENCODE_VERSION=$OPENCODE_VERSION")
             labels+=(--label "io.openagent.opencode-version=$OPENCODE_VERSION")
@@ -179,12 +179,12 @@ jobs:
           - 镜像标签：
             - ghcr.io/${owner}/openagent-engine:${platform_version}-oc${OPENCODE_VERSION}
             - ghcr.io/${owner}/openagent-router:${platform_version}
-            - $(cat deploy/openagent/chat-image)
+            - ghcr.io/${owner}/openagent.chat:latest（RC 联调时请手动选择对应的 Chat RC）
 
           使用方式见 docs/operations/deployment.md。将上面的三个发布镜像分别 retag 为固定本地名称
           openagent-engine:latest、openagent-router:latest、openagent-chat:latest，并准备 nginx:latest。
           先运行 scripts/deploy.sh init，填写各服务的 .env 与共享认证配置，再运行 scripts/deploy.sh。
-          Nginx 优先创建网络，业务随后加入；Chat 的 Router/Engine 连接在浏览器中配置。
+          Nginx 优先创建网络，业务随后加入；Chat 在服务端连接 Router。导入 RC 后不要运行 build-images.sh，以免覆盖本地镜像。
           升级 OpenCode 时先修改 Backend/opencode.version，并以
           docker build --target runtime-tests 通过真实进程回归后再打标签发布。
           EOF

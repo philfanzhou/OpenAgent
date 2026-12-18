@@ -55,7 +55,7 @@ Router 是浏览器流量的信任边界。转发前会清除客户端提交的 
 
 ## 开发与安全边界
 
-本地开发可启用 Basic。生产 Chat 通过企业 IdP 登录，Router 和 Engine 验证 JWT 的签发方、受众、签名和有效期。
+Chat 根据 `GET /auth/session` 返回的模式展示登录页。Basic 显示账号密码表单，JwtBearer 跳转企业 IdP。Router 和 Engine 验证请求凭据。
 
 Chat 在内存中保存令牌和 PKCE 状态，浏览器通过 HttpOnly Cookie 恢复会话。退出或当前令牌被拒绝时清除会话。
 
@@ -70,7 +70,7 @@ cp .env.example .env.local
 pnpm dev
 ```
 
-按本机 Router 地址调整 `.env.local` 的 `ROUTER_URL`，仅在本机开发时使用 `DEV_BASIC=true`。
+按本机 Router 地址调整 `.env.local` 的 `OPENAGENT_CHAT_ROUTER_URL`，将 `OPENAGENT_CHAT_AUTH_MODE` 设为后端的 `Authentication__Mode`。只有 JwtBearer 需要配置 `OPENAGENT_CHAT_OIDC_ISSUER` 和 `OPENAGENT_CHAT_OIDC_CLIENT_ID`。
 
 ## 验证
 
@@ -107,4 +107,4 @@ S06–S10 的实现位于独立 Chat 仓库。类型归属调整以手写 HTTP/S
 
 五个 PR 各自通过 226 项前端测试、类型检查、生产构建及 CI 容器冒烟。运行 `pnpm test` 和 `pnpm build` 可复核。
 合入顺序为 Chat #4 → #5，以及 #4 → #6 → #7 → #8。源码回退时按相反依赖顺序撤销对应的合并提交；
-已经发布的环境可将 `deploy/openagent/chat-image` 恢复到上次验收的镜像摘要并按部署流程重启 Chat。
+回滚时将之前验收的镜像重新标记为本地 `openagent-chat:latest`，再运行 `scripts/deploy.sh app` 重建有变化的容器。

@@ -47,11 +47,32 @@ test('Redis components support ACL, TLS, database and IPv6', () => {
   assert.equal(redisConnection(complete({ redisHost: '::1', redisPort: '6380', redisUser: 'agent', redisPassword: 's=$#', redisTls: true, redisDatabase: '2' })), '[::1]:6380,user=agent,password=s=$#,defaultDatabase=2,ssl=true');
 });
 
+test('only exports custom discovery and intent timeout settings', () => {
+  const metadataAddress = 'https://internal.example/discovery';
+  const { shared, router } = outputMap(complete({ metadataAddress, intentTimeout: '8500' }));
+  assert.equal(shared.Authentication__MetadataAddress, metadataAddress);
+  assert.equal(router.RouterSettings__IntentRecognition__TimeoutMs, '8500');
+});
+
+test('Chat accepts a custom Router base and uses the same issuer as the backend', () => {
+  const routerUrl = 'https://gateway.example.test/openagent';
+  const { shared, chat } = outputMap(complete({ routerUrl }));
+  assert.equal(shared.Authentication__Mode, 'JwtBearer');
+  assert.equal(chat, undefined);
+  assert.equal(shared.OPENAGENT_CHAT_OIDC_ISSUER, undefined);
+  assert.equal(shared.OPENAGENT_CHAT_ROUTER_URL, routerUrl);
+  for (const invalid of ['', 'ftp://router', 'https://user:pass@router', 'https://router?x', 'https://router/#x']) {
+    assert.ok(buildEnvs(complete({ routerUrl: invalid })).errors.some(e => e.key === 'routerUrl'));
+  }
+});
+
 test('Basic mode switches fields and requires password without exporting JWT settings', () => {
   const form = complete({ authMode: 'Basic' });
   assert.ok(buildEnvs(form).errors.some(e => e.key === 'basicPassword'));
   form.basicPassword = ' secret ';
   const map = outputMap(form).shared;
+  assert.deepEqual(Object.keys(map).filter(k => k.startsWith('OPENAGENT_CHAT_')), ['OPENAGENT_CHAT_PUBLIC_ORIGIN']);
+  assert.equal(map.OPENAGENT_CHAT_PUBLIC_ORIGIN, form.chatOrigin);
   assert.equal(map.Authentication__Mode, 'Basic');
   assert.equal(map.Authentication__Authority, undefined);
   assert.equal(map.Authentication__MetadataAddress, undefined);
@@ -115,14 +136,14 @@ test('real Compose parses service files, preserves literal credentials and keeps
     assert.equal(engine.OPENAGENT_INTERN_DECISION_API_KEY, undefined);
     assert.equal(engine.OTEL_EXPORTER_OTLP_HEADERS, form.otlpHeaders);
     assert.equal(router.OTEL_EXPORTER_OTLP_TRACES_HEADERS, form.tracesHeaders);
-    assert.equal(services.chat.environment.OIDC_CLIENT_SECRET, secret);
-    assert.equal(services.chat.environment.OIDC_ISSUER, router.Authentication__Authority);
-    assert.equal(engine.OIDC_CLIENT_SECRET, undefined);
-    assert.equal(router.OIDC_CLIENT_SECRET, undefined);
+    assert.equal(services.chat.environment.OPENAGENT_CHAT_OIDC_CLIENT_SECRET, secret);
+    assert.equal(services.chat.environment.OPENAGENT_CHAT_OIDC_ISSUER, router.Authentication__Authority);
+    assert.equal(engine.OPENAGENT_CHAT_OIDC_CLIENT_SECRET, '');
+    assert.equal(router.OPENAGENT_CHAT_OIDC_CLIENT_SECRET, '');
     assert.equal(services.chat.environment.ConnectionStrings__Redis, undefined);
     const nginx = config('nginx').services.nginx;
     assert.equal(nginx.volumes.find(v => v.target === '/etc/nginx/tls').source, join(dir, 'deploy/nginx/certs with spaces'));
-    assert.deepEqual(nginx.ports.map(p => Number(p.published)), [8081, 8082, 8083, 9181, 9182]);
+    assert.deepEqual(nginx.ports.map(p => Number(p.published)), [8081, 8082, 8083]);
     const shell = spawnSync('bash', ['-c', 'source "$1"; printf "%s" "$OPENAGENT_TLS_CERT_DIR"', '_', join(dir, 'deploy/nginx/.env')], { encoding: 'utf8' });
     assert.equal(shell.status, 0, shell.stderr);
     assert.equal(shell.stdout, form.certDir);

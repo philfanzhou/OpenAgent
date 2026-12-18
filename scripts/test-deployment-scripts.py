@@ -182,7 +182,7 @@ if args[0] == 'compose':
         builds = [call for call in calls if call[0] == 'build']
         self.assertEqual({call[call.index('--tag') + 1] for call in builds},
                          {'openagent-engine:latest', 'openagent-router:latest'})
-        chat_image = (self.tmp / 'openagent/chat-image').read_text().strip()
+        chat_image = 'ghcr.io/philfanzhou/openagent.chat:latest'
         self.assertIn(['pull', chat_image], calls)
         self.assertIn(['tag', chat_image, 'openagent-chat:latest'], calls)
         for call in builds:

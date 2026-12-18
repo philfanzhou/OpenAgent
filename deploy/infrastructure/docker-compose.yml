@@ -109,7 +109,7 @@ services:
       # 与应用 Compose 的 Chat 公开地址保持一致。
       OPENAGENT_CHAT_PUBLIC_URL: ${OPENAGENT_CHAT_PUBLIC_URL:-https://localhost:8081}
     volumes:
-      - ./keycloak/realm:/opt/keycloak/data/import:ro
+      - ./keycloak/openagent-realm.json:/opt/keycloak/data/import/openagent-realm.json:ro
       - ../nginx/certs:/opt/keycloak/conf/certs:ro
       - keycloak-data:/opt/keycloak/data
     ports:

@@ -8,9 +8,9 @@
 
 | 能力 | 行为 |
 |---|---|
-| Production 登录 | Chat 服务端与企业 IdP 执行 OIDC Authorization Code + PKCE |
-| Production API | JWT Bearer 校验 issuer、audience、签名和 lifetime，不接受 URL token；启用第三方 API Key 后，API Key 请求由数据库校验 Bearer 凭据，不访问 Keycloak |
-| 密码登录 | 本地开发通过 Chat 的 `POST /auth/login/password` 登录，服务端使用 Basic 调用 `GET /api/v1/agent/me` 验证身份 |
+| Basic 登录 | Chat 通过 `POST /auth/login/password` 接收账号密码，向配置的 Router 请求 `GET /api/v1/agent/me` 验证身份。浏览器不保存 Basic 凭据。 |
+| JwtBearer 登录 | Chat 服务端与企业 IdP 执行 OIDC Authorization Code + PKCE |
+| JwtBearer API | JWT Bearer 校验 issuer、audience、签名和 lifetime，不接受 URL token；启用第三方 API Key 后，API Key 请求由数据库校验 Bearer 凭据，不访问 Keycloak |
 | 登录态 | Chat 服务端在内存中保存并续期凭据。浏览器使用 HttpOnly 会话 Cookie 和 CSRF 校验值 |
 | 租户 | Production 仅信任 `tenant_id`/`tid` claim；客户端 tenant header 不覆盖 claim，不一致返回 403 |
 | Development 兼容 | 仅 Development 的 Basic 认证允许 `X-Tenant-Id` 作为 claim 缺失时的回退，并由 Router 净化后转发 |
