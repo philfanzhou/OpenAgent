@@ -45,16 +45,42 @@ jobs:
     # Keep the required check name while validating the artifact consumed by this repository.
     name: Frontend build and test
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - name: Verify latest stable Chat image
+        with:
+          persist-credentials: false
+      - name: Resolve paired Chat feature branch
+        id: chat
+        if: github.ref_type == 'branch' || github.event_name == 'pull_request'
+        env:
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          case "$BRANCH" in main|dev) exit 0 ;; esac
+          ref="refs/heads/$BRANCH"
+          sha=$(git ls-remote --heads https://github.com/philfanzhou/OpenAgent.Chat.git "$ref" | awk -v ref="$ref" '$2 == ref {print $1}')
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        if: steps.chat.outputs.sha != ''
+        with:
+          repository: philfanzhou/OpenAgent.Chat
+          ref: ${{ steps.chat.outputs.sha }}
+          path: chat-src
+          persist-credentials: false
+      - name: Verify Chat image and preview configuration
         env:
           OPENAGENT_REDIS_PASSWORD: preview-test
+          CHAT_SHA: ${{ steps.chat.outputs.sha }}
         run: |
           chat_image=ghcr.io/philfanzhou/openagent.chat:latest
           docker compose --env-file deploy/openagent/.env.example -f deploy/openagent/preview.compose.yml config --images | grep -Fx "$chat_image"
-          docker run --pull always --detach --name chat --health-interval=1s --publish 127.0.0.1:8090:8080 \
+          if [[ -n "$CHAT_SHA" ]]; then
+            chat_image="openagent-chat:ci-$CHAT_SHA"
+            docker build -t "$chat_image" chat-src
+          else
+            docker pull "$chat_image"
+          fi
+          docker run --pull never --detach --name chat --health-interval=1s --publish 127.0.0.1:8090:8080 \
             -e OPENAGENT_CHAT_AUTH_MODE=JwtBearer -e OPENAGENT_CHAT_PUBLIC_ORIGIN=https://chat.example \
             -e OPENAGENT_CHAT_ROUTER_URL=http://router:5001 -e OPENAGENT_CHAT_OIDC_ISSUER=https://idp.example \
             -e OPENAGENT_CHAT_OIDC_CLIENT_ID=openagent-chat "$chat_image"
