@@ -105,6 +105,7 @@ internal sealed class BasicAuthenticationHandler(
             claims.Add(new Claim("tid", tenantId));
         }
 
+        if (verified) claims.Add(new Claim("basic_verified", "true"));
         if (verified && username == "admin" && (_environment.IsDevelopment()
             || !string.IsNullOrWhiteSpace(_authenticationOptions.BasicAdminPassword)))
         {

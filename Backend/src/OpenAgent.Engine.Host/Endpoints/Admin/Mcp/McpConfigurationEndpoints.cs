@@ -102,7 +102,8 @@ internal static class McpConfigurationEndpoints
         {
             AccessScope scope = await AgentAccess.ScopeAsync(context, ownership, roles, cancellationToken).ConfigureAwait(false);
             McpServerConfig? saved = await ownership
-                .SaveMcpAsync(RequireTenant(context), server, scope, cancellationToken).ConfigureAwait(false);
+                .SaveMcpAsync(RequireTenant(context), server, scope, cancellationToken,
+                    context.RequestServices.GetService<IAgentSecretResolver>()).ConfigureAwait(false);
             // 已存在但对当前用户不可见的 server 与不存在同样返回 404。
             return saved == null
                 ? McpServerNotFound(context, id)
@@ -180,8 +181,21 @@ internal static class McpConfigurationEndpoints
                 DateTimeStyles.None, out _))
             return TypedResults.Problem(AgentProblemDetails.Invalid("MCP protocolVersion must be a date in yyyy-MM-dd format.", context));
 
+        McpServerConfig? existing = null;
+        if (server.TokenHeader is "Authorization" or "X-API-Key" && string.IsNullOrWhiteSpace(server.Token)
+            && !string.IsNullOrWhiteSpace(server.Name))
+            existing = await McpToolEndpoints.ServerAsync(context, server.Name, cancellationToken).ConfigureAwait(false);
+        if (ResourceOwnership.PrepareToken(server, existing) is { } issue)
+            return TypedResults.Problem(AgentProblemDetails.Invalid(issue, context));
+        McpCredential? credential = null;
+        if (server.TokenHeader != null)
+        {
+            credential = string.IsNullOrEmpty(server.Token)
+                ? await McpToolEndpoints.CredentialAsync(context, existing!, cancellationToken).ConfigureAwait(false)
+                : new McpCredential(server.TokenHeader, server.Token);
+        }
         return TypedResults.Ok(await McpConnectionDiagnostic.TestAsync(
-            endpoint, server.Type, server.ProtocolVersion, cancellationToken).ConfigureAwait(false));
+            endpoint, server.Type, server.ProtocolVersion, cancellationToken, credential: credential).ConfigureAwait(false));
     }
 
     private static ProblemHttpResult OwnershipProblem(ResourceOwnershipException exception, HttpContext context) =>

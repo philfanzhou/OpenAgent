@@ -145,10 +145,11 @@ public sealed class RuntimeAgentExecutor
         AgentRuntimeProfile profile = await _profiles.ResolveAsync(agentId, request.LlmProfileId ?? string.Empty, user, cancellationToken).ConfigureAwait(false);
         if (!string.IsNullOrWhiteSpace(request.RuntimeId))
         {
-            RuntimeProfile? runtime = _runtimes is null ? null
-                : await _runtimes.GetAsync(turn.TenantId, request.RuntimeId, cancellationToken).ConfigureAwait(false);
             IReadOnlyList<RuntimeProfile> configured = _configuredRuntimes?.ListForTenant(turn.TenantId) ?? [];
-            runtime ??= configured.FirstOrDefault(item => item.Id == request.RuntimeId);
+            RuntimeProfile? runtime = request.RuntimeId == RuntimeProfile.OpenCodeId
+                ? RuntimeProfile.OpenCode() : configured.FirstOrDefault(item => item.Id == request.RuntimeId);
+            if (runtime == null && !RuntimeProfile.IsBuiltIn(request.RuntimeId) && _runtimes != null)
+                runtime = await _runtimes.GetAsync(turn.TenantId, request.RuntimeId, cancellationToken).ConfigureAwait(false);
             if (runtime is null || runtime.TurnTimeoutSeconds is < 1 or > 86400
                 || (runtime.Provider != "OpenCode" && !configured.Any(item => item.Provider == runtime.Provider)))
             {

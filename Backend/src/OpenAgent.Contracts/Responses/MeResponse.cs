@@ -5,6 +5,8 @@ namespace OpenAgent.Contracts.Responses;
 /// <summary>当前认证用户信息（GET /api/v1/agent/me）。</summary>
 public sealed class MeResponse
 {
+    public bool CanManageSettings { get; init; }
+    public string? InitialAdministrator { get; init; }
     public bool CanManageAgentRoles { get; init; }
 
     public SsoIdentity? SsoIdentity { get; init; }

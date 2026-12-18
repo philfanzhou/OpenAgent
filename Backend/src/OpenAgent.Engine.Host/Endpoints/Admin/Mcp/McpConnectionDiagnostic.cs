@@ -12,14 +12,14 @@ internal static class McpConnectionDiagnostic
 
     internal static async Task<McpConnectionTestResult> TestAsync(
         Uri endpoint, McpServerType type, string? protocolVersion, CancellationToken cancellationToken,
-        ToolInvocation? invocation = null)
+        ToolInvocation? invocation = null, McpCredential? credential = null)
     {
         var result = new McpConnectionTestResult();
         var stopwatch = Stopwatch.StartNew();
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(Timeout);
         // Apply the same deadline to transport cleanup (including HTTP session DELETE), not just RPC calls.
-        using var httpClient = new HttpClient(new DeadlineHandler(deadline.Token)
+        using var httpClient = new HttpClient(new DeadlineHandler(deadline.Token, endpoint, credential)
         {
             InnerHandler = new SocketsHttpHandler { AllowAutoRedirect = false }
         }) { Timeout = System.Threading.Timeout.InfiniteTimeSpan };
@@ -116,11 +116,17 @@ internal static class McpConnectionDiagnostic
         internal int Blocks { get; set; }
     }
 
-    private sealed class DeadlineHandler(CancellationToken deadline) : DelegatingHandler
+    private sealed class DeadlineHandler(CancellationToken deadline, Uri endpoint, McpCredential? credential) : DelegatingHandler
     {
         protected override async Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            if (credential != null)
+            {
+                if (request.RequestUri?.GetLeftPart(UriPartial.Authority) != endpoint.GetLeftPart(UriPartial.Authority))
+                    throw new HttpRequestException("MCP endpoint origin changed.");
+                request.Headers.Add(credential.Header, credential.Value);
+            }
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(deadline, cancellationToken);
             return await base.SendAsync(request, linked.Token).ConfigureAwait(false);
         }

@@ -7,11 +7,16 @@ namespace OpenAgent.Engine.Host.Security;
 
 internal static class RoleAccessIdentity
 {
-    // 只信任 Basic 处理器在验证凭据后签发的同一身份上的 Admin 角色。
-    internal static bool IsBasicAdministrator(ClaimsPrincipal principal, string? tenantId) =>
-        !string.IsNullOrWhiteSpace(tenantId) && principal.Identities.Any(identity =>
-            identity.IsAuthenticated && identity.AuthenticationType == BasicAuthenticationHandler.SchemeName
-            && identity.HasClaim("tenant_id", tenantId) && identity.HasClaim(identity.RoleClaimType, "Admin"));
+    internal static SsoIdentity? ManagementIdentity(ClaimsPrincipal principal, IAgentUserContext user)
+    {
+        if (!user.IsAuthenticated) return null;
+        if (user.SsoIdentity != null) return user.SsoIdentity;
+        return principal.Identities.Any(identity => identity.IsAuthenticated
+            && identity.AuthenticationType == BasicAuthenticationHandler.SchemeName
+            && identity.HasClaim("basic_verified", "true") && identity.HasClaim("tenant_id", user.TenantId ?? "")
+            && identity.HasClaim("sub", user.UserId))
+            ? new SsoIdentity("urn:openagent:basic", user.UserId) : null;
+    }
 
     internal static SsoIdentity? Read(ClaimsPrincipal principal)
     {
@@ -29,10 +34,10 @@ internal static class RoleAccessIdentity
         ClaimsIdentity? identity = GetBearerIdentity(principal);
         string? username = identity?.FindFirst("preferred_username")?.Value
             ?? identity?.FindFirst("username")?.Value
-            ?? identity?.Name;
+            ?? (identity == null && sso.Issuer == "urn:openagent:basic" ? sso.Subject : null);
         return username is { Length: <= 256 } && !string.IsNullOrWhiteSpace(username) && !username.Contains('\0')
             ? username
-            : sso.Subject;
+            : string.Empty;
     }
 
     // Only an email address the identity provider verified may be stored or matched with a pre-assignment.

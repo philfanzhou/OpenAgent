@@ -132,6 +132,7 @@ Redis 行为细节见 [Redis 集成](../overview/DataOwnership.md#redis-键与�
 
 | 变量 | 默认 | 作用 / 缺失影响 |
 |---|---|---|
+| `OPENAGENT_INITIAL_ADMIN_USERNAME` | Engine 专用，默认留空 | 可指定初始管理员登录名，非空即关闭首登自动授权。详见[管理员初始化](../modules/security.md#sso-用户角色与-agent-可见性) |
 | `Authorization__Mode` | 代码 `AllowAll`；Engine.Host 生产 json `Claims`、Development json `AllowAll` | `Claims`：拒绝未认证、`Admin` 角色全通、按 scope/permissions 匹配；`AllowAll`：全放行。见 [权限文档](../modules/security.md) |
 
 已认证用户访问 `/api/v1/agent`、`/api/v1/admin` 必须携带 `tenant_id`（或 `tid`）claim，缺失即 403；与 `X-Tenant-Id` 头冲突也 403。

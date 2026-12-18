@@ -7,8 +7,27 @@ using OpenAgent.Framework.Entities;
 
 namespace OpenAgent.Framework.Security;
 
-internal sealed class RoleAccessStore(IDbContextFactory<OpenAgentDbContext> contexts) : IRoleAccessStore
+internal sealed class RoleAccessStore(IDbContextFactory<OpenAgentDbContext> contexts,
+    string? initialUsername = null) : IRoleAccessStore
 {
+    // Composite key includes the tenant. Never promote an existing role by display name.
+    private static Guid AdminId => AccessRole.AdminId;
+    private readonly string _initialUsername = (initialUsername
+        ?? Environment.GetEnvironmentVariable("OPENAGENT_INITIAL_ADMIN_USERNAME") ?? "").Trim();
+
+    private static Task LockTenantAsync(OpenAgentDbContext database, string tenant, CancellationToken ct) =>
+        database.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT pg_advisory_xact_lock(hashtextextended({tenant}, 1472))", ct);
+
+    public async Task<string?> GetInitialAdministratorAsync(string tenantId, CancellationToken cancellationToken)
+    {
+        await using OpenAgentDbContext database = await contexts.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        return await (from admin in database.RoleAccessAdministrators
+                      join account in database.SsoUserRoles on admin.UserId equals account.Id
+                      where admin.TenantId == tenantId && account.TenantId == tenantId
+                      select account.Username).SingleOrDefaultAsync(cancellationToken).ConfigureAwait(false);
+    }
+
     public async Task<bool> RegisterSsoUserAsync(
         string tenantId, SsoIdentity identity, string username, string? email = null,
         CancellationToken cancellationToken = default)
@@ -16,6 +35,10 @@ internal sealed class RoleAccessStore(IDbContextFactory<OpenAgentDbContext> cont
         await using OpenAgentDbContext database = await contexts.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         await using IDbContextTransaction transaction = await database.Database
             .BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
+        bool eligible = _initialUsername.Length == 0
+            || string.Equals(username, _initialUsername, StringComparison.Ordinal);
+        if (string.IsNullOrWhiteSpace(username)) username = identity.Subject;
+        await LockTenantAsync(database, tenantId, cancellationToken).ConfigureAwait(false);
         await database.Database.ExecuteSqlInterpolatedAsync($"""
             INSERT INTO openagent.sso_user_roles ("TenantId", "Id", "Issuer", "Subject", "Username", "Email", "Revision")
             VALUES ({tenantId}, {Guid.NewGuid()}, {identity.Issuer}, {identity.Subject}, {username}, {email}, 0)
@@ -25,19 +48,35 @@ internal sealed class RoleAccessStore(IDbContextFactory<OpenAgentDbContext> cont
             WHERE sso_user_roles."Username" IS DISTINCT FROM EXCLUDED."Username"
                 OR (EXCLUDED."Email" IS NOT NULL AND sso_user_roles."Email" IS DISTINCT FROM EXCLUDED."Email")
             """, cancellationToken).ConfigureAwait(false);
-        await database.Database.ExecuteSqlInterpolatedAsync($"""
-            INSERT INTO openagent.role_access_administrators ("TenantId", "UserId")
-            SELECT account."TenantId", account."Id"
-            FROM openagent.sso_user_roles AS account
-            WHERE account."TenantId" = {tenantId} AND account."Issuer" = {identity.Issuer}
-                AND account."Subject" = {identity.Subject}
-                AND NOT EXISTS (
-                    SELECT 1 FROM openagent.role_access_administrators WHERE "TenantId" = {tenantId})
-            ON CONFLICT ("TenantId") DO NOTHING
-            """, cancellationToken).ConfigureAwait(false);
         await ApplyInvitationAsync(database, tenantId, identity, username, email, cancellationToken).ConfigureAwait(false);
+        if (!await database.AccessRoles.AnyAsync(role => role.TenantId == tenantId && role.Id == AdminId,
+                cancellationToken).ConfigureAwait(false))
+        {
+            Guid? owner = await database.RoleAccessAdministrators.Where(admin => admin.TenantId == tenantId)
+                .Select(admin => (Guid?)admin.UserId).SingleOrDefaultAsync(cancellationToken).ConfigureAwait(false);
+            if (owner != null || eligible)
+            {
+                if (owner == null)
+                {
+                    owner = await database.SsoUserRoles.Where(account => account.TenantId == tenantId
+                            && account.Issuer == identity.Issuer && account.Subject == identity.Subject)
+                        .Select(account => account.Id).SingleAsync(cancellationToken).ConfigureAwait(false);
+                    database.RoleAccessAdministrators.Add(new() { TenantId = tenantId, UserId = owner.Value });
+                }
+                string name = "Admin";
+                if (await database.AccessRoles.AnyAsync(role => role.TenantId == tenantId && role.NormalizedName == "ADMIN",
+                        cancellationToken).ConfigureAwait(false))
+                    name = $"Admin (system {Guid.NewGuid():N})";
+                database.AccessRoles.Add(new() { TenantId = tenantId, Id = AdminId, Name = name, NormalizedName = name.ToUpperInvariant() });
+                await database.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+                await database.SsoUserRoles.Where(account => account.TenantId == tenantId && account.Id == owner)
+                    .ExecuteUpdateAsync(update => update.SetProperty(account => account.RoleId, AdminId)
+                        .SetProperty(account => account.Revision, account => account.Revision + 1), cancellationToken)
+                    .ConfigureAwait(false);
+            }
+        }
 
-        // Read again after the insert so a concurrent winner is visible to this transaction.
+        // Only the current assignment grants rights, including after an administrator handoff.
         bool isAdministrator = await IsAdministratorAsync(database, tenantId, identity, cancellationToken).ConfigureAwait(false);
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
         return isAdministrator;
@@ -52,9 +91,8 @@ internal sealed class RoleAccessStore(IDbContextFactory<OpenAgentDbContext> cont
 
     private static Task<bool> IsAdministratorAsync(
         OpenAgentDbContext database, string tenantId, SsoIdentity identity, CancellationToken cancellationToken) =>
-        database.RoleAccessAdministrators.AnyAsync(admin => admin.TenantId == tenantId
-            && database.SsoUserRoles.Any(account => account.TenantId == admin.TenantId && account.Id == admin.UserId
-                && account.Issuer == identity.Issuer && account.Subject == identity.Subject), cancellationToken);
+        database.SsoUserRoles.AnyAsync(account => account.TenantId == tenantId && account.RoleId == AdminId
+            && account.Issuer == identity.Issuer && account.Subject == identity.Subject, cancellationToken);
 
     // Binds a pre-assignment whose login name or email address matches this sign-in.
     private static async Task ApplyInvitationAsync(
@@ -221,6 +259,8 @@ internal sealed class RoleAccessStore(IDbContextFactory<OpenAgentDbContext> cont
         string tenantId, Guid userId, Guid? roleId, long expectedRevision, CancellationToken cancellationToken = default)
     {
         await using OpenAgentDbContext database = await contexts.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        await using var transaction = await database.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        await LockTenantAsync(database, tenantId, cancellationToken).ConfigureAwait(false);
         IQueryable<SsoUserRoleEntity> users = database.SsoUserRoles.Where(item => item.TenantId == tenantId && item.Id == userId);
         long? revision = await users.Select(item => (long?)item.Revision)
             .SingleOrDefaultAsync(cancellationToken).ConfigureAwait(false);
@@ -238,15 +278,22 @@ internal sealed class RoleAccessStore(IDbContextFactory<OpenAgentDbContext> cont
             return RoleAccessWriteResult.InvalidRole;
         }
 
+        if (roleId != AdminId && await users.AnyAsync(item => item.RoleId == AdminId, cancellationToken).ConfigureAwait(false)
+            && !await database.SsoUserRoles.AnyAsync(item => item.TenantId == tenantId && item.Id != userId
+                && item.RoleId == AdminId, cancellationToken).ConfigureAwait(false))
+            return RoleAccessWriteResult.Conflict;
+
         int updated = await users.Where(item => item.Revision == expectedRevision)
             .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.RoleId, roleId)
                 .SetProperty(item => item.Revision, item => item.Revision + 1), cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
         return updated == 1 ? RoleAccessWriteResult.Saved : RoleAccessWriteResult.Conflict;
     }
 
     public async Task<RoleAccessWriteResult> CreateInvitationAsync(
         string tenantId, string login, Guid roleId, CancellationToken cancellationToken = default)
     {
+        if (roleId == AdminId) return RoleAccessWriteResult.InvalidRole;
         await using OpenAgentDbContext database = await contexts.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         if (!await database.AccessRoles.AnyAsync(
                 item => item.TenantId == tenantId && item.Id == roleId, cancellationToken).ConfigureAwait(false))
@@ -287,6 +334,7 @@ internal sealed class RoleAccessStore(IDbContextFactory<OpenAgentDbContext> cont
     public async Task<RoleAccessWriteResult> SetInvitationRoleAsync(
         string tenantId, Guid invitationId, Guid roleId, CancellationToken cancellationToken = default)
     {
+        if (roleId == AdminId) return RoleAccessWriteResult.InvalidRole;
         await using OpenAgentDbContext database = await contexts.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         IQueryable<SsoUserInvitationEntity> invitations = database.SsoUserInvitations
             .Where(item => item.TenantId == tenantId && item.Id == invitationId);

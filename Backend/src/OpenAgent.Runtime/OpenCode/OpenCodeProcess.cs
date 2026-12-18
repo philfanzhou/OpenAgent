@@ -302,6 +302,9 @@ internal static class OpenCodeProcess
         StringBuilder identity = new();
         identity.Append(launch.FileName).Append('\0');
         identity.Append(JsonSerializer.Serialize(invocation.McpServers)).Append('\0');
+        foreach (var server in invocation.McpServers ?? [])
+            if (server.Credential is { } credential)
+                identity.Append(server.Name).Append('\0').Append(credential.Header).Append('\0').Append(credential.Value).Append('\0');
         identity.Append(invocation.Profile.Runtime?.Id).Append('\0');
         foreach (string argument in launch.Arguments)
         {

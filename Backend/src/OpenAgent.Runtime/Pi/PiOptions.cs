@@ -13,10 +13,10 @@ internal sealed class PiOptions
 
 internal sealed class PiProfiles(PiOptions options) : IConfiguredRuntimeProfiles
 {
-    internal const string ProfileId = "openagent-pi";
+    internal const string ProfileId = RuntimeProfile.PiId;
 
     public IReadOnlyList<RuntimeProfile> ListForTenant(string tenantId) =>
         options.Enabled && options.AllowedTenants.Contains(tenantId, StringComparer.Ordinal)
-            ? [new RuntimeProfile { Id = ProfileId, Name = "Pi", Provider = "Pi" }]
+            ? [RuntimeProfile.Pi()]
             : [];
 }

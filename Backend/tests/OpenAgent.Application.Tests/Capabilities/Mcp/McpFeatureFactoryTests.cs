@@ -16,6 +16,26 @@ public sealed class McpFeatureFactoryTests
     private static readonly AgentUserContext User = new() { UserId = "user-1", TenantId = "tenant-1" };
 
     [Fact]
+    public async Task CreateAsync_ResolvesTenantTokenOnlyForRuntime()
+    {
+        var repository = new StubRepository(new McpServerConfig
+        {
+            Name = "orders", Url = "https://orders.test/mcp", TenantId = "tenant-1", AgentIds = [],
+            TokenHeader = "X-API-Key", Token = "v1.protected"
+        });
+        var secrets = new Mock<IAgentSecretResolver>(MockBehavior.Strict);
+        secrets.Setup(item => item.ResolveAsync("tenant-1", "v1.protected", It.IsAny<CancellationToken>()))
+            .ReturnsAsync("test-token");
+        var factory = new McpFeatureFactory(new AgentAuthorizationGate(new AllowAllAgentAuthorizationService()),
+            repository, secrets: secrets.Object);
+        var feature = await factory.CreateAsync(AgentId, new AgentConfig(), User, default);
+        var server = Assert.Single(feature.McpServers);
+        Assert.Equal("test-token", server.Credential!.Value);
+        Assert.DoesNotContain("test-token", System.Text.Json.JsonSerializer.Serialize(server));
+        Assert.DoesNotContain("test-token", server.ToString());
+    }
+
+    [Fact]
     public async Task CreateAsync_InlineServers_ResolveToDefinitions()
     {
         McpFeatureFactory factory = CreateFactory(new AllowAllAgentAuthorizationService());

@@ -33,6 +33,55 @@ public partial class ConfigurationEndpointTests
     private const string RemoteSecret = "remote-private-password-and-response";
 
     [Theory]
+    [InlineData(null)]
+    [InlineData("None")]
+    public async Task McpTest_NoAuthenticationByDefaultEvenWithStaleToken(string? header)
+    {
+        await using var server = await McpTestServer.StartAsync();
+        await using var admin = await McpAdminHost.StartAsync();
+        var config = new McpServerConfig { Name = "docs", Url = server.Url(), TokenHeader = header, Token = "stale" };
+        Assert.True((await admin.TestAsync(config)).Success);
+        Assert.NotEmpty(server.Credentials);
+        Assert.All(server.Credentials, value => Assert.Empty(value));
+    }
+
+    [Theory]
+    [InlineData("Authorization", "Bearer demo-token")]
+    [InlineData("X-API-Key", "demo-token")]
+    public async Task McpToken_EncryptedRedactedAndBoundToUrl(string header, string expected)
+    {
+        await using var server = await McpTestServer.StartAsync();
+        var resolver = new ConfigurationSecretResolver(new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build());
+        await using var admin = await McpAdminHost.StartAsync(services => services.AddSingleton<IAgentSecretResolver>(resolver));
+        McpServerConfig? stored = null;
+        admin.Repository.Setup(r => r.SaveAsync("tenant-a", It.IsAny<McpServerConfig>(), It.IsAny<CancellationToken>()))
+            .Callback<string, McpServerConfig, CancellationToken>((_, config, _) => stored = config).Returns(Task.CompletedTask);
+        admin.Repository.Setup(r => r.GetAsync("tenant-a", "docs", It.IsAny<CancellationToken>())).ReturnsAsync(() => stored);
+        admin.Repository.Setup(r => r.GetCurrentAsync("tenant-a", "docs", It.IsAny<CancellationToken>())).ReturnsAsync(() => stored);
+        const string path = "/api/v1/admin/mcp/docs";
+        var config = new McpServerConfig { Name = "docs", Url = server.Url(), TokenHeader = header, Token = "demo-token" };
+        using var response = await admin.Client.PutAsJsonAsync(path, config);
+        response.EnsureSuccessStatusCode();
+        Assert.StartsWith("v1.", stored!.Token);
+        Assert.DoesNotContain("demo-token", await response.Content.ReadAsStringAsync());
+        var redacted = await response.Content.ReadFromJsonAsync<McpServerConfig>();
+        Assert.Null(redacted!.Token);
+        Assert.Equal(header, redacted.TokenHeader);
+        Assert.True((await admin.Client.PutAsJsonAsync(path, redacted)).IsSuccessStatusCode);
+        Assert.True((await admin.TestAsync(redacted)).Success);
+        Assert.Contains(expected, server.Credentials);
+        redacted.Url += "/different";
+        Assert.Equal(HttpStatusCode.BadRequest, (await admin.Client.PostAsJsonAsync(McpTestRoute, redacted)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await admin.Client.PutAsJsonAsync(path, redacted)).StatusCode);
+        redacted.TokenHeader = "None";
+        Assert.True((await admin.Client.PutAsJsonAsync(path, redacted)).IsSuccessStatusCode);
+        Assert.Null(stored.Token);
+        admin.Repository.Verify(r => r.GetAsync("tenant-a", "docs", It.IsAny<CancellationToken>()), Times.AtLeastOnce);
+        admin.Repository.Verify(r => r.GetCurrentAsync("tenant-a", "docs", It.IsAny<CancellationToken>()), Times.Exactly(2));
+        admin.Repository.Verify(r => r.SaveAsync("tenant-a", It.IsAny<McpServerConfig>(), It.IsAny<CancellationToken>()), Times.Exactly(3));
+    }
+
+    [Theory]
     [InlineData(McpServerType.Http)]
     [InlineData(McpServerType.SSE)]
     public async Task McpTest_ReadsEveryCatalogPageAndPreservesSchemasWithoutCallingTools(McpServerType type)
@@ -483,6 +532,7 @@ public partial class ConfigurationEndpointTests
     private sealed class McpTestServer(WebApplication app) : IAsyncDisposable
     {
         internal string BaseUrl => app.Urls.Single();
+        internal ConcurrentQueue<string> Credentials { get; } = new();
         internal ConcurrentQueue<string> Methods { get; } = new();
         internal ConcurrentQueue<string> RequestedVersions { get; } = new();
         internal ConcurrentQueue<string> Requests { get; } = new();
@@ -512,6 +562,8 @@ public partial class ConfigurationEndpointTests
             var server = new McpTestServer(app);
             app.Use(async (context, next) =>
             {
+                server.Credentials.Enqueue(context.Request.Headers.Authorization.FirstOrDefault()
+                    ?? context.Request.Headers["X-API-Key"].ToString());
                 server.Requests.Enqueue($"{context.Request.Method} {context.Request.Path}");
                 if (stallCleanup && context.Request.Method == "DELETE" && context.Request.Path == "/mcp")
                 {

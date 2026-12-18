@@ -68,13 +68,22 @@ internal sealed class ResourceOwnership(
         string tenantId,
         McpServerConfig server,
         AccessScope scope,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IAgentSecretResolver? secrets = null)
     {
         (McpServerConfig Server, IReadOnlyList<string>? Owners)? found = await FindMcpAsync(
             tenantId, server.Name, scope, cancellationToken).ConfigureAwait(false);
         if (found == null && await mcp.GetAsync(tenantId, server.Name, cancellationToken).ConfigureAwait(false) != null)
         {
             return null;
+        }
+        if (PrepareToken(server, found?.Server) is { } issue)
+            throw new ResourceOwnershipException(issue);
+        if (server.TokenHeader != null)
+        {
+            server.Token = string.IsNullOrEmpty(server.Token) ? found!.Value.Server.Token
+                : await (secrets ?? throw new ResourceOwnershipException("无法安全保存 MCP Token。"))
+                    .ProtectAsync(tenantId, server.Token, cancellationToken).ConfigureAwait(false);
         }
         if (server.AgentIds == null && found is { } existing)
         {
@@ -300,12 +309,36 @@ internal sealed class ResourceOwnership(
     private static List<string>? Visible(IReadOnlyList<string>? owners, IReadOnlySet<string> accessible) =>
         owners == null ? null : [.. OwnershipRules.VisibleOwners(owners, accessible)];
 
+    internal static string? PrepareToken(McpServerConfig server, McpServerConfig? existing)
+    {
+        // New profiles require explicit authentication opt-in. Legacy edits omit the header.
+        if (server.TokenHeader == "None" || (server.TokenHeader == null && existing?.TokenHeader == null))
+        {
+            server.Token = server.TokenHeader = null;
+            return null;
+        }
+        server.Token = server.Token?.Trim();
+        server.TokenHeader ??= existing?.TokenHeader;
+        if (server.TokenHeader == null) return null;
+        if (server.TokenHeader is not ("Authorization" or "X-API-Key")) return "不支持该 MCP 认证方式。";
+        if (!Uri.TryCreate(server.Url, UriKind.Absolute, out var endpoint)
+            || endpoint.Scheme is not ("https" or "http") || endpoint.UserInfo.Length != 0)
+            return "请填写有效的 MCP 服务地址。";
+        if (!string.IsNullOrEmpty(server.Token))
+            return McpCredential.IsValid(server.Token) ? null : "Token 不能包含空格或控制字符。";
+        if (existing?.TokenHeader != server.TokenHeader || string.IsNullOrEmpty(existing.Token))
+            return "请填写 MCP Token。";
+        return existing.Url == server.Url ? null : "更换 MCP 地址后请重新输入 Token。";
+    }
+
     private static McpServerConfig Clone(McpServerConfig server) => new()
     {
         TenantId = server.TenantId,
         Name = server.Name,
         Url = server.Url,
         Type = server.Type,
+        TokenHeader = server.TokenHeader,
+        Token = server.Token,
         ProtocolVersion = server.ProtocolVersion,
         AgentIds = ToList(server.AgentIds),
         IsClassified = server.IsClassified,

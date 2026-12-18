@@ -70,12 +70,15 @@ WHERE char_length("Name") NOT BETWEEN 1 AND 32
 
 在设置 → MCP 配置中点击某行的“测试连接”，或在编辑窗口中测试当前草稿。测试不要求先保存，也不改变 Agent 绑定。
 
+- 在 MCP 配置中选择认证方式。选 `Authorization` 时只填原始 Token，客户端添加 Bearer 前缀。选 `X-API-Key` 时直接使用原值。请使用可信的 HTTPS 服务地址。
+- 请求字段为 `tokenHeader` 和 `token`。保存时按租户加密，读取配置仅返回认证方式。地址和认证方式均不变时，留空保留原值。选择无需认证（`None`）并保存会清除凭据。修改 URL 或认证方式后需重新输入 Token。
+- 连接检查、工具发现、工具试用和聊天运行时使用相同认证方式。新建服务请先测试再保存。Token 只在 MCP 注册表配置，不能通过 Agent 内联配置写入。
 - 接口：`POST /api/v1/admin/mcp/test-connection`，请求体沿用 `McpServerConfig`，管理端点的环境与认证限制不变。
 - 使用官方 MCP SDK，按配置选择 Streamable HTTP 或 Legacy SSE，完成 `initialize` 后读取完整 `tools/list` 目录；不发起 `tools/call`。
 - `protocolVersion` 留空时自动协商；指定时诊断要求服务端返回完全相同的版本，否则握手失败。此字段不改变聊天中 OpenCode 自身的协议协商。
 - 返回 `success`、`connected`、`latencyMs`、服务端名称/版本、协商的协议版本、工具名称/标题/说明及输入/输出 JSON Schema。`connected` 表示握手成功，`success` 还要求工具目录读取成功；零工具属于成功，不等同于连接失败。
 - 单次诊断最多等待 15 秒，结束后释放客户端；失败返回诊断错误，不回显上游异常、响应体或 URL 中的凭据。
-- 诊断从 Engine 宿主发起，只证明该宿主当前能握手并读取目录，不保证工具可执行，也不替代 OpenCode 原生运行链路验收；现有配置仍不支持自定义鉴权头。
+- 诊断从 Engine 宿主发起，只证明该宿主当前能握手并读取目录，不保证工具可执行，也不替代 OpenCode 原生运行链路验收。
 
 ### 本地验证
 
@@ -98,7 +101,7 @@ WHERE char_length("Name") NOT BETWEEN 1 AND 32
 OpenCode 1.19.6 的 MCP 注册名使用同一冲突分配逻辑，通配放行后再应用精确拒绝。Pi ACP 0.1.8 与 Pi 1.6.0 对 HTTP 使用原生扩展注册 toolExposure.hidden，不再通过 session/new 重复注册受限服务器。Pi 不支持旧 SSE。平台工具桥保持独立。验证可设置 OPENAGENT_TEST_OPENCODE 与 OPENAGENT_TEST_PI_ACP，运行 Runtime.Tests 的 ToolPolicy 用例，连接本地模拟模型与两个同名工具服务，分别检查启用、停用以及重启后恢复。
 
 ## Limits
-- 当前 server 定义仅 URL/类型，鉴权头为后续项；凭据由 harness 进程直接持有
+- 外部 MCP 的认证凭据由 harness 进程直接持有。
 - 逐调用授权、工具超时与结果预算只覆盖平台自有工具，不覆盖透传 server 的工具
 - harness 与 server 之间的网络路径不受平台管控（见 OpenCode 运行时「MCP 透传」）
 - 仅远程 HTTP/SSE server；本地 Stdio 进程不在本集成范围

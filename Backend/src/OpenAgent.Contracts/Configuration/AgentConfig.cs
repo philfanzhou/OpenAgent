@@ -108,6 +108,21 @@ public class McpConfig
 
 public class McpServerConfig
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TokenHeader { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Token { get; set; }
+
+    public async Task<McpCredential?> ResolveCredentialAsync(
+        IAgentSecretResolver? secrets, string tenant, CancellationToken ct)
+    {
+        if (TokenHeader == null) return null;
+        if (secrets == null || Token == null || !Token.StartsWith("v1.", StringComparison.Ordinal))
+            throw new InvalidOperationException("MCP Token 不可用，请重新配置。");
+        string? value = await secrets.ResolveAsync(tenant, Token, ct).ConfigureAwait(false);
+        return new McpCredential(TokenHeader, value ?? throw new InvalidOperationException("MCP Token 无法读取，请重新配置。"));
+    }
+
     public string[] DisabledTools { get; set; } = [];
     public string TenantId { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;

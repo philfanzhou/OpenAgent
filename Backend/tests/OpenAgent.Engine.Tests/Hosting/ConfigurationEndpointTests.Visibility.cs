@@ -1,4 +1,8 @@
 using OpenAgent.Engine.Config;
+using OpenAgent.Engine.Host.Endpoints.Admin.Runtime;
+using OpenAgent.Engine.Host.Extensions;
+using OpenAgent.Contracts.Responses;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 using OpenAgent.Engine.Host.Endpoints.Admin.Mcp;
 using OpenAgent.Engine.Tests.TestDoubles;
 using Microsoft.AspNetCore.Http;
@@ -21,6 +25,70 @@ namespace OpenAgent.Engine.Tests.Hosting;
 
 public partial class ConfigurationEndpointTests
 {
+    [Fact]
+    public async Task BuiltInRuntimes_RejectMutation_AndDiagnosticsOmitInternalData()
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Logging.ClearProviders();
+        var repository = new Mock<IRuntimeProfileRepository>(MockBehavior.Strict);
+        repository.Setup(item => item.ListAsync("t", It.IsAny<CancellationToken>())).ReturnsAsync([]);
+        builder.Services.AddSingleton(repository.Object);
+        builder.Services.AddAuthentication("Test").AddScheme<AuthenticationSchemeOptions, TenantAuthenticationHandler>("Test", _ => { });
+        builder.Services.AddAuthorization();
+        builder.Services.AddHealthChecks().AddCheck("database", () =>
+            HealthCheckResult.Degraded("internal", data: new Dictionary<string, object> { ["count"] = 4 }));
+        await using var app = builder.Build();
+        app.UseAuthentication();
+        app.UseAuthorization();
+        app.UseMiddleware<AgentUserContextMiddleware>();
+        app.MapRuntimeEndpoints();
+        app.MapAgentEndpoints();
+        await app.StartAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        const string report = "/api/v1/agent/health-report";
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync(report)).StatusCode);
+        client.DefaultRequestHeaders.Add("X-Test-Tenant", "t");
+        var health = await client.GetFromJsonAsync<HealthReportResponse>(report);
+        var entry = Assert.Single(health!.Items);
+        Assert.Equal("Degraded", entry.Status);
+        Assert.Null(entry.Detail);
+        Assert.Empty(entry.Data);
+        const string root = "/api/v1/admin/runtimes";
+        var profiles = await client.GetFromJsonAsync<RuntimeProfile[]>(root);
+        Assert.Equal(["OpenCode", "Pi"], profiles!.Select(item => item.Name));
+        foreach (var profile in profiles!)
+        {
+            string url = $"{root}/{profile.Id}";
+            Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync(url, profile)).StatusCode);
+            Assert.Equal(HttpStatusCode.BadRequest, (await client.DeleteAsync(url)).StatusCode);
+        }
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task ConfigurationWrite_UsesLocalAssignmentRegardlessOfTokenRole(bool tokenAdmin, bool localAdmin)
+    {
+        SsoIdentity identity = new("https://identity.example", "subject");
+        var roles = new Mock<IRoleAccessStore>();
+        roles.Setup(store => store.IsAdministratorAsync("t", identity, It.IsAny<CancellationToken>())).ReturnsAsync(localAdmin);
+        await using var services = new ServiceCollection().AddSingleton(roles.Object).BuildServiceProvider();
+        var context = new DefaultHttpContext { RequestServices = services };
+        context.Request.Method = "PUT";
+        context.User = new(new System.Security.Claims.ClaimsIdentity(tokenAdmin
+            ? [new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.Role, "Admin")] : [], "Bearer"));
+        context.Features.Set(new AgentRequestFeature("trace", new AgentUserContext
+            { TenantId = "t", UserId = "subject", SsoIdentity = identity }));
+        bool reached = false;
+        await new SettingsAccessFilter().InvokeAsync(new DefaultEndpointFilterInvocationContext(context), _ =>
+        {
+            reached = true;
+            return ValueTask.FromResult<object?>(null);
+        });
+        Assert.Equal(localAdmin, reached);
+    }
+
     [Fact]
     public async Task Settings_FilterListsAndDirectReferences_AndProtectWrites()
     {

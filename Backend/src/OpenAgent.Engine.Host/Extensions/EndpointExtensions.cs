@@ -11,6 +11,7 @@ using OpenAgent.Engine.Host.Endpoints.Provider;
 using OpenAgent.Engine.Host.Middleware;
 using OpenAgent.Engine.Host.Security;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 
 namespace OpenAgent.Engine.Host.Extensions;
 
@@ -30,6 +31,28 @@ internal static class EndpointExtensions
         group.MapConversations();
         group.MapApprovals();
         group.MapChatTasks();
+
+        // Workspace users need diagnostic status, never cross-tenant counts or exceptions.
+        group.MapGet("/health-report", async (
+            [FromServices] HealthCheckService service, HttpContext context, CancellationToken ct) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            HealthReport report = await service.CheckHealthAsync(registration => registration.Name is
+                "redis" or "database" or "file-object-storage" or "agent-config" or "model-config", ct)
+                .ConfigureAwait(false);
+            return TypedResults.Ok(new HealthReportResponse
+            {
+                Service = "Engine",
+                Status = report.Status.ToString(),
+                TotalDurationMs = Math.Round(report.TotalDuration.TotalMilliseconds),
+                Items = report.Entries.Select(entry => new HealthReportItemResponse
+                {
+                    Key = entry.Key,
+                    Status = entry.Value.Status.ToString(),
+                    LatencyMs = Math.Round(entry.Value.Duration.TotalMilliseconds)
+                }).ToArray()
+            });
+        }).WithName("AgentHealthReport").WithTags(AgentTag);
 
         group.MapGet("/models", async (
             [FromServices] IModelCatalog catalog,
@@ -55,13 +78,17 @@ internal static class EndpointExtensions
         {
             context.Response.Headers.CacheControl = "no-store";
             IAgentUserContext user = context.GetAgentRequest().User;
-            bool canManageAgentRoles = RoleAccessIdentity.IsBasicAdministrator(context.User, user.TenantId)
-                || (user is { IsAuthenticated: true, SsoIdentity: { } identity }
+            SsoIdentity? identity = RoleAccessIdentity.ManagementIdentity(context.User, user);
+            bool canManageAgentRoles = identity != null
                 && await roles.RegisterSsoUserAsync(Endpoints.AgentEndpointRequestMapper.RequireTenant(context),
                     identity, RoleAccessIdentity.DisplayName(context.User, identity),
-                    RoleAccessIdentity.VerifiedEmail(context.User), cancellationToken).ConfigureAwait(false));
+                    RoleAccessIdentity.VerifiedEmail(context.User), cancellationToken).ConfigureAwait(false);
             return TypedResults.Ok(new MeResponse
             {
+                CanManageSettings = canManageAgentRoles,
+                InitialAdministrator = identity == null ? null
+                    : await roles.GetInitialAdministratorAsync(Endpoints.AgentEndpointRequestMapper.RequireTenant(context),
+                        cancellationToken).ConfigureAwait(false),
                 CanManageAgentRoles = canManageAgentRoles,
                 SsoIdentity = user.SsoIdentity,
                 UserId = user.UserId,
