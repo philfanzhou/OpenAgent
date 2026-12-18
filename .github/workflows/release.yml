@@ -3,7 +3,7 @@ name: Release
 # 发布流水线：v*.*.* 标签触发。先校验版本号，再以 Engine 镜像的 runtime-tests 目标跑真实 OpenCode 回归，
 # 通过后把 Engine 和 Router 镜像推送到 GHCR、上传 Compose 部署包，最后创建 GitHub Release 并附上部署包。
 # 带 "-" 的标签（如 v1.0.0-rc1）按预发布处理：Release 标记为 Pre-release，latest 不动。
-# Engine 镜像行为依赖内嵌的 OpenCode 版本，版本标签带 -oc<版本> 后缀以区分不同 OpenCode 基线。
+# Engine 与 Router 共用平台版本标签，内嵌 OpenCode 版本记录在镜像 label 中。
 
 on:
   push:
@@ -79,11 +79,7 @@ jobs:
           platform_version="${GITHUB_REF_NAME#v}"
           owner="$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')"
           image="ghcr.io/$owner/openagent-${{ matrix.name }}"
-          suffix=""
-          if [[ "${{ matrix.name }}" == "engine" ]]; then
-            suffix="-oc$OPENCODE_VERSION"
-          fi
-          echo "VERSION_TAG=$image:$platform_version$suffix" >> "$GITHUB_ENV"
+          echo "VERSION_TAG=$image:$platform_version" >> "$GITHUB_ENV"
           # 预发布标签（如 v1.0.0-rc1）不移动 latest。
           if [[ "$platform_version" != *-* ]]; then
             echo "LATEST_TAG=$image:latest" >> "$GITHUB_ENV"
@@ -155,7 +151,7 @@ jobs:
           - 平台版本：${platform_version}（git ${GITHUB_SHA}）
           - OpenCode 版本（Engine 镜像内嵌）：${OPENCODE_VERSION}
           - 镜像标签：
-            - ghcr.io/${owner}/openagent-engine:${platform_version}-oc${OPENCODE_VERSION}
+            - ghcr.io/${owner}/openagent-engine:${platform_version}
             - ghcr.io/${owner}/openagent-router:${platform_version}
             - ghcr.io/${owner}/openagent.chat:latest（RC 联调时请手动选择对应的 Chat RC）
 

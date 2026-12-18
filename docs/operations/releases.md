@@ -49,7 +49,7 @@ git push origin v0.1.0-rc.1
 
 | 标签 | 正式版 | 预发布版 |
 |---|---|---|
-| `ghcr.io/philfanzhou/openagent-engine:<版本号>-oc<OpenCode 版本>` | 有 | 有 |
+| `ghcr.io/philfanzhou/openagent-engine:<版本号>` | 有 | 有 |
 | `ghcr.io/philfanzhou/openagent-router:<版本号>` | 有 | 有 |
 | Engine、Router 和 Chat 各自的 `latest` | 对应仓库发布正式版时更新 | 不更新 |
 
