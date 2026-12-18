@@ -37,7 +37,7 @@ Engine 与 Router 共用同一套认证（都经 `AddAgentHost` 组合，`Backen
 | `Authentication__Mode` | 部署选择 | 应用默认 Basic；本部署示例显式 JwtBearer | 选择认证模式 |
 | `Authentication__Authority` | JWT 必填 | 应用为空；部署文件直接填写完整 Realm URL | OIDC 签发方 |
 | `Authentication__Audience` | JWT 必填 | openagent-api | API 受众 |
-| `Authentication__MetadataAddress` | 可选 | 应用无固定地址；本部署填写内部 HTTPS discovery | 服务端发现地址，与公开 Issuer 分开配置 |
+| `Authentication__MetadataAddress` | 可选 | 默认根据 Authority 发现；仅内部地址不同才填写 | 服务端发现地址，与公开 Issuer 分开配置 |
 | `Authentication__RequireHttpsMetadata` | 可选 | 默认 true | 生产 metadata 必须 HTTPS |
 | `Authentication__ClockSkewSeconds` | 可选 | 默认 60（0..300） | JWT 时钟容差 |
 | `Authentication__EnableApiKey` | 可选 | 默认 false | 叠加第三方 API Key 认证 |
@@ -51,7 +51,7 @@ Engine 与 Router 共用同一套认证（都经 `AddAgentHost` 组合，`Backen
 
 ### 3.2 Keycloak 侧需要准备
 
-基础设施 Compose（`deploy/infrastructure/docker-compose.yml`）首次启动自动导入 Realm（`deploy/infrastructure/keycloak/realm/openagent-realm.json`）：Realm `openagent`、公开 OIDC Client `openagent-chat`（Authorization Code + PKCE）、audience mapper（把 `openagent-api` 写入 access token）、`tenant_id`/`roles` claim mapper。**由管理员维护单值用户属性 `tenant_id`**，用户不可自行编辑。组织成员资格不会自动产生租户声明。已有 Realm 需单独更新映射器。完整步骤见 [Keycloak 本地认证集成](../integrations/keycloak.md)。
+基础设施 Compose（`deploy/infrastructure/docker-compose.yml`）首次启动自动导入 Realm（`deploy/infrastructure/keycloak/openagent-realm.json`）：Realm `openagent`、公开 OIDC Client `openagent-chat`（Authorization Code + PKCE）、audience mapper（把 `openagent-api` 写入 access token）、`tenant_id`/`roles` claim mapper。**由管理员维护单值用户属性 `tenant_id`**，用户不可自行编辑。组织成员资格不会自动产生租户声明。已有 Realm 需单独更新映射器。完整步骤见 [Keycloak 本地认证集成](../integrations/keycloak.md)。
 
 ### 3.3 最小配置示例
 
@@ -248,7 +248,7 @@ Redis 行为细节见 [Redis 集成](../integrations/redis-engine.md)。
 | `RouterSettings__Caching__IdempotencyTtlSeconds` / `__IdempotencyPendingTtlSeconds` / `__QueryTtlSeconds` | `86400` / `120` / `300` | 缓存 TTL |
 | `RouterSettings__RateLimiting__RequestsPerSecond` / `__BurstCapacity` / `__FailureMode` | `100` / `200` / `Local` | 令牌桶限流 |
 | `RouterSettings__ServiceDiscovery__RefreshIntervalSeconds` / `__HeartbeatStaleAfterSeconds` / `__SnapshotMaxAgeSeconds` / `__RedisFailureMode` | `5` / `60` / `15` / `StaticOnly` | Redis 服务发现 |
-| `RouterSettings__IntentRecognition__Enabled` / `__TimeoutMs` / `__MinimumConfidence` | `true` / `5000`（Compose `30000`）/ `0.5` | 意图识别路由 |
+| `RouterSettings__IntentRecognition__Enabled` / `__TimeoutMs` / `__MinimumConfidence` | `true` / `5000`/ `0.5` | 意图识别路由 |
 | `RouterSettings__AgentProviders__DefaultProviderId` 等 | appsettings.json 提供 `self-engine` | Provider 注册表；结构无效时 Router 启动失败（默认配置已满足，一般无需 env） |
 
 ### 5.12 其他

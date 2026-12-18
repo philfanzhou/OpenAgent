@@ -16,7 +16,7 @@ scripts/deploy.sh
 `init` 只将缺失的 `.env.example` 复制为 `.env`（0600），不覆盖已有文件。
 数据库连接串、S3 API 地址和凭据直接填入 Engine 文件；入口主机和端口直接填入 Nginx 文件。
 可选项全部注释并说明用途。默认保留当前 dev Compose 的 Production + JwtBearer / Keycloak 选择；
-共享文件中的公开 Issuer、内部 HTTPS discovery 和 Audience 必须匹配现有 IdP。
+共享文件中的公开 Issuer 和 Audience 必须匹配现有 IdP。只有内部发现地址不同时才填写 MetadataAddress。
 Compose 从共享文件读取 `Authentication__Mode` 并将其作为 `OPENAGENT_CHAT_AUTH_MODE` 注入 Chat。Basic 展示密码表单，JwtBearer 使用 OIDC。切换模式后重建三个服务。Basic 密码只配置在后端共享文件中。
 
 先准备已有基础设施和有效证书，再运行部署。脚本只使用本地镜像，不自动 build / pull。
@@ -125,7 +125,7 @@ Engine 的 `engine-data-protection` 卷继续挂载到 `/home/app/.aspnet/DataPr
 原 `OPENAGENT_OTLP_TRACES_ENDPOINT` / `HEADERS` 对应共享文件中的 OTEL 通用出口；也可显式采用 traces 专用变量，
 使审计掩码网关仅接收 traces。旧 Basic 密码迁到 `Authentication__BasicPassword`，Intern-Decision 密钥迁到 Router 文件。
 原 dev 的 `NODE_TLS_REJECT_UNAUTHORIZED=0` 改为可选项；依赖自签名回源时需按 Engine 示例显式取消注释，或配置附加 CA。
-生产 OIDC metadata 保持 HTTPS；公开 Issuer 与内部 discovery 地址按实际部署分别配置。
+生产 OIDC metadata 保持 HTTPS；默认使用公开 Issuer 发现元数据，可单独指定内部 discovery 地址。
 
 ## 基础设施与排障
 

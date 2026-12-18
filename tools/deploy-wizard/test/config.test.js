@@ -47,6 +47,13 @@ test('Redis components support ACL, TLS, database and IPv6', () => {
   assert.equal(redisConnection(complete({ redisHost: '::1', redisPort: '6380', redisUser: 'agent', redisPassword: 's=$#', redisTls: true, redisDatabase: '2' })), '[::1]:6380,user=agent,password=s=$#,defaultDatabase=2,ssl=true');
 });
 
+test('only exports custom discovery and intent timeout settings', () => {
+  const metadataAddress = 'https://internal.example/discovery';
+  const { shared, router } = outputMap(complete({ metadataAddress, intentTimeout: '8500' }));
+  assert.equal(shared.Authentication__MetadataAddress, metadataAddress);
+  assert.equal(router.RouterSettings__IntentRecognition__TimeoutMs, '8500');
+});
+
 test('Chat accepts a custom Router base and uses the same issuer as the backend', () => {
   const routerUrl = 'https://gateway.example.test/openagent';
   const { shared, chat } = outputMap(complete({ routerUrl }));

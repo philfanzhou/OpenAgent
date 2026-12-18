@@ -21,14 +21,14 @@ scripts/deploy.sh
 - 工作台：`https://localhost:8081`
 - Keycloak 管理台：`https://localhost:58081/admin/`
 - Keycloak Realm：`openagent`
-- 管理员：默认值为 `admin/admin`，仅适用于本地临时环境；生产环境请覆盖 `OPENAGENT_KEYCLOAK_ADMIN_USERNAME` / `OPENAGENT_KEYCLOAK_ADMIN_PASSWORD`
+- 管理员：默认用户名为 `admin`，可通过 `OPENAGENT_KEYCLOAK_ADMIN_USERNAME` 修改。启动前必须设置 `OPENAGENT_KEYCLOAK_ADMIN_PASSWORD`
 - 用户和租户组织：不在 Realm 文件中预置，需要在管理台手动创建
 
 公开地址固定使用 HTTPS。基础设施配置保持不变，Keycloak 的 PEM 证书 `tls.crt`、私钥 `tls.key`
 与 Nginx 共用 `deploy/nginx/certs/`；自定义位置时，按[部署指南](../operations/deployment.md#证书数据卷与迁移)设置 Nginx 证书目录。
-Keycloak 容器内 HTTPS 端口固定为 `8443`，Router/Engine 仍通过容器网络内 HTTP discovery 访问 Keycloak。
+Keycloak 容器内 HTTPS 端口固定为 `8443`，默认按公开 Issuer 发现元数据。内部地址不同时可显式指定受信任的 HTTPS discovery 地址。
 
-Realm、OIDC Client、API audience、`tenant_id` claim 和 Organization 能力由 [openagent-realm.json](../../deploy/infrastructure/keycloak/realm/openagent-realm.json) 导入；用户、密码、邮箱和租户组织由业务管理员手动维护。
+Realm、OIDC Client、API audience、`tenant_id` claim 和 Organization 能力由 [openagent-realm.json](../../deploy/infrastructure/keycloak/openagent-realm.json) 导入；用户、密码、邮箱和租户组织由业务管理员手动维护。
 
 在 Realm Settings → User Profile 中定义单值字符串属性 `tenant_id`，只允许管理员编辑。管理员为每个用户设置该值，禁止用户通过注册或个人资料自行切换租户。Chat 客户端的 `tenant-id` 映射器从该属性读取租户，无默认值。
 
@@ -57,8 +57,9 @@ ASPNETCORE_ENVIRONMENT=Production
 Authentication__Mode=JwtBearer
 Authentication__AllowDevelopmentAnonymous=false
 Authentication__Audience=openagent-api
-Authentication__Authority=https://localhost:58081/realms/openagent
-Authentication__MetadataAddress=https://openagent-infrastructure-keycloak-1:8443/realms/openagent/.well-known/openid-configuration
+Authentication__Authority=https://sso.example.com/realms/openagent
+OPENAGENT_CHAT_PUBLIC_ORIGIN=https://chat.example.com
+OPENAGENT_CHAT_OIDC_CLIENT_ID=openagent-chat
 ```
 
 - `Authentication__Mode` 支持 Basic 与 JwtBearer。应用默认 Basic，当前部署示例显式选择 JWT；如改用 Basic，直接在共享 `.env` 设置 `Authentication__BasicPassword`，Production 下不能留空。

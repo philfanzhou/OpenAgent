@@ -6,11 +6,11 @@
 ## 机制
 
 - `deploy/openagent/preview.compose.yml` — 预览 compose：仅 engine/router/chat，经 `host.docker.internal` 直连主栈共享基础设施。
-- `scripts/preview.sh` — 生命周期管理（`up`/`down`/`status`/`cleanup`），flock 原子分配端口与 Redis DB 序号。
+- `scripts/preview.sh` — 生命周期管理（`up`/`down`/`status`/`cleanup`），flock 原子分配端口。
 - `.claude/skills/preview-instance/SKILL.md` — 给 agent 的操作说明（部署→报地址→等确认→销毁）。
 - 隔离方式：
   - 端口：每个预览独占 engine(5210+)/router(5010+)/chat(8090+) 宿主端口。
-  - Redis：共享同一个 Redis 服务器，每个预览用独立 DB 序号（`/1`…`/15`），注册表/限流/缓存互不干扰。
+  - Redis：所有实例共享 DB 0，注册表、限流和缓存可能相互影响。
   - 数据：postgres/minio 与主实例同库同桶（agent/会话/文件共享）。
   - trace：`service.version=preview-<slug>` 便于在 Tempo/Grafana 中区分。
 

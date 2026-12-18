@@ -80,7 +80,6 @@ services:
       OpenTelemetry__ServiceVersion: preview-${PREVIEW_SLUG:-dev}
       RouterSettings__Routing__EngineEndpoint: http://preview-engine-${PREVIEW_SLUG:-dev}:5208
       RouterSettings__ServiceDiscovery__AllowedHosts__0: preview-engine-${PREVIEW_SLUG:-dev}
-      RouterSettings__IntentRecognition__TimeoutMs: "5000"
       <<: *auth
     extra_hosts:
       - "host.docker.internal:host-gateway"

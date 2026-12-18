@@ -20,7 +20,7 @@ clean_environment = _helpers['clean_environment']
 
 class KeycloakRealmTests(unittest.TestCase):
     def test_chat_tenant_claim_uses_user_attribute_without_fallback(self):
-        path = Path(__file__).resolve().parents[1] / 'deploy/infrastructure/keycloak/realm/openagent-realm.json'
+        path = Path(__file__).resolve().parents[1] / 'deploy/infrastructure/keycloak/openagent-realm.json'
         realm = json.loads(path.read_text())
         chat = next(client for client in realm['clients'] if client['clientId'] == 'openagent-chat')
         mapper, = [m for m in chat['protocolMappers'] if m['config'].get('claim.name') == 'tenant_id']
@@ -56,8 +56,9 @@ class DeploymentLayoutTests(DeploymentFixture):
             self.assertEqual(engine[key], router[key])
         self.assertIn('Password=test-postgres-$literal#value', engine['ConnectionStrings__OpenAgentDatabase'])
         self.assertEqual(engine['Authentication__Mode'], 'JwtBearer')
-        self.assertEqual(engine['Authentication__MetadataAddress'], router['Authentication__MetadataAddress'])
-        self.assertTrue(engine['Authentication__MetadataAddress'].startswith('https://'))
+        for service in (engine, router):
+            self.assertNotIn('Authentication__MetadataAddress', service)
+        self.assertNotIn('RouterSettings__IntentRecognition__TimeoutMs', router)
         self.assertNotIn('Cors__AllowedOrigins__0', engine)
         self.assertNotIn('ConnectionStrings__OpenAgentDatabase', router)
         self.assertNotIn('FileAssets__ObjectStorage__SecretKey', router)
@@ -71,12 +72,13 @@ class DeploymentLayoutTests(DeploymentFixture):
 
     def test_runtime_overrides_remain_supported(self):
         with (self.tmp / 'openagent/.env').open('a') as stream:
-            stream.write('\nOpenTelemetry__OtlpEndpoint=http://collector:4317\nCors__AllowedOrigins__0=https://review.example\nAuthentication__Authority=https://sso.example/realms/openagent\n')
+            stream.write('\nOpenTelemetry__OtlpEndpoint=http://collector:4317\nCors__AllowedOrigins__0=https://review.example\nAuthentication__Authority=https://sso.example/realms/openagent\nAuthentication__MetadataAddress=https://internal.example/discovery\n')
         with (self.tmp / 'openagent/engine/.env').open('a') as stream:
             stream.write('\nOpenTelemetry__ServiceName=custom-engine\n')
         app = self.config('openagent')
         for name in ('engine', 'router'):
             env = app['services'][name]['environment']
+            self.assertEqual(env['Authentication__MetadataAddress'], 'https://internal.example/discovery')
             self.assertEqual(env['Cors__AllowedOrigins__0'], 'https://review.example')
             self.assertEqual(env['Authentication__Authority'], 'https://sso.example/realms/openagent')
             self.assertEqual(env['OpenTelemetry__OtlpEndpoint'], 'http://collector:4317')
