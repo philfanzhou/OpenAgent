@@ -213,14 +213,14 @@ public sealed class AgentRuntimeResolverTests
             .ReturnsAsync(Array.Empty<string>());
         Mock<ILlmConfigRepository> repository = new();
         repository.Setup(r => r.ListAsync("tenant-1", It.IsAny<CancellationToken>())).ReturnsAsync([Profile()]);
-        AgentAuthorizationGate gate = new(new PlatformAgentAuthorizationService(roles.Object));
+        var gate = new PlatformAgentAuthorizationService(roles.Object);
         ModelCatalog catalog = new(gate, repository.Object);
         Assert.Single(await catalog.ListAsync("tenant-1", user, default));
         await gate.EnsureAgentAuthorizedAsync("agent-1", user, default);
         await gate.EnsureModelAuthorizedAsync("agent-1", new LlmConfig { ModelId = "model-1" }, user, default);
 
-        Assert.True(await gate.IsAuthorizedAsync("agent-1", AgentResourceType.Tool, "tool", "invoke", user, default));
-        Assert.True(await gate.IsAuthorizedAsync("agent-1", AgentResourceType.Skill, "skill", "use", user, default));
+        Assert.True(await gate.IsAuthorizedAsync(new("agent-1", AgentResourceType.Tool, "tool", "invoke"), user, default));
+        Assert.True(await gate.IsAuthorizedAsync(new("agent-1", AgentResourceType.Skill, "skill", "use"), user, default));
         roles.Verify(r => r.FindDeniedAgentsAsync("tenant-1", identity, It.IsAny<string[]>(), It.IsAny<CancellationToken>()), Times.Once);
         roles.Setup(r => r.FindDeniedAgentsAsync("tenant-1", identity, It.IsAny<string[]>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(["agent-1"]);
@@ -230,9 +230,9 @@ public sealed class AgentRuntimeResolverTests
             VerifiedBasicIdentity = user.VerifiedBasicIdentity, Roles = ["Admin"],
             Claims = new Dictionary<string, string> { ["scope"] = "agent.admin" }
         };
-        AgentAuthorizationGate next = new(new PlatformAgentAuthorizationService(roles.Object));
+        var next = new PlatformAgentAuthorizationService(roles.Object);
         Assert.Single(await new ModelCatalog(next, repository.Object).ListAsync("tenant-1", formerAdmin, default));
-        Assert.False(await next.IsAuthorizedAsync("agent-1", AgentResourceType.Tool, "tool", "invoke", formerAdmin, default));
+        Assert.False(await next.IsAuthorizedAsync(new("agent-1", AgentResourceType.Tool, "tool", "invoke"), formerAdmin, default));
     }
 
     [Fact]
@@ -242,12 +242,12 @@ public sealed class AgentRuntimeResolverTests
         repository.Setup(r => r.ListAsync("tenant-1", It.IsAny<CancellationToken>()))
             .ReturnsAsync([Profile(), new LlmProviderProfile { TenantId = "other", Id = "foreign" }]);
         AgentUserContext user = new() { UserId = "user-1", IsAuthenticated = true, TenantId = "tenant-1" };
-        ModelCatalog catalog = new(new AgentAuthorizationGate(new AllowAllAgentAuthorizationService()), repository.Object);
+        ModelCatalog catalog = new(new AllowAllAgentAuthorizationService(), repository.Object);
         ModelChoice choice = Assert.Single(await catalog.ListAsync("tenant-1", user, default));
         Assert.Equal("profile-1", choice.Id);
         Assert.DoesNotContain("test-key", System.Text.Json.JsonSerializer.Serialize(choice), StringComparison.Ordinal);
         Assert.Empty(await catalog.ListAsync("other", user, default));
-        ModelCatalog denied = new(new AgentAuthorizationGate(Mock.Of<IAgentAuthorizationService>()), repository.Object);
+        ModelCatalog denied = new(Mock.Of<IAgentAuthorizationService>(), repository.Object);
         Assert.Empty(await denied.ListAsync("tenant-1", user, default));
     }
 
@@ -261,7 +261,7 @@ public sealed class AgentRuntimeResolverTests
         roles.Setup(store => store.FindDeniedAgentsAsync(It.IsAny<string>(), It.IsAny<SsoIdentity?>(),
             It.IsAny<string[]>(), It.IsAny<CancellationToken>())).ReturnsAsync(denied ?? []);
         return new AgentRuntimeResolver(new StaticConfigProvider(config), new StaticLlmConfigProvider(profile),
-            new AgentAuthorizationGate(new AllowAllAgentAuthorizationService()), roles.Object);
+            new PlatformAgentAuthorizationService(roles.Object));
     }
 
     private static LlmProviderProfile Profile() => new()

@@ -330,6 +330,8 @@ public class AgentExecutorUsageTests
         services.AddSingleton<IFileAssetRepository, EmptyFileAssetRepository>();
         IConfiguration configuration = new ConfigurationBuilder().Build();
         services.AddSingleton(configuration);
+        services.AddSingleton<OpenAgent.Capabilities.Security.IAgentAuthorizationService,
+            OpenAgent.Capabilities.Security.AllowAllAgentAuthorizationService>();
         services.AddAgentApplication(configuration);
         // 生产默认装配：RuntimeAgentExecutor + 注入的驱动替身。
         services.AddSingleton(driver);

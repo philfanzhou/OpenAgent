@@ -7,10 +7,10 @@ namespace OpenAgent.Engine.Host.Security;
 
 internal static class RoleAccessIdentity
 {
-    internal static SsoIdentity? ManagementIdentity(ClaimsPrincipal principal, IAgentUserContext user)
+    internal static (SsoIdentity? Sso, SsoIdentity? Basic) Resolve(ClaimsPrincipal principal, string? tenant)
     {
-        if (!user.IsAuthenticated) return null;
-        return user.SsoIdentity ?? ReadBasic(principal, user.UserId, user.TenantId);
+        var sso = Read(principal);
+        return sso != null ? (sso, null) : (null, ReadBasic(principal, RequestIdentity.Subject(principal), tenant));
     }
 
     internal static SsoIdentity? ReadBasic(ClaimsPrincipal principal, string userId, string? tenantId)

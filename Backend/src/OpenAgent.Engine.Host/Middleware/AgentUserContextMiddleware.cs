@@ -1,4 +1,3 @@
-using System.Security.Claims;
 using OpenAgent.Contracts.Requests;
 using OpenAgent.Engine.Host.Security;
 using OpenAgent.Contracts.Security;
@@ -55,57 +54,16 @@ internal sealed class AgentUserContextMiddleware
 
     private async Task<AgentUserContext> BuildUserContextAsync(HttpContext context)
     {
-        string? userId = context.User.FindFirst("sub")?.Value
-            ?? context.User.FindFirst(ClaimTypes.NameIdentifier)?.Value
-            ?? context.User.Identity?.Name;
-        string? username = context.User.FindFirst("preferred_username")?.Value
-            ?? context.User.FindFirst("username")?.Value
-            ?? context.User.Identity?.Name;
-        string? email = context.User.FindFirst("email")?.Value
-            ?? context.User.FindFirst(ClaimTypes.Email)?.Value;
-        string? tenantId = TenantIdentityResolver.Resolve(context.User, context.Request.Headers);
-        bool apiKey = context.User.Identity?.AuthenticationType == ApiKeyAuthenticationHandler.SchemeName;
-        SsoIdentity? sso = RoleAccessIdentity.Read(context.User);
-        SsoIdentity? basic = RoleAccessIdentity.ReadBasic(context.User, userId ?? string.Empty, tenantId);
-        List<string> roles = apiKey ? AgentRoleClaims.Read(context.User) : [];
-        // Execution snapshots and the Router ACL endpoint need role names. /me reads after registration.
-        // Catalog, history and polling GETs enforce their own policies without this extra lookup.
-        if (_roles != null && !string.IsNullOrWhiteSpace(tenantId) && (sso ?? basic) is { } identity
+        string? tenant = TenantIdentityResolver.Resolve(context.User, context.Request.Headers);
+        var (sso, basic) = RoleAccessIdentity.Resolve(context.User, tenant);
+        AccessRole? role = null;
+        if (_roles != null && !string.IsNullOrWhiteSpace(tenant) && (sso ?? basic) is { } identity
             && (context.Request.Path.StartsWithSegments("/api/v1/agent/current-roles")
                 || HttpMethods.IsPost(context.Request.Method) && context.Request.Path.StartsWithSegments("/api/v1/agent")))
         {
-            AccessRole? role = await _roles.GetAssignedRoleAsync(tenantId, identity, context.RequestAborted).ConfigureAwait(false);
-            if (role != null) roles.Add(role.Name);
+            role = await _roles.GetAssignedRoleAsync(tenant, identity, context.RequestAborted).ConfigureAwait(false);
         }
-        List<string> groups = context.User.Claims
-            .Where(claim => apiKey && claim.Type is "groups" or "group")
-            .Select(claim => claim.Value)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-        Dictionary<string, string> claims = context.User.Claims
-            .Where(claim => apiKey || claim.Type is "preferred_username" or "username" or "name" or "email"
-                or ClaimTypes.Name or ClaimTypes.Email)
-            .GroupBy(claim => claim.Type, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(
-                group => group.Key,
-                group => string.Join(",", group.Select(claim => claim.Value)),
-                StringComparer.OrdinalIgnoreCase);
-
-        return new AgentUserContext
-        {
-            UserId = userId ?? string.Empty,
-            Username = username,
-            Email = email,
-            TenantId = tenantId,
-            Groups = groups.AsReadOnly(),
-            Roles = roles.AsReadOnly(),
-            Claims = claims.AsReadOnly(),
-            Audience = ResolveAudience(context),
-            SsoIdentity = sso,
-            IsApiKey = apiKey,
-            VerifiedBasicIdentity = basic,
-            IsAuthenticated = context.User.Identity?.IsAuthenticated ?? false
-        };
+        return RequestIdentity.Create(context.User, tenant, ResolveAudience(context), sso, basic, role);
     }
 
     private static IReadOnlyList<string> ResolveAudience(HttpContext context)

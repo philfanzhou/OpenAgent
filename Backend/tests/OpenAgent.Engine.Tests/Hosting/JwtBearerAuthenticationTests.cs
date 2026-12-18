@@ -32,7 +32,7 @@ public class JwtBearerAuthenticationTests
             new Claim("basic_verified", verified), new Claim(ClaimTypes.Role, "Admin")], scheme);
         var user = new AgentUserContext { UserId = "dev", TenantId = tenant };
         Assert.Equal(expected ? new SsoIdentity("urn:openagent:basic", "dev") : null,
-            RoleAccessIdentity.ManagementIdentity(new ClaimsPrincipal(identity), user));
+            RoleAccessIdentity.ReadBasic(new ClaimsPrincipal(identity), user.UserId, user.TenantId));
     }
 
     private const string Issuer = "https://identity.example";

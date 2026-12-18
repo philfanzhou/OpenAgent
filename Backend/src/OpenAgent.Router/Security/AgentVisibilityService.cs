@@ -1,19 +1,19 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using OpenAgent.Contracts.Security;
+using OpenAgent.Contracts.Configuration;
 using OpenAgent.Router.Models;
 using OpenAgent.Router.Observability;
 using StackExchange.Redis;
 
 namespace OpenAgent.Router.Security;
 
-internal sealed class AgentVisibilityService : IAgentVisibilityService
+internal sealed class AgentVisibilityService : IAgentAccessControl
 {
     private readonly ILogger<AgentVisibilityService> _logger;
     private readonly IConnectionMultiplexer? _redis;
     private static readonly TimeSpan SnapshotLifetime = TimeSpan.FromSeconds(30);
     private readonly ConcurrentDictionary<string, AclSnapshot> _cache = new(StringComparer.Ordinal);
-    private readonly AgentConfigAccessor _configAccessor;
     private readonly TimeProvider _clock;
     private readonly IHttpContextAccessor? _http;
 
@@ -26,7 +26,6 @@ internal sealed class AgentVisibilityService : IAgentVisibilityService
         _redis = redis;
         _http = http;
         _clock = clock ?? TimeProvider.System;
-        _configAccessor = new AgentConfigAccessor(redis, logger);
     }
 
     public async Task<bool> IsAgentVisibleToUserAsync(string agentId, IAgentUserContext userContext, CancellationToken cancellationToken = default)
@@ -54,14 +53,17 @@ internal sealed class AgentVisibilityService : IAgentVisibilityService
         return allowed;
     }
 
-    public async Task<List<string>> GetPublishedAgentIdsAsync(CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<AgentSummary>> GetAuthorizedAgentsAsync(
+        IAgentUserContext userContext, IReadOnlyList<AgentSummary> agents, CancellationToken cancellationToken)
     {
-        return await _configAccessor.GetPublishedAgentIdsAsync(cancellationToken);
-    }
-
-    public async Task<string?> GetAgentConfigAsync(string agentId, CancellationToken cancellationToken = default)
-    {
-        return await _configAccessor.GetAgentConfigAsync(agentId, cancellationToken);
+        if (_redis == null) return agents;
+        List<AgentSummary> authorized = [];
+        foreach (AgentSummary agent in agents)
+        {
+            if (await IsAgentVisibleToUserAsync(agent.AgentId, userContext, cancellationToken).ConfigureAwait(false))
+                authorized.Add(agent);
+        }
+        return authorized;
     }
 
     private async Task<AgentAclEntry?> GetAclEntryAsync(string agentId, CancellationToken cancellationToken)

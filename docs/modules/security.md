@@ -9,7 +9,7 @@
 | 能力 | 行为 |
 |---|---|
 | Basic 登录 | Chat 通过 `POST /auth/login/password` 接收账号密码，向配置的 Router 请求 `GET /api/v1/agent/me` 验证身份。浏览器不保存 Basic 凭据。 |
-| JwtBearer 登录 | Chat 服务端与企业 IdP 执行 OIDC Authorization Code + PKCE |
+| OIDC 登录 | Chat 服务端与企业 IdP 执行 OIDC Authorization Code + PKCE |
 | JwtBearer API | JWT Bearer 校验 issuer、audience、签名和 lifetime，不接受 URL token；启用第三方 API Key 后，API Key 请求由数据库校验 Bearer 凭据，不访问 Keycloak |
 | 登录态 | Chat 服务端在内存中保存并续期凭据。浏览器使用 HttpOnly 会话 Cookie 和 CSRF 校验值 |
 | 租户 | Production 仅信任 `tenant_id`/`tid` claim；客户端 tenant header 不覆盖 claim，不一致返回 403 |
@@ -50,16 +50,16 @@ Engine 的会话执行上下文与存储当前用户上下文统一按 `sub` →
 
 ## 权限评估（Permission）
 
-身份契约 `IAgentUserContext` 位于 Contracts，HTTP 认证与身份建立由 Engine/Hosting 和宿主管道负责。资源授权接口、门闩与实现位于 Capabilities/Security；Application 在运行配置解析、能力发现和实际调用时接入授权，不在业务能力中引入宿主或 SDK 依赖。
+身份契约 `IAgentUserContext` 位于 Contracts，HTTP 认证与身份建立由 Engine/Hosting 和宿主管道负责。资源授权接口与实现位于 Capabilities/Security；Application 在运行配置解析、能力发现和实际调用时接入授权，不在业务能力中引入宿主或 SDK 依赖。
 
 ```text
-IAgentUserContext + AgentAuthorizationRequest
-    → IAgentAuthorizationService
-    → AgentAuthorizationGate
-    → allow 或 AgentException(PermissionDenied)
+管理请求 → PlatformAdmin 策略 → 租户内置 Admin → 资源归属检查
+聊天请求 → IAgentAuthorizationService → Agent 名单 → 已启用能力与资源限制
+第三方 API Key → 数据库授权范围 → Agent 名单 → 已启用能力与资源限制
 ```
 
-- Engine.Host 在开发和生产配置中使用 `Authorization:Mode=Platform`。旧值 `Claims` 是同一实现的兼容名称。库的 `AllowAll` 模式跳过能力检查，仅供隔离测试。管理接口始终单独校验平台管理员。
+- Router 与 Engine 通过 `RequestIdentity` 映射用户主体、租户和资料。后台执行使用当前轮次的身份快照。
+- Engine 仅注册 `PlatformAgentAuthorizationService`。原有 `Authorization:Mode` 不再生效，测试替身只在测试工程中注册。管理接口在绑定请求正文之前执行 `PlatformAdmin` 策略。
 - SSO 只验证身份、解析租户并提供用户资料。令牌中的角色、组、scope 和权限不参与业务授权。已验证的 Basic 登录使用同一份租户角色表。第三方 API Key 的权限独立来自平台数据库。
 - 已认证的工作台用户可以列出并使用本租户模型。可用 Agent 包括通用 Agent 和当前平台角色获准使用的受限 Agent。发现和调用工具、MCP、Skill 时检查所属 Agent 的权限，单次执行内复用相同 Agent 的判定，下一轮重新读取。能力必须由 Agent 启用，资源本身的访问限制和审批仍然有效。
 - Router 的 Redis ACL 如需匹配角色，使用当前凭据调用 Engine 内部只读接口 `GET /api/v1/agent/current-roles`。该请求不登记用户，返回的租户与用户主体必须匹配。部署时先升级 Engine 再升级 Router。Router 和知识库里的角色名单匹配平台角色名。平台暂无用户组映射，原来只允许 SSO 组的资源需由管理员明确改配平台角色，否则保持受限。
@@ -68,7 +68,7 @@ IAgentUserContext + AgentAuthorizationRequest
 
 系统配置读取、写入、连接测试和角色管理统一查询当前租户的数据库角色。只有分配到内置 `Admin` 的用户拥有管理权限。SSO 令牌的角色、Basic 账号名称和同名普通业务角色均不能直接授权。
 
-工作台读取 `GET /api/v1/agent/me` 时，Engine 在 PostgreSQL 事务内按租户登记身份。SSO 使用 `iss` 与 `sub`，已验证密码的 Basic 使用 `urn:openagent:basic` 与登录名。匿名开发身份和 API Key 不参与初始化。默认由每个租户首位完成登记的用户获得内置 Admin。租户内并发登录串行处理。
+工作台读取 `GET /api/v1/agent/me` 时，Engine 在 PostgreSQL 事务内按租户登记身份并返回当前角色。角色名称和管理员标志来自同一条记录。SSO 使用 `iss` 与 `sub`，已验证密码的 Basic 使用 `urn:openagent:basic` 与登录名。匿名开发身份和 API Key 不参与初始化。默认由每个租户首位完成登记的用户获得内置 Admin。租户内并发登录串行处理。
 
 如需指定初始管理员，在所有 Engine 实例的 `engine/.env` 中设置 `OPENAGENT_INITIAL_ADMIN_USERNAME`。非空时关闭首登自动授权。按登录名精确匹配，区分大小写。Basic 使用登录名，SSO 取 `preferred_username` 或 `username`，不使用显示名或用户 ID 作为授权依据。请保证登录名唯一且不可由其他用户自行认领。该配置适用于所有未初始化的租户，指定用户必须能登录目标租户。已有初始管理员记录的租户继续使用原记录。首次升级登记时，内置角色取代该用户原有的单一业务角色，请检查其受限 Agent 访问名单。
 
@@ -87,7 +87,7 @@ Engine 的目录和新轮次从 PostgreSQL 读取规则，流式轮次使用运�
 
 ### 管理端按 Agent 权限过滤
 
-Agent、MCP、Skill 与 RAG 的管理 API 用同一份 Agent 名单计算当前用户有权限的 Agent 集合，实现位于 `Backend/src/OpenAgent.Engine.Host/Endpoints/Admin/AgentAccess.cs`：SSO 和已验证的 Basic 身份按平台角色名单剔除受限 Agent；未分配角色的用户与 API Key 身份只能访问未受本地名单限制的 Agent。
+Agent、MCP、Skill 与 RAG 的管理 API 用同一份 Agent 名单计算当前用户有权限的 Agent 集合，实现位于 `Backend/src/OpenAgent.Engine.Host/Endpoints/AgentAccess.cs`：只有平台管理员可以进入管理端，具体资源继续按 Agent 名单及归属过滤。同一管理请求内复用已计算的可访问范围。
 
 - **Agent 配置**：`GET /api/v1/admin/agents` 只返回有权限的 Agent，按 ID 读取或保存无权限的 Agent 返回 404。
 - **MCP 与 Skill**：归属的 Agent 全部无权限时资源不可见（列表不返回，按 ID 操作返回 404）；响应里的 `agentIds` 去掉无权限的 Agent，不泄露受限 Agent 的存在。归属写入只能增删自己有权限的 Agent，其余原样保留；删除资源要求对全部归属 Agent 都有权限，否则 403。合并规则见 [Agent 归属](../integrations/mcp-server.md#agent-归属)。
@@ -97,7 +97,7 @@ Agent、MCP、Skill 与 RAG 的管理 API 用同一份 Agent 名单计算当前�
 
 ## 租户校验（Tenant）
 
-TenantValidation 确保请求的用户上下文中包含有效的 TenantId：`EngineAdmissionMiddleware` 在请求入口（认证中间件之后）校验 `userContext.TenantId`，缺失时抛 `TenantDataIsolationException`（ErrorCode 5003），由 `AgentExceptionHandlerMiddleware` 经 `ErrorMapper` 映射为 HTTP 400。
+TenantValidation 确保请求的用户上下文中包含有效的 TenantId：`AgentUserContextMiddleware` 在请求入口（认证中间件之后）校验 `userContext.TenantId`，缺失时抛 `TenantDataIsolationException`（ErrorCode 5003），由 `AgentExceptionHandlerMiddleware` 经 `ErrorMapper` 映射为 HTTP 400。
 
 仅校验 TenantId 是否存在，不校验租户存在性、状态或数据归属；存储层负责实际数据隔离。
 
@@ -107,7 +107,7 @@ TenantValidation 确保请求的用户上下文中包含有效的 TenantId：`En
 - 第三方 Key 身份查询：`Backend/src/OpenAgent.Framework/Security/EfThirdPartyApiKeyIdentityResolver.cs`。
 - 身份上下文映射：`Backend/src/OpenAgent.Engine.Host/Middleware/AgentUserContextMiddleware.cs`；租户校验：`EngineAdmissionMiddleware.cs`。
 - SSO 用户角色与预分配：契约 `Backend/src/OpenAgent.Contracts/Security/RoleAccess.cs`，存储 `Backend/src/OpenAgent.Framework/Security/RoleAccessStore.cs`，管理端点 `Backend/src/OpenAgent.Engine.Host/Endpoints/Admin/Roles/`。
-- 管理端按 Agent 权限过滤：`Backend/src/OpenAgent.Engine.Host/Endpoints/Admin/AgentAccess.cs`。
-- 授权接口与实现：`Backend/src/OpenAgent.Contracts/Security/`（AgentUserContext、AgentAuthorization）、`Backend/src/OpenAgent.Capabilities/Security/`（IAgentAuthorizationService、Platform/AllowAll 实现、AgentAuthorizationGate）。
-- 测试：`Backend/tests/OpenAgent.Capabilities.Tests/Security/AgentAuthorizationGateTests.cs`；角色登记、预分配与端点：`Backend/tests/OpenAgent.Framework.Tests/RoleAccessStoreTests.cs`（需 `OPENAGENT_TEST_ROLE_DATABASE`）、`Backend/tests/OpenAgent.Engine.Tests/Hosting/RoleAccessEndpointsTests.cs`、`Backend/tests/OpenAgent.Router.Tests/Integration/RouterHostIntegrationTests.cs`。
+- 管理端按 Agent 权限过滤：`Backend/src/OpenAgent.Engine.Host/Endpoints/AgentAccess.cs`。
+- 授权接口与实现：`Backend/src/OpenAgent.Contracts/Security/`（AgentUserContext、AgentAuthorization）、`Backend/src/OpenAgent.Capabilities/Security/`（IAgentAuthorizationService、PlatformAgentAuthorizationService、AgentAuthorizationExtensions）。
+- 测试：`Backend/tests/OpenAgent.Capabilities.Tests/Security/AgentAuthorizationExtensionsTests.cs`；角色登记、预分配与端点：`Backend/tests/OpenAgent.Framework.Tests/RoleAccessStoreTests.cs`（需 `OPENAGENT_TEST_ROLE_DATABASE`）、`Backend/tests/OpenAgent.Engine.Tests/Hosting/RoleAccessEndpointsTests.cs`、`Backend/tests/OpenAgent.Router.Tests/Integration/RouterHostIntegrationTests.cs`。
 - 会话与 PKCE 位于 OpenAgent.Chat 的 `server/Sessions.cs` 和 `server/OidcClient.cs`。

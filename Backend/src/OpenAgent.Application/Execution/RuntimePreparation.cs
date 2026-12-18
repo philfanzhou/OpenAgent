@@ -30,7 +30,7 @@ internal sealed class RuntimePreparation(
     IEnumerable<IAgentFeatureFactory> factories,
     FileAssetExecutionContext files,
     FileExchangeContext exchange,
-    AgentAuthorizationGate authorization,
+    IAgentAuthorizationService authorization,
     IServiceProvider services,
     IOptions<AgentExecutionOptions> options,
     ILogger<IsolatedToolFunction> logger,

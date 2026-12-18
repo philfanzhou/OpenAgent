@@ -25,22 +25,17 @@ internal sealed class HttpCurrentUserContext : ICurrentUserContext, ICurrentUser
         _executionUser = user;
     }
 
-    public string UserId =>
-        _executionUser?.UserId
-        ?? Principal?.FindFirst("sub")?.Value
-        ?? Principal?.FindFirst(ClaimTypes.NameIdentifier)?.Value
-        ?? Principal?.Identity?.Name
-        ?? string.Empty;
+    private IAgentUserContext? Current =>
+        _executionUser ?? _accessor.HttpContext?.Features.Get<IAgentUserContext>();
 
-    public string? TenantId =>
-        _executionUser is { } user ? user.TenantId
-        : Principal?.Claims.FirstOrDefault(c => c.Type is "tenant_id" or "tid")?.Value;
+    public string UserId => Current?.UserId ?? (Principal is { } principal ? RequestIdentity.Subject(principal) : string.Empty);
 
-    public bool IsAuthenticated =>
-        _executionUser?.IsAuthenticated ?? Principal?.Identity?.IsAuthenticated ?? false;
+    public string? TenantId => Current is { } user ? user.TenantId
+        : Principal is { } principal ? TenantIdentityResolver.ResolveClaimsOnly(principal) : null;
 
-    public IReadOnlyList<string> Roles =>
-        _executionUser?.Roles ?? _accessor.HttpContext?.Features.Get<IAgentUserContext>()?.Roles ?? [];
+    public bool IsAuthenticated => Current?.IsAuthenticated ?? Principal?.Identity?.IsAuthenticated ?? false;
+
+    public IReadOnlyList<string> Roles => Current?.Roles ?? [];
 
     public bool IsInRole(string role) =>
         Roles.Contains(role, StringComparer.OrdinalIgnoreCase);

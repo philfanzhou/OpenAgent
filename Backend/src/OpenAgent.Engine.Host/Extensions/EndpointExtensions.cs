@@ -86,20 +86,18 @@ internal static class EndpointExtensions
         {
             context.Response.Headers.CacheControl = "no-store";
             IAgentUserContext user = context.GetAgentRequest().User;
-            SsoIdentity? identity = RoleAccessIdentity.ManagementIdentity(context.User, user);
-            bool canManageAgentRoles = identity != null
-                && await roles.RegisterSsoUserAsync(Endpoints.AgentEndpointRequestMapper.RequireTenant(context),
-                    identity, RoleAccessIdentity.DisplayName(context.User, identity),
-                    RoleAccessIdentity.VerifiedEmail(context.User), cancellationToken).ConfigureAwait(false);
-            AccessRole? assigned = identity == null ? null : await roles.GetAssignedRoleAsync(
-                Endpoints.AgentEndpointRequestMapper.RequireTenant(context), identity, cancellationToken).ConfigureAwait(false);
+            SsoIdentity? identity = user.IsAuthenticated ? user.PlatformIdentity : null;
+            string tenant = Endpoints.AgentEndpointRequestMapper.RequireTenant(context);
+            AccessRole? assigned = identity == null ? null : await roles.RegisterUserAsync(
+                tenant, identity, RoleAccessIdentity.DisplayName(context.User, identity),
+                RoleAccessIdentity.VerifiedEmail(context.User), cancellationToken).ConfigureAwait(false);
             return TypedResults.Ok(new MeResponse
             {
-                CanManageSettings = canManageAgentRoles,
+                CanManageSettings = assigned?.IsAdministrator == true,
                 InitialAdministrator = identity == null ? null
-                    : await roles.GetInitialAdministratorAsync(Endpoints.AgentEndpointRequestMapper.RequireTenant(context),
+                    : await roles.GetInitialAdministratorAsync(tenant,
                         cancellationToken).ConfigureAwait(false),
-                CanManageAgentRoles = canManageAgentRoles,
+                CanManageAgentRoles = assigned?.IsAdministrator == true,
                 SsoIdentity = user.SsoIdentity,
                 UserId = user.UserId,
                 Username = user.Username,

@@ -12,6 +12,7 @@ using OpenAgent.Engine.Host.Extensions;
 using OpenAgent.Engine.Host.Health;
 using OpenAgent.Engine.Host.Middleware;
 using OpenAgent.Engine.Host.Streaming;
+using OpenAgent.Engine.Host.Security;
 using OpenAgent.Engine.Hosting;
 using OpenAgent.Framework;
 
@@ -31,6 +32,7 @@ builder.Services.AddAgentHost(builder.Configuration, options =>
     options.OpenTelemetrySource = "OpenAgent.Engine";
 });
 
+builder.Services.AddPlatformAdminPolicy();
 builder.Services.AddAgentApplication(builder.Configuration);
 builder.Services.AddOpenCodeRuntime(builder.Configuration);
 builder.Services.AddOpenAgentFramework(builder.Configuration);
@@ -64,8 +66,7 @@ app.UseAgentErrorHandling();
 app.MapRuntimeToolBridge();
 app.UseMiddleware<AgentUserContextMiddleware>();
 app.UseMiddleware<EngineAdmissionMiddleware>();
-var management = app.MapGroup("").RequireAuthorization()
-    .AddEndpointFilter<OpenAgent.Engine.Host.Security.SettingsAccessFilter>();
+var management = app.MapGroup("").RequireAuthorization(PlatformAdminPolicy.Name);
 management.MapManagementEndpoints();
 management.MapConfigurationEndpoints();
 management.MapRuntimeEndpoints();

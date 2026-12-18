@@ -1,3 +1,5 @@
+using System.Security.Claims;
+using Microsoft.AspNetCore.Authorization;
 using OpenAgent.Engine.Config;
 using OpenAgent.Engine.Host.Endpoints.Admin.Runtime;
 using OpenAgent.Engine.Host.Extensions;
@@ -76,22 +78,21 @@ public partial class ConfigurationEndpointTests
     {
         SsoIdentity identity = new("https://identity.example", "subject");
         var roles = new Mock<IRoleAccessStore>();
-        roles.Setup(store => store.IsAdministratorAsync("t", identity, It.IsAny<CancellationToken>())).ReturnsAsync(localAdmin);
-        await using var services = new ServiceCollection().AddSingleton(roles.Object).BuildServiceProvider();
-        var context = new DefaultHttpContext { RequestServices = services };
+        roles.Setup(store => store.GetAssignedRoleAsync("t", identity, It.IsAny<CancellationToken>())).ReturnsAsync(new AccessRole(localAdmin ? AccessRole.AdminId : Guid.NewGuid(), "Admin"));
+        var services = new ServiceCollection().AddLogging().AddSingleton(roles.Object);
+        services.AddPlatformAdminPolicy();
+        await using var provider = services.BuildServiceProvider();
+        var context = new DefaultHttpContext { RequestServices = provider };
         context.Request.Path = "/api/v1/admin/llm/primary";
         context.Request.Method = method;
-        context.User = new(new System.Security.Claims.ClaimsIdentity(tokenAdmin
-            ? [new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.Role, "Admin")] : [], "Bearer"));
-        context.Features.Set(new AgentRequestFeature("trace", new AgentUserContext
-            { TenantId = "t", UserId = "subject", SsoIdentity = identity }));
-        bool reached = false;
-        await new SettingsAccessFilter().InvokeAsync(new DefaultEndpointFilterInvocationContext(context), _ =>
-        {
-            reached = true;
-            return ValueTask.FromResult<object?>(null);
-        });
-        Assert.Equal(localAdmin, reached);
+        var principal = new ClaimsIdentity([new Claim("iss", identity.Issuer),
+            new Claim("sub", identity.Subject), new Claim("tid", "t")], "Bearer");
+        if (tokenAdmin) principal.AddClaim(new Claim(ClaimTypes.Role, "Admin"));
+        context.User = new ClaimsPrincipal(principal);
+        var auth = provider.GetRequiredService<IAuthorizationService>();
+        var result = await auth.AuthorizeAsync(context.User, context, PlatformAdminPolicy.Name);
+        Assert.Equal(localAdmin, result.Succeeded);
+        roles.Verify(store => store.GetAssignedRoleAsync("t", identity, It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
@@ -122,12 +123,12 @@ public partial class ConfigurationEndpointTests
         builder.Services.AddSingleton<IMcpConfigRepository>(mcp);
         builder.Services.AddSingleton(new ResourceOwnership(repo.Object, mcp, new InMemorySkillCatalogStore()));
         builder.Services.AddAuthentication("Test").AddScheme<AuthenticationSchemeOptions, TenantAuthenticationHandler>("Test", _ => { });
-        builder.Services.AddAuthorization();
+        builder.Services.AddPlatformAdminPolicy();
         await using var app = builder.Build();
         app.UseAuthentication();
         app.UseAuthorization();
         app.UseMiddleware<AgentUserContextMiddleware>();
-        var group = app.MapGroup("/api/v1/admin").RequireAuthorization().AddEndpointFilter<SettingsAccessFilter>();
+        var group = app.MapGroup("/api/v1/admin").RequireAuthorization(PlatformAdminPolicy.Name);
         group.MapGet("/agents", () => "unfiltered");
         group.MapGet("/skills/{id}/source", (string id) => id);
         group.MapGet("/llm", () => "unfiltered");

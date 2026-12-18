@@ -28,7 +28,7 @@ internal sealed class RoleAccessStore(IDbContextFactory<OpenAgentDbContext> cont
                       select account.Username).SingleOrDefaultAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task<bool> RegisterSsoUserAsync(
+    public async Task<AccessRole?> RegisterUserAsync(
         string tenantId, SsoIdentity identity, string username, string? email = null,
         CancellationToken cancellationToken = default)
     {
@@ -77,33 +77,25 @@ internal sealed class RoleAccessStore(IDbContextFactory<OpenAgentDbContext> cont
         }
 
         // Only the current assignment grants rights, including after an administrator handoff.
-        bool isAdministrator = await IsAdministratorAsync(database, tenantId, identity, cancellationToken).ConfigureAwait(false);
+        AccessRole? assigned = await GetAssignedRoleAsync(database, tenantId, identity, cancellationToken).ConfigureAwait(false);
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
-        return isAdministrator;
+        return assigned;
     }
 
     public async Task<AccessRole?> GetAssignedRoleAsync(
         string tenantId, SsoIdentity identity, CancellationToken cancellationToken = default)
     {
         await using OpenAgentDbContext database = await contexts.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-        return await (from account in database.SsoUserRoles
-                      join role in database.AccessRoles on account.RoleId equals role.Id
-                      where account.TenantId == tenantId && role.TenantId == tenantId
-                          && account.Issuer == identity.Issuer && account.Subject == identity.Subject
-                      select new AccessRole(role.Id, role.Name)).SingleOrDefaultAsync(cancellationToken).ConfigureAwait(false);
+        return await GetAssignedRoleAsync(database, tenantId, identity, cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task<bool> IsAdministratorAsync(
-        string tenantId, SsoIdentity identity, CancellationToken cancellationToken = default)
-    {
-        await using OpenAgentDbContext database = await contexts.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-        return await IsAdministratorAsync(database, tenantId, identity, cancellationToken).ConfigureAwait(false);
-    }
-
-    private static Task<bool> IsAdministratorAsync(
+    private static Task<AccessRole?> GetAssignedRoleAsync(
         OpenAgentDbContext database, string tenantId, SsoIdentity identity, CancellationToken cancellationToken) =>
-        database.SsoUserRoles.AnyAsync(account => account.TenantId == tenantId && account.RoleId == AdminId
-            && account.Issuer == identity.Issuer && account.Subject == identity.Subject, cancellationToken);
+        (from account in database.SsoUserRoles
+         join role in database.AccessRoles on account.RoleId equals role.Id
+         where account.TenantId == tenantId && role.TenantId == tenantId
+             && account.Issuer == identity.Issuer && account.Subject == identity.Subject
+         select new AccessRole(role.Id, role.Name)).SingleOrDefaultAsync(cancellationToken);
 
     // Binds a pre-assignment whose login name or email address matches this sign-in.
     private static async Task ApplyInvitationAsync(

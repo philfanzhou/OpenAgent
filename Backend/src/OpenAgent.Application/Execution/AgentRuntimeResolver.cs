@@ -12,8 +12,7 @@ namespace OpenAgent.Application.Execution;
 internal sealed class AgentRuntimeResolver(
     IAgentConfigProvider configs,
     ILlmConfigProvider models,
-    AgentAuthorizationGate authorization,
-    IRoleAccessStore roles) : IAgentRuntimeResolver
+    IAgentAuthorizationService authorization) : IAgentRuntimeResolver
 {
     public async Task<AgentRuntimeProfile> ResolveAsync(
         string agentId,
@@ -31,11 +30,11 @@ internal sealed class AgentRuntimeResolver(
                 null,
                 null,
                 "TenantId is required but not provided");
-        if ((await roles.FindDeniedAgentsAsync(tenantId, userContext.PlatformIdentity, [agentId], cancellationToken)
-                .ConfigureAwait(false)).Count > 0)
-        {
-            throw new AgentException(AgentErrorCode.PermissionDenied, "Agent access is restricted.");
-        }
+        await authorization.EnsureAgentAuthorizedAsync(
+                agentId,
+                userContext,
+                cancellationToken)
+            .ConfigureAwait(false);
         AgentConfig config = await configs.GetConfigAsync(
                 agentId,
                 tenantId,
@@ -43,11 +42,6 @@ internal sealed class AgentRuntimeResolver(
             .ConfigureAwait(false)
             ?? throw new InvalidOperationException($"Agent configuration not found: {agentId}");
         ValidateSkillTenant(agentId, config, userContext);
-        await authorization.EnsureAgentAuthorizedAsync(
-                agentId,
-                userContext,
-                cancellationToken)
-            .ConfigureAwait(false);
 
         // 模型解析顺序：请求显式选择的 llmProfileId 优先；未携带时依次回落到
         // Agent 的默认模型连接、OpenCode 内嵌模型；三者都没有才视为配置缺失。

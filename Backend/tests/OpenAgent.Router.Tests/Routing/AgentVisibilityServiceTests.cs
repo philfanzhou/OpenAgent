@@ -68,7 +68,7 @@ public sealed class AgentVisibilityServiceTests
         context.RequestServices = services;
         await new JwtUserContextMiddleware(_ => Task.CompletedTask, NullLogger<JwtUserContextMiddleware>.Instance)
             .InvokeAsync(context);
-        var user = Assert.IsType<AgentUserContext>(context.Items["AgentUserContext"]);
+        var user = Assert.IsType<AgentUserContext>(context.Features.Get<IAgentUserContext>());
         Assert.Empty(user.Roles);
         Assert.Empty(user.Groups);
         Assert.Empty(user.Claims);

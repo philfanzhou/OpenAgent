@@ -118,27 +118,12 @@ internal static class AgentAuthenticationExtensions
             authenticationSchemes.Add(ApiKeyAuthenticationHandler.SchemeName);
         }
 
-        // Authentication only establishes an identity for now. Resource and
-        // capability authorization will be implemented separately.
         services.AddAuthorization(authorization =>
         {
             AuthorizationPolicy defaultPolicy = new AuthorizationPolicyBuilder(authenticationSchemes.ToArray())
                 .RequireAuthenticatedUser()
                 .Build();
             authorization.DefaultPolicy = defaultPolicy;
-
-            foreach (string policyName in new[]
-            {
-                "agent.read", "agent.config.read", "agent.config.write", "mcp.config.write",
-                "skill.config.write", "capability.test", "conversation.read", "conversation.delete"
-            })
-            {
-                authorization.AddPolicy(policyName, policy =>
-                {
-                    policy.AddAuthenticationSchemes(authenticationSchemes.ToArray());
-                    policy.RequireAuthenticatedUser();
-                });
-            }
         });
 
         return services;

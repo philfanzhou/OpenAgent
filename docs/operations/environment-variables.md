@@ -132,8 +132,8 @@ Redis 行为细节见 [Redis 集成](../overview/DataOwnership.md#redis-键与�
 
 | 变量 | 默认 | 作用 / 缺失影响 |
 |---|---|---|
-| `OPENAGENT_INITIAL_ADMIN_USERNAME` | Engine 专用，默认留空 | 可指定初始管理员登录名，非空即关闭首登自动授权。详见[管理员初始化](../modules/security.md#sso-用户角色与-agent-可见性) |
-| `Authorization__Mode` | Engine.Host 开发及生产均为 `Platform` | 工作台使用平台角色和 Agent 名单。旧值 `Claims` 等同于 `Platform`，不读取 SSO 权限。库的 `AllowAll` 仅供隔离测试。见 [权限文档](../modules/security.md) |
+| `OPENAGENT_INITIAL_ADMIN_USERNAME` | Engine 专用，默认留空 | 可指定初始管理员登录名，非空即关闭首登自动授权。详见[管理员初始化](../modules/security.md#平台用户角色与-agent-可见性) |
+| `Authorization__Mode` | 已移除 | Engine 统一执行平台授权。旧值 `Claims`、`Platform` 和 `AllowAll` 均不再切换策略，可以删除该环境变量。见 [权限文档](../modules/security.md) |
 
 已认证用户访问 `/api/v1/agent`、`/api/v1/admin` 必须携带 `tenant_id`（或 `tid`）claim，缺失即 403；与 `X-Tenant-Id` 头冲突也 403。
 

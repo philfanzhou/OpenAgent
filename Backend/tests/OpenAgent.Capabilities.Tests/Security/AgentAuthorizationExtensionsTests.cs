@@ -5,7 +5,7 @@ using Xunit;
 
 namespace OpenAgent.Capabilities.Tests.Security;
 
-public class AgentAuthorizationGateTests
+public class AgentAuthorizationExtensionsTests
 {
     [Theory]
     [InlineData(true, "t1", false, "", true)]
@@ -13,35 +13,44 @@ public class AgentAuthorizationGateTests
     [InlineData(true, null, false, "", false)]
     [InlineData(true, "t1", true, "", false)]
     [InlineData(true, "t1", true, "model.invoke", true)]
-    public async Task Claims_ModelUseRequiresTenantAndAuthenticationAndPreservesApiKeyScopes(
+    public async Task Platform_ModelUseRequiresTenantAndAuthenticationAndPreservesApiKeyScopes(
         bool authenticated, string? tenant, bool apiKey, string scope, bool allowed)
     {
         var roles = new Moq.Mock<IRoleAccessStore>(Moq.MockBehavior.Strict);
-        var gate = new AgentAuthorizationGate(new PlatformAgentAuthorizationService(roles.Object));
+        var gate = new PlatformAgentAuthorizationService(roles.Object);
         AgentUserContext user = new()
         {
             UserId = "u1", TenantId = tenant, IsAuthenticated = authenticated, IsApiKey = apiKey,
             Claims = new Dictionary<string, string> { ["scope"] = scope }
         };
-        Assert.Equal(allowed, await gate.IsAuthorizedAsync("a1", AgentResourceType.Model, "m1", "invoke", user, default));
+        Assert.Equal(allowed, await gate.IsAuthorizedAsync(new("a1", AgentResourceType.Model, "m1", "invoke"), user, default));
         roles.VerifyNoOtherCalls();
     }
 
-    [Fact]
-    public async Task IsAuthorizedAsync_AllowAll_ReturnsTrue()
+    [Theory]
+    [InlineData("agent.execute", false, true)]
+    [InlineData("agent.execute", true, false)]
+    [InlineData("agent.admin", true, false)]
+    [InlineData("model.invoke", false, false)]
+    public async Task ApiKey_RequiresBothGrantAndAgentAccess(string grants, bool restricted, bool expected)
     {
-        var gate = new AgentAuthorizationGate(new AllowAllAgentAuthorizationService());
-
-        bool result = await gate.IsAuthorizedAsync(
-            "a1", AgentResourceType.Agent, "a1", "execute", Context(), default);
-
-        Assert.True(result);
+        var roles = new Moq.Mock<IRoleAccessStore>(Moq.MockBehavior.Strict);
+        roles.Setup(r => r.FindDeniedAgentsAsync("t1", null, Moq.It.IsAny<string[]>(), default))
+            .Returns(Task.FromResult<IReadOnlyList<string>>(restricted ? ["a1"] : []));
+        var service = new PlatformAgentAuthorizationService(roles.Object);
+        AgentUserContext key = new()
+        {
+            UserId = "client", TenantId = "t1", IsApiKey = true,
+            Claims = new Dictionary<string, string> { ["scope"] = grants }
+        };
+        Assert.Equal(expected, await service.IsAuthorizedAsync(
+            new("a1", AgentResourceType.Agent, "a1", "execute"), key, default));
     }
 
     [Fact]
     public async Task EnsureAgentAuthorizedAsync_Deny_ThrowsAgentException()
     {
-        var gate = new AgentAuthorizationGate(new DenyAllAuthorizationService());
+        var gate = new DenyAllAuthorizationService();
 
         await Assert.ThrowsAsync<AgentException>(
             () => gate.EnsureAgentAuthorizedAsync("a1", Context(), default));
@@ -51,9 +60,8 @@ public class AgentAuthorizationGateTests
     public async Task EnsureModelAuthorizedAsync_UsesSelectedProfileAndModel()
     {
         var authorization = new RecordingAuthorizationService();
-        var gate = new AgentAuthorizationGate(authorization);
 
-        await gate.EnsureModelAuthorizedAsync(
+        await authorization.EnsureModelAuthorizedAsync(
             "a1",
             new LlmConfig { Provider = "profile-1", ModelId = "model-1" },
             Context(),

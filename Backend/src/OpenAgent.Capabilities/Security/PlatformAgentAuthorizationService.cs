@@ -16,24 +16,27 @@ internal sealed class PlatformAgentAuthorizationService(IRoleAccessStore roles) 
         if (!userContext.IsAuthenticated || string.IsNullOrWhiteSpace(userContext.TenantId)
             || string.IsNullOrWhiteSpace(userContext.UserId)) return false;
 
-        if (!userContext.IsApiKey)
-        {
-            if (request.ResourceType == AgentResourceType.Model) return request.Action == "invoke";
-            if (string.IsNullOrWhiteSpace(request.AgentId)) return false;
-            bool supported = request.ResourceType switch
-            {
-                AgentResourceType.Agent => request.Action == "execute",
-                AgentResourceType.Mcp or AgentResourceType.Skill => request.Action == "use",
-                AgentResourceType.Tool or AgentResourceType.Function => request.Action is "use" or "invoke",
-                _ => false
-            };
-            if (!supported) return false;
-            var denied = _denied.GetOrAdd((userContext.TenantId, userContext.PlatformIdentity, request.AgentId), key =>
-                new Lazy<Task<IReadOnlyList<string>>>(() => roles.FindDeniedAgentsAsync(
-                    key.Tenant, key.Identity, [key.Agent], cancellationToken)));
-            return (await denied.Value.ConfigureAwait(false)).Count == 0;
-        }
+        if (userContext.IsApiKey && !HasApiKeyGrant(request, userContext)) return false;
+        if (request.ResourceType == AgentResourceType.Model) return request.Action == "invoke";
+        if (string.IsNullOrWhiteSpace(request.AgentId)) return false;
 
+        bool supported = request.ResourceType switch
+        {
+            AgentResourceType.Agent => request.Action == "execute",
+            AgentResourceType.Mcp or AgentResourceType.Skill => request.Action == "use",
+            AgentResourceType.Tool or AgentResourceType.Function => request.Action is "use" or "invoke",
+            _ => false
+        };
+        if (!supported) return false;
+
+        var denied = _denied.GetOrAdd((userContext.TenantId, userContext.PlatformIdentity, request.AgentId), key =>
+            new Lazy<Task<IReadOnlyList<string>>>(() => roles.FindDeniedAgentsAsync(
+                key.Tenant, key.Identity, [key.Agent], cancellationToken)));
+        return (await denied.Value.ConfigureAwait(false)).Count == 0;
+    }
+
+    private static bool HasApiKeyGrant(AgentAuthorizationRequest request, IAgentUserContext userContext)
+    {
         // These grants come from the platform's API key store, never a login token.
         if (userContext.Roles.Contains("Admin", StringComparer.OrdinalIgnoreCase)) return true;
 
