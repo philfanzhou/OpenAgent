@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build the backend images and fetch the pinned Chat image for deployment or offline export.
+# Build the backend images and fetch the latest stable Chat image for deployment or offline export.
 [[ $# -le 1 ]] || { echo 'usage: scripts/build-images.sh [output-directory]' >&2; exit 1; }
 case "${1:-}" in
   -h|--help) echo 'usage: scripts/build-images.sh [output-directory]'; exit 0 ;;
@@ -23,8 +23,7 @@ for service in engine router; do
   esac
   docker build --tag "openagent-$service:latest" "${args[@]}" --file "$dockerfile" .
 done
-# NOTE(local-deploy): Windows 检出的工作树可能带 CRLF，去除 \r 避免镜像引用非法。
-chat_image="$(tr -d '\r' < deploy/openagent/chat-image)"
+chat_image=ghcr.io/philfanzhou/openagent.chat:latest
 docker pull "$chat_image"
 docker tag "$chat_image" openagent-chat:latest
 if [[ -n "$output_directory" ]]; then

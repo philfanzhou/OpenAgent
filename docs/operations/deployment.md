@@ -16,8 +16,8 @@ scripts/deploy.sh
 `init` 只将缺失的 `.env.example` 复制为 `.env`（0600），不覆盖已有文件。
 数据库连接串、S3 API 地址和凭据直接填入 Engine 文件；入口主机和端口直接填入 Nginx 文件。
 可选项全部注释并说明用途。默认保留当前 dev Compose 的 Production + JwtBearer / Keycloak 选择；
-共享文件中的公开 Issuer、内部 HTTPS discovery 和 Audience 必须匹配现有 IdP。
-应用 appsettings 自身默认 Basic，与部署选择不同；如改用 Basic，须同时设置共享文件中的模式和密码。
+共享文件中的公开 Issuer 和 Audience 必须匹配现有 IdP。只有内部发现地址不同时才填写 MetadataAddress。
+Compose 从共享文件读取 `Authentication__Mode` 并将其作为 `OPENAGENT_CHAT_AUTH_MODE` 注入 Chat。Basic 展示密码表单，JwtBearer 使用 OIDC。切换模式后重建三个服务。Basic 密码只配置在后端共享文件中。
 
 先准备已有基础设施和有效证书，再运行部署。脚本只使用本地镜像，不自动 build / pull。
 默认先部署 Nginx 并由其创建网络，再启动业务并等待健康检查，也可分开执行：
@@ -68,14 +68,16 @@ Nginx Compose 仅直接引用入口文件中的字段；默认值集中在其 .e
 ## 镜像构建与 OpenCode
 
 ```bash
-scripts/build-images.sh               # 构建 Engine、Router，并拉取锁定的 Chat 镜像
+scripts/build-images.sh               # 构建 Engine、Router，并拉取 Chat 最新正式版并更新本地 latest
 scripts/build-images.sh ./dist/images # 额外导出一个 openagent-images.tar
 ```
 
 Engine 的 OpenCode 版本从 `Backend/opencode.version` 读取并经 `OPENCODE_VERSION` 构建参数传入，
 保留平台版本 label。升级版本先修改锁文件，并运行 Engine Dockerfile 的 `runtime-tests` 真实进程门禁。
 从 1.x 升到 2.x 前，在停写后备份 `OpenCode:SessionStateRoot`。使用同一状态卷的 Engine 应统一 OpenCode 大版本。2.x 可迁移旧版原生数据库，回退时使用升级前备份的原生状态。运行时检测到检查点由更高的大版本写入、平台检查点已推进或原生恢复被拒绝时，会回放平台历史重建会话。
-Chat 服务端版本需配套升级。复制 `deploy/openagent/chat/.env.example` 到同目录 `.env` 并配置实际来源、Router 和 OIDC 客户端。Nginx 通过 chat:80 代理工作台、认证和 API。旧静态镜像不支持服务端会话，发布前需将 `deploy/openagent/chat-image` 更新为配套验证过的镜像摘要。预览单独使用 `deploy/openagent/chat/.env.preview`，需配置对应公开来源和回调，使用 JWT 模式的 Router。
+在 `deploy/openagent/.env` 配置 `OPENAGENT_CHAT_PUBLIC_ORIGIN`，JwtBearer 模式另填 `OPENAGENT_CHAT_OIDC_CLIENT_ID`。Compose 复用后端的模式和公开 Issuer。默认上游是 `http://router:5001`，自定义时填写 `OPENAGENT_CHAT_ROUTER_URL`。Nginx 通过 `chat:8080` 代理工作台、登录和 API。正式 Compose 仅使用本地镜像。导入 RC 后按[指定版本部署](releases.md#部署指定版本)切换标签，跳过构建步骤。详见[变量迁移清单](environment-variables.md#chat-环境变量迁移清单)。
+
+本地并行预览使用 `deploy/openagent/.env.preview`，按共享文件的键名配置认证，公开来源由脚本按端口生成。JwtBearer 要求浏览器与容器均可访问 HTTPS Issuer，回调为 `http://localhost:<预览端口>/auth/callback`。可设置 `OPENAGENT_CHAT_REF` 使用本机构建的配套镜像。
 Windows 在 WSL 中执行同一套 Bash 脚本，不再维护重复 PowerShell 实现或跨宿主 Docker 模式分支。
 发布仓库中的镜像须先拉取/导入并 retag 为上述固定本地名称；入口镜像也需提前准备。版本规则与发版步骤见[版本与发布](releases.md)。
 
@@ -123,7 +125,7 @@ Engine 的 `engine-data-protection` 卷继续挂载到 `/home/app/.aspnet/DataPr
 原 `OPENAGENT_OTLP_TRACES_ENDPOINT` / `HEADERS` 对应共享文件中的 OTEL 通用出口；也可显式采用 traces 专用变量，
 使审计掩码网关仅接收 traces。旧 Basic 密码迁到 `Authentication__BasicPassword`，Intern-Decision 密钥迁到 Router 文件。
 原 dev 的 `NODE_TLS_REJECT_UNAUTHORIZED=0` 改为可选项；依赖自签名回源时需按 Engine 示例显式取消注释，或配置附加 CA。
-生产 OIDC metadata 保持 HTTPS；公开 Issuer 与内部 discovery 地址按实际部署分别配置。
+生产 OIDC metadata 保持 HTTPS；默认使用公开 Issuer 发现元数据，可单独指定内部 discovery 地址。
 
 ## 基础设施与排障
 

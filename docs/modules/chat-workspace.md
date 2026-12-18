@@ -57,6 +57,12 @@ Router 是浏览器流量的信任边界。转发前会清除客户端提交的 
 
 按 [Chat 本地开发指南](https://github.com/philfanzhou/OpenAgent.Chat/blob/main/README.md#本地开发) 启动同源服务，登录后从诊断页检查 Router 健康状态、身份、Agent 目录和会话。生产登录、Cookie、代理及单实例限制见 [Chat 运行时配置](https://github.com/philfanzhou/OpenAgent.Chat/blob/main/README.md#sso-和运行时配置)。
 
+Chat 根据 `GET /auth/session` 返回的模式展示登录页。Basic 显示账号密码表单，JwtBearer 跳转企业 IdP。Router 和 Engine 验证请求凭据。
+
+按本机 Router 地址调整 `.env.local` 的 `OPENAGENT_CHAT_ROUTER_URL`，将 `OPENAGENT_CHAT_AUTH_MODE` 设为后端的 `Authentication__Mode`。只有 JwtBearer 需要配置 `OPENAGENT_CHAT_OIDC_ISSUER` 和 `OPENAGENT_CHAT_OIDC_CLIENT_ID`。
+
+回滚时将之前验收的镜像重新标记为本地 `openagent-chat:latest`，再运行 `scripts/deploy.sh app` 重建有变化的容器。
+
 后端会话恢复回归命令如下。前端在 Chat 仓库运行 `pnpm check`。
 
 ```sh

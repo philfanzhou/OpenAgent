@@ -90,7 +90,8 @@ def start(args):
                OpenCode__Executable=executable,
                ConnectionStrings__Redis='', ConnectionStrings__OpenAgentDatabase=connection,
                LocalDevelopment__FileStorageRoot=str(data_root / 'objects'))
-    web_env = dict(os.environ, PUBLIC_ORIGIN=web_url, ROUTER_URL=backend_url, DEV_BASIC="true")
+    web_env = dict(os.environ, OPENAGENT_CHAT_PUBLIC_ORIGIN=web_url, OPENAGENT_CHAT_ROUTER_URL=backend_url,
+                   OPENAGENT_CHAT_AUTH_MODE=env.get("Authentication__Mode", "Basic"))
     processes = []
     handles = []
     try:
