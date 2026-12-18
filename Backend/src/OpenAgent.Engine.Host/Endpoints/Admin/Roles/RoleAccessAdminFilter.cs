@@ -13,9 +13,8 @@ internal sealed class RoleAccessAdminFilter(IRoleAccessStore roles) : IEndpointF
         context.Response.Headers.CacheControl = "no-store";
         IAgentUserContext user = context.GetAgentRequest().User;
         if (user is { IsAuthenticated: true, TenantId: { } tenantId }
-            && (RoleAccessIdentity.IsBasicAdministrator(context.User, tenantId)
-                || user.SsoIdentity is { } identity
-                && await roles.IsAdministratorAsync(tenantId, identity, context.RequestAborted).ConfigureAwait(false)))
+            && RoleAccessIdentity.ManagementIdentity(context.User, user) is { } identity
+                && await roles.IsAdministratorAsync(tenantId, identity, context.RequestAborted).ConfigureAwait(false))
         {
             return await next(invocation).ConfigureAwait(false);
         }

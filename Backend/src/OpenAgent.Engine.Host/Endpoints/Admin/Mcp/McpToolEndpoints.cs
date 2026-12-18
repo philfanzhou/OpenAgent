@@ -22,7 +22,11 @@ internal static class McpToolEndpoints
             context.RequestServices.GetRequiredService<ResourceOwnership>(),
             context.RequestServices.GetRequiredService<IRoleAccessStore>(), ct).ConfigureAwait(false);
 
-    private static async Task<McpServerConfig?> ServerAsync(HttpContext context, string id, CancellationToken ct)
+    internal static Task<McpCredential?> CredentialAsync(HttpContext context, McpServerConfig server, CancellationToken ct) =>
+        server.ResolveCredentialAsync(context.RequestServices.GetService<IAgentSecretResolver>(),
+            AgentEndpointRequestMapper.RequireTenant(context), ct);
+
+    internal static async Task<McpServerConfig?> ServerAsync(HttpContext context, string id, CancellationToken ct)
     {
         string tenant = AgentEndpointRequestMapper.RequireTenant(context);
         var stored = await context.RequestServices.GetRequiredService<IMcpConfigRepository>()
@@ -75,7 +79,8 @@ internal static class McpToolEndpoints
         var bound = (await agents.ListAsync(tenant, ct).ConfigureAwait(false))
             .Where(agent => scope.Accessible.Contains(agent.AgentId) && Available(server, agent, tenant))
             .Select(agent => new { agent.AgentId, agent.Name }).ToArray();
-        var catalog = await McpConnectionDiagnostic.TestAsync(new(server.Url), server.Type, server.ProtocolVersion, ct).ConfigureAwait(false);
+        var catalog = await McpConnectionDiagnostic.TestAsync(new(server.Url), server.Type, server.ProtocolVersion, ct,
+            credential: await CredentialAsync(context, server, ct).ConfigureAwait(false)).ConfigureAwait(false);
         if (!catalog.Success) return Results.Problem(catalog.Error, statusCode: 502);
         return Results.Ok(new
         {
@@ -93,7 +98,8 @@ internal static class McpToolEndpoints
     {
         var server = await ServerAsync(context, id, ct).ConfigureAwait(false);
         if (server is null) return Results.NotFound();
-        var catalog = await McpConnectionDiagnostic.TestAsync(new(server.Url), server.Type, server.ProtocolVersion, ct).ConfigureAwait(false);
+        var catalog = await McpConnectionDiagnostic.TestAsync(new(server.Url), server.Type, server.ProtocolVersion, ct,
+            credential: await CredentialAsync(context, server, ct).ConfigureAwait(false)).ConfigureAwait(false);
         if (!catalog.Success) return Results.Problem(catalog.Error, statusCode: 502);
         if (!Supported(server, selection.Name, catalog.Tools)) return Results.BadRequest();
         return await repository.SetToolAsync(AgentEndpointRequestMapper.RequireTenant(context), server,
@@ -123,7 +129,8 @@ internal static class McpToolEndpoints
             new { server, trial.Name, trial.AgentId, trial.Arguments })));
         if (trial.ApprovalId is null && trial.Confirm is null)
         {
-            var catalog = await McpConnectionDiagnostic.TestAsync(new(server.Url), server.Type, server.ProtocolVersion, ct).ConfigureAwait(false);
+            var catalog = await McpConnectionDiagnostic.TestAsync(new(server.Url), server.Type, server.ProtocolVersion, ct,
+                credential: await CredentialAsync(context, server, ct).ConfigureAwait(false)).ConfigureAwait(false);
             if (!catalog.Success) return Results.Problem(catalog.Error, statusCode: 502);
             if (!Supported(server, trial.Name, catalog.Tools)) return Results.BadRequest();
             var now = DateTimeOffset.UtcNow;
@@ -148,7 +155,8 @@ internal static class McpToolEndpoints
         if (next == ToolApprovalState.Denied) return Results.NoContent();
 
         var invocation = new McpConnectionDiagnostic.ToolInvocation(server, trial.Name, trial.Arguments);
-        var result = await McpConnectionDiagnostic.TestAsync(new(server.Url), server.Type, server.ProtocolVersion, ct, invocation)
+        var result = await McpConnectionDiagnostic.TestAsync(new(server.Url), server.Type, server.ProtocolVersion, ct, invocation,
+            await CredentialAsync(context, server, ct).ConfigureAwait(false))
             .ConfigureAwait(false);
         await approvals.MarkExecutionAsync(tenant, record.ApprovalId, result.Success
             ? ToolApprovalExecutionState.Executed : ToolApprovalExecutionState.Failed, result.Error, CancellationToken.None).ConfigureAwait(false);

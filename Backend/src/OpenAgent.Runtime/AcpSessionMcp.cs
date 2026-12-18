@@ -54,6 +54,6 @@ internal static class AcpSessionMcp
     {
         Type = server.Type,
         Url = server.Url,
-        Headers = []
+        Headers = server.Credential is { } auth ? [new(auth.Header, auth.Value)] : []
     };
 }

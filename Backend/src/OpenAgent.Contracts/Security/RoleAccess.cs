@@ -4,7 +4,11 @@ namespace OpenAgent.Contracts.Security;
 
 public sealed record SsoIdentity(string Issuer, string Subject);
 
-public sealed record AccessRole(Guid Id, string Name);
+public sealed record AccessRole(Guid Id, string Name)
+{
+    public static readonly Guid AdminId = new("e67c0425-a5df-42aa-af58-4c02cf872dc1");
+    public bool IsAdministrator => Id == AdminId;
+}
 
 /// <summary>A signed-in SSO user, or a pre-assignment waiting for its first login when <see cref="Pending"/> is set.</summary>
 public sealed record UserRoleAssignment(
@@ -33,6 +37,9 @@ public enum RoleAccessWriteResult
 
 public interface IRoleAccessStore
 {
+    Task<string?> GetInitialAdministratorAsync(string tenantId, CancellationToken cancellationToken) =>
+        Task.FromResult<string?>(null);
+
     /// <summary>Registers the SSO user and returns whether they are the tenant's role administrator.</summary>
     Task<bool> RegisterSsoUserAsync(string tenantId, SsoIdentity identity, string username, string? email = null,
         CancellationToken cancellationToken = default);

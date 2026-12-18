@@ -14,14 +14,15 @@ internal sealed class SettingsAccessFilter : IEndpointFilter
         HttpContext context = invocation.HttpContext;
         HttpRequest request = context.Request;
         context.Response.Headers.CacheControl = "no-store";
-        bool admin = context.User.IsInRole("Admin");
-        if (!HttpMethods.IsGet(request.Method) && !admin)
-            return Results.Forbid();
-
         string tenant = AgentEndpointRequestMapper.RequireTenant(context);
         var user = context.GetAgentRequest().User;
         var roles = context.RequestServices.GetRequiredService<IRoleAccessStore>();
         CancellationToken ct = context.RequestAborted;
+        bool admin = RoleAccessIdentity.ManagementIdentity(context.User, user) is { } identity
+            && await roles.IsAdministratorAsync(tenant, identity, ct).ConfigureAwait(false);
+        if (!HttpMethods.IsGet(request.Method) && !admin)
+            return Results.Forbid();
+
         string? agentId = request.RouteValues["agentId"] as string
             ?? invocation.Arguments.OfType<McpToolEndpoints.Trial>().FirstOrDefault()?.AgentId
             ?? request.Query["agentId"].FirstOrDefault();

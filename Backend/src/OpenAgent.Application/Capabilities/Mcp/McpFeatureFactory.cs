@@ -19,7 +19,8 @@ namespace OpenAgent.Application.Capabilities.Mcp;
 internal sealed class McpFeatureFactory(
     AgentAuthorizationGate authorization,
     IMcpConfigRepository? repository = null,
-    IAgentConfigRepository? agents = null) : IAgentFeatureFactory
+    IAgentConfigRepository? agents = null,
+    IAgentSecretResolver? secrets = null) : IAgentFeatureFactory
 {
     public async Task<AgentFeature> CreateAsync(
         string agentId,
@@ -66,7 +67,10 @@ internal sealed class McpFeatureFactory(
                 Name(server),
                 server.Url,
                 server.Type == McpServerType.SSE ? "sse" : "http",
-                server.DisabledTools));
+                server.DisabledTools)
+            {
+                Credential = await server.ResolveCredentialAsync(secrets, user.TenantId!, cancellationToken).ConfigureAwait(false)
+            });
         }
         return new AgentFeature { McpServers = servers };
     }

@@ -49,6 +49,7 @@ internal static class ConfigurationRedactor
         Name = server.Name,
         Url = server.Url,
         Type = server.Type,
+        TokenHeader = server.TokenHeader,
         ProtocolVersion = server.ProtocolVersion,
         AgentIds = server.AgentIds == null ? null : [.. server.AgentIds],
         IsClassified = server.IsClassified

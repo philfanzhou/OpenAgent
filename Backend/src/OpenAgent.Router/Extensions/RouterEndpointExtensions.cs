@@ -241,6 +241,7 @@ public static class RouterEndpointExtensions
         approvals.MapGet("/{approvalId}", ForwardAuthenticatedAsync);
         approvals.MapPost("/{approvalId}/approve", ForwardAuthenticatedAsync);
         approvals.MapPost("/{approvalId}/deny", ForwardAuthenticatedAsync);
+        app.MapGet("/api/v1/agent/health-report", ForwardAuthenticatedAsync).WithName("RouterAgentHealthReport");
         app.MapGet("/api/v1/agent/models", ForwardAuthenticatedAsync).WithName("RouterAvailableModels");
 
         Task<IResult> ForwardAuthenticatedAsync(

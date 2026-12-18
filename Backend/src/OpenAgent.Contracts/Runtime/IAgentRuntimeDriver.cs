@@ -52,7 +52,11 @@ public sealed record RuntimeSkill(string Name, string Path)
 /// 按 Agent 配置启用的外部 MCP server 定义；驱动经 ACP session/new 直接透传给
 /// harness 原生连接，不经平台代理工具转发。
 /// </summary>
-public sealed record RuntimeMcpServer(string Name, string Url, string Type, IReadOnlyList<string>? DisabledTools = null);
+public sealed record RuntimeMcpServer(string Name, string Url, string Type, IReadOnlyList<string>? DisabledTools = null)
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    public McpCredential? Credential { get; init; }
+}
 
 /// <summary>工具回调绑定本轮身份；Agent 不能在参数中更换租户或用户。</summary>
 public sealed record RuntimeTool(

@@ -12,6 +12,33 @@ public sealed class RoleAccessStoreTests
     private const string Issuer = "https://identity.example";
 
     [RoleDatabaseFact]
+    public async Task DesignatedAdmin_RequiresExactUsernameAndCanHandOffWithoutRegrant()
+    {
+        await using RoleDatabase database = new("real");
+        string tenant = database.NewTenant();
+        SsoIdentity first = new(Issuer, "first");
+        SsoIdentity owner = new(Issuer, "owner");
+        Assert.False(await database.Store.RegisterSsoUserAsync(tenant, first, "owner"));
+        Assert.False(await database.Store.RegisterSsoUserAsync(tenant, new("other", "real"), "Real"));
+        Assert.True(await database.Store.RegisterSsoUserAsync(tenant, owner, "real"));
+        AccessRole admin = Assert.Single(await database.Store.ListRolesAsync(tenant));
+        Assert.Equal("Admin", admin.Name);
+        var users = await database.ListSignedInUsersAsync(tenant);
+        var original = users.Single(user => user.Username == "real");
+        var next = users.Single(user => user.Username == "owner");
+        Assert.Equal(admin.Id, original.RoleId);
+        Assert.Equal(RoleAccessWriteResult.Conflict,
+            await database.Store.SetUserRoleAsync(tenant, original.Id, null, original.Revision));
+        Assert.Equal(RoleAccessWriteResult.Saved,
+            await database.Store.SetUserRoleAsync(tenant, next.Id, admin.Id, next.Revision));
+        Assert.True(await database.Store.IsAdministratorAsync(tenant, first));
+        Assert.Equal(RoleAccessWriteResult.Saved,
+            await database.Store.SetUserRoleAsync(tenant, original.Id, null, original.Revision));
+        Assert.False(await database.Store.RegisterSsoUserAsync(tenant, owner, "real"));
+        Assert.Equal("real", await database.Store.GetInitialAdministratorAsync(tenant, default));
+    }
+
+    [RoleDatabaseFact]
     public async Task RegisterSsoUserAsync_ConcurrentFirstLogins_AssignsOneAdministratorPerTenant()
     {
         await using RoleDatabase database = new();
@@ -107,7 +134,7 @@ public sealed class RoleAccessStoreTests
     [InlineData("other@example.com", false)]
     public async Task RegisterSsoUserAsync_EmailPreAssignment_AppliesOnlyToTheSameEmail(string? email, bool bound)
     {
-        await using RoleDatabase database = new();
+        await using RoleDatabase database = new("designated-owner");
         string tenant = database.NewTenant();
         Guid role = await database.CreateRoleAsync(tenant, "finance");
         await database.Store.CreateInvitationAsync(tenant, "lisi@example.com", role);
@@ -124,7 +151,7 @@ public sealed class RoleAccessStoreTests
     [RoleDatabaseFact]
     public async Task RegisterSsoUserAsync_PreAssignmentOfAnotherLoginOrTenant_IsNotApplied()
     {
-        await using RoleDatabase database = new();
+        await using RoleDatabase database = new("designated-owner");
         string tenant = database.NewTenant();
         string otherTenant = database.NewTenant();
         Guid role = await database.CreateRoleAsync(tenant, "finance");
@@ -142,7 +169,7 @@ public sealed class RoleAccessStoreTests
     [RoleDatabaseFact]
     public async Task RegisterSsoUserAsync_ExplicitRole_NotReplacedByStalePreAssignment()
     {
-        await using RoleDatabase database = new();
+        await using RoleDatabase database = new("designated-owner");
         string tenant = database.NewTenant();
         Guid assigned = await database.CreateRoleAsync(tenant, "assigned");
         Guid stale = await database.CreateRoleAsync(tenant, "stale");
@@ -265,7 +292,7 @@ public sealed class RoleAccessStoreTests
     // alice (finance), bob (none) and carol (engineering) have signed in; dave and erin are pre-assigned.
     private static async Task<RoleDatabase> SeedUsersAsync()
     {
-        RoleDatabase database = new();
+        RoleDatabase database = new("designated-owner");
         try
         {
             string tenant = database.NewTenant();
@@ -338,9 +365,9 @@ public sealed class RoleAccessStoreTests
         internal List<string> Tenants { get; } = [];
         internal List<Guid> Roles { get; } = [];
 
-        internal RoleDatabase()
+        internal RoleDatabase(string initialUsername = "")
         {
-            Store = new RoleAccessStore(_contexts);
+            Store = new RoleAccessStore(_contexts, initialUsername);
         }
 
         internal string NewTenant()

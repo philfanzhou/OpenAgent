@@ -85,6 +85,8 @@ internal static class AgentConfigurationEndpoints
         if (!string.IsNullOrWhiteSpace(entity.TenantId)
             && !string.Equals(entity.TenantId, tenantId, StringComparison.Ordinal))
             return Forbidden(context, AgentConfigWriteScope);
+        if (entity.Config.Mcp.Servers.Any(item => item.Token != null || item.TokenHeader != null))
+            return TypedResults.Problem(AgentProblemDetails.Invalid("请在 MCP 配置中管理 Token。", context));
         entity.TenantId = tenantId;
         entity.Config.TenantId = tenantId;
         // OpenCode 内嵌模型的密钥在响应中已脱敏：保存时空值/掩码不覆盖已存密钥。

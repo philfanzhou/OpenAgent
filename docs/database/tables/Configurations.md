@@ -33,10 +33,10 @@ Agent 与 LLM 配置以 PostgreSQL 为事实源，共用 `OpenAgentDbContext`，
 
 | 表 | 主键与约束 | 用途 |
 |---|---|---|
-| `access_roles` | `(TenantId, Id)`；同租户大小写归一后的角色名唯一 | 管理员创建的租户本地角色 |
+| `access_roles` | `(TenantId, Id)`；同租户大小写归一后的角色名唯一 | 租户本地角色，包含按固定 ID 识别的内置 Admin |
 | `sso_user_roles` | `(TenantId, Id)`；`(TenantId, Issuer, Subject)` 唯一；可空 RoleId 按租户引用角色 | 已登录的 SSO 用户、显示用户名、身份提供方已验证的邮箱（可空）、角色和并发修订号 |
 | `sso_user_invitations` | `(TenantId, Id)`；`(TenantId, NormalizedLogin)` 唯一；RoleId 按租户引用角色 | 尚未登录用户的角色预分配。NormalizedLogin 是登录名或邮箱去除首尾空格并转为大写后的值，首次登录匹配成功后删除该行 |
-| `role_access_administrators` | `TenantId` 主键，与 UserId 共同引用租户内的 SSO 用户 | 首次登记赢得的角色管理权限，每租户一条 |
+| `role_access_administrators` | `TenantId` 主键，与 UserId 共同引用租户内的 SSO 用户 | 初始管理员历史记录，每租户一条。当前管理权限取决于 sso_user_roles.RoleId 是否为该租户内置 Admin 的 ID |
 | `agent_role_policies` | `(TenantId, AgentId)` 引用 Agent 配置；含 Restricted 和修订号 | 保存单个 Agent 的访问模式。缺少记录时按租户公开 |
 | `agent_role_permissions` | `(TenantId, AgentId, RoleId)`；共同租户约束策略与角色 | 枚举受限 Agent 允许的角色 |
 
