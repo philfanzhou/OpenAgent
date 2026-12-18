@@ -61,6 +61,8 @@ Capabilities 不依赖 MCP/模型 SDK 或 Application。Application 的 Executio
 
 ## 审查与验证
 
+- PR、推送到 dev/main 和版本发布共用 `.github/workflows/opencode.yml`，用 `Backend/opencode.version` 指定的真实进程执行 Docker 的 `runtime-tests` 目标。普通 `dotnet test` 在未配置 `OPENAGENT_TEST_OPENCODE` 时会跳过这类用例。涉及请求字段和历史记录的契约同时用进程内驱动验证，预期值取自请求输入。
+
 - 保持 HTTP 路由、JSON 字段、错误码、SSE 顺序、schema、Redis key 兼容；结构迁移与功能改变分别验收。Engine.Host 中间件和认证管道按现有 Program 保持，不在 Application 添加 Web 管道。
 - 正确传播 CancellationToken、释放流式/连接资源，保持现有 DI 生命周期；包版本在 Directory.Packages.props 管理，不全局压制警告。检查授权/租户边界、参数化查询及凭证泄露。
 - 测试使用现有 TestDoubles，命名为“方法名_场景_预期行为”，相似用例用 Theory。覆盖有意义的成功、失败与取消场景，不为路径移动重复实现镜像测试。

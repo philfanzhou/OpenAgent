@@ -42,6 +42,7 @@ namespace OpenAgent.Engine.Tests.Hosting;
 /// </summary>
 public sealed class SseToolStreamingTests
 {
+    internal const string DirectStreamProfileId = "test-profile";
     private const string TenantId = "tenant-1";
     private static readonly AgentUserContext User = new()
     {
@@ -84,6 +85,23 @@ public sealed class SseToolStreamingTests
         Assert.Equal("tool-shape-conversation", doneData.GetProperty("conversationId").GetString());
         // 正常结束的 done 不带 status，载荷与引入取消状态之前一致。
         Assert.False(doneData.TryGetProperty("status", out _));
+    }
+
+    [Fact]
+    public async Task Stream_PersistsRequestedProfileOnAssistantMessage()
+    {
+        var driver = new ScriptedRuntimeDriver(
+        [
+            new AgentStreamEvent { Type = AgentStreamEventType.Content, Content = "reply" }
+        ]);
+        await using StreamingHost host = await StreamingHost.StartAsync(driver);
+        const string conversationId = "profile-conversation";
+        var frames = await host.PostStreamAsync(conversationId);
+        Assert.DoesNotContain(frames, frame => frame.Event == "error");
+        var record = await host.Store.GetRecordAsync(TenantId, conversationId);
+        Assert.NotNull(record);
+        var assistant = Assert.Single(record.Messages, message => message.Role == "assistant");
+        Assert.Equal(DirectStreamProfileId, assistant.Metadata?.LlmProfileId);
     }
 
     [Fact]
@@ -345,7 +363,7 @@ public sealed class SseToolStreamingTests
                     Query = input?.Message ?? "hello",
                     FileIds = input?.FileIds ?? [],
                     AgentId = "default",
-                    LlmProfileId = "test-profile",
+                    LlmProfileId = DirectStreamProfileId,
                     ConversationId = context.Request.Headers["X-Conversation-Id"].FirstOrDefault()
                         ?? Guid.NewGuid().ToString("N"),
                     TraceId = Guid.NewGuid().ToString("N")
