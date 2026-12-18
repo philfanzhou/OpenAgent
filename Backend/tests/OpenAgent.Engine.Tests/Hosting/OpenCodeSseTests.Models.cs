@@ -64,6 +64,7 @@ public sealed partial class OpenCodeSseTests
     [ScenarioFact]
     [Trait(CategoryTrait, Models)]
     [Trait(IdTrait, "MODEL-12")]
+    [Trait(CategoryTrait, Combined)]
     [Trait(IdTrait, "COMBO-15")]
     public async Task Scenario_Model_TurnTimeoutStopsTheRunAndRuntimeRecovers()
     {

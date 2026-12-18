@@ -231,6 +231,7 @@ public sealed partial class OpenCodeSseTests
     [ScenarioFact]
     [Trait(CategoryTrait, Mcp)]
     [Trait(IdTrait, "MCP-09")]
+    [Trait(CategoryTrait, Combined)]
     [Trait(IdTrait, "COMBO-14")]
     public async Task Scenario_Mcp_CancellingTheTurnCutsOffTheExternalToolCall()
     {
