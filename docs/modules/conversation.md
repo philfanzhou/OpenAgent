@@ -51,6 +51,35 @@ ACP `compaction_update` 和 `compaction_summary_chunk` 经 `AcpCompactionMapper`
 
 排查旧 `.NET OpenAIChatClient` 压缩异常时，需核对实际部署版本、日志时间和运行实例。Git 提交 `cd509de8` 移除了 `RuntimePreparation` 中的平台自动摘要调用；此前即使普通聊天通过 ACP，自动压缩仍可能通过平台 SDK 直调模型。[推断] 自动压缩期间出现该 SDK 堆栈，可能来自仍包含旧链路的部署或历史记录；仅凭最新源码无法确定正式环境的具体情况。
 
+### 原生压缩与上下文窗口
+
+复用 `contextWindow` 快照。它出现在 done 和对应 assistant 的 metadata 中，模型来自该消息的 modelId。占用不进入计费 usage。每轮驱动仅关联本次 prompt、原生会话和执行模型的有序 ACP 更新。开始前的相邻 usage_update 为前值，成功后首次相邻更新为后值，大小必须一致。摘要碎片不打断关联，内容、工具、另一压缩、模型选择和新轮次会打断。观测时间为服务端 UTC。OpenCode v1 的事后摘要导出、未报告 usage_update 的 Pi 或缺失窗口上限均无法还原完整变化。
+
+以下为三个精简的 SSE 投影。相同 compressionId 后到的完整快照替换前一个，不能累加。历史 conversation.contextSummaries 存储相同对象。失败、取消和中断没有后值。
+
+```text
+event: compaction
+data: {"compaction":{"compressionId":"a","traceId":"t","modelId":"m","status":"Succeeded","windowBefore":{"used":12000,"size":32000,"source":"acp.usage_update"},"windowAfter":{"used":4000,"size":32000,"source":"acp.usage_update"},"windowBeforeAt":"2026-12-01T00:00:00Z","windowAfterAt":"2026-12-01T00:00:01Z"}}
+
+event: compaction
+data: {"compaction":{"compressionId":"b","traceId":"t","modelId":"m","status":"InProgress","windowBefore":{"used":4000,"size":32000,"source":"acp.usage_update"}}}
+
+event: compaction
+data: {"compaction":{"compressionId":"c","status":"Succeeded","summary":"仅摘要"}}
+```
+
+历史字段节选
+
+```json
+{"contextSummaries":[
+  {"compressionId":"a","traceId":"t","modelId":"m","status":"Succeeded","windowBefore":{"used":12000,"size":32000,"source":"acp.usage_update"},"windowAfter":{"used":4000,"size":32000,"source":"acp.usage_update"},"windowBeforeAt":"2026-12-01T00:00:00Z","windowAfterAt":"2026-12-01T00:00:01Z"},
+  {"compressionId":"b","traceId":"t","modelId":"m","status":"InProgress","windowBefore":{"used":4000,"size":32000,"source":"acp.usage_update"}},
+  {"compressionId":"c","status":"Succeeded","summary":"仅摘要"}
+]}
+```
+
+沿用原 JSON 列与 compressionId，无数据库迁移。旧记录缺失字段视为未知，旧版读者可忽略新增字段。回滚程序即可，旧程序重写记录时可能丢失新增观测值。显示摘要永不作为运行时恢复投影。
+
 ## 会话锁
 
 `IConversationLock` 是独立于存储的协调契约，按 `{tenantId}:{conversationId}` 串行化请求。配置 Redis 时，`RedisConversationLock` 使用 `SET NX` 获取带 TTL 的分布式锁，并在长推理期间以 Lua 校验所有者续租；锁获取失败时请求返回冲突，释放由 `IConversationLockHandle.DisposeAsync` 完成，保证同一会话在多个 Engine 实例间串行执行。未配置 Redis 时，`InMemoryConversationLock` 仅用于单个 Engine 进程的开发/测试降级。两种锁都不承担数据存储职责。

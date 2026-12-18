@@ -11,4 +11,4 @@
 | [nginx/](nginx/) | 优先部署的独立 Nginx 与网络定义；`certs/` 证书同时供 Keycloak 使用 |
 | [infrastructure/docker-compose.yml](infrastructure/docker-compose.yml) | 原基础设施配置，保持不变 |
 | [infrastructure/keycloak/realm/](infrastructure/keycloak/realm/) | 原 Realm 配置 |
-| [openagent/preview.compose.yml](openagent/preview.compose.yml) | 开发预览，见 [预览指南](../docs/operations/parallel-previews.md) |
+| [openagent/preview.compose.yml](openagent/preview.compose.yml) | 开发预览，见 [预览指南](../docs/operations/local-preview.md#并行预览实例) |

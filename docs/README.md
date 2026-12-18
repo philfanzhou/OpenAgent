@@ -22,7 +22,7 @@
 | 外部系统联调 | [集成索引](integrations/README.md) |
 | 数据模型与主责 | [数据所有权](overview/DataOwnership.md)、[数据库索引](database/README.md) |
 | 日志与排障 | [可观测性](overview/Observability.md)、[追踪排查](operations/trace-troubleshoot.md) |
-| 并行环境 | [并行预览](operations/parallel-previews.md) |
+| 并行环境 | [并行预览](operations/local-preview.md#并行预览实例) |
 
 ## 背景与规范
 

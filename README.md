@@ -15,7 +15,7 @@ OpenAgent 是基于 .NET 10 与 ASP.NET Core 的多服务 Agent 平台：后端�
 
 - Skill 目录与 Skill 包物化、内置工具与调用授权（[Capabilities](docs/modules/capabilities.md)）
 - MCP Server 工具发现、调用与资源读取；外部 server 经 ACP 透传给 harness 原生连接（[MCP](docs/integrations/mcp-server.md)）
-- RAG 检索增强，对接 Qdrant / RagFlow（[RAG](docs/integrations/rag-service.md)）
+- RAG 检索增强，对接 Qdrant / RagFlow（[RAG](docs/modules/capabilities.md#rag)）
 - 代码执行由 OpenCode 原生工具承担，宿主通过 AllowedNativeTools 显式放行（[OpenCode](docs/integrations/opencode-runtime.md)）
 
 **安全与多租户**
