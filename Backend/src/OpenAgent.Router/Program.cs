@@ -24,6 +24,9 @@ builder.Services.AddAgentHost(builder.Configuration, options =>
 
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddHttpClient("ThirdPartyApiKeyEngine");
+builder.Services.AddHttpClient("PlatformRoles").ConfigurePrimaryHttpMessageHandler(
+    () => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
+builder.Services.AddScoped<EngineRoleReader>();
 builder.Services.AddScoped<IThirdPartyApiKeyIdentityResolver, EngineApiKeyIdentityResolver>();
 builder.Services.AddAuthorization();
 

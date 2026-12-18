@@ -66,11 +66,23 @@ internal static class AgentAuthenticationExtensions
                     jwt.BackchannelHttpHandler = HttpClientSecurity.CreateHttpClientHandler(configuration);
                     jwt.MapInboundClaims = false;
                     jwt.SaveToken = false;
+                    jwt.Events.OnTokenValidated = context =>
+                    {
+                        // Keep identity and profile fields. Business grants come only from OpenAgent.
+                        if (context.Principal?.Identity is System.Security.Claims.ClaimsIdentity identity)
+                        {
+                            foreach (var claim in identity.Claims.Where(c => c.Type is
+                                "role" or "roles" or "group" or "groups" or "permissions" or "scope" or "scp"
+                                or System.Security.Claims.ClaimTypes.Role).ToArray())
+                                identity.RemoveClaim(claim);
+                        }
+                        return Task.CompletedTask;
+                    };
                     jwt.TokenValidationParameters = new TokenValidationParameters
                     {
                         AuthenticationType = JwtBearerDefaults.AuthenticationScheme,
                         NameClaimType = "name",
-                        RoleClaimType = "roles",
+
                         ValidateIssuer = true,
                         ValidateAudience = true,
                         ValidateLifetime = true,

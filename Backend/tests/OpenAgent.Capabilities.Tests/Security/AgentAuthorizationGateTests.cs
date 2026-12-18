@@ -7,6 +7,26 @@ namespace OpenAgent.Capabilities.Tests.Security;
 
 public class AgentAuthorizationGateTests
 {
+    [Theory]
+    [InlineData(true, "t1", false, "", true)]
+    [InlineData(false, "t1", false, "", false)]
+    [InlineData(true, null, false, "", false)]
+    [InlineData(true, "t1", true, "", false)]
+    [InlineData(true, "t1", true, "model.invoke", true)]
+    public async Task Claims_ModelUseRequiresTenantAndAuthenticationAndPreservesApiKeyScopes(
+        bool authenticated, string? tenant, bool apiKey, string scope, bool allowed)
+    {
+        var roles = new Moq.Mock<IRoleAccessStore>(Moq.MockBehavior.Strict);
+        var gate = new AgentAuthorizationGate(new PlatformAgentAuthorizationService(roles.Object));
+        AgentUserContext user = new()
+        {
+            UserId = "u1", TenantId = tenant, IsAuthenticated = authenticated, IsApiKey = apiKey,
+            Claims = new Dictionary<string, string> { ["scope"] = scope }
+        };
+        Assert.Equal(allowed, await gate.IsAuthorizedAsync("a1", AgentResourceType.Model, "m1", "invoke", user, default));
+        roles.VerifyNoOtherCalls();
+    }
+
     [Fact]
     public async Task IsAuthorizedAsync_AllowAll_ReturnsTrue()
     {

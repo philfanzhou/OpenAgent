@@ -59,16 +59,14 @@ IAgentUserContext + AgentAuthorizationRequest
     → allow 或 AgentException(PermissionDenied)
 ```
 
-- 双阶段校验：发现阶段过滤可见性，执行阶段复核权限，避免发现与调用之间权限变化仍沿用旧授权。
-- `AgentAuthorizationGate` 拒绝时统一返回 `PermissionDenied`。
-- `Authorization:Mode` 在能力域注册时选择实现；Options 默认 `AllowAll`，Engine.Host 随仓库提供的 `appsettings.json` 显式配置为 `Claims`。
-- Claims 模式拒绝未认证身份；`Admin` 角色允许全部资源；其余身份按 `scope`、`scp`、`permissions` 声明中的空格分隔值匹配 `agent.admin`、`{resource}.{action}` 或 `agent.{action}`，角色和权限值不区分大小写。`AllowAll` 直接放行，不检查认证状态，不能视为认证保护。
+- Engine.Host 在开发和生产配置中使用 `Authorization:Mode=Platform`。旧值 `Claims` 是同一实现的兼容名称。库的 `AllowAll` 模式跳过能力检查，仅供隔离测试。管理接口始终单独校验平台管理员。
+- SSO 只验证身份、解析租户并提供用户资料。令牌中的角色、组、scope 和权限不参与业务授权。已验证的 Basic 登录使用同一份租户角色表。第三方 API Key 的权限独立来自平台数据库。
+- 已认证的工作台用户可以列出并使用本租户模型。可用 Agent 包括通用 Agent 和当前平台角色获准使用的受限 Agent。发现和调用工具、MCP、Skill 时检查所属 Agent 的权限，单次执行内复用相同 Agent 的判定，下一轮重新读取。能力必须由 Agent 启用，资源本身的访问限制和审批仍然有效。
+- Router 的 Redis ACL 如需匹配角色，使用当前凭据调用 Engine 内部只读接口 `GET /api/v1/agent/current-roles`。该请求不登记用户，返回的租户与用户主体必须匹配。部署时先升级 Engine 再升级 Router。Router 和知识库里的角色名单匹配平台角色名。平台暂无用户组映射，原来只允许 SSO 组的资源需由管理员明确改配平台角色，否则保持受限。
 
-Claims 模式按资源类型和动作判断。平台托管的 Agent 另有按具体 Agent ID 的角色名单，其他资源继续使用各自的权限及归属规则。`ResourceId` 仅使用业务标识。
+### 平台用户角色与 Agent 可见性
 
-### SSO 用户角色与 Agent 可见性
-
-系统配置写入和角色管理统一查询当前租户的数据库角色。只有分配到内置 `Admin` 的用户拥有管理权限。SSO 令牌的角色、Basic 账号名称和同名普通业务角色均不能直接授权。上文的 Claims 规则继续用于能力调用。
+系统配置读取、写入、连接测试和角色管理统一查询当前租户的数据库角色。只有分配到内置 `Admin` 的用户拥有管理权限。SSO 令牌的角色、Basic 账号名称和同名普通业务角色均不能直接授权。
 
 工作台读取 `GET /api/v1/agent/me` 时，Engine 在 PostgreSQL 事务内按租户登记身份。SSO 使用 `iss` 与 `sub`，已验证密码的 Basic 使用 `urn:openagent:basic` 与登录名。匿名开发身份和 API Key 不参与初始化。默认由每个租户首位完成登记的用户获得内置 Admin。租户内并发登录串行处理。
 
@@ -81,21 +79,21 @@ Claims 模式按资源类型和动作判断。平台托管的 Agent 另有按具
 3. 尚未登录的同事可以预分配：填写其登录名或已验证的邮箱并选择角色。预分配以「待登录」出现在同一个列表里，可以改角色或删除。对方首次登录时，Engine 在登记事务内按登录名或已验证邮箱匹配（忽略首尾空格和大小写），把角色写到用户记录并删除预分配；管理员已经在用户列表里设置的角色不会被预分配覆盖。登录名或邮箱对应的用户已经登录过时，预分配被拒绝，应直接在列表中设置角色。
 4. 在「Agent 访问范围」为 Agent 选择「所有用户」或「仅指定角色」，然后保存该行。受限模式留空时，聊天目录隐藏该 Agent，用户也无法发起新轮次。工作台用户刷新目录即可看到最新结果。
 
-每个 SSO 用户在当前租户可分配一个本地业务角色，用来匹配 Agent 名单。角色管理员使用受限 Agent 时也要满足对应名单和既有执行授权。已有和新建 Agent 缺省沿用租户内可见性。未分配角色的用户、Basic 与 API Key 身份只适用未受本地名单限制的 Agent。需要自动路由的环境应保持内部调用所需的意图 Agent 对相应调用身份可用。
+每个已登记用户在当前租户可分配一个本地业务角色，用来匹配 Agent 名单。角色管理员使用受限 Agent 时也要满足对应名单和既有执行授权。已有和新建 Agent 缺省沿用租户内可见性。未分配角色的用户与 API Key 身份只适用未受本地名单限制的 Agent。需要自动路由的环境应保持内部调用所需的意图 Agent 对相应调用身份可用。
 
-Engine 的目录和新轮次从 PostgreSQL 读取规则，流式轮次使用运行快照里保留的 SSO 身份判定，结果与非流式一致。Router 使用带当前用户凭据的 Engine 目录，并继续应用已有的 Router ACL；外部供应方目录继续使用供应方及 Router 的规则。已开始的轮次与用户已有的会话历史仍按原有生命周期和归属规则处理。
+Engine 的目录和新轮次从 PostgreSQL 读取规则，流式轮次使用运行快照里保留的平台身份判定，结果与非流式一致。Router 使用带当前用户凭据的 Engine 目录，并继续应用已有的 Router ACL；外部供应方目录继续使用供应方及 Router 的规则。已开始的轮次与用户已有的会话历史仍按原有生命周期和归属规则处理。
 
 管理 API 位于 `/api/v1/admin/role-access`，Router 在所有环境逐条转发这一组路由，由 Engine 校验租户的角色管理员。`GET /users` 把已登录用户和待登录的预分配合并、排序并分页返回，可按搜索词、角色或「未分配」过滤；`GET /users/summary` 返回筛选用的计数；`/invitations` 的新增、改角色和删除只作用于预分配。数据模型与部署顺序见 [配置表](../database/tables/Configurations.md#角色与-agent-访问)。
 
 ### 管理端按 Agent 权限过滤
 
-Agent、MCP、Skill 与 RAG 的管理 API 用同一份 Agent 名单计算当前用户有权限的 Agent 集合，实现位于 `Backend/src/OpenAgent.Engine.Host/Endpoints/Admin/AgentAccess.cs`：SSO 身份按角色名单剔除受限 Agent；未分配角色的用户、Basic 与 API Key 身份只能访问未受本地名单限制的 Agent。
+Agent、MCP、Skill 与 RAG 的管理 API 用同一份 Agent 名单计算当前用户有权限的 Agent 集合，实现位于 `Backend/src/OpenAgent.Engine.Host/Endpoints/Admin/AgentAccess.cs`：SSO 和已验证的 Basic 身份按平台角色名单剔除受限 Agent；未分配角色的用户与 API Key 身份只能访问未受本地名单限制的 Agent。
 
 - **Agent 配置**：`GET /api/v1/admin/agents` 只返回有权限的 Agent，按 ID 读取或保存无权限的 Agent 返回 404。
 - **MCP 与 Skill**：归属的 Agent 全部无权限时资源不可见（列表不返回，按 ID 操作返回 404）；响应里的 `agentIds` 去掉无权限的 Agent，不泄露受限 Agent 的存在。归属写入只能增删自己有权限的 Agent，其余原样保留；删除资源要求对全部归属 Agent 都有权限，否则 403。合并规则见 [Agent 归属](../integrations/mcp-server.md#agent-归属)。
 - **RAG**：`GET /api/v1/admin/rag/instances` 按实例的 `agentIds` 过滤。通用实例和至少绑定一个可访问 Agent 的实例可见。存储该实例的 Agent 无权访问时，列表隐藏其 ID，资源只读。修改或删除须能管理原绑定的所有 Agent 和存储该实例的 Agent。
 
-设置入口对登录用户可见。写入和连接测试要求 Admin 权限。Skill 同名重传在写对象和发布前验证全部绑定，保留已有绑定。运行时的聊天目录过滤与轮次授权沿用原有规则，不经过这里。
+普通用户可查看自己的登录信息和工作台健康状态。管理接口的读取、写入和连接测试都要求内置 Admin 权限。Skill 同名重传在写对象和发布前验证全部绑定，保留已有绑定。运行时的聊天目录过滤与轮次授权沿用原有规则，不经过这里。
 
 ## 租户校验（Tenant）
 
@@ -110,6 +108,6 @@ TenantValidation 确保请求的用户上下文中包含有效的 TenantId：`En
 - 身份上下文映射：`Backend/src/OpenAgent.Engine.Host/Middleware/AgentUserContextMiddleware.cs`；租户校验：`EngineAdmissionMiddleware.cs`。
 - SSO 用户角色与预分配：契约 `Backend/src/OpenAgent.Contracts/Security/RoleAccess.cs`，存储 `Backend/src/OpenAgent.Framework/Security/RoleAccessStore.cs`，管理端点 `Backend/src/OpenAgent.Engine.Host/Endpoints/Admin/Roles/`。
 - 管理端按 Agent 权限过滤：`Backend/src/OpenAgent.Engine.Host/Endpoints/Admin/AgentAccess.cs`。
-- 授权接口与实现：`Backend/src/OpenAgent.Contracts/Security/`（AgentUserContext、AgentAuthorization）、`Backend/src/OpenAgent.Capabilities/Security/`（IAgentAuthorizationService、Claims/AllowAll 实现、AgentAuthorizationGate）。
+- 授权接口与实现：`Backend/src/OpenAgent.Contracts/Security/`（AgentUserContext、AgentAuthorization）、`Backend/src/OpenAgent.Capabilities/Security/`（IAgentAuthorizationService、Platform/AllowAll 实现、AgentAuthorizationGate）。
 - 测试：`Backend/tests/OpenAgent.Capabilities.Tests/Security/AgentAuthorizationGateTests.cs`；角色登记、预分配与端点：`Backend/tests/OpenAgent.Framework.Tests/RoleAccessStoreTests.cs`（需 `OPENAGENT_TEST_ROLE_DATABASE`）、`Backend/tests/OpenAgent.Engine.Tests/Hosting/RoleAccessEndpointsTests.cs`、`Backend/tests/OpenAgent.Router.Tests/Integration/RouterHostIntegrationTests.cs`。
 - 会话与 PKCE 位于 OpenAgent.Chat 的 `server/Sessions.cs` 和 `server/OidcClient.cs`。

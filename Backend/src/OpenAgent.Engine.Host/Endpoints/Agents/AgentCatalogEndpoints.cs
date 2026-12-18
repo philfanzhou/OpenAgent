@@ -26,7 +26,7 @@ internal static class AgentCatalogEndpoints
         IReadOnlyList<AgentSummary> agents = await configProvider.ListAgentsAsync(tenantId, cancellationToken)
             .ConfigureAwait(false);
         IReadOnlyList<string> denied = await roles.FindDeniedAgentsAsync(
-            tenantId, context.GetAgentRequest().User.SsoIdentity, agents.Select(agent => agent.AgentId).ToArray(),
+            tenantId, context.GetAgentRequest().User.PlatformIdentity, agents.Select(agent => agent.AgentId).ToArray(),
             cancellationToken).ConfigureAwait(false);
         HashSet<string> deniedIds = denied.ToHashSet(StringComparer.Ordinal);
         return agents.Where(agent => !deniedIds.Contains(agent.AgentId)).ToArray();

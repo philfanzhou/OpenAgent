@@ -3,5 +3,6 @@ namespace OpenAgent.Capabilities.Security;
 public enum AgentAuthorizationMode
 {
     AllowAll,
-    Claims
+    Platform,
+    Claims = Platform // Existing deployments use this configuration value.
 }

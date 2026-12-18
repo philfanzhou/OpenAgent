@@ -331,6 +331,9 @@ public partial class ConfigurationEndpointTests
         public Task<bool> RegisterSsoUserAsync(string tenantId, SsoIdentity identity, string username, string? email = null,
             CancellationToken cancellationToken = default) => throw new NotSupportedException();
 
+        public Task<AccessRole?> GetAssignedRoleAsync(string tenantId, SsoIdentity identity,
+            CancellationToken cancellationToken = default) => Task.FromResult<AccessRole?>(null);
+
         public Task<bool> IsAdministratorAsync(string tenantId, SsoIdentity identity,
             CancellationToken cancellationToken = default) => throw new NotSupportedException();
 

@@ -195,6 +195,46 @@ public sealed class AgentRuntimeResolverTests
             It.IsAny<CancellationToken>()), Times.Once);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ChatAndCapabilitiesFollowAgentPolicyRegardlessOfSsoGrants(bool basic)
+    {
+        SsoIdentity identity = new(basic ? "urn:openagent:basic" : "https://issuer.example", "user-1");
+        AgentUserContext user = new()
+        {
+            UserId = "user-1", TenantId = "tenant-1",
+            SsoIdentity = basic ? null : identity,
+            VerifiedBasicIdentity = basic ? identity : null
+        };
+        Mock<IRoleAccessStore> roles = new(MockBehavior.Strict);
+        roles.Setup(r => r.FindDeniedAgentsAsync("tenant-1", identity,
+            It.Is<string[]>(ids => ids.Length == 1 && ids[0] == "agent-1"), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<string>());
+        Mock<ILlmConfigRepository> repository = new();
+        repository.Setup(r => r.ListAsync("tenant-1", It.IsAny<CancellationToken>())).ReturnsAsync([Profile()]);
+        AgentAuthorizationGate gate = new(new PlatformAgentAuthorizationService(roles.Object));
+        ModelCatalog catalog = new(gate, repository.Object);
+        Assert.Single(await catalog.ListAsync("tenant-1", user, default));
+        await gate.EnsureAgentAuthorizedAsync("agent-1", user, default);
+        await gate.EnsureModelAuthorizedAsync("agent-1", new LlmConfig { ModelId = "model-1" }, user, default);
+
+        Assert.True(await gate.IsAuthorizedAsync("agent-1", AgentResourceType.Tool, "tool", "invoke", user, default));
+        Assert.True(await gate.IsAuthorizedAsync("agent-1", AgentResourceType.Skill, "skill", "use", user, default));
+        roles.Verify(r => r.FindDeniedAgentsAsync("tenant-1", identity, It.IsAny<string[]>(), It.IsAny<CancellationToken>()), Times.Once);
+        roles.Setup(r => r.FindDeniedAgentsAsync("tenant-1", identity, It.IsAny<string[]>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(["agent-1"]);
+        AgentUserContext formerAdmin = new()
+        {
+            UserId = user.UserId, TenantId = user.TenantId, SsoIdentity = user.SsoIdentity,
+            VerifiedBasicIdentity = user.VerifiedBasicIdentity, Roles = ["Admin"],
+            Claims = new Dictionary<string, string> { ["scope"] = "agent.admin" }
+        };
+        AgentAuthorizationGate next = new(new PlatformAgentAuthorizationService(roles.Object));
+        Assert.Single(await new ModelCatalog(next, repository.Object).ListAsync("tenant-1", formerAdmin, default));
+        Assert.False(await next.IsAuthorizedAsync("agent-1", AgentResourceType.Tool, "tool", "invoke", formerAdmin, default));
+    }
+
     [Fact]
     public async Task Catalog_OnlyReturnsAuthorizedTenantChoicesWithoutSecrets()
     {

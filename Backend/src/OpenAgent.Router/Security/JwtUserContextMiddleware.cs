@@ -24,8 +24,8 @@ public class JwtUserContextMiddleware
 
         if (context.User?.Identity?.IsAuthenticated == true)
         {
-            var userId = context.User.FindFirst(ClaimTypes.NameIdentifier)?.Value
-                ?? context.User.FindFirst("sub")?.Value
+            var userId = context.User.FindFirst("sub")?.Value
+                ?? context.User.FindFirst(ClaimTypes.NameIdentifier)?.Value
                 ?? "unknown";
             string? username = context.User.FindFirst("preferred_username")?.Value
                 ?? context.User.FindFirst("username")?.Value
@@ -44,14 +44,16 @@ public class JwtUserContextMiddleware
                     "A tenant identifier is required for this request.");
             }
 
-            List<string> roles = AgentRoleClaims.Read(context.User);
+            bool apiKey = context.User.Identity?.AuthenticationType == "ApiKey";
+            List<string> roles = apiKey ? AgentRoleClaims.Read(context.User) : [];
 
             var groups = context.User.Claims
-                .Where(c => c.Type == "groups" || c.Type == "group")
+                .Where(c => apiKey && c.Type is "groups" or "group")
                 .Select(c => c.Value)
                 .ToList();
 
             var claims = context.User.Claims
+                .Where(_ => apiKey)
                 .GroupBy(c => c.Type)
                 .ToDictionary(g => g.Key, g => string.Join(",", g.Select(c => c.Value)));
 
@@ -62,6 +64,7 @@ public class JwtUserContextMiddleware
 
             userContext = new AgentUserContext
             {
+                IsApiKey = apiKey,
                 UserId = userId,
                 Username = username,
                 Email = email,
@@ -89,6 +92,7 @@ public class JwtUserContextMiddleware
             };
         }
 
+        context.Features.Set(userContext);
         context.Items["AgentUserContext"] = userContext;
 
         await _next(context);

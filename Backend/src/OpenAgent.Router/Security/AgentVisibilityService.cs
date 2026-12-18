@@ -15,14 +15,16 @@ internal sealed class AgentVisibilityService : IAgentVisibilityService
     private readonly ConcurrentDictionary<string, AclSnapshot> _cache = new(StringComparer.Ordinal);
     private readonly AgentConfigAccessor _configAccessor;
     private readonly TimeProvider _clock;
+    private readonly IHttpContextAccessor? _http;
 
     public AgentVisibilityService(
         ILogger<AgentVisibilityService> logger,
         IConnectionMultiplexer? redis = null,
-        TimeProvider? clock = null)
+        TimeProvider? clock = null, IHttpContextAccessor? http = null)
     {
         _logger = logger;
         _redis = redis;
+        _http = http;
         _clock = clock ?? TimeProvider.System;
         _configAccessor = new AgentConfigAccessor(redis, logger);
     }
@@ -37,6 +39,13 @@ internal sealed class AgentVisibilityService : IAgentVisibilityService
         }
 
         bool allowed = IsAllowedForUser(acl, userContext);
+        if (!allowed && !userContext.IsApiKey && acl.AllowedRoles.Count > 0
+            && _http?.HttpContext is { } context && ReferenceEquals(context.Features.Get<IAgentUserContext>(), userContext))
+        {
+            var reader = context.RequestServices.GetRequiredService<EngineRoleReader>();
+            var roles = await reader.ReadAsync(context, userContext, cancellationToken).ConfigureAwait(false);
+            allowed = acl.AllowedRoles.Intersect(roles).Any();
+        }
         if (!allowed)
         {
             RouterMeter.RecordAclDenial();
@@ -107,10 +116,10 @@ internal sealed class AgentVisibilityService : IAgentVisibilityService
             && acl.AllowedTenantIds.Count == 0
             && acl.AllowedRoles.Count == 0
         || acl.AllowedUserIds.Contains(userContext.UserId)
-        || userContext.Groups != null
+        || userContext.IsApiKey && userContext.Groups != null
             && acl.AllowedGroups.Intersect(userContext.Groups).Any()
         || userContext.TenantId != null
             && acl.AllowedTenantIds.Contains(userContext.TenantId)
-        || userContext.Roles != null
+        || userContext.IsApiKey && userContext.Roles != null
             && acl.AllowedRoles.Intersect(userContext.Roles).Any();
 }

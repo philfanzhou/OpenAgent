@@ -106,12 +106,6 @@ internal sealed class BasicAuthenticationHandler(
         }
 
         if (verified) claims.Add(new Claim("basic_verified", "true"));
-        if (verified && username == "admin" && (_environment.IsDevelopment()
-            || !string.IsNullOrWhiteSpace(_authenticationOptions.BasicAdminPassword)))
-        {
-            claims.Add(new Claim(ClaimTypes.Role, "Admin"));
-        }
-
         var identity = new ClaimsIdentity(claims, SchemeName);
         var principal = new ClaimsPrincipal(identity);
         return AuthenticateResult.Success(new AuthenticationTicket(principal, SchemeName));

@@ -31,7 +31,7 @@ internal sealed class AgentRuntimeResolver(
                 null,
                 null,
                 "TenantId is required but not provided");
-        if ((await roles.FindDeniedAgentsAsync(tenantId, userContext.SsoIdentity, [agentId], cancellationToken)
+        if ((await roles.FindDeniedAgentsAsync(tenantId, userContext.PlatformIdentity, [agentId], cancellationToken)
                 .ConfigureAwait(false)).Count > 0)
         {
             throw new AgentException(AgentErrorCode.PermissionDenied, "Agent access is restricted.");

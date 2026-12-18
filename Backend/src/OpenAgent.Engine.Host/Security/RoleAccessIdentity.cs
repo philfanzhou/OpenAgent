@@ -10,12 +10,16 @@ internal static class RoleAccessIdentity
     internal static SsoIdentity? ManagementIdentity(ClaimsPrincipal principal, IAgentUserContext user)
     {
         if (!user.IsAuthenticated) return null;
-        if (user.SsoIdentity != null) return user.SsoIdentity;
+        return user.SsoIdentity ?? ReadBasic(principal, user.UserId, user.TenantId);
+    }
+
+    internal static SsoIdentity? ReadBasic(ClaimsPrincipal principal, string userId, string? tenantId)
+    {
         return principal.Identities.Any(identity => identity.IsAuthenticated
             && identity.AuthenticationType == BasicAuthenticationHandler.SchemeName
-            && identity.HasClaim("basic_verified", "true") && identity.HasClaim("tenant_id", user.TenantId ?? "")
-            && identity.HasClaim("sub", user.UserId))
-            ? new SsoIdentity("urn:openagent:basic", user.UserId) : null;
+            && identity.HasClaim("basic_verified", "true") && identity.HasClaim("tenant_id", tenantId ?? "")
+            && identity.HasClaim("sub", userId))
+            ? new SsoIdentity("urn:openagent:basic", userId) : null;
     }
 
     internal static SsoIdentity? Read(ClaimsPrincipal principal)

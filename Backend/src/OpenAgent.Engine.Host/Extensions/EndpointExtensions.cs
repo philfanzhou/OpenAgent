@@ -71,6 +71,14 @@ internal static class EndpointExtensions
             return TypedResults.Ok(configured);
         }).WithName("AvailableAgentRuntimes").WithTags(AgentTag);
 
+        // Router ACL evaluation must not register users or initialize the tenant administrator.
+        group.MapGet("/current-roles", (HttpContext context) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            var user = context.GetAgentRequest().User;
+            return TypedResults.Ok(new { user.TenantId, user.UserId, user.Roles });
+        }).WithName("CurrentPlatformRoles").WithTags(AgentTag);
+
         group.MapGet("/me", async (
             HttpContext context,
             [FromServices] IRoleAccessStore roles,
@@ -83,6 +91,8 @@ internal static class EndpointExtensions
                 && await roles.RegisterSsoUserAsync(Endpoints.AgentEndpointRequestMapper.RequireTenant(context),
                     identity, RoleAccessIdentity.DisplayName(context.User, identity),
                     RoleAccessIdentity.VerifiedEmail(context.User), cancellationToken).ConfigureAwait(false);
+            AccessRole? assigned = identity == null ? null : await roles.GetAssignedRoleAsync(
+                Endpoints.AgentEndpointRequestMapper.RequireTenant(context), identity, cancellationToken).ConfigureAwait(false);
             return TypedResults.Ok(new MeResponse
             {
                 CanManageSettings = canManageAgentRoles,
@@ -95,7 +105,7 @@ internal static class EndpointExtensions
                 Username = user.Username,
                 Email = user.Email,
                 TenantId = user.TenantId,
-                Roles = user.Roles,
+                Roles = assigned == null ? user.Roles : [assigned.Name],
                 Groups = user.Groups,
                 Claims = user.Claims,
                 Audience = user.Audience,

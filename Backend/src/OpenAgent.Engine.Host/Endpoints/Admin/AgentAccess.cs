@@ -7,8 +7,7 @@ namespace OpenAgent.Engine.Host.Endpoints.Admin;
 
 /// <summary>
 /// 管理端按 Agent 访问范围过滤时使用的范围计算，与聊天目录和新轮次共用
-/// IRoleAccessStore 的判定：受限 Agent 对缺少对应角色的 SSO 用户，以及 Basic、API Key
-/// 等非 SSO 身份一律视为无权限。
+/// IRoleAccessStore 的判定。受限 Agent 仅允许具有名单内平台角色的身份。
 /// </summary>
 internal static class AgentAccess
 {
@@ -23,7 +22,7 @@ internal static class AgentAccess
         IReadOnlyList<string> known = await ownership.ListAgentIdsAsync(tenantId, cancellationToken)
             .ConfigureAwait(false);
         return await ScopeAsync(
-            roles, known, tenantId, context.GetAgentRequest().User.SsoIdentity, cancellationToken).ConfigureAwait(false);
+            roles, known, tenantId, context.GetAgentRequest().User.PlatformIdentity, cancellationToken).ConfigureAwait(false);
     }
 
     internal static async Task<AccessScope> ScopeAsync(

@@ -82,6 +82,17 @@ internal sealed class RoleAccessStore(IDbContextFactory<OpenAgentDbContext> cont
         return isAdministrator;
     }
 
+    public async Task<AccessRole?> GetAssignedRoleAsync(
+        string tenantId, SsoIdentity identity, CancellationToken cancellationToken = default)
+    {
+        await using OpenAgentDbContext database = await contexts.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        return await (from account in database.SsoUserRoles
+                      join role in database.AccessRoles on account.RoleId equals role.Id
+                      where account.TenantId == tenantId && role.TenantId == tenantId
+                          && account.Issuer == identity.Issuer && account.Subject == identity.Subject
+                      select new AccessRole(role.Id, role.Name)).SingleOrDefaultAsync(cancellationToken).ConfigureAwait(false);
+    }
+
     public async Task<bool> IsAdministratorAsync(
         string tenantId, SsoIdentity identity, CancellationToken cancellationToken = default)
     {

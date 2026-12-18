@@ -1,4 +1,8 @@
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using System.Net.Http.Json;
+using System.Security.Claims;
 using Moq;
 using OpenAgent.Contracts.Security;
 using OpenAgent.Router.Models;
@@ -40,6 +44,67 @@ public sealed class AgentVisibilityServiceTests
         clock.Timestamp += 31;
         read.ReturnsAsync(RedisValue.Null);
         Assert.True(await service.IsAgentVisibleToUserAsync("agent", owner));
+    }
+
+    [Theory]
+    [InlineData("t", "u", true)]
+    [InlineData("other", "u", false)]
+    [InlineData("t", "other", false)]
+    public async Task RouterRoleAclUsesOnlyMatchingEngineAssignment(string tenant, string subject, bool matches)
+    {
+        var context = new DefaultHttpContext();
+        context.User = new ClaimsPrincipal(new ClaimsIdentity([
+            new Claim("sub", "u"), new Claim("tid", "t"), new Claim("roles", "Admin"),
+            new Claim("groups", "owners"), new Claim("scope", "agent.admin")], "Bearer"));
+        context.Request.Headers.Authorization = "Bearer test-token";
+        var handler = new RoleHandler(tenant, subject);
+        using var client = new HttpClient(handler);
+        var routes = new Mock<IRouteTable>();
+        routes.Setup(r => r.GetTargetEndpoint("chat")).Returns("https://engine.example");
+        var clients = new Mock<IHttpClientFactory>();
+        clients.Setup(c => c.CreateClient("PlatformRoles")).Returns(client);
+        using var services = new ServiceCollection().AddScoped(_ => new EngineRoleReader(clients.Object, routes.Object))
+            .BuildServiceProvider();
+        context.RequestServices = services;
+        await new JwtUserContextMiddleware(_ => Task.CompletedTask, NullLogger<JwtUserContextMiddleware>.Instance)
+            .InvokeAsync(context);
+        var user = Assert.IsType<AgentUserContext>(context.Items["AgentUserContext"]);
+        Assert.Empty(user.Roles);
+        Assert.Empty(user.Groups);
+        Assert.Empty(user.Claims);
+        Mock<IConnectionMultiplexer> redis = new();
+        Mock<IDatabase> db = new();
+        redis.Setup(r => r.GetDatabase(-1, null)).Returns(db.Object);
+        db.Setup(d => d.StringGetAsync("agent:acl:sales", CommandFlags.None))
+            .ReturnsAsync("""{"AllowedRoles":["Sales"]}""");
+        db.Setup(d => d.StringGetAsync("agent:acl:ops", CommandFlags.None))
+            .ReturnsAsync("""{"AllowedRoles":["Admin"],"AllowedGroups":["owners"]}""");
+        var http = new Mock<IHttpContextAccessor>();
+        http.SetupGet(h => h.HttpContext).Returns(context);
+        AgentVisibilityService service = new(NullLogger<AgentVisibilityService>.Instance, redis.Object, http: http.Object);
+        if (!matches)
+        {
+            await Assert.ThrowsAsync<AgentRoutingException>(() => service.IsAgentVisibleToUserAsync("sales", user));
+            return;
+        }
+        Assert.True(await service.IsAgentVisibleToUserAsync("sales", user));
+        Assert.False(await service.IsAgentVisibleToUserAsync("ops", user));
+        Assert.Equal(1, handler.Calls);
+    }
+
+    private sealed class RoleHandler(string tenant, string subject) : HttpMessageHandler
+    {
+        internal int Calls { get; private set; }
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Calls++;
+            Assert.Equal("/api/v1/agent/current-roles", request.RequestUri!.AbsolutePath);
+            Assert.Equal("Bearer test-token", request.Headers.Authorization?.ToString());
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = JsonContent.Create(new { tenantId = tenant, userId = subject, roles = new[] { "Sales" } })
+            });
+        }
     }
 
     private sealed class TestClock : TimeProvider

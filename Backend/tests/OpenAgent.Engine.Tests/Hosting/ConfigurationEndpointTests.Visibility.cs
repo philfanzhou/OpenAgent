@@ -66,16 +66,21 @@ public partial class ConfigurationEndpointTests
     }
 
     [Theory]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    public async Task ConfigurationWrite_UsesLocalAssignmentRegardlessOfTokenRole(bool tokenAdmin, bool localAdmin)
+    [InlineData(true, false, "GET")]
+    [InlineData(false, true, "GET")]
+    [InlineData(true, false, "PUT")]
+    [InlineData(false, true, "PUT")]
+    [InlineData(true, false, "DELETE")]
+    [InlineData(true, false, "POST")]
+    public async Task ConfigurationAccess_UsesLocalAssignmentRegardlessOfTokenRole(bool tokenAdmin, bool localAdmin, string method)
     {
         SsoIdentity identity = new("https://identity.example", "subject");
         var roles = new Mock<IRoleAccessStore>();
         roles.Setup(store => store.IsAdministratorAsync("t", identity, It.IsAny<CancellationToken>())).ReturnsAsync(localAdmin);
         await using var services = new ServiceCollection().AddSingleton(roles.Object).BuildServiceProvider();
         var context = new DefaultHttpContext { RequestServices = services };
-        context.Request.Method = "PUT";
+        context.Request.Path = "/api/v1/admin/llm/primary";
+        context.Request.Method = method;
         context.User = new(new System.Security.Claims.ClaimsIdentity(tokenAdmin
             ? [new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.Role, "Admin")] : [], "Bearer"));
         context.Features.Set(new AgentRequestFeature("trace", new AgentUserContext
@@ -90,7 +95,7 @@ public partial class ConfigurationEndpointTests
     }
 
     [Fact]
-    public async Task Settings_FilterListsAndDirectReferences_AndProtectWrites()
+    public async Task Settings_NonAdminCannotReadOrWriteConfiguration()
     {
         var roles = new Mock<IRoleAccessStore>();
         roles.Setup(x => x.FindDeniedAgentsAsync("t", null, It.IsAny<string[]>(), It.IsAny<CancellationToken>()))
@@ -124,6 +129,9 @@ public partial class ConfigurationEndpointTests
         app.UseMiddleware<AgentUserContextMiddleware>();
         var group = app.MapGroup("/api/v1/admin").RequireAuthorization().AddEndpointFilter<SettingsAccessFilter>();
         group.MapGet("/agents", () => "unfiltered");
+        group.MapGet("/skills/{id}/source", (string id) => id);
+        group.MapGet("/llm", () => "unfiltered");
+        group.MapGet("/runtimes", () => "unfiltered");
         group.MapGet("/agents/{agentId}", (string agentId) => agentId);
         group.MapGet("/rag", (string agentId) => agentId);
         group.MapMcpConfigurationEndpoints();
@@ -131,13 +139,8 @@ public partial class ConfigurationEndpointTests
         using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single() + "/api/v1/admin/") };
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("agents")).StatusCode);
         client.DefaultRequestHeaders.Add("X-Test-Tenant", "t");
-        Assert.Equal("allowed", Assert.Single((await client.GetFromJsonAsync<AgentSummary[]>("agents"))!).AgentId);
-        Assert.Equal(["allowed", "common", "explicit"],
-            (await client.GetFromJsonAsync<McpServerConfig[]>("mcp"))!.Select(item => item.Name));
-        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("agents/allowed")).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("agents/hidden")).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("rag?agentId=hidden")).StatusCode);
-        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("mcp/hidden/tools")).StatusCode);
+        foreach (string path in new[] { "agents", "agents/allowed", "agents/hidden", "rag?agentId=hidden", "mcp", "mcp/allowed/tools", "skills/sample/source", "llm", "runtimes" })
+            Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(path)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.DeleteAsync("mcp/allowed")).StatusCode);
     }
 }

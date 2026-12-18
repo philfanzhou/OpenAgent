@@ -67,6 +67,32 @@ public class JwtBearerAuthenticationTests
     }
 
     [Fact]
+    public async Task BearerGrantsAreDiscardedAndOnlyAssignedPlatformRoleReachesExecution()
+    {
+        using ServiceProvider provider = CreateProvider();
+        ClaimsPrincipal principal = await AuthenticatePrincipalAsync(provider,
+        [
+            new Claim("roles", "Admin"), new Claim("group", "owners"), new Claim("scope", "agent.admin"),
+            new Claim("permissions", "tool.invoke"), new Claim("preferred_username", "alice")
+        ]);
+        Assert.DoesNotContain(principal.Claims, c => c.Type is "roles" or "group" or "scope" or "permissions");
+        var context = new DefaultHttpContext { User = principal };
+        context.Request.Path = "/api/v1/agent/chat";
+        context.Request.Method = "POST";
+        var roles = new Moq.Mock<IRoleAccessStore>(Moq.MockBehavior.Strict);
+        roles.Setup(r => r.GetAssignedRoleAsync("tenant-1", new SsoIdentity(Issuer, "user-1"), default))
+            .Returns(Task.FromResult<AccessRole?>(new AccessRole(Guid.NewGuid(), "Sales")));
+        AgentUserContextMiddleware middleware = new(
+            _ => Task.CompletedTask, NullLogger<AgentUserContextMiddleware>.Instance, roles.Object);
+        await middleware.InvokeAsync(context);
+        var user = context.GetAgentRequest().User;
+        Assert.Equal("alice", user.Username);
+        Assert.Equal("Sales", Assert.Single(user.Roles));
+        Assert.Empty(user.Groups);
+        Assert.False(user.Claims.ContainsKey("scope"));
+    }
+
+    [Fact]
     public void RoleAccessIdentity_ApiKeyWithSsoClaims_IsNotAnSsoIdentity()
     {
         ClaimsPrincipal principal = new(new ClaimsIdentity(

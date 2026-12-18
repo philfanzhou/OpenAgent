@@ -43,7 +43,7 @@ internal static class AgentConfigurationEndpoints
             .ListAgentsAsync(tenantId, cancellationToken)
             .ConfigureAwait(false);
         IReadOnlyList<string> denied = await roles.FindDeniedAgentsAsync(
-            tenantId, context.GetAgentRequest().User.SsoIdentity, agents.Select(agent => agent.AgentId).ToArray(),
+            tenantId, context.GetAgentRequest().User.PlatformIdentity, agents.Select(agent => agent.AgentId).ToArray(),
             cancellationToken).ConfigureAwait(false);
         HashSet<string> deniedIds = [.. denied];
         return TypedResults.Ok<IReadOnlyList<AgentSummary>>(agents.Where(agent => !deniedIds.Contains(agent.AgentId)).ToArray());
@@ -165,7 +165,7 @@ internal static class AgentConfigurationEndpoints
         string agentId,
         CancellationToken cancellationToken) =>
         (await roles.FindDeniedAgentsAsync(
-            tenantId, context.GetAgentRequest().User.SsoIdentity, [agentId], cancellationToken).ConfigureAwait(false))
+            tenantId, context.GetAgentRequest().User.PlatformIdentity, [agentId], cancellationToken).ConfigureAwait(false))
         .Count > 0;
 
     private static ProblemHttpResult AgentNotFound(HttpContext context, string agentId) =>

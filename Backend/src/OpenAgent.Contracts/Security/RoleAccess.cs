@@ -44,6 +44,9 @@ public interface IRoleAccessStore
     Task<bool> RegisterSsoUserAsync(string tenantId, SsoIdentity identity, string username, string? email = null,
         CancellationToken cancellationToken = default);
 
+    Task<AccessRole?> GetAssignedRoleAsync(string tenantId, SsoIdentity identity,
+        CancellationToken cancellationToken = default);
+
     Task<bool> IsAdministratorAsync(string tenantId, SsoIdentity identity,
         CancellationToken cancellationToken = default);
 

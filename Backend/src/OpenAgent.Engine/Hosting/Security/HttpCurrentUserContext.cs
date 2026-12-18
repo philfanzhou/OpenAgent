@@ -40,7 +40,7 @@ internal sealed class HttpCurrentUserContext : ICurrentUserContext, ICurrentUser
         _executionUser?.IsAuthenticated ?? Principal?.Identity?.IsAuthenticated ?? false;
 
     public IReadOnlyList<string> Roles =>
-        _executionUser?.Roles ?? AgentRoleClaims.Read(Principal);
+        _executionUser?.Roles ?? _accessor.HttpContext?.Features.Get<IAgentUserContext>()?.Roles ?? [];
 
     public bool IsInRole(string role) =>
         Roles.Contains(role, StringComparer.OrdinalIgnoreCase);
