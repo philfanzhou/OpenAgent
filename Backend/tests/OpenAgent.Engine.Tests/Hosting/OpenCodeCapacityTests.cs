@@ -67,7 +67,8 @@ public sealed class OpenCodeCapacityTests
                     Assert.Equal(user, (await host.Store.GetRecordAsync("tenant-1", id))?.UserId);
                 }));
                 long elapsedMs = burst.ElapsedMilliseconds;
-                await Task.Delay(TimeSpan.FromSeconds(22), deadline.Token);
+                deadline.Token.ThrowIfCancellationRequested();
+                await Task.Delay(TimeSpan.FromSeconds(22));
                 var idle = await SampleAsync();
                 await File.AppendAllTextAsync(output, JsonSerializer.Serialize(new { at = DateTimeOffset.UtcNow, round, elapsedMs, idle }) + "\n");
                 Assert.Equal(0, idle.OpenCodeProcesses);
