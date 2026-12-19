@@ -79,6 +79,21 @@ RuntimeAgentExecutor.ExecuteStreamingAsync
 - 流式路径由共享中间件在响应已开始时写 error/done，未开始时返回 ProblemDetails；HTTP 状态码映射属宿主层。
 - 预算按字符计（≈4 字符/token），非精确 token 计数。
 
+## 多人运行风险与验证
+
+参考 Paperclip 的[执行租约](https://github.com/paperclipai/paperclip/blob/7605645b5c4d176f103e28c586466f4704cf080a/server/src/services/native-runtime/native-execution-lease.ts)和[故障恢复](https://github.com/paperclipai/paperclip/blob/7605645b5c4d176f103e28c586466f4704cf080a/server/src/services/heartbeat/recovery.ts)，分别判断节点是否可达、谁有权执行、外部操作是否完成。当前 Engine 只能凭心跳判断近期是否可达。引入自动接管前，须让旧执行者在租约失效时停止，并在提交和外部写入时校验所有权。
+
+| 风险 | 影响与当前处理 | 放量前验证 |
+|---|---|---|
+| 高 · 分区和重放 | 心跳过期时旧进程可能仍在调用工具。结果未知时先查下游回执，禁止据此自动重试。 | 执行中断开 Redis 超过 30 秒再恢复，核对同一轮次只写入一次。 |
+| 高 · 主机资源耗尽 | 准入只限制本机轮次，保活进程和工具子进程仍占内存。 | 在目标容器混跑短对话和重工具，记录峰值内存、OOM、取消后残留和其他账号的等待 P95。用[压测](../operations/load-testing.md)校准每台主机。 |
+| 高 · 跨账号数据暴露 | 会话归属检查无法隔离同一系统身份能读取的本地文件。 | 双账号在独立沙箱内交叉验证工作区、凭据、工具令牌和历史。无法隔离时关闭不可信原生工具。 |
+| 中 · 热点账号 | 多个 Engine 的本机配额可叠加。路由心跳有延迟，亲和会话仍可能落到繁忙节点。 | 双节点让单账号持续发起新会话，同时测其他账号排队、429 比例和取消释放。 |
+
+### 跨 Engine 任务状态
+
+启用 Redis 会话缓存后，同一部署的 Engine 需共用 PostgreSQL 和 Redis。任务列表先按身份筛选数据库记录，再查询本机没有的未结束轮次。执行节点每三秒刷新存活信号，三十秒过期。停止请求只写已存在的信号，由执行节点按租户、账号、会话、轮次四项匹配并取消。requested 仅表示收到请求，最终状态以任务记录为准。未启用 Redis 时保持单节点行为。信号过期不触发接管或重放，网络分区时可能暂时显示中断。此机制不转发 SSE 和审批。
+
 ## 验证入口
 
 | 场景 | 对应测试目录/文件（Backend/tests/ 下） |
@@ -98,7 +113,3 @@ RuntimeAgentExecutor.ExecuteStreamingAsync
 - HTTP 错误：Backend/src/OpenAgent.Engine/Hosting/Errors/AgentExceptionHandling.cs。
 - 工具隔离与预算：Backend/src/OpenAgent.Application/Tooling/Invocation/（IsolatedToolFunction、ToolResultBudgets、AgentExecutionOptions）。
 - 契约：Backend/src/OpenAgent.Contracts/Security/Exceptions.cs、Requests/AgentErrorCode.cs、Capabilities/ToolResult.cs。
-
-### 跨 Engine 任务状态
-
-启用 Redis 会话缓存后，同一部署的 Engine 需共用 PostgreSQL 和 Redis。任务列表先按身份筛选数据库记录，再查询本机没有的未结束轮次。执行节点每三秒刷新存活信号，三十秒过期。停止请求只写已存在的信号，由执行节点按租户、账号、会话、轮次四项匹配并取消。requested 仅表示收到请求，最终状态以任务记录为准。未启用 Redis 时保持单节点行为。信号过期不触发接管或重放，网络分区时可能暂时显示中断。此机制不转发 SSE 和审批。
