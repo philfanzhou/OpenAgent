@@ -11,9 +11,8 @@ namespace OpenAgent.Application.Runtime;
 /// 事件（Engine 的 StreamingPayloadFactory），也随失败消息持久化进
 /// <see cref="ConversationMessageMetadata.Error"/>——否则错误只存在于一次流式
 /// 事件里，前端刷新后只剩"响应未完成"占位，用户无从得知真实原因。
-/// 输出绝不包含 provider 原始错误体（可能携带账户标识或密钥材料），只保留
-/// 括号形态解析出的错误码摘要；Runtime 侧已分类的 <see cref="AgentException"/>
-/// 按错误码给出标题，其 Message 由 OpenCodeErrorClassifier 保证为脱敏模板。
+/// 上下文超限只显示状态码和错误类型，其他 provider 错误还会显示括号内的详情。
+/// Runtime 已分类的 <see cref="AgentException"/> 由 OpenCodeErrorClassifier 提供脱敏模板。
 /// </summary>
 public static class ExecutionFailureDescriptor
 {
@@ -80,7 +79,7 @@ public static class ExecutionFailureDescriptor
     /// <summary>
     /// 失败原因的持久化形态：上下文超限给出精确可执行建议，Runtime 已分类的
     /// AgentException 按错误码给标题（Message 即脱敏详情），其余 provider 错误
-    /// 给脱敏摘要，未知异常给通用文案（原文不透出）。取消返回 null（正常路径）。
+    /// 按括号格式提取错误信息，未知异常给通用文案（原文不透出）。取消返回 null（正常路径）。
     /// </summary>
     public static MessageErrorMetadata? Describe(Exception exception, string? traceId = null)
     {
@@ -123,30 +122,30 @@ public static class ExecutionFailureDescriptor
 
     public static string BuildContextOverflowDetail(int? status, string? message)
     {
-        string core = status is int value ? $"（{ProviderCore(value, message)}）" : string.Empty;
+        string core = status is int value
+            ? $"（{FormatProviderStatus(value, ParseProviderError(message).Type)}）"
+            : string.Empty;
         return $"请求内容超出当前模型的上下文窗口上限{core}。请开启新会话，或精简历史消息与附件后重试。";
     }
 
     /// <summary>
-    /// provider 错误的脱敏摘要："HTTP {status}" 或 "HTTP {status} · {type}"。
-    /// type 取错误消息最后一对括号内 "Type: Detail" 形态的 Type 部分；
-    /// 解析不出时只保留状态码，原始错误体绝不透出。
+    /// 从最后一对括号提取错误类型和可选详情，缺少详情时给出重试提示。
     /// </summary>
     public static string FormatProviderError(int status, string? message)
     {
-        (string type, string detail) = ParseParenthetical(message);
-        string core = ProviderCore(status, message);
+        (string type, string detail) = ParseProviderError(message);
+        string core = FormatProviderStatus(status, type);
         return string.IsNullOrWhiteSpace(detail)
             ? $"模型服务返回错误（{core}）。请检查模型配置后重试。"
             : $"模型服务返回错误（{core}）：{detail}";
     }
 
-    private static string ProviderCore(int status, string? message) =>
-        ParseParenthetical(message).Type is { Length: > 0 } type
+    private static string FormatProviderStatus(int status, string type) =>
+        type.Length > 0
             ? $"HTTP {status} · {type}"
             : $"HTTP {status}";
 
-    private static (string Type, string Detail) ParseParenthetical(string? message)
+    private static (string Type, string Detail) ParseProviderError(string? message)
     {
         if (string.IsNullOrWhiteSpace(message))
         {

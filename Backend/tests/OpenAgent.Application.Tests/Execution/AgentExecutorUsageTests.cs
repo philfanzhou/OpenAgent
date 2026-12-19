@@ -52,7 +52,9 @@ public class AgentExecutorUsageTests
         Assert.Empty(saved.CompactedMessages);
         Assert.Contains(record.Messages, message => message.Role == "user");
         Assert.Contains(record.Messages, message => message.Role == "assistant" && message.Content == "answer");
-        Assert.Equal(record.Messages, ConversationSessionStore.ResolveModelHistory(record));
+        ConversationSession session = ConversationSessionStore.BuildSession(record);
+        Assert.Empty(session.ContextGeneration);
+        Assert.Equal(record.Messages, session.History);
     }
 
     [Theory]
