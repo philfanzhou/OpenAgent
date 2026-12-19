@@ -123,7 +123,7 @@ internal static class ConversationEndpoints
         CancellationToken cancellationToken = default,
         [FromServices] IConversationTurnJournal? journal = null)
     {
-        var access = await FindOwnedAsync(queryService, runs, context, conversationId, cancellationToken)
+        var access = await FindOwnedAsync(queryService, runs, context, conversationId, cancellationToken, includeHistory: true)
             .ConfigureAwait(false);
         if (access.Failure != null)
             return access.Failure;
@@ -196,7 +196,7 @@ internal static class ConversationEndpoints
 
         if (run.Completion.IsCompleted)
         {
-            var finalized = await FindOwnedAsync(queryService, runs, context, conversationId, cancellationToken)
+            var finalized = await FindOwnedAsync(queryService, runs, context, conversationId, cancellationToken, includeHistory: true)
                 .ConfigureAwait(false);
             if (finalized.Failure != null) return finalized.Failure;
             if (finalized.Run == null) return TypedResults.Ok(WithTurns(finalized.Record!, false));
@@ -287,30 +287,44 @@ internal static class ConversationEndpoints
         ConversationRunRegistry runs,
         HttpContext context,
         string conversationId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool includeHistory = false)
     {
         string tenantId = AgentEndpointRequestMapper.RequireTenant(context);
+
+        async Task<(ConversationHeader? Header, ConversationRecord? Record)> ReadAsync()
+        {
+            if (!includeHistory)
+            {
+                return (await queryService.GetHeaderAsync(tenantId, conversationId, cancellationToken)
+                    .ConfigureAwait(false), null);
+            }
+
+            ConversationRecord? history = await queryService.GetRecordAsync(
+                tenantId, conversationId, cancellationToken).ConfigureAwait(false);
+            return (ConversationHeader.FromRecord(history), history);
+        }
+
         ConversationRun? observedRun = runs.Find(tenantId, conversationId);
-        ConversationRecord? record = await queryService.GetRecordAsync(
-            tenantId, conversationId, cancellationToken).ConfigureAwait(false);
+        var (header, record) = await ReadAsync().ConfigureAwait(false);
         ConversationRun? run = runs.Find(tenantId, conversationId);
         if (observedRun != null && run == null)
         {
-            record = await queryService.GetRecordAsync(tenantId, conversationId, cancellationToken)
-                .ConfigureAwait(false);
+            (header, record) = await ReadAsync().ConfigureAwait(false);
         }
-        if ((record == null && run == null)
-            || record is { IsDeletedByUser: true }
-            || (record != null && record.Type != ConversationType.User)
+        if ((header == null && run == null)
+            || (header != null && header.ConversationId != conversationId)
+            || header is { IsDeletedByUser: true }
+            || (header != null && header.Type != ConversationType.User)
             || (run != null && run.Request.ConversationType != ConversationType.User))
         {
             return (null, null, TypedResults.NotFound());
         }
 
         string userId = context.GetAgentRequest().User.UserId;
-        if ((record != null
-                && (!string.Equals(record.TenantId, tenantId, StringComparison.Ordinal)
-                    || !string.Equals(record.UserId, userId, StringComparison.Ordinal)))
+        if ((header != null
+                && (!string.Equals(header.TenantId, tenantId, StringComparison.Ordinal)
+                    || !string.Equals(header.UserId, userId, StringComparison.Ordinal)))
             || (run != null
                 && (!string.Equals(run.User.TenantId, tenantId, StringComparison.Ordinal)
                     || !string.Equals(run.User.UserId, userId, StringComparison.Ordinal))))
@@ -331,11 +345,11 @@ internal static class ConversationEndpoints
         CancellationToken cancellationToken = default)
     {
         string tenantId = AgentEndpointRequestMapper.RequireTenant(context);
-        ConversationRecord? record = await queryService.GetRecordAsync(
+        ConversationHeader? record = await queryService.GetHeaderAsync(
             tenantId,
             conversationId,
             cancellationToken).ConfigureAwait(false);
-        if (record == null || record.IsDeletedByUser || record.Type != ConversationType.User)
+        if (record == null || record.ConversationId != conversationId || record.IsDeletedByUser || record.Type != ConversationType.User)
             return TypedResults.NotFound();
 
         string userId = context.GetAgentRequest().User.UserId;
