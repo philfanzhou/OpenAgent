@@ -1,3 +1,4 @@
+using Moq;
 using OpenAgent.Application.Approvals;
 using OpenAgent.Contracts.Approvals;
 using Xunit;
@@ -14,6 +15,42 @@ public sealed class ToolApprovalServiceTests
         tenantId, userId, "conversation-1", "trace-1", toolName, "call-1",
         """{"to":["a@example.com"],"subject":"hi"}""",
         timeout ?? TimeSpan.FromMinutes(5));
+
+    [Theory]
+    [InlineData(true, ToolApprovalState.Approved)]
+    [InlineData(false, ToolApprovalState.Denied)]
+    public async Task AwaitAsync_ObservesEarlyDecisionExactlyOnce(bool approved, ToolApprovalState expected)
+    {
+        ToolApprovalService service = new();
+        ToolApprovalRecord record = await service.OpenAsync(Request());
+        await service.DecideAsync("tenant-1", record.ApprovalId, approved, "user-1");
+
+        ToolApprovalOutcome outcome = await service.AwaitAsync(record.ApprovalId, TimeSpan.FromSeconds(1));
+
+        Assert.Equal(expected, outcome.State);
+        Assert.Equal(expected, outcome.Record.State);
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            service.AwaitAsync(record.ApprovalId, TimeSpan.FromSeconds(1)));
+    }
+
+    [Fact]
+    public async Task DecideAsync_LostUpdate_UsesCommittedDecisionForWaiter()
+    {
+        var store = new Mock<IToolApprovalStore>();
+        store.Setup(s => s.CreateAsync(It.IsAny<ToolApprovalRecord>(), default))
+            .ReturnsAsync((ToolApprovalRecord row, CancellationToken _) => row);
+        ToolApprovalService service = new(store.Object);
+        ToolApprovalRecord record = await service.OpenAsync(Request());
+        store.Setup(s => s.GetAsync("tenant-1", record.ApprovalId, default))
+            .ReturnsAsync(record with { State = ToolApprovalState.Denied });
+        Task<ToolApprovalOutcome> waiting = service.AwaitAsync(record.ApprovalId, TimeSpan.FromSeconds(1));
+
+        var result = await service.DecideAsync("tenant-1", record.ApprovalId, true, "user-1");
+
+        Assert.False(result!.Applied);
+        Assert.Equal(ToolApprovalState.Denied, result.Approval.State);
+        Assert.Equal(ToolApprovalState.Denied, (await waiting).State);
+    }
 
     [Fact]
     public async Task DecideAsync_Approve_ReleasesWaiterWithApproved()
