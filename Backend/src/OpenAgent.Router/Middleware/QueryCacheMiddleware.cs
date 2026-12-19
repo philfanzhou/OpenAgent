@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Text.Json;
 using OpenAgent.Contracts.Security;
 using OpenAgent.Router.Observability;
 using OpenAgent.Router.Options;
@@ -11,8 +10,6 @@ internal sealed class QueryCacheMiddleware(
     ILogger<QueryCacheMiddleware> logger,
     RouterCacheSettings settings)
 {
-    internal const string QueryItemKey = "RouterQuery";
-
     public async Task InvokeAsync(
         HttpContext context,
         IAgentUserContext userContext,
@@ -35,7 +32,6 @@ internal sealed class QueryCacheMiddleware(
             return;
         }
 
-        context.Items[QueryItemKey] = ExtractQuery(snapshot.CanonicalBody);
         string? tenantId = userContext.TenantId;
         string route = RouterCacheKeyFactory.GetRouteIdentity(context.Request);
         string requestDigest = RouterCacheKeyFactory.GetRequestDigest(context.Request, snapshot);
@@ -60,7 +56,7 @@ internal sealed class QueryCacheMiddleware(
                     context.Request.Headers["X-Conversation-Id"].FirstOrDefault(),
                     Activity.Current?.Id ?? context.TraceIdentifier);
                 RouterMeter.RecordCacheHit("query");
-                await ReplayAsync(context, cached).ConfigureAwait(false);
+                await cached.ReplayAsync(context).ConfigureAwait(false);
                 return;
             }
         }
@@ -108,28 +104,5 @@ internal sealed class QueryCacheMiddleware(
                 RouterLog.QueryCacheFailed(logger, exception, route);
             }
         }
-    }
-
-    internal static string ExtractQuery(byte[] canonicalBody)
-    {
-        using JsonDocument json = JsonDocument.Parse(canonicalBody);
-        if (json.RootElement.TryGetProperty("query", out JsonElement query))
-        {
-            return query.GetString() ?? string.Empty;
-        }
-
-        return json.RootElement.TryGetProperty("message", out JsonElement message)
-            ? message.GetString() ?? string.Empty
-            : string.Empty;
-    }
-
-    private static async Task ReplayAsync(HttpContext context, CachedResponse response)
-    {
-        context.Response.StatusCode = response.StatusCode;
-        context.Response.ContentType = response.ContentType;
-        context.Response.ContentLength = response.Body.Length;
-        await context.Response.Body.WriteAsync(
-            response.Body,
-            context.RequestAborted).ConfigureAwait(false);
     }
 }
