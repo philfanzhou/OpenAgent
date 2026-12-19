@@ -24,10 +24,30 @@ jobs:
           fi
           echo "OPENCODE_VERSION=$version" >> "$GITHUB_ENV"
 
-      - name: Run real OpenCode regression inside image build
+      - name: Run real OpenCode and scenario regression inside image build
+        # Pinned OpenCode (Backend/opencode.version) and Pi ACP (Dockerfile pi stage) run the existing
+        # Runtime.Tests and OpenCodeSseTests plus every numbered scenario in required mode:
+        # a failed, skipped or never-executed required scenario fails the build. No paid model is called.
         run: |
           docker build \
             --build-arg OPENCODE_VERSION="$OPENCODE_VERSION" \
             --target runtime-tests \
+            --tag "openagent-runtime-tests:${GITHUB_RUN_ID}" \
             --file Backend/src/OpenAgent.Engine.Host/Dockerfile \
             .
+
+      - name: Export TRX and scenario summary from the test image
+        run: |
+          container="$(docker create "openagent-runtime-tests:${GITHUB_RUN_ID}")"
+          docker cp "$container:/tmp/sse-results" ./runtime-results
+          docker rm "$container"
+          ls -la runtime-results
+          cat runtime-results/summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload OpenCode runtime test results
+        uses: actions/upload-artifact@v4
+        with:
+          name: opencode-runtime-results
+          path: runtime-results
+          if-no-files-found: error
+          retention-days: 14

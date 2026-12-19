@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using OpenAgent.Contracts.Files;
 using OpenAgent.Contracts.Requests;
 using OpenAgent.Contracts.Security;
@@ -9,14 +10,14 @@ namespace OpenAgent.Capabilities.Tests.TestDoubles;
 /// </summary>
 internal sealed class RecordingFileAssetRepository : IFileAssetRepository
 {
-    public Dictionary<string, FileAsset> Assets { get; } = [];
+    public ConcurrentDictionary<string, FileAsset> Assets { get; } = new(StringComparer.Ordinal);
     public HashSet<string> References { get; } = new(StringComparer.Ordinal);
     public Exception? ReferenceFailure { get; set; }
     public int? LastOutputCandidateLimit { get; private set; }
 
     public Task CreateAsync(FileAsset asset, CancellationToken cancellationToken)
     {
-        Assets.Add(asset.FileId, asset);
+        if (!Assets.TryAdd(asset.FileId, asset)) throw new ArgumentException("Duplicate file ID.", nameof(asset));
         return Task.CompletedTask;
     }
 
@@ -33,7 +34,7 @@ internal sealed class RecordingFileAssetRepository : IFileAssetRepository
         string conversationId,
         CancellationToken cancellationToken) =>
         Task.FromResult<IReadOnlyList<FileAsset>>(Assets.Values
-            .Where(asset => References.Contains($"{conversationId}:{asset.FileId}"))
+            .Where(asset => HasReference($"{conversationId}:{asset.FileId}"))
             .ToArray());
 
     public Task<IReadOnlyList<FileAsset>> ListRecentOutputsAsync(
@@ -41,7 +42,7 @@ internal sealed class RecordingFileAssetRepository : IFileAssetRepository
     {
         LastOutputCandidateLimit = limit;
         return Task.FromResult<IReadOnlyList<FileAsset>>(Assets.Values.Where(asset => asset.TenantId == tenantId && asset.OwnerUserId == userId
-            && asset.State == FileAssetState.Ready && asset.RuntimeOutputPath != null && References.Contains($"{conversationId}:{asset.FileId}"))
+            && asset.State == FileAssetState.Ready && asset.RuntimeOutputPath != null && HasReference($"{conversationId}:{asset.FileId}"))
             .OrderByDescending(asset => asset.CreatedAt).ThenByDescending(asset => asset.FileId, StringComparer.Ordinal).Take(limit).ToArray());
     }
 
@@ -55,18 +56,29 @@ internal sealed class RecordingFileAssetRepository : IFileAssetRepository
         {
             return Task.FromException(ReferenceFailure);
         }
-        foreach (string fileId in fileIds)
+        lock (References)
         {
-            References.Add($"{conversationId}:{fileId}");
+            foreach (string fileId in fileIds)
+            {
+                References.Add($"{conversationId}:{fileId}");
+            }
         }
         return Task.CompletedTask;
+    }
+
+    private bool HasReference(string key)
+    {
+        lock (References)
+        {
+            return References.Contains(key);
+        }
     }
 
     public Task<bool> IsReferencedAsync(
         string conversationId,
         string fileId,
         CancellationToken cancellationToken) =>
-        Task.FromResult(References.Contains($"{conversationId}:{fileId}"));
+        Task.FromResult(HasReference($"{conversationId}:{fileId}"));
 }
 
 /// <summary>

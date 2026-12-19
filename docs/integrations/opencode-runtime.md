@@ -129,6 +129,7 @@ Runtime 在独立设置页保存 ID、名称、Provider 和单轮时限，存入
 
 - 每轮使用 `session/resume` 重新连接 MCP 并轮换 bearer；空闲期旧凭证无效，不长期保留请求作用域或工具回调。该方案沿用现有 SDK，不新增工具代理、常驻事件消费者或分布式 session 服务。
 - 工具 schema、平台历史版本、旧有效压缩投影代次变化时重建原生 session。启动配置、Skill 内容或归属变化时换新进程/工作区。自定义上下文 Provider 仍使用完整历史的新会话路径。
+- OpenCode 2.x 的 `opencode/retry` 通知指示 `provider.transport` 时，同一模型步骤尚未输出正文可继续重试。正文已经通过 SSE 发出则以 `LlmConnectionFailed` 结束，保留失败轮次的已发片段，防止两次回答拼接。工具结果开始新的模型步骤。该行为依赖运行时提供重试通知。
 - 追加发生版本冲突重试或幂等去重时不签发续用检查点；平台落库失败、未确认取消或消费者中断时销毁进程。已提交成功后的清理错误不会把持久化记录重新写成失败。
 - 存储版本与检查点保存在受控原生状态目录中，跨进程恢复要求目录仍可访问；它不构成 Worker 分布式故障迁移或 fencing 协议。恢复不可用时从平台历史重建，不自动重放有副作用的工具。
 
@@ -180,7 +181,7 @@ dotnet test Backend/tests/OpenAgent.Runtime.Tests
 dotnet test Backend/tests/OpenAgent.Engine.Tests --filter FullyQualifiedName~OpenCodeSseTests
 ```
 
-测试启动临时 Kestrel 模型服务，使用假 key 与确定性响应，覆盖中文/历史、平台工具回喂、取消、错误脱敏，以及 HTTP/SSE → 会话保存 → 续聊。未设置变量时显式跳过真实进程场景，普通边界测试继续运行；不依赖 PostgreSQL/Redis/外部模型账户。
+测试启动临时 Kestrel 模型服务，使用假 key 与确定性响应，覆盖中文/历史、平台工具回喂、取消、错误脱敏，以及 HTTP/SSE → 会话保存 → 续聊。未设置变量时显式跳过真实进程场景，普通边界测试继续运行；不依赖 PostgreSQL/Redis/外部模型账户。`OpenCodeSseTests` 同时承载按权限、模型、Skill、MCP、RAG、文件、会话与组合分类的编号场景，分类运行、必测门禁与覆盖矩阵见 [场景回归测试](../operations/scenario-regression.md)。
 
 Linux 可通过 Dockerfile 的独立测试阶段复现相同链路：
 

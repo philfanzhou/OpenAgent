@@ -9,3 +9,4 @@
 | [本机预览](local-preview.md) | 原生 PostgreSQL、磁盘文件持久化与独立 Runtime 设置 |
 | [并行预览](local-preview.md#并行预览实例) | 多 worktree 并行时的独立预览实例 |
 | [压测工具](load-testing.md) | 隔离压测栈、负载发生器与模型桩，评分卡与镜像对比 |
+| [场景回归测试](scenario-regression.md) | 130 个逻辑场景的覆盖矩阵、分类运行、必测门禁与 TRX 汇总 |

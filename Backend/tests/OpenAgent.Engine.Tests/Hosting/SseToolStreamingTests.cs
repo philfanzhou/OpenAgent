@@ -193,7 +193,7 @@ public sealed class SseToolStreamingTests
             entry.Category.Contains("AgentExceptionHandler", StringComparison.Ordinal));
     }
 
-    internal sealed record CapturedLog(LogLevel Level, EventId EventId, string Category, string Message);
+    internal sealed record CapturedLog(LogLevel Level, EventId EventId, string Category, string Message, string? StackTrace);
 
     internal sealed class CapturingLoggerProvider : ILoggerProvider
     {
@@ -226,7 +226,8 @@ public sealed class SseToolStreamingTests
                     logLevel,
                     eventId,
                     category,
-                    formatter(state, exception)));
+                    formatter(state, exception),
+                    logLevel >= LogLevel.Warning ? exception?.StackTrace : null));
         }
     }
 
@@ -400,7 +401,7 @@ public sealed class SseToolStreamingTests
             return ParseSse(body);
         }
 
-        private static List<(string Event, JsonElement Data)> ParseSse(string body)
+        internal static List<(string Event, JsonElement Data)> ParseSse(string body)
         {
             var frames = new List<(string Event, JsonElement Data)>();
             string? currentEvent = null;
