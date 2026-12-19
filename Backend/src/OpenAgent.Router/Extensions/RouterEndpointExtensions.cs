@@ -20,8 +20,7 @@ public static class RouterEndpointExtensions
             IRouteTable routeTable,
             ILogger<Program> logger) =>
             GatewayProxyHandler.HandleAsync(
-                context, forwarder, userContext, routeTable, logger, httpClient, requestConfig,
-                requireAuthentication: true);
+                context, forwarder, userContext, routeTable, logger, httpClient, requestConfig);
 
         app.MapPost("/api/v1/agent/chat/{*action}", (
             string? action,
@@ -37,47 +36,35 @@ public static class RouterEndpointExtensions
             .WithName("RouterChat")
             .WithTags("Chat");
 
-        app.MapGet("/api/v1/agent/agents", (
+        static Task<IResult> ListAgentsAsync(
             IAgentCatalogService catalog,
             IAgentUserContext userContext,
             HttpContext context,
             CancellationToken cancellationToken) =>
-            AgentCatalogEndpointHandler.HandleAsync(
-                catalog,
-                userContext,
-                context,
-                cancellationToken))
+            AgentCatalogEndpointHandler.HandleAsync(catalog, userContext, context, cancellationToken);
+
+        app.MapGet("/api/v1/agent/agents", ListAgentsAsync)
             .WithName("RouterListAgents")
             .WithTags("Agent Catalog");
-        // Compatibility alias retained for clients that predate /api/v1/agent/agents;
-        // hidden from OpenAPI docs to avoid a duplicate operation.
-        app.MapGet("/api/v1/agents", (
-            IAgentCatalogService catalog,
-            IAgentUserContext userContext,
-            HttpContext context,
-            CancellationToken cancellationToken) =>
-            AgentCatalogEndpointHandler.HandleAsync(
-                catalog,
-                userContext,
-                context,
-                cancellationToken))
+        // Keep the legacy alias out of OpenAPI to avoid a duplicate operation.
+        app.MapGet("/api/v1/agents", ListAgentsAsync)
             .ExcludeFromDescription();
+
         app.MapGet("/api/v1/agent/conversations", (
             HttpContext context, IHttpForwarder forwarder, IAgentUserContext userContext,
             IRouteTable routeTable, ILogger<Program> logger, int skip = 0, int take = 20) =>
-            GetEndpointHandler.HandleAsync(
+            GatewayProxyHandler.HandleAsync(
                 context, forwarder, userContext, routeTable, logger, httpClient, requestConfig,
-                $"/api/v1/agent/conversations?skip={skip}&take={take}", conversationIdFromHeader: true))
+                conversationQueryPath: $"/api/v1/agent/conversations?skip={skip}&take={take}"))
             .WithName("RouterListConversations")
             .WithTags("Conversations");
         app.MapGet("/api/v1/agent/conversations/search", (
             HttpContext context, IHttpForwarder forwarder, IAgentUserContext userContext,
             IRouteTable routeTable, ILogger<Program> logger,
             string keyword = "", int skip = 0, int take = 20) =>
-            GetEndpointHandler.HandleAsync(
+            GatewayProxyHandler.HandleAsync(
                 context, forwarder, userContext, routeTable, logger, httpClient, requestConfig,
-                $"/api/v1/agent/conversations/search?keyword={Uri.EscapeDataString(keyword)}&skip={skip}&take={take}",
-                conversationIdFromHeader: true))
+                conversationQueryPath: $"/api/v1/agent/conversations/search?keyword={Uri.EscapeDataString(keyword)}&skip={skip}&take={take}"))
             .WithName("RouterSearchConversations")
             .WithTags("Conversations");
         app.MapMethods(
@@ -101,8 +88,7 @@ public static class RouterEndpointExtensions
                     routeTable,
                     logger,
                     httpClient,
-                    streamingRequestConfig,
-                    requireAuthentication: true))
+                    streamingRequestConfig))
             .WithName("RouterResumeConversationStream")
             .WithTags("Conversations");
         app.MapPost(

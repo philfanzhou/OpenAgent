@@ -16,38 +16,39 @@ internal static class GatewayProxyHandler
         ILogger logger,
         HttpMessageInvoker httpClient,
         ForwarderRequestConfig requestConfig,
-        bool requireAuthentication)
+        string? conversationQueryPath = null)
     {
-        if (requireAuthentication && !userContext.IsAuthenticated)
+        if (userContext == null || !userContext.IsAuthenticated)
         {
             return TypedResults.Problem(AgentProblemDetails.AuthenticationRequired(
                 "Authentication is required.", context));
         }
 
-        string? tenantId = userContext.IsAuthenticated
-            ? userContext.TenantId
-            : null;
-        string? conversationId = userContext.IsAuthenticated
-            ? context.Request.RouteValues["conversationId"]?.ToString()
-                ?? context.Request.Headers["X-Conversation-Id"].FirstOrDefault()
-            : null;
-        string? targetEndpoint = routeTable.GetTargetEndpoint(
-            "chat",
-            tenantId,
-            conversationId);
-        if (string.IsNullOrWhiteSpace(targetEndpoint))
+        string? tenantId = userContext.TenantId;
+        string? headerId = context.Request.Headers["X-Conversation-Id"].FirstOrDefault();
+        string? targetEndpoint;
+        if (conversationQueryPath is not null)
         {
-            return TypedResults.Problem(AgentProblemDetails.Create(
-                $"{AgentProblemDetails.TypePrefix}/no-engine-available",
-                "NoEngineAvailable",
-                StatusCodes.Status503ServiceUnavailable,
-                "No Engine is available to serve this request.",
-                context.Request.Path,
-                AgentProblemDetails.ResolveTraceId(context),
-                ("errorCode", (int)AgentErrorCode.DependencyUnavailable)));
+            targetEndpoint = routeTable.GetTargetEndpoint("chat", tenantId, headerId);
+            if (string.IsNullOrEmpty(targetEndpoint))
+            {
+                return ServiceUnavailable(context, "no-engine-available", "NoEngineAvailable",
+                    "Unable to determine a target Engine endpoint for this request.");
+            }
+        }
+        else
+        {
+            string? conversationId = context.Request.RouteValues["conversationId"]?.ToString() ?? headerId;
+            targetEndpoint = routeTable.GetTargetEndpoint("chat", tenantId, conversationId);
+            if (string.IsNullOrWhiteSpace(targetEndpoint))
+            {
+                return ServiceUnavailable(context, "no-engine-available", "NoEngineAvailable",
+                    "No Engine is available to serve this request.");
+            }
         }
 
-        string targetUrl = $"{targetEndpoint.TrimEnd('/')}{context.Request.Path}{context.Request.QueryString}";
+        string pathAndQuery = conversationQueryPath ?? $"{context.Request.Path}{context.Request.QueryString}";
+        string targetUrl = $"{targetEndpoint.TrimEnd('/')}{pathAndQuery}";
         string traceId = AgentProblemDetails.ResolveTraceId(context);
         ForwarderError error;
         try
@@ -57,8 +58,14 @@ internal static class GatewayProxyHandler
                 targetEndpoint,
                 httpClient,
                 requestConfig,
-                (_, proxyRequest) => ForwardingContextBuilder.ApplyAsync(
-                    proxyRequest, new Uri(targetUrl), traceId)).ConfigureAwait(false);
+                (_, proxyRequest) =>
+                {
+                    if (conversationQueryPath is not null)
+                    {
+                        proxyRequest.Method = HttpMethod.Get;
+                    }
+                    return ForwardingContextBuilder.ApplyAsync(proxyRequest, new Uri(targetUrl), traceId);
+                }).ConfigureAwait(false);
         }
         catch
         {
@@ -79,20 +86,24 @@ internal static class GatewayProxyHandler
             logger,
             context.GetForwarderErrorFeature()?.Exception,
             error,
-            context.Request.Path,
+            conversationQueryPath ?? context.Request.Path.ToString(),
             targetEndpoint,
             targetUrl,
             userContext.UserId,
             tenantId,
             traceId);
         RouterMeter.RecordForwardingFailure("other", error.ToString());
-        return TypedResults.Problem(AgentProblemDetails.Create(
-            $"{AgentProblemDetails.TypePrefix}/forwarding-failed",
-            "ForwardingFailed",
+        return ServiceUnavailable(context, "forwarding-failed", "ForwardingFailed",
+            $"Forwarding to the Engine failed ({error}).");
+    }
+
+    private static IResult ServiceUnavailable(HttpContext context, string type, string title, string detail) =>
+        TypedResults.Problem(AgentProblemDetails.Create(
+            $"{AgentProblemDetails.TypePrefix}/{type}",
+            title,
             StatusCodes.Status503ServiceUnavailable,
-            $"Forwarding to the Engine failed ({error}).",
+            detail,
             context.Request.Path,
             AgentProblemDetails.ResolveTraceId(context),
             ("errorCode", (int)AgentErrorCode.DependencyUnavailable)));
-    }
 }
