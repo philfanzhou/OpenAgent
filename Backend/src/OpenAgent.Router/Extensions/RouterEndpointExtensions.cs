@@ -1,8 +1,5 @@
-using System.Diagnostics;
 using OpenAgent.Contracts.Security;
-using OpenAgent.Engine.Hosting;
 using OpenAgent.Router.Endpoints;
-using OpenAgent.Router.Security;
 using Yarp.ReverseProxy.Forwarder;
 
 namespace OpenAgent.Router;
@@ -15,6 +12,16 @@ public static class RouterEndpointExtensions
         HttpMessageInvoker httpClient = ForwardingContextBuilder.CreateClient(configuration);
         var requestConfig = new ForwarderRequestConfig { ActivityTimeout = TimeSpan.FromSeconds(100) };
         ForwarderRequestConfig streamingRequestConfig = AgentForwarder.CreateStreamingRequestConfig(configuration);
+
+        Task<IResult> ForwardAuthenticatedAsync(
+            HttpContext context,
+            IHttpForwarder forwarder,
+            IAgentUserContext userContext,
+            IRouteTable routeTable,
+            ILogger<Program> logger) =>
+            GatewayProxyHandler.HandleAsync(
+                context, forwarder, userContext, routeTable, logger, httpClient, requestConfig,
+                requireAuthentication: true);
 
         app.MapPost("/api/v1/agent/chat/{*action}", (
             string? action,
@@ -76,21 +83,7 @@ public static class RouterEndpointExtensions
         app.MapMethods(
             "/api/v1/agent/conversations/{conversationId}",
             [HttpMethods.Get, HttpMethods.Delete],
-            (
-                HttpContext context,
-                IHttpForwarder forwarder,
-                IAgentUserContext userContext,
-                IRouteTable routeTable,
-                ILogger<Program> logger) =>
-                GatewayProxyHandler.HandleAsync(
-                    context,
-                    forwarder,
-                    userContext,
-                    routeTable,
-                    logger,
-                    httpClient,
-                    requestConfig,
-                    requireAuthentication: true))
+            ForwardAuthenticatedAsync)
             .WithName("RouterGetOrDeleteConversation")
             .WithTags("Conversations");
         app.MapGet(
@@ -114,64 +107,28 @@ public static class RouterEndpointExtensions
             .WithTags("Conversations");
         app.MapPost(
             "/api/v1/agent/conversations/{conversationId}/cancel",
-            (
-                HttpContext context,
-                IHttpForwarder forwarder,
-                IAgentUserContext userContext,
-                IRouteTable routeTable,
-                ILogger<Program> logger) =>
-                GatewayProxyHandler.HandleAsync(
-                    context,
-                    forwarder,
-                    userContext,
-                    routeTable,
-                    logger,
-                    httpClient,
-                    requestConfig,
-                    requireAuthentication: true))
+            ForwardAuthenticatedAsync)
             .WithName("RouterCancelConversation")
             .WithTags("Conversations");
         app.MapGet(
             "/api/v1/agent/conversations/{conversationId}/llm-interactions",
-            (
-                HttpContext context,
-                IHttpForwarder forwarder,
-                IAgentUserContext userContext,
-                IRouteTable routeTable,
-                ILogger<Program> logger) =>
-                GatewayProxyHandler.HandleAsync(
-                    context,
-                    forwarder,
-                    userContext,
-                    routeTable,
-                    logger,
-                    httpClient,
-                    requestConfig,
-                    requireAuthentication: true))
+            ForwardAuthenticatedAsync)
             .WithName("RouterListLlmInteractions")
             .WithTags("Conversations");
-        app.MapGet("/api/v1/agent/me", (
-            HttpContext context,
-            IHttpForwarder forwarder,
-            IAgentUserContext userContext,
-            IRouteTable routeTable,
-            ILogger<Program> logger) =>
-            GatewayProxyHandler.HandleAsync(
-                context,
-                forwarder,
-                userContext,
-                routeTable,
-                logger,
-                httpClient,
-                requestConfig,
-                requireAuthentication: true))
+        const string ApprovalPath = "/api/v1/agent/conversations/{conversationId}/approvals";
+        app.MapGet(ApprovalPath, ForwardAuthenticatedAsync)
+            .WithName("RouterListConversationApprovals").WithTags("Conversations");
+        app.MapGet(ApprovalPath + "/{approvalId}", ForwardAuthenticatedAsync)
+            .WithName("RouterGetConversationApproval").WithTags("Conversations");
+        app.MapPost(ApprovalPath + "/{approvalId}/approve", ForwardAuthenticatedAsync)
+            .WithName("RouterApproveConversationApproval").WithTags("Conversations");
+        app.MapPost(ApprovalPath + "/{approvalId}/deny", ForwardAuthenticatedAsync)
+            .WithName("RouterDenyConversationApproval").WithTags("Conversations");
+
+        app.MapGet("/api/v1/agent/me", ForwardAuthenticatedAsync)
             .WithName("RouterCurrentUser")
             .WithTags("Agent Catalog");
-        app.MapGet("/api/v1/agent/runtimes", (
-            HttpContext context, IHttpForwarder forwarder, IAgentUserContext userContext,
-            IRouteTable routeTable, ILogger<Program> logger) =>
-            GatewayProxyHandler.HandleAsync(context, forwarder, userContext, routeTable, logger,
-                httpClient, requestConfig, requireAuthentication: true))
+        app.MapGet("/api/v1/agent/runtimes", ForwardAuthenticatedAsync)
             .WithName("RouterAvailableAgentRuntimes");
         // File assets are owned by Engine, but clients use the Router as their
         // single API origin. Preserve multipart request bodies and binary
@@ -179,21 +136,7 @@ public static class RouterEndpointExtensions
         app.MapMethods(
             "/api/v1/agent/files/{**path}",
             [HttpMethods.Get, HttpMethods.Post],
-            (
-                HttpContext context,
-                IHttpForwarder forwarder,
-                IAgentUserContext userContext,
-                IRouteTable routeTable,
-                ILogger<Program> logger) =>
-                GatewayProxyHandler.HandleAsync(
-                    context,
-                    forwarder,
-                    userContext,
-                    routeTable,
-                    logger,
-                    httpClient,
-                    requestConfig,
-                    requireAuthentication: true))
+            ForwardAuthenticatedAsync)
             .WithName("RouterFiles")
             .WithTags("Files");
         IHostEnvironment environment = app.ServiceProvider.GetRequiredService<IHostEnvironment>();
@@ -205,21 +148,7 @@ public static class RouterEndpointExtensions
             app.MapMethods(
                 "/api/v1/admin/{**path}",
                 [HttpMethods.Get, HttpMethods.Post, HttpMethods.Put, HttpMethods.Delete, HttpMethods.Patch],
-                (
-                    HttpContext context,
-                    IHttpForwarder forwarder,
-                    IAgentUserContext userContext,
-                    IRouteTable routeTable,
-                    ILogger<Program> logger) =>
-                    GatewayProxyHandler.HandleAsync(
-                        context,
-                        forwarder,
-                        userContext,
-                        routeTable,
-                        logger,
-                        httpClient,
-                        requestConfig,
-                        requireAuthentication: true))
+                ForwardAuthenticatedAsync)
                 .WithName("RouterAdminProxy")
                 .WithTags("Admin");
         }

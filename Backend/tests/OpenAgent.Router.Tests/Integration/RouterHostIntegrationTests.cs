@@ -119,6 +119,21 @@ public sealed class RouterHostIntegrationTests : IClassFixture<RouterHostFixture
         Assert.Equal(TestEngineHost.ExpectedDownloadBytes.ToArray(), downloadBytes);
     }
 
+    [Theory]
+    [InlineData("approve", HttpStatusCode.Unauthorized)]
+    [InlineData("deny", HttpStatusCode.Unauthorized)]
+    [InlineData("unknown", HttpStatusCode.NotFound)]
+    public async Task Approval_AnonymousPost_OnlyMatchesKnownActions(string action, HttpStatusCode expected)
+    {
+        using RouterApplicationFactory factory = _fixture.CreateFactory();
+        using HttpClient client = factory.CreateClient();
+
+        using HttpResponseMessage response = await client.PostAsync(
+            $"/api/v1/agent/conversations/conversation-1/approvals/approval-1/{action}", null);
+
+        Assert.Equal(expected, response.StatusCode);
+    }
+
     [Fact]
     public async Task ConversationCompaction_IsUnavailable()
     {
