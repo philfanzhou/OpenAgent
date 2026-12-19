@@ -121,6 +121,20 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
         }
     }
 
+    private static void EnsureStorageRoot(string path, string option)
+    {
+        try
+        {
+            OpenCodeWorkspace.CreatePrivateDirectory(path);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            throw new AgentException(AgentErrorCode.ConfigurationError,
+                $"OpenCode 存储目录不可用，请管理员检查 OpenCode:{option} 的路径和服务账户独占权限。",
+                error.GetType().Name);
+        }
+    }
+
     private async IAsyncEnumerable<AgentStreamEvent> RunCoreAsync(
         RuntimeInvocation invocation,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
@@ -134,8 +148,12 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
         bool durable = !string.IsNullOrEmpty(invocation.HistoryCheckpoint);
         string root = durable ? settings.SessionStateRoot : settings.WorkspaceRoot;
         string parent = Path.Combine(root, owner);
-        OpenCodeWorkspace.CreatePrivateDirectory(settings.WorkspaceRoot);
-        OpenCodeWorkspace.CreatePrivateDirectory(root);
+        // 配置目录不可用时尚未启动 ACP 进程，重试进程无法恢复目录权限。
+        EnsureStorageRoot(settings.WorkspaceRoot, nameof(settings.WorkspaceRoot));
+        if (durable)
+        {
+            EnsureStorageRoot(root, nameof(settings.SessionStateRoot));
+        }
         using FileStream ownerLease = await OpenCodeOwnerLease.AcquireAsync(parent, cancellationToken).ConfigureAwait(false);
         await using OpenCodeSessionState sessionLease = await OpenCodeSessionState.AcquireAsync(parent, cancellationToken).ConfigureAwait(false);
         OpenCodeSessionState? state = durable ? sessionLease : null;
