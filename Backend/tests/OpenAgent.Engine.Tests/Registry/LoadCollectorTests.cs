@@ -15,6 +15,22 @@ public sealed class LoadCollectorTests
         public int KeptProcesses => 0;
     }
 
+    private sealed class Platform(int active, int queued, int capacity) : ITurnAdmissionLoadSource
+    {
+        public TurnAdmissionLoad GetLoad() => new(active, queued, capacity);
+    }
+
+    [Theory]
+    [InlineData(0, 3, 1, 50)] // Pi 及等待队列，无 OpenCode 占用。
+    [InlineData(2, 4, 2, 75)] // 混合运行时不重复累计。
+    [InlineData(4, 4, 0, 100)] // 驱动名额先满。
+    [InlineData(0, 8, 9, 100)]
+    public void GetTurnSaturation_UsesBusierOfAdmissionAndDriver(int openCode, int active, int queued, int expected)
+    {
+        LoadCollector collector = new([new FixedLoadSource(openCode, 0, 4)], admissionLoad: new Platform(active, queued, 8));
+        Assert.Equal(expected, collector.GetTurnSaturation());
+    }
+
     [Theory]
     [InlineData(0, 0, 8, 0)]
     [InlineData(3, 0, 8, 37)]
