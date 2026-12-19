@@ -6,23 +6,28 @@ namespace OpenAgent.Router.Security;
 internal sealed class AgentAccessControl(
     IAgentVisibilityService visibilityService) : IAgentAccessControl
 {
+    private const int LookupBatchSize = 64;
+
     public async Task<IReadOnlyList<AgentSummary>> GetAuthorizedAgentsAsync(
         IAgentUserContext userContext,
         IReadOnlyList<AgentSummary> agents,
         CancellationToken cancellationToken)
     {
-        List<AgentSummary> authorized = [];
-        foreach (AgentSummary agent in agents)
+        HashSet<string> visible = new(StringComparer.Ordinal);
+        foreach (string[] ids in agents.Select(agent => agent.AgentId).Distinct(StringComparer.Ordinal).Chunk(LookupBatchSize))
         {
-            if (await visibilityService.IsAgentVisibleToUserAsync(
-                agent.AgentId,
-                userContext,
-                cancellationToken).ConfigureAwait(false))
+            cancellationToken.ThrowIfCancellationRequested();
+            // Let the shared multiplexer pipeline independent GETs. A multi-key MGET
+            // would turn a wrong-type ACL into a missing (unrestricted) entry.
+            bool[] allowed = await Task.WhenAll(ids.Select(id =>
+                visibilityService.IsAgentVisibleToUserAsync(id, userContext, cancellationToken))).ConfigureAwait(false);
+            for (int i = 0; i < ids.Length; i++)
             {
-                authorized.Add(agent);
+                if (allowed[i]) visible.Add(ids[i]);
             }
         }
 
-        return authorized;
+        // Deduplicate only the lookups. The catalog must still detect duplicate IDs.
+        return agents.Where(agent => visible.Contains(agent.AgentId)).ToArray();
     }
 }

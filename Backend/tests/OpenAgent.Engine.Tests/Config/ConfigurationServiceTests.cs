@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Options;
+using Moq;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Models;
 using OpenAgent.Engine.Config;
@@ -10,6 +11,18 @@ namespace OpenAgent.Engine.Tests.Config;
 
 public class ConfigurationServiceTests
 {
+    [Fact]
+    public async Task ListAgentsAsync_IssuesOneSummaryQueryWithoutLoadingConfigurations()
+    {
+        var repository = new Mock<IAgentConfigRepository>(MockBehavior.Strict);
+        AgentSummary[] catalog = [new() { TenantId = "tenant-a", AgentId = "support" }];
+        repository.Setup(value => value.ListSummariesAsync("tenant-a", default)).ReturnsAsync(catalog);
+
+        Assert.Same(catalog, await CreateManager(repository.Object).ListAgentsAsync("tenant-a"));
+        repository.Verify(value => value.ListSummariesAsync("tenant-a", default), Times.Once);
+        repository.VerifyNoOtherCalls();
+    }
+
     [Fact]
     public async Task SaveAsync_StampsTenantOwnershipOnNestedBindings()
     {
@@ -49,7 +62,7 @@ public class ConfigurationServiceTests
 
     private static ConfigurationService CreateManager(IAgentConfigRepository repository) => new(
         repository,
-        new Moq.Mock<ILlmConfigRepository>().Object,
+        new Mock<ILlmConfigRepository>().Object,
         new FakeRedisConnectionProvider { IsAvailable = false },
         Options.Create(new AgentConfigSourceOptions()),
         new ConfigurationSecretResolver(new ConfigurationBuilder().Build()),

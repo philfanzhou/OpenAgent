@@ -85,23 +85,9 @@ public sealed class ConfigurationService : IAgentConfigProvider, ILlmConfigProvi
         };
     }
 
-    public async Task<IReadOnlyList<AgentSummary>> ListAgentsAsync(
-        string tenantId, CancellationToken cancellationToken = default)
-    {
-        IReadOnlyList<AgentConfigEntity> entities = await _agents
-            .ListAsync(tenantId, cancellationToken).ConfigureAwait(false);
-        return entities.Select(entity => new AgentSummary
-        {
-            TenantId = entity.TenantId,
-            AgentId = entity.AgentId,
-            Name = entity.Name,
-            Description = entity.Description,
-            Status = (int)entity.Status,
-            CurrentVersion = entity.CurrentVersion,
-            HasEmbeddedModel = entity.Config.OpenCode.Model != null,
-            DefaultLlmProfileId = entity.Config.OpenCode.DefaultLlmProfileId
-        }).ToArray();
-    }
+    public Task<IReadOnlyList<AgentSummary>> ListAgentsAsync(
+        string tenantId, CancellationToken cancellationToken = default) =>
+        _agents.ListSummariesAsync(tenantId, cancellationToken);
 
     internal async Task<AgentConfigEntity?> GetAgentAsync(
         string agentId, string tenantId, CancellationToken cancellationToken = default)

@@ -25,6 +25,58 @@ public class AgentConfigRepositoryTests
     }
 
     [Fact]
+    public async Task ListSummariesAsync_ProjectsTenantMetadataAndPreservesDefaultAgentBindings()
+    {
+        await using ServiceProvider services = CreateServices();
+        var repository = CreateRepository(services);
+        AgentSummary initial = Assert.Single(await repository.ListSummariesAsync("tenant-a"));
+        Assert.Equal("default", initial.AgentId);
+        Assert.False(initial.HasEmbeddedModel);
+        var config = (await repository.GetAsync("tenant-a", "default"))!;
+        config.Config.Mcp.EnabledServerIds = ["enabled"];
+        Assert.NotNull(await repository.UpsertAsync("tenant-a", "default", config, initial.CurrentVersion));
+
+        var support = CreateEntity("private instructions");
+        support.Name = "Support";
+        support.Description = "Customer support";
+        support.Status = AgentPublishStatus.Published;
+        support.Config.OpenCode.Model = new OpenCodeModelConfig { ModelId = "fast" };
+        support.Config.OpenCode.DefaultLlmProfileId = "first";
+        Assert.NotNull(await repository.UpsertAsync("tenant-a", "support", support, null));
+        var catalog = await repository.ListSummariesAsync("tenant-a");
+        Assert.Equal(["default", "support"], catalog.Select(entry => entry.AgentId));
+        Assert.Equal("2", catalog[0].CurrentVersion);
+        Assert.Equal("enabled", Assert.Single((await repository.GetAsync("tenant-a", "default"))!.Config.Mcp.EnabledServerIds));
+        Assert.Equal("tenant-a", catalog[1].TenantId);
+        Assert.Equal("Support", catalog[1].Name);
+        Assert.Equal("Customer support", catalog[1].Description);
+        Assert.Equal((int)AgentPublishStatus.Published, catalog[1].Status);
+        Assert.True(catalog[1].HasEmbeddedModel);
+        Assert.Equal("first", catalog[1].DefaultLlmProfileId);
+        Assert.Equal("default", Assert.Single(await repository.ListSummariesAsync("tenant-b")).AgentId);
+        await Assert.ThrowsAsync<ArgumentException>(() => repository.ListSummariesAsync(""));
+    }
+
+    [Fact]
+    public async Task ListSummariesAsync_SkipsUnrelatedConfigurationButFullReadStillValidatesIt()
+    {
+        await using ServiceProvider services = CreateServices();
+        var repository = CreateRepository(services);
+        await repository.UpsertAsync("tenant-a", "support", CreateEntity("instructions"), null);
+        var factory = services.GetRequiredService<IDbContextFactory<OpenAgentDbContext>>();
+        await using var db = await factory.CreateDbContextAsync();
+        var row = await db.AgentConfigurations.SingleAsync(item => item.AgentId == "support");
+        row.OpenCodeJson = """{"defaultLlmProfileId":"default-model","model":null}""";
+        row.SkillsJson = "[]"; // Valid JSON, but not a SkillsConfig.
+        await db.SaveChangesAsync();
+
+        var summary = Assert.Single(await repository.ListSummariesAsync("tenant-a"), item => item.AgentId == "support");
+        Assert.Equal("default-model", summary.DefaultLlmProfileId);
+        Assert.False(summary.HasEmbeddedModel);
+        await Assert.ThrowsAsync<System.Text.Json.JsonException>(() => repository.GetAsync("tenant-a", "support"));
+    }
+
+    [Fact]
     public async Task UpsertAsync_RoundTripsColumnsAndNestedConfiguration()
     {
         await using ServiceProvider services = CreateServices();
