@@ -54,6 +54,9 @@ internal sealed class ConversationTurnJournal(IOptions<OpenCodeOptions> options)
             {
                 turn = turn with
                 {
+                    // A dispatched operation can have succeeded externally even if its receipt was lost.
+                    Operations = turn.Operations.Select(op => op.State == "pending"
+                        ? op with { State = "unknown" } : op).ToArray(),
                     Steps = turn.Steps.Select(step => step.State is "running" or "waiting"
                         ? step with { State = "unknown" } : step).ToArray()
                 };
