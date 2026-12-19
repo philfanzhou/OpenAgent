@@ -33,8 +33,6 @@ public static class AuditActivityEnrichment
 
         foreach (KeyValuePair<string, string> attribute in turn.ToAuditAttributes())
         {
-            // SetTag 不覆盖已有值以外的行为；重复设置同名标签会覆盖旧值，
-            // 因此只在轮次开始时设置一次，后续中间件不重复写入。
             activity.SetTag(attribute.Key, attribute.Value);
         }
         // 登录名让审计台的用户列显示域账号而不是平台内部的用户 UUID；
