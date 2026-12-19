@@ -20,4 +20,5 @@ public sealed class AgentSummary
     public string Description { get; init; } = string.Empty;
     public int Status { get; init; }
     public string CurrentVersion { get; init; } = string.Empty;
+    public bool HasEmbeddedModel { get; init; }
 }
