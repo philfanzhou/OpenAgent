@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
-using System.Diagnostics.CodeAnalysis;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -43,10 +42,8 @@ internal sealed class RuntimeToolBridge : IAsyncDisposable
     internal async Task<RuntimeToolLease> RegisterAsync(
         IReadOnlyList<RuntimeTool> definitions,
         CancellationToken turnCancellation,
-        string conversationId,
-        string userId,
-        string username,
-        string agentId)
+        TurnContext turn,
+        string? username)
     {
         Dictionary<string, RuntimeTool> tools = definitions.ToDictionary(tool => tool.Name, StringComparer.Ordinal);
         Activity? parent = Activity.Current;
@@ -55,7 +52,7 @@ internal sealed class RuntimeToolBridge : IAsyncDisposable
         string token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
         // 会话身份随注册进入 AsyncLocal 通道，MCP 处理器把它打到工具请求 span 上，
         // 审计网关据此把工具调用关联到会话（否则工具 span 是无身份的孤儿 trace）。
-        _registrations[token] = new Registration(tools, turnCancellation, conversationId, userId, username, agentId);
+        _registrations[token] = new Registration(tools, turnCancellation, turn, username);
         List<EnvVariable> headers = [new("Authorization", BearerPrefix + token)];
         if (parent is { IdFormat: ActivityIdFormat.W3C, Id: { } parentId })
         {
@@ -80,52 +77,27 @@ internal sealed class RuntimeToolBridge : IAsyncDisposable
     /// <summary>把桥挂到主站应用：闸门插在调用点位置，端点与公共路由共用主站端口。</summary>
     internal void Mount(WebApplication app)
     {
-        if (_mounted is not null)
-        {
-            throw new InvalidOperationException("Runtime tool bridge is already mounted.");
-        }
-        app.Use((context, next) => GateAsync(context, next));
-        app.MapMcp(BridgePath);
+        if (_mounted != null) throw new InvalidOperationException("Runtime tool bridge is already mounted.");
+        MapBridge(app);
         _mounted = app;
     }
 
-    /// <summary>主站完成绑定后地址才可用；拿不到可 loopback 直连的 http 绑定时返回 null 回退自建。</summary>
-    private string? MountedEndpoint()
+    private void MapBridge(WebApplication app)
     {
-        if (_mounted is not { } app)
-        {
-            return null;
-        }
-        IServerAddressesFeature? addresses = app.Services.GetRequiredService<IServer>()
-            .Features.Get<IServerAddressesFeature>();
-        foreach (string address in addresses?.Addresses ?? [])
-        {
-            if (TryLoopbackBase(address, out string? loopback))
-            {
-                return loopback + BridgePath;
-            }
-        }
-        return null;
+        app.Use(GateAsync);
+        app.MapMcp(BridgePath);
     }
 
-    private static bool TryLoopbackBase(string address, [NotNullWhen(true)] out string? loopback)
+    private string? MountedEndpoint()
     {
-        loopback = null;
-        if (!Uri.TryCreate(address, UriKind.Absolute, out Uri? uri) || uri.Scheme != "http")
+        var addresses = _mounted?.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()?.Addresses;
+        foreach (string address in addresses ?? [])
         {
-            return false;
+            if (!Uri.TryCreate(address, UriKind.Absolute, out Uri? uri) || uri.Scheme != "http") continue;
+            if (uri.Host is "0.0.0.0" or "[::]" or "::") return $"http://127.0.0.1:{uri.Port}{BridgePath}";
+            if (uri.Host is "127.0.0.1" or "localhost" or "[::1]" or "::1") return "http://" + uri.Authority + BridgePath;
         }
-        if (uri.Host is "0.0.0.0" or "[::]" or "::")
-        {
-            loopback = "http://127.0.0.1:" + uri.Port;
-            return true;
-        }
-        if (uri.Host is "127.0.0.1" or "localhost" or "[::1]" or "::1")
-        {
-            loopback = "http://" + uri.Authority;
-            return true;
-        }
-        return false;
+        return null;
     }
 
     private async Task<string> StartOnceAsync()
@@ -150,8 +122,7 @@ internal sealed class RuntimeToolBridge : IAsyncDisposable
             builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
             AddBridgeServer(builder.Services);
             WebApplication app = builder.Build();
-            app.Use((context, next) => GateAsync(context, next));
-            app.MapMcp(BridgePath);
+            MapBridge(app);
             try
             {
                 // 兜底站点不绑定单轮取消令牌；启动失败时还原为未启动，下一轮可重试。
@@ -232,17 +203,18 @@ internal sealed class RuntimeToolBridge : IAsyncDisposable
                 Dictionary<string, object?> arguments = parameters.Arguments?.ToDictionary(x => x.Key, x => (object?)x.Value) ?? [];
                 using Activity? toolActivity = AuditSource.StartActivity("OpenAgent.RuntimeTool.Invoke", ActivityKind.Internal,
                     callActivity?.Context ?? Activity.Current?.Context ?? default);
-                toolActivity?.SetTag(AuditAttributeNames.ConversationId, registration.ConversationId);
-                toolActivity?.SetTag(AuditAttributeNames.UserId, registration.UserId);
-                toolActivity?.SetTag("openagent.tool.name", parameters.Name);
-                // 审计：把会话身份与调用参数打到 /runtime-tools/ 请求 span 上——没有这些
-                // 标签时该 span 是无身份的孤儿 trace，审计台无法把它关联到会话。
-                if (callActivity is not null)
+                if (toolActivity != null || callActivity != null)
                 {
-                    callActivity.SetTag("openagent.conversation_id", registration.ConversationId);
-                    callActivity.SetTag("openagent.user_id", registration.UserId);
-                    callActivity.SetTag("openagent.username", registration.Username);
-                    callActivity.SetTag("openagent.agent_id", registration.AgentId);
+                    foreach (var (name, value) in registration.Turn.ToAuditAttributes())
+                    {
+                        toolActivity?.SetTag(name, value);
+                        callActivity?.SetTag(name, value);
+                    }
+                    toolActivity?.SetTag("openagent.tool.name", parameters.Name);
+                }
+                if (callActivity != null)
+                {
+                    callActivity.SetTag("openagent.username", registration.Username ?? string.Empty);
                     callActivity.SetTag("openagent.tool.name", parameters.Name);
                     callActivity.SetTag("langfuse.observation.type", "tool");
                     callActivity.SetTag("langfuse.observation.name", parameters.Name);
@@ -318,10 +290,8 @@ internal sealed class RuntimeToolBridge : IAsyncDisposable
     private sealed record Registration(
         Dictionary<string, RuntimeTool> Tools,
         CancellationToken TurnCancellation,
-        string ConversationId,
-        string UserId,
-        string Username,
-        string AgentId);
+        TurnContext Turn,
+        string? Username);
 }
 
 /// <summary>本轮桥租约：释放即从共享端点吊销 bearer，整轮取消同样拒绝后续调用。</summary>

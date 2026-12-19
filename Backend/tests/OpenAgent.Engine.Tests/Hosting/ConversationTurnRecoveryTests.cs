@@ -153,9 +153,7 @@ public sealed class ConversationTurnRecoveryTests
         {
             if (invocation.Messages.Last().Content == "tickets")
             {
-                TurnContext turn = invocation.Turn;
-                await using var lease = await Bridge.RegisterAsync(invocation.Tools, cancellationToken,
-                    turn.ConversationId!, turn.UserId, "test", turn.AgentId!);
+                await using var lease = await Bridge.RegisterAsync(invocation.Tools, cancellationToken, invocation.Turn, "test");
                 using HttpClient http = new();
                 foreach (var header in lease.Server.Headers!) http.DefaultRequestHeaders.Add(header.Name, header.Value);
                 await using var client = await McpClient.CreateAsync(new HttpClientTransport(new HttpClientTransportOptions
