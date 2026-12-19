@@ -47,6 +47,7 @@ python3 tools/loadtest/scripts/lt.py compare before after
 - `run --env KEY=VALUE` 传给发生器：
   - `MODEL`：`closed`（固定并发）、`open`（固定到达率）、`ramp`（逐级爬坡，`RAMP=1:40,2:40,4:60`）、`burst`（一次性齐发）。
   - `CONCURRENCY`、`RATE`、`DURATION_SEC`、`MAX_REQUESTS`、`BURST_SIZE`。
+  - `USERS=alice,bob` 按 worker 轮转已配置的隔离测试账号，共用测试 PASSWORD，取消沿用原身份。AUTH 优先。多账号不能共用 shared 会话。长稳可用 MODEL=closed、CONV_MODE=worker、DURATION_SEC=28800。
   - `CONV_MODE`：`new` 每个请求新会话；`worker` 每个并发复用自己的会话（追问路径）；`shared` 全部使用同一会话。
   - `ABORT_AFTER_CONTENT=N` 在第 N 个内容分片后中止，`CANCEL_API=1` 时改为调用取消接口。
   - `OP=get` 加 `GET_PATH` 压测只读接口；`--via router` 经 Router 而不是直连 Engine。
