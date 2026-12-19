@@ -158,7 +158,7 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
         string? previousNativeSession = null;
         RuntimeToolLease? tools = null;
         RuntimeFilePreparation? files = null;
-        bool completed = false;
+        bool reusable = false;
         // 分段计时检查点（相对轮次开始的累计毫秒，-1 表示未到达）：判别延迟归属。
         Stopwatch clock = Stopwatch.StartNew();
         long processAt = 0, sessionAt = -1, promptAt = -1, firstUpdateAt = -1, firstTokenAt = -1, completionAt = -1;
@@ -410,16 +410,20 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
             agent.SessionId = agent.HistoryCheckpoint is null ? null : session.SessionId;
             agent.HistoryRuntimeMajor = agent.RuntimeMajor;
             agent.ToolSchema = schema;
-            if (state is not null && agent.SessionId is not null && agent.CanResumeSession)
+            if (state is not null && agent.HistoryCheckpoint is { } checkpoint && agent.CanResumeSession)
             {
-                if (shared is not null) OpenCodeSharedSessionStore.Touch(agent.Home, agent.SessionId, logger);
-                await state.CommitAsync(agent, cancellationToken).ConfigureAwait(false);
+                if (shared is not null) OpenCodeSharedSessionStore.Touch(agent.Home, session.SessionId, logger);
+                OpenCodeSessionState.Snapshot snapshot = new(agent.Key, Path.GetFileName(agent.SessionHome), session.SessionId,
+                    checkpoint, schema, [.. agent.ReportedCompactions], agent.SharedKey, agent.RuntimeMajor);
+                agent.Persisted = await state.TryCommitAsync(snapshot, logger, invocation.Turn.TraceId, cancellationToken).ConfigureAwait(false);
+                // The response is already durable. Discard the uncheckpointed session without retrying the prompt.
+                if (!agent.Persisted) yield break;
             }
-            completed = true;
+            reusable = true;
         }
         finally
         {
-            if (!completed) shared?.StopAccepting();
+            if (!reusable) shared?.StopAccepting();
             // 吊销本轮工具注册：共享桥继续监听，但旧 bearer 立即失效。
             if (tools is not null)
             {
@@ -435,7 +439,7 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
             }
             catch (Exception error)
             {
-                completed = false;
+                reusable = false;
                 // A successful turn drains before commit. Preserve the original exception on unwind.
                 OpenCodeLog.CleanupFailure(logger, "file-exchange", error.GetType().Name);
             }
@@ -443,7 +447,7 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
             {
                 try
                 {
-                    if (!completed && agent is not null) state?.Invalidate();
+                    if (!reusable && agent is not null) state?.Invalidate(logger);
                 }
                 finally
                 {
@@ -473,13 +477,13 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
                         }
                         finally
                         {
-                            await shared.ReleaseAsync(completed && agent is not null).ConfigureAwait(false);
+                            await shared.ReleaseAsync(reusable && agent is not null).ConfigureAwait(false);
                         }
                     }
                     else if (agent is not null)
                     {
-                        if (!completed) agent.Persisted = false;
-                        await keeper.ReleaseAsync(agent, completed).ConfigureAwait(false);
+                        if (!reusable) agent.Persisted = false;
+                        await keeper.ReleaseAsync(agent, reusable).ConfigureAwait(false);
                     }
                 }
             }
@@ -684,6 +688,10 @@ internal static partial class OpenCodeLog
     [LoggerMessage(EventId = 4507, Level = LogLevel.Warning,
         Message = "OpenCode process group exceeded its memory limit and was terminated: directory={Directory}")]
     internal static partial void CgroupOomTermination(ILogger logger, string directory);
+
+    [LoggerMessage(EventId = 4508, Level = LogLevel.Warning,
+        Message = "OpenCode native checkpoint write failed after platform commit. The next turn will replay platform history. TraceId={TraceId}, ErrorType={ErrorType}")]
+    internal static partial void CheckpointWriteFailed(ILogger logger, string traceId, string errorType);
 
     // 由 OpenCode:LogUsageUpdates 显式开启；只记录类型化的 usage_update 值，不落对话报文。
     [LoggerMessage(EventId = 4500, Level = LogLevel.Information, Message = "OpenCode usage update: used={Used} size={Size}")]
