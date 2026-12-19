@@ -1,5 +1,6 @@
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Conversation;
+using OpenAgent.Contracts.Requests;
 using OpenAgent.Contracts.Security;
 using OpenAgent.Capabilities.Security;
 
@@ -21,7 +22,7 @@ internal sealed class AgentRuntimeResolver(
     {
         if (string.IsNullOrWhiteSpace(agentId))
         {
-            throw new ArgumentException("Agent id is required.", nameof(agentId));
+            throw new AgentException(AgentErrorCode.MissingRequiredField, "Agent id is required.");
         }
 
         string tenantId = userContext.TenantId
@@ -34,7 +35,7 @@ internal sealed class AgentRuntimeResolver(
                 tenantId,
                 cancellationToken)
             .ConfigureAwait(false)
-            ?? throw new InvalidOperationException($"Agent configuration not found: {agentId}");
+            ?? throw new AgentException(AgentErrorCode.NotFound, "Agent was not found.");
         ValidateSkillTenant(agentId, config, userContext);
         await authorization.EnsureAgentAuthorizedAsync(
                 agentId,
@@ -49,8 +50,8 @@ internal sealed class AgentRuntimeResolver(
         {
             OpenCodeModelConfig? inline = config.OpenCode?.Model;
             model = inline is null
-                ? throw new InvalidOperationException(
-                    $"Request selected no LLM profile and agent '{agentId}' has no OpenCode model configured.")
+                ? throw new AgentException(AgentErrorCode.MissingRequiredField,
+                    "Select an LLM profile or configure a model for this agent.")
                 : CreateInlineModel(config.TenantId, inline);
         }
         else
@@ -60,7 +61,7 @@ internal sealed class AgentRuntimeResolver(
                     llmProfileId,
                     cancellationToken)
                 .ConfigureAwait(false)
-                ?? throw new InvalidOperationException($"LLM profile not found: {llmProfileId}");
+                ?? throw new AgentException(AgentErrorCode.LlmModelNotFound, "The selected LLM profile was not found.");
             model = CreateExecutionModel(profile);
         }
         await authorization.EnsureModelAuthorizedAsync(

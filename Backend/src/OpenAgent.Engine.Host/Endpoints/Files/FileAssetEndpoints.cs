@@ -42,7 +42,21 @@ internal static class FileAssetEndpoints
         HttpContext context,
         CancellationToken cancellationToken)
     {
-        IFormCollection form = await context.Request.ReadFormAsync(cancellationToken).ConfigureAwait(false);
+        if (!context.Request.HasFormContentType)
+        {
+            throw new AgentException(AgentErrorCode.InvalidRequest, "Upload a file using multipart/form-data.");
+        }
+
+        IFormCollection form;
+        try
+        {
+            form = await context.Request.ReadFormAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (InvalidDataException)
+        {
+            throw new AgentException(AgentErrorCode.InvalidRequest, "Invalid file upload form.");
+        }
+
         if (form.Files.Count != 1)
         {
             throw new AgentException(AgentErrorCode.InvalidRequest, "Exactly one file is required.");
