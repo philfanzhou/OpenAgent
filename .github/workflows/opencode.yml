@@ -28,13 +28,13 @@ jobs:
         uses: docker/setup-buildx-action@v3
 
       - name: Run real OpenCode regression inside image build
-        run: |
-          # 前置层（基础镜像、OpenCode、apt、NuGet restore）走 BuildKit GHA 缓存；
-          # 与 Release 的 gate 共用同一 scope，Backend 改动仍会使 publish/测试层失效重跑。
-          docker buildx build \
-            --build-arg OPENCODE_VERSION="$OPENCODE_VERSION" \
-            --target runtime-tests \
-            --file Backend/src/OpenAgent.Engine.Host/Dockerfile \
-            --cache-from type=gha,scope=opencode-runtime-tests \
-            --cache-to type=gha,mode=max,scope=opencode-runtime-tests \
-            .
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Backend/src/OpenAgent.Engine.Host/Dockerfile
+          target: runtime-tests
+          build-args: |
+            OPENCODE_VERSION=${{ env.OPENCODE_VERSION }}
+          push: false
+          cache-from: type=gha,scope=opencode-runtime-tests
+          cache-to: type=gha,mode=max,scope=opencode-runtime-tests
