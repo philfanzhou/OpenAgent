@@ -10,6 +10,39 @@ namespace OpenAgent.Router.Tests.Middleware;
 public class IdempotencyMiddlewareTests
 {
     [Fact]
+    public async Task DailyTasks_RequireSharedStorageAndRejectStreams()
+    {
+        var middleware = CreateMiddleware(_ => throw new InvalidOperationException("must not forward"));
+        var context = CacheMiddlewareTestHelper.CreateContext();
+        context.Request.Headers[IdempotencyMiddleware.DailyTask] = "daily";
+        await middleware.InvokeAsync(context, CacheMiddlewareTestHelper.CreateUser(), new IdempotencyStore());
+        Assert.Equal(503, context.Response.StatusCode);
+        context.Request.Headers.Accept = "text/event-stream";
+        await middleware.InvokeAsync(context, CacheMiddlewareTestHelper.CreateUser(), new IdempotencyStore());
+        Assert.Equal(400, context.Response.StatusCode);
+    }
+
+    [Fact]
+    public async Task DailyTasks_ConcurrentRouters_OnlyOneAttemptEvenAfterFailure()
+    {
+        if (Environment.GetEnvironmentVariable("OPENAGENT_TEST_TASK_REDIS") is not { } redis) return;
+        using var connection = await ConnectionMultiplexer.ConnectAsync(redis);
+        string name = Guid.NewGuid().ToString("N");
+        async Task<int> SendAsync(string user)
+        {
+            var context = CacheMiddlewareTestHelper.CreateContext();
+            context.Request.Headers[IdempotencyMiddleware.DailyTask] = name;
+            var middleware = CreateMiddleware(ctx => { ctx.Response.StatusCode = 502; return Task.CompletedTask; });
+            await middleware.InvokeAsync(context, CacheMiddlewareTestHelper.CreateUser(user), new IdempotencyStore(connection));
+            return context.Response.StatusCode;
+        }
+        var attempts = await Task.WhenAll(SendAsync("a"), SendAsync("a"));
+        Assert.Equal(new[] { 409, 502 }, attempts.Order().ToArray());
+        Assert.Equal(409, await SendAsync("a"));
+        Assert.Equal(502, await SendAsync("b"));
+    }
+
+    [Fact]
     public async Task InvokeAsync_CompletedRequest_ReplaysResponseMetadataAndBody()
     {
         int callCount = 0;
