@@ -18,6 +18,8 @@ Browser -> OpenAgent.Chat -> OpenAgent.Router -> Engine or third-party Agent Pro
 - 深浅主题和响应式布局。
 - 每条 assistant 响应展示模型与 input/output/total Token；右侧 Inspector 展示当前会话累计。
 
+执行时间线的工具与审批步骤在 SSE 的 `step` 及历史 `turns[].steps[]` 中可携带 `durationMilliseconds`。Engine 用单调时钟测量从首次观察到调用或审批请求，到收到对应结果之间的间隔。审批耗时包含人工等待时间，步骤可能重叠，不能相加作为轮次总时长。旧记录、计划快照、缺少配对事件或结果不明时不展示耗时。
+
 右栏分开展示当前上下文快照、已上报的消耗和缺失轮次的正文估算。实报按轮次追溯键去重，缺失时使用消息 ID。旧记录中无法区分的上下文占用不计入实报。窗口上限取同轮快照，切换模型不会重算旧轮。
 
 当前登录工作区在内存中为每个会话和新对话保留独立草稿与附件，登出清空。历史详情使用 `metadata.llmProfileId` 和 `metadata.extensions.runtimeProfileId` 恢复选择，空字符串代表默认配置。旧消息只有模型 ID 时，匹配到唯一连接才恢复。

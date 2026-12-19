@@ -25,9 +25,10 @@ public sealed class ConversationTurnJournalTests
             using (var first = journal.Begin(turn, "hello"))
             {
                 first.Observe(new() { Type = AgentStreamEventType.ExecutionStatus, QueueMilliseconds = 42 });
-                first.Observe(call);
-                first.Observe(call with { Type = AgentStreamEventType.ToolResult, ToolFailed = true });
-                first.Observe(call);
+                Assert.Null(first.Observe(call)!.DurationMilliseconds);
+                var result = first.Observe(call with { Type = AgentStreamEventType.ToolResult, ToolFailed = true });
+                Assert.True(result!.DurationMilliseconds >= 0);
+                Assert.Equal(result, first.Observe(call));
                 first.Observe(call with { ToolCallId = "b" });
                 first.Observe(call with { Type = AgentStreamEventType.ApprovalRequested, ApprovalId = "approval" });
                 Assert.Equal("waiting_approval", Assert.Single(journal.Read("t", "u", "c")).State);
@@ -60,6 +61,13 @@ public sealed class ConversationTurnJournalTests
             Assert.NotNull(history[0].EndedAt);
             Assert.Equal(["failed", "unknown", "denied", "snapshot"], history[0].Steps.Select(step => step.State));
             Assert.Equal("completed", Assert.Single(history[1].Steps).State);
+            Assert.True(history[0].Steps[0].DurationMilliseconds >= 0);
+            Assert.Null(history[0].Steps[1].DurationMilliseconds);
+            Assert.True(history[0].Steps[2].DurationMilliseconds >= 0);
+            Assert.Null(history[0].Steps[3].DurationMilliseconds);
+            Assert.Null(history[2].Steps[0].DurationMilliseconds);
+            using var unmatched = journal.Begin(turn, "result only");
+            Assert.Null(unmatched.Observe(call with { Type = AgentStreamEventType.ToolResult })!.DurationMilliseconds);
             Assert.DoesNotContain("private", JsonSerializer.Serialize(history));
         }
         finally { Directory.Delete(root, recursive: true); }

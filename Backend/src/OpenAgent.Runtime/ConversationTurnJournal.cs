@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.Extensions.Options;
@@ -85,6 +86,7 @@ internal sealed class ConversationTurnJournal(IOptions<OpenCodeOptions> options)
         private readonly object _gate = new();
         private readonly string _path;
         private readonly FileStream _lease;
+        private readonly Dictionary<int, long> _started = [];
         private ConversationTurn _turn;
         public string TurnId => _turn.Id;
 
@@ -107,9 +109,16 @@ internal sealed class ConversationTurnJournal(IOptions<OpenCodeOptions> options)
                     Save(_turn with { QueueMilliseconds = item.QueueMilliseconds });
                     return null;
                 }
+                // Sequence is unique within this writer. A duplicate start must not reset its clock.
+                long observed = Stopwatch.GetTimestamp();
                 var step = TurnStepProjection.Project(_turn.Steps, item);
                 if (step != null && !_turn.Steps.Contains(step))
                 {
+                    if (step.State is "running" or "waiting")
+                        _started.TryAdd(step.Sequence, observed);
+                    else if (step.State != "unknown" && _started.TryGetValue(step.Sequence, out long start))
+                        step = step with { DurationMilliseconds = (long)Stopwatch.GetElapsedTime(start, observed).TotalMilliseconds };
+
                     var steps = _turn.Steps.ToList();
                     if (step.Sequence > steps.Count) steps.Add(step);
                     else steps[step.Sequence - 1] = step;
