@@ -163,9 +163,10 @@ internal sealed class OpenCodeProcessKeeper : IAsyncDisposable
             while (await timer.WaitForNextTickAsync(_stopping.Token).ConfigureAwait(false))
             {
                 OpenCodeAgentProcess[] expired;
+                bool pressure = OpenCodeMemoryPressure.IsHigh();
                 lock (_gate)
                 {
-                    expired = _kept.Values.Where(process => !process.IsAlive || DateTimeOffset.UtcNow >= process.IdleDeadline).ToArray();
+                    expired = _kept.Values.Where(process => pressure || !process.IsAlive || DateTimeOffset.UtcNow >= process.IdleDeadline).ToArray();
                     foreach (OpenCodeAgentProcess process in expired)
                     {
                         _kept.Remove(process.Owner);
