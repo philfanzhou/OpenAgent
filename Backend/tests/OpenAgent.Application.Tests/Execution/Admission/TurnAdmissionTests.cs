@@ -75,13 +75,13 @@ public sealed class TurnAdmissionTests
         {
             for (int i = 0; i < 8; i++)
             {
-                AdmissionTicket ticket = admission.Enter("a", default);
+                AdmissionTicket ticket = admission.Enter("a", default, $"user-{i % 4}");
                 Assert.False(ticket.WasQueued);
                 held.Add(ticket);
             }
             for (int i = 0; i < 16; i++)
             {
-                AdmissionTicket ticket = admission.Enter("a", default);
+                AdmissionTicket ticket = admission.Enter("a", default, $"user-{i % 4}");
                 Assert.True(ticket.WasQueued);
                 held.Add(ticket);
             }
@@ -173,6 +173,7 @@ public sealed class TurnAdmissionTests
         new(Options.Create(new AdmissionOptions
         {
             MaxConcurrentTurns = concurrent, MaxConcurrentPerTenant = perTenant,
+            MaxConcurrentPerUser = perTenant, MaxQueuedPerUser = tenantQueue,
             MaxQueuedTurns = queue, MaxQueuedPerTenant = tenantQueue, QueueTimeoutSeconds = timeout
         }));
 }

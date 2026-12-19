@@ -27,8 +27,8 @@ public sealed class AdmissionOptions
     public int MaxQueuedPerTenant { get; set; } = 16;
 
     /// <summary>同租户内每个账号的执行、排队上限，仍受租户和节点配额约束。</summary>
-    public int MaxConcurrentPerUser { get; set; } = int.MaxValue;
-    public int MaxQueuedPerUser { get; set; } = int.MaxValue;
+    public int MaxConcurrentPerUser { get; set; } = 2;
+    public int MaxQueuedPerUser { get; set; } = 4;
 
     /// <summary>
     /// 排队的最长等待时间，超时按错误收尾；已获准执行的轮次不受它限制。
