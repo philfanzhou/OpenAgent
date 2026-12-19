@@ -26,15 +26,20 @@ Browser -> OpenAgent.Chat -> OpenAgent.Router -> Engine or third-party Agent Pro
 
 ## Router 接口
 
-除已有的聊天、附件、Agent 目录和会话列表接口外，Router 还透传：
+下表列出工作台依赖的主要接口，路径均以 `/api/v1/agent` 开头。Router 要求登录，Engine 校验资源归属和操作权限。
 
-- `GET|DELETE /api/v1/agent/conversations/{conversationId}`；
-- `GET /api/v1/agent/conversations/{conversationId}/stream` 重放当前轮已产生的事件并继续订阅；当前轮已结束时返回 `204`，客户端随后读取会话详情；
-- `POST /api/v1/agent/conversations/{conversationId}/cancel` 显式停止生成并等待持久化结束；
-- `GET /api/v1/agent/me`；
-- `GET /api/v1/agent/models` 返回可用连接的 ID、名称、模型 ID、上下文容量和宿主管理功能开关，无端点和密钥。聊天省略 `llmProfileId` 时，意图与执行 Agent 分别使用自己的内嵌配置。
-- [会话审批](approvals.md)列表、详情、批准和拒绝，均要求登录。
-- 通用 `/api/v1/admin/{**path}` 代理只在 Development 注册，角色管理继续使用独立路由。
+| 功能 | 方法与相对路径 | 联调要点 |
+| --- | --- | --- |
+| 身份 | `GET /me` | Basic 登录校验 `isAuthenticated` 和 `userId`。工作台读取 `tenantId`、`canManageSettings`、`canManageAgentRoles` 和 `initialAdministrator`。 |
+| 选择与诊断 | `GET /agents`、`GET /models`、`GET /runtimes`、`GET /health-report` | Router 聚合可见 Agent，保留 `hasEmbeddedModel` 和 `defaultLlmProfileId`。模型列表在 `models` 字段内，只提供连接 ID、名称、模型 ID 和上下文容量。 |
+| 会话目录 | `GET /conversation-directory`、`POST /conversation-directory` | 查询保留关键词、筛选项和分页游标。批量操作在请求体中传 `conversationIds` 和变更字段。 |
+| 详情与分支 | `GET /conversations/{id}`、`DELETE /conversations/{id}`、`POST /conversations/{id}/branches` | 分支请求携带 `messageId`、`operation` 和 `requestId`。 |
+| 会话恢复 | `GET /conversations/{id}/stream`、`POST /conversations/{id}/cancel` | 重连会重放当前轮事件。当前轮已结束时返回 `204`，客户端再取详情。停止生成等待持久化结束。 |
+| 任务 | `GET /tasks`、`POST /tasks/{turnId}/stop?conversationId={id}` | 列表按状态、会话和游标筛选，停止请求必须对应目标轮次。 |
+| [会话审批](approvals.md) | `GET /conversations/{id}/approvals`、`GET /conversations/{id}/approvals/{approvalId}` | 批准或拒绝在详情路径后追加 `/approve` 或 `/deny` 并使用 `POST`。 |
+| 文件 | `POST /files`、`GET /files/catalog`、`GET /files/catalog/{fileId}/content`、`POST /files/{fileId}/reference` | 文件预览传 `preview=true`，引用时传目标会话 ID 或 `null`。 |
+
+聊天省略 `llmProfileId` 时，意图与执行 Agent 分别使用自己的内嵌配置。管理接口使用 `/api/v1/admin/{**path}`，生产环境同样要求认证，角色管理有独立路由。
 
 实现入口：
 
@@ -63,12 +68,29 @@ Chat 根据 `GET /auth/session` 返回的模式展示登录页。Basic 显示账
 
 回滚时将之前验收的镜像重新标记为本地 `openagent-chat:latest`，再运行 `scripts/deploy.sh app` 重建有变化的容器。
 
-后端会话恢复回归命令如下。前端在 Chat 仓库运行 `pnpm check`。
+### 各仓独立回归
+
+Chat 仓库运行 `pnpm check`。后端 CI 只使用本仓代码。以下命令覆盖工作台接口与会话恢复。
 
 ```sh
-dotnet test Backend/tests/OpenAgent.Engine.Tests/OpenAgent.Engine.Tests.csproj --filter 'FullyQualifiedName~ConversationRunRegistryTests|FullyQualifiedName~ConversationRecoveryEndpointTests|FullyQualifiedName~ConversationOwnershipEndpointTests|FullyQualifiedName~ConversationRouteTests|FullyQualifiedName~HostingTests.MapAgentEndpoints|FullyQualifiedName~AgentStreamWriterTests|FullyQualifiedName~SseToolStreamingTests|FullyQualifiedName~ExecutionUserContextTests|FullyQualifiedName~AgentUserContextMiddlewareTests'
-dotnet test Backend/tests/OpenAgent.Router.Tests/OpenAgent.Router.Tests.csproj --filter FullyQualifiedName~ConversationRecoveryProxyTests
+dotnet test Backend/tests/OpenAgent.Engine.Tests/OpenAgent.Engine.Tests.csproj --filter 'FullyQualifiedName~WorkspaceContractTests|FullyQualifiedName~ConversationRunRegistryTests|FullyQualifiedName~ConversationRecoveryEndpointTests|FullyQualifiedName~ConversationOwnershipEndpointTests|FullyQualifiedName~ConversationRouteTests|FullyQualifiedName~HostingTests.MapAgentEndpoints|FullyQualifiedName~AgentStreamWriterTests|FullyQualifiedName~SseToolStreamingTests|FullyQualifiedName~ExecutionUserContextTests|FullyQualifiedName~AgentUserContextMiddlewareTests'
+dotnet test Backend/tests/OpenAgent.Router.Tests/OpenAgent.Router.Tests.csproj --filter 'FullyQualifiedName~ConversationRecoveryProxyTests|FullyQualifiedName~RouterHostIntegrationTests.WorkspaceRoutes'
 ```
+
+`WorkspaceContractTests` 在本机启动 Router 和 Engine 端点，以模拟的角色、Agent 和模型数据核对 Basic 身份与 JSON 字段。`WorkspaceRoutes` 用测试下游校验 Router 的认证、HTTP 方法、查询参数和请求体转发。
+
+### 前后端配对验证清单
+
+在隔离环境记录 Chat、Router 和 Engine 的提交号或镜像摘要、认证模式和测试租户。通过 Chat 同源入口操作，使用专用测试账号、会话和文件。
+
+- [ ] 普通用户和管理员分别登录，刷新后确认身份、租户和设置权限。切换账号后确认会话列表和任务计数随账号切换。
+- [ ] 查看诊断和可用模型，分别用 Auto、带内嵌模型的 Agent 和指定模型连接完成一轮对话。
+- [ ] 搜索含空格和 `&` 的会话标题，翻页、收藏后重载。创建分支并确认原会话内容保留。
+- [ ] 生成中刷新，核对没有重复轮次。在任务列表停止指定轮次，确认原会话与任务状态一致。对两条测试审批分别执行批准和拒绝，刷新核对结果。
+- [ ] 上传测试文件，在文件中心预览并引用到新草稿，确认附件可用。
+- [ ] 混合版本升级时，分别检查缺失列表接口与单个资源不存在的情况。确认其它功能可继续使用，恢复配套服务后可重试。
+
+### 既有会话恢复验证范围
 
 本地已覆盖订阅断开不取消已开始的生成、未开始即无人订阅时延迟取消、重连窗口内重新订阅不取消、显式取消以带状态的 `done` 收尾、事件重放、显式停止与删除等待收尾、跨租户／用户拒绝访问，以及恢复读取与持久化并发。浏览器使用真实聊天组件及受控数据验证了重试保留草稿、刷新后重连、完成结果恢复和 375px 重试按钮布局；未进行真实模型推理或外部身份提供方登录的端到端验证。
 

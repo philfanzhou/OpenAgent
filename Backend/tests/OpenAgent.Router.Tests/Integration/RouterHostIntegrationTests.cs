@@ -327,12 +327,22 @@ public sealed class RouterHostIntegrationTests : IClassFixture<RouterHostFixture
     }
 
     [Theory]
+    [InlineData("GET", "/api/v1/agent/me")]
     [InlineData("GET", "/api/v1/agent/models")]
+    [InlineData("GET", "/api/v1/agent/runtimes")]
+    [InlineData("GET", "/api/v1/agent/health-report")]
+    [InlineData("GET", "/api/v1/agent/tasks?take=25&state=waiting_approval&conversationId=c%262&before=10")]
+    [InlineData("POST", "/api/v1/agent/tasks/turn-1/stop?conversationId=c")]
+    [InlineData("GET", "/api/v1/agent/conversation-directory?keyword=a+%26+b&archived=false&favorite=true&cursor=abc%3D")]
+    [InlineData("POST", "/api/v1/agent/conversation-directory", """{"conversationIds":["c"],"favorite":true}""")]
+    [InlineData("POST", "/api/v1/agent/conversations/c/branches", """{"messageId":"m","operation":"branch","requestId":"r1"}""")]
     [InlineData("GET", "/api/v1/agent/conversations/c/approvals")]
     [InlineData("GET", "/api/v1/agent/conversations/c/approvals/a")]
     [InlineData("POST", "/api/v1/agent/conversations/c/approvals/a/approve")]
     [InlineData("POST", "/api/v1/agent/conversations/c/approvals/a/deny")]
-    public async Task WorkspaceRoutes_Production_RequireIdentityAndForward(string method, string path)
+    [InlineData("GET", "/api/v1/agent/files/catalog/file-1/content?preview=true")]
+    [InlineData("POST", "/api/v1/agent/files/file-1/reference", """{"conversationId":"c"}""")]
+    public async Task WorkspaceRoutes_Production_RequireIdentityAndForward(string method, string path, string? body = null)
     {
         using RouterApplicationFactory factory = _fixture.CreateFactory(environment: Environments.Production);
         using HttpClient client = factory.CreateClient();
@@ -340,9 +350,35 @@ public sealed class RouterHostIntegrationTests : IClassFixture<RouterHostFixture
         using var denied = await client.SendAsync(anonymous);
         Assert.Equal(HttpStatusCode.Unauthorized, denied.StatusCode);
         using HttpRequestMessage request = new(new HttpMethod(method), path);
+        if (body != null)
+            request.Content = new StringContent(body, Encoding.UTF8, "application/json");
         AddAuthentication(request);
         using var forwarded = await client.SendAsync(request);
-        Assert.Equal(HttpStatusCode.NoContent, forwarded.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, forwarded.StatusCode);
+        JsonElement received = await forwarded.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.True(received.GetProperty("hasCredentials").GetBoolean());
+        Assert.Equal(method, received.GetProperty("method").GetString());
+        Assert.Equal(path, received.GetProperty("path").GetString());
+        Assert.Equal(body ?? string.Empty, received.GetProperty("body").GetString());
+    }
+
+    [Theory]
+    [InlineData("POST", "/api/v1/agent/models")]
+    [InlineData("POST", "/api/v1/agent/tasks")]
+    [InlineData("GET", "/api/v1/agent/tasks/turn-1/stop")]
+    [InlineData("GET", "/api/v1/agent/conversations/c/branches")]
+    [InlineData("GET", "/api/v1/agent/conversations/c/approvals/a/approve")]
+    [InlineData("GET", "/api/v1/agent/conversations/c/approvals/a/deny")]
+    public async Task WorkspaceRoutes_Production_RejectWrongMethod(string method, string path)
+    {
+        using RouterApplicationFactory factory = _fixture.CreateFactory(environment: Environments.Production);
+        using HttpClient client = factory.CreateClient();
+        using HttpRequestMessage request = new(new HttpMethod(method), path);
+        AddAuthentication(request);
+
+        using HttpResponseMessage response = await client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, response.StatusCode);
     }
 
     [Fact]
