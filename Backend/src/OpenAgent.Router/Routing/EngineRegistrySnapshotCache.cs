@@ -166,9 +166,8 @@ public sealed class EngineRegistrySnapshotCache : BackgroundService
                 .ConfigureAwait(false);
         }
 
-        return healthyEngines
-            .OrderBy(entry => entry.EngineId, StringComparer.Ordinal)
-            .ToArray();
+        // The ordered index and the matching payload IDs already guarantee EngineId order.
+        return healthyEngines.ToArray();
     }
 
     private async Task RemoveStaleMembersAsync(
