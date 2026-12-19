@@ -543,6 +543,63 @@ public sealed class OpenCodeKeepAliveTests
         runtime.AssertWorkspacesReleased();
     }
 
+    [OpenCodeTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RunAsync_NativeCheckpointWriteFailsAfterCommit_DiscardsSessionAndReplaysHistory(bool shared)
+    {
+        int prompts = 0;
+        int commits = 0;
+        await using ModelFixture model = await ModelFixture.StartAsync((context, request) =>
+        {
+            if (++prompts == 2)
+            {
+                Assert.Contains("openagent://conversation/history", request.GetRawText());
+                Assert.Contains("first answer", request.GetRawText());
+            }
+            return ModelFixture.TextAsync(context, prompts == 1 ? "first answer" : "second answer");
+        });
+        await using RuntimeFixture runtime = new(model.Endpoint, settings =>
+        {
+            settings["OpenCode:KeepAliveSeconds"] = "120";
+            settings["OpenCode:SharedSessionsPerProcess"] = shared ? "2" : "1";
+        });
+        string durable = Path.Combine(runtime.Root, "durable");
+        string? manifest = null;
+        List<AgentStreamEvent> first = await runtime.CollectAsync(runtime.Request with
+        {
+            HistoryCheckpoint = "initial",
+            CommitAsync = _ =>
+            {
+                commits++;
+                // A directory blocks the atomic rename and file cleanup even when the tests run as root.
+                string home = Assert.Single(Directory.GetDirectories(durable, "p-*", SearchOption.AllDirectories));
+                manifest = Path.Combine(Path.GetDirectoryName(home)!, "committed-session.json");
+                Directory.CreateDirectory(manifest);
+                return Task.FromResult<string?>("first");
+            }
+        });
+
+        Assert.Equal(1, commits);
+        Assert.Equal("first answer", Text(first));
+        Assert.Single(first, item => item.Type == AgentStreamEventType.Usage);
+        Assert.Equal(0, runtime.Provider.GetRequiredService<OpenCodeTurnGate>().KeptProcesses);
+        runtime.AssertWorkspacesReleased();
+        Assert.Empty(Directory.GetFiles(durable, "checkpoint-*.tmp", SearchOption.AllDirectories));
+
+        Assert.NotNull(manifest);
+        Directory.Delete(manifest);
+        List<AgentStreamEvent> second = await runtime.CollectAsync(runtime.Request with
+        {
+            Messages = [new("user", "hello"), new("assistant", "first answer"), new("user", "continue")],
+            HistoryCheckpoint = "first",
+            CommitAsync = _ => Task.FromResult<string?>("second")
+        });
+        Assert.Equal(2, prompts);
+        Assert.Equal("second answer", Text(second));
+        Assert.True(File.Exists(manifest));
+    }
+
     [OpenCodeFact]
     public async Task ChangedPlatformCheckpoint_RebuildsNativeContextWithoutOldConversation()
     {
