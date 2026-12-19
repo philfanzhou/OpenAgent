@@ -5,7 +5,6 @@ using OpenAgent.Contracts.Security;
 using OpenAgent.Application.Conversation;
 using OpenAgent.Application.Conversation.Store;
 using Xunit;
-using Moq;
 
 namespace OpenAgent.Application.Tests.Conversation;
 
