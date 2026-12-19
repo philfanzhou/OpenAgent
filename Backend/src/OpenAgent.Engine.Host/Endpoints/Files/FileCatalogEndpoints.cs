@@ -40,13 +40,21 @@ internal static class FileCatalogEndpoints
     {
         FileAssetScope scope = CreateScope(context);
         FileAsset asset = await GetOwnedReadyAsync(files, fileId, scope, cancellationToken).ConfigureAwait(false);
-        const int previewLimit = 512 * 1024;
-        byte[] bytes = preview && asset.Length > previewLimit
-            ? await files.ReadPreviewAsync(asset.ObjectKey, scope, previewLimit, cancellationToken).ConfigureAwait(false)
-            : await files.ReadObjectAsync(asset.ObjectKey, scope, cancellationToken).ConfigureAwait(false);
-        context.Response.Headers.XContentTypeOptions = "nosniff";
         context.Response.Headers.CacheControl = "private, no-store";
-        return TypedResults.File(bytes, asset.MediaType, asset.FileName);
+        if (preview)
+        {
+            const int previewLimit = 512 * 1024;
+            byte[] bytes = await files.ReadPreviewAsync(asset.ObjectKey, scope, previewLimit, cancellationToken).ConfigureAwait(false);
+            context.Response.Headers.XContentTypeOptions = "nosniff";
+            return TypedResults.File(bytes, asset.MediaType, asset.FileName);
+        }
+
+        return FileDownloadResult.Create(
+            context,
+            (destination, ct) => files.CopyObjectToAsync(asset.ObjectKey, scope, destination, ct, asset.Length),
+            asset.MediaType,
+            asset.FileName,
+            asset.Length);
     }
 
     private static async Task<FileCatalogItem> ReferenceAsync(

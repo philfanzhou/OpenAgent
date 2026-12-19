@@ -54,6 +54,8 @@ public class AgentExecutorAttachmentAuditTests
         public Task<IReadOnlyList<FileAsset>> ListRecentOutputsAsync(FileAssetScope scope, int limit, CancellationToken ct) => throw new NotSupportedException();
         public Task EnsureReferencesAsync(IReadOnlyList<string> fileIds, FileAssetScope scope, CancellationToken ct) => Task.CompletedTask;
         public Task<FileAsset> UploadAsync(FileAssetCreateRequest request, Stream content, FileAssetScope scope, CancellationToken ct) => throw new NotSupportedException();
+        public Task<FileDownload> PrepareDownloadAsync(string fileId, FileAssetScope scope, CancellationToken ct) => throw new NotSupportedException();
+        public Task CopyObjectToAsync(string objectKey, FileAssetScope scope, Stream destination, CancellationToken ct, long? maxBytes = null) => throw new NotSupportedException();
         public Task CopyReferencedToAsync(string fileId, FileAssetScope scope, Stream destination, long maxBytes, CancellationToken ct) => throw new NotSupportedException();
         public Task<string> ReadTextAsync(string fileId, FileAssetScope scope, CancellationToken ct) => throw new NotSupportedException();
         public Task<byte[]> ReadObjectAsync(string objectKey, FileAssetScope scope, CancellationToken ct, long? maxBytes = null) => throw new NotSupportedException();
