@@ -4,7 +4,6 @@ using OpenAgent.Engine.Hosting.Authentication;
 using OpenAgent.Router;
 using OpenAgent.Router.Security;
 using OpenAgent.Router.Middleware;
-using System.Security.Claims;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -24,7 +23,7 @@ builder.Services.AddAgentHost(builder.Configuration, options =>
 });
 
 builder.Services.AddHttpContextAccessor();
-builder.Services.AddHttpClient("ThirdPartyApiKeyEngine");
+builder.Services.AddHttpClient(EngineApiKeyIdentityResolver.ClientName);
 builder.Services.AddScoped<IThirdPartyApiKeyIdentityResolver, EngineApiKeyIdentityResolver>();
 builder.Services.AddAuthorization();
 
@@ -33,22 +32,14 @@ builder.Services.AddAuthorization();
 builder.Services.AddScoped<IAgentUserContext>(sp =>
 {
     var httpContext = sp.GetRequiredService<IHttpContextAccessor>().HttpContext;
-    if (httpContext?.Items.TryGetValue("AgentUserContext", out var ctx) == true && ctx is IAgentUserContext userContext)
+    if (httpContext?.Items.TryGetValue(JwtUserContextMiddleware.UserContextItemKey, out var ctx) == true
+        && ctx is IAgentUserContext userContext)
     {
         return userContext;
     }
 
     // Fallback for requests that bypass the middleware (e.g., health checks)
-    return new AgentUserContext
-    {
-        UserId = "anonymous",
-        TenantId = null,
-        Groups = new List<string>(),
-        Roles = new List<string>(),
-        Claims = new Dictionary<string, string>(),
-        Audience = new List<string> { "router" },
-        IsAuthenticated = false
-    };
+    return JwtUserContextMiddleware.CreateAnonymousUserContext();
 });
 
 builder.Services.AddRouterRuntime(builder.Configuration);

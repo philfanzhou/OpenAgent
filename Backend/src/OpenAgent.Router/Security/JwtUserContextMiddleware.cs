@@ -8,6 +8,8 @@ namespace OpenAgent.Router.Security;
 
 public class JwtUserContextMiddleware
 {
+    internal const string UserContextItemKey = "AgentUserContext";
+
     private readonly RequestDelegate _next;
     private readonly ILogger<JwtUserContextMiddleware> _logger;
     public JwtUserContextMiddleware(
@@ -77,22 +79,24 @@ public class JwtUserContextMiddleware
         }
         else
         {
-            userContext = new AgentUserContext
-            {
-                UserId = "anonymous",
-                TenantId = null,
-                Groups = new List<string>(),
-                Roles = new List<string>(),
-                Claims = new Dictionary<string, string>(),
-                Audience = new List<string> { "router" },
-                IsAuthenticated = false
-            };
+            userContext = CreateAnonymousUserContext();
         }
 
-        context.Items["AgentUserContext"] = userContext;
+        context.Items[UserContextItemKey] = userContext;
 
         await _next(context);
     }
+
+    internal static AgentUserContext CreateAnonymousUserContext() => new()
+    {
+        UserId = "anonymous",
+        TenantId = null,
+        Groups = new List<string>(),
+        Roles = new List<string>(),
+        Claims = new Dictionary<string, string>(),
+        Audience = new List<string> { "router" },
+        IsAuthenticated = false
+    };
 
     private static bool RequiresTenant(PathString path) =>
         path.StartsWithSegments("/api/v1/agent")
