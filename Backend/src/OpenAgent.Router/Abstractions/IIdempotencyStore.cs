@@ -2,6 +2,7 @@ namespace OpenAgent.Router;
 
 internal interface IIdempotencyStore
 {
+    bool IsDistributed => false;
     Task<IdempotencyAcquireResult> AcquireAsync(
         string key,
         string requestDigest,

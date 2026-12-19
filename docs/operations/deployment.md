@@ -156,4 +156,10 @@ MinIO 启用 TLS 后健康检查与 `minio-init` 建桶仍然可用，TLS 回退
 - `daily.header` 写入一行该部署支持的服务认证请求头。
 - `daily.json` 写入 `{"message":"汇总昨日数据","context":{"agentId":"default","clientType":"System"}}`。默认每次新建会话，结果从服务账号会话历史读取，响应正文不进日志。
 
-运行 `systemctl daemon-reload` 和 `systemctl enable --now openagent-chat@daily.timer`。默认上海时间每天 9 点，同名服务未结束时跳过，停机错过多次恢复后最多补一次。用 `systemctl edit openagent-chat@daily.timer` 覆盖时间，在 [Timer] 下先写空的 `OnCalendar=` 再写新规则。用 `journalctl -u openagent-chat@daily.service` 排查，用 `systemctl disable --now openagent-chat@daily.timer` 停止后续触发。失败不自动重试，超时后先查执行结果。此方案不提供跨主机去重。
+运行 `systemctl daemon-reload` 和 `systemctl enable --now openagent-chat@daily.timer`。默认上海时间每天 9 点，同名服务未结束时跳过，停机错过多次恢复后最多补一次。用 `systemctl edit openagent-chat@daily.timer` 覆盖时间，在 [Timer] 下先写空的 `OnCalendar=` 再写新规则。用 `journalctl -u openagent-chat@daily.service` 排查，用 `systemctl disable --now openagent-chat@daily.timer` 停止后续触发。失败不自动重试，超时后先查执行结果。默认只对单机同一实例防重。
+
+### 每日任务跨机去重
+
+同一任务的所有调度机在 header 文件中额外加入一行 `X-OpenAgent-Daily-Task: daily`，使用相同名称、租户和服务账号，经启用共享 Redis 的新版 Router 调用 POST /api/v1/agent/chat。不要直连 Engine，不要与 Idempotency-Key 或流式请求混用。先升级全部 Router，再启用多机触发。
+
+按 Router 收到请求时的北京时间自然日计，每天同一任务只允许一次转发尝试。重复返回 409，无法取得共享 Redis 占位时返回 503。下游失败或超时也保留当日占位，不重放结果。Redis 丢失数据或键被提前淘汰会失去去重保护。跨日补跑可能占用当天名额，不适用于每天需要多次执行的同名任务。

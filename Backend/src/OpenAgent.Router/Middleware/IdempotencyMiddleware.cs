@@ -11,6 +11,7 @@ internal sealed class IdempotencyMiddleware(
     ILogger<IdempotencyMiddleware> logger,
     RouterCacheSettings settings)
 {
+    internal const string DailyTask = "X-OpenAgent-Daily-Task";
     private const int MaxIdempotencyKeyLength = 256;
 
     public async Task InvokeAsync(
@@ -18,13 +19,22 @@ internal sealed class IdempotencyMiddleware(
         IAgentUserContext userContext,
         IIdempotencyStore store)
     {
-        if (!userContext.IsAuthenticated || RouterCachePolicy.IsStreamingRequest(context.Request))
+        var request = context.Request;
+        bool daily = request.Headers.TryGetValue(DailyTask, out var schedule);
+        if (daily && (schedule.Count != 1 || string.IsNullOrWhiteSpace(schedule[0])
+            || request.Headers.ContainsKey("Idempotency-Key") || !HttpMethods.IsPost(request.Method)
+            || request.Path != "/api/v1/agent/chat" || RouterCachePolicy.IsStreamingRequest(request)))
+        {
+            await WriteProblemAsync(context, 400, "Daily tasks require a single name and a non-streaming chat request.");
+            return;
+        }
+        if (!userContext.IsAuthenticated || RouterCachePolicy.IsStreamingRequest(request))
         {
             await next(context).ConfigureAwait(false);
             return;
         }
 
-        string? clientKey = context.Request.Headers["Idempotency-Key"].FirstOrDefault();
+        string? clientKey = daily ? schedule[0] : request.Headers["Idempotency-Key"].FirstOrDefault();
         if (string.IsNullOrWhiteSpace(clientKey))
         {
             await next(context).ConfigureAwait(false);
@@ -54,12 +64,14 @@ internal sealed class IdempotencyMiddleware(
 
         if (!snapshot.IsJson || snapshot.Digest.Length == 0)
         {
+            if (daily) { await WriteProblemAsync(context, 400, "Daily tasks require JSON."); return; }
             await next(context).ConfigureAwait(false);
             return;
         }
 
         string? tenantId = userContext.TenantId;
-        string route = RouterCacheKeyFactory.GetRouteIdentity(context.Request);
+        string route = daily ? "daily:" + DateTimeOffset.UtcNow.AddHours(8).ToString("yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture)
+            : RouterCacheKeyFactory.GetRouteIdentity(request);
         string requestDigest = RouterCacheKeyFactory.GetRequestDigest(context.Request, snapshot);
         string storageKey = RouterCacheKeyFactory.GetIdempotencyKey(
             tenantId ?? string.Empty,
@@ -71,17 +83,28 @@ internal sealed class IdempotencyMiddleware(
         IdempotencyAcquireResult acquisition;
         try
         {
+            if (daily && !store.IsDistributed)
+            {
+                await WriteProblemAsync(context, 503, "Daily tasks require shared Redis.");
+                return;
+            }
             acquisition = await store.AcquireAsync(
                 storageKey,
                 requestDigest,
                 ownerToken,
-                settings.IdempotencyPendingTimeToLive,
+                daily ? TimeSpan.FromDays(1) : settings.IdempotencyPendingTimeToLive,
                 context.RequestAborted).ConfigureAwait(false);
         }
         catch (Exception exception) when (
             exception is not OperationCanceledException
             || !context.RequestAborted.IsCancellationRequested)
         {
+            if (daily)
+            {
+                logger.LogWarning("Daily task admission unavailable ({Type}).", exception.GetType().Name);
+                await WriteProblemAsync(context, 503, "Daily task admission unavailable.");
+                return;
+            }
             RouterLog.IdempotencyCacheCheckFailed(
                 logger,
                 exception,
@@ -89,6 +112,14 @@ internal sealed class IdempotencyMiddleware(
                 clientKey,
                 Activity.Current?.Id ?? context.TraceIdentifier);
             await next(context).ConfigureAwait(false);
+            return;
+        }
+
+        if (daily)
+        {
+            // Keep the claim even on downstream failure. Never replay a potentially committed external action.
+            if (acquisition.Status == IdempotencyAcquireStatus.Acquired) await next(context).ConfigureAwait(false);
+            else await WriteProblemAsync(context, 409, "Daily task already claimed.");
             return;
         }
 
