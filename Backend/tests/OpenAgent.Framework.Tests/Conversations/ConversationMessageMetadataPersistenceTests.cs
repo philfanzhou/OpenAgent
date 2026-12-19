@@ -38,6 +38,31 @@ public sealed class ConversationMessageMetadataPersistenceTests
     }
 
     [Fact]
+    public async Task GetHeaderAsync_UsesEffectiveTitleAndTypeWithoutReadingHistory()
+    {
+        ContextFactory factory = new($"header-{Guid.NewGuid():N}");
+        EfCoreConversationStore store = CreateStore(factory);
+        Assert.True(await store.CreateAsync(new ConversationRecord
+        {
+            TenantId = "tenant-1", ConversationId = "conversation-1", UserId = "user-1",
+            Type = ConversationType.Internal, Title = "generated"
+        }));
+        await using (OpenAgentDbContext db = await factory.CreateDbContextAsync())
+        {
+            ConversationEntity row = await db.Conversations.SingleAsync();
+            row.ManualTitle = "manual";
+            row.ContextSummariesJson = "{}"; // Cannot deserialize as the list required by a full read.
+            await db.SaveChangesAsync();
+        }
+
+        var header = await store.GetHeaderAsync("tenant-1", "conversation-1");
+        Assert.NotNull(header);
+        Assert.Equal("manual", header.Title);
+        Assert.Equal(ConversationType.Internal, header.Type);
+        await Assert.ThrowsAsync<JsonException>(() => store.GetRecordAsync("tenant-1", "conversation-1"));
+    }
+
+    [Fact]
     public async Task EfCoreStore_WriteThenRead_PersistsNewFormAndDeepEquals()
     {
         ContextFactory factory = new($"metadata-{Guid.NewGuid():N}");
@@ -164,6 +189,7 @@ public sealed class ConversationMessageMetadataPersistenceTests
         identity.TenantId = tenantId;
         identity.IsAuthenticated = isAuthenticated;
 
+        Assert.Null(await store.GetHeaderAsync("tenant-1", "conversation-1"));
         Assert.Null(await store.GetRecordAsync("tenant-1", "conversation-1"));
         Assert.Empty(await store.GetMessagesAsync("tenant-1", "conversation-1", 10));
         Assert.Empty(await store.GetMessagesPagedAsync("tenant-1", "conversation-1", 0, 10));
@@ -231,6 +257,7 @@ public sealed class ConversationMessageMetadataPersistenceTests
         ConversationRecord updated = Assert.IsType<ConversationRecord>(
             await store.GetRecordAsync("tenant-1", "conversation-1"));
         Assert.Equal(3, updated.Version);
+        Assert.Equal(ConversationHeader.FromRecord(updated), await store.GetHeaderAsync("tenant-1", "conversation-1"));
         Assert.Equal(ConversationStatus.Completed, updated.Status);
         Assert.True(await store.RecordCompressionAsync("tenant-1", "conversation-1", new ContextSummary
         {
@@ -251,6 +278,7 @@ public sealed class ConversationMessageMetadataPersistenceTests
         Assert.Single(await store.ListConversationsAsync("tenant-1", 0, 10));
 
         Assert.True(await store.SoftDeleteAsync("tenant-1", "conversation-1"));
+        Assert.Null(await store.GetHeaderAsync("tenant-1", "conversation-1"));
         Assert.Null(await store.GetRecordAsync("tenant-1", "conversation-1"));
         Assert.Empty(await store.GetMessagesAsync("tenant-1", "conversation-1", 10));
         Assert.Empty(await store.GetMessagesPagedAsync("tenant-1", "conversation-1", 0, 10));

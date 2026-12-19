@@ -588,6 +588,8 @@ public sealed class PlatformChatHistoryTests
         Mock<IConversationStore> store = new();
         store.Setup(item => item.GetRecordAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .Returns<string, string, CancellationToken>(inner.GetRecordAsync);
+        store.Setup(item => item.GetHeaderAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Returns<string, string, CancellationToken>(inner.GetHeaderAsync);
         store.Setup(item => item.CreateAsync(It.IsAny<ConversationRecord>(), It.IsAny<CancellationToken>()))
             .Returns<ConversationRecord, CancellationToken>(inner.CreateAsync);
         store.Setup(item => item.AppendMessagesAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int>(),

@@ -36,6 +36,8 @@ public sealed class ConversationOwnershipEndpointTests
         Mock<IConversationQueryService> query = new();
         query.Setup(value => value.GetRecordAsync(tenantId, "conversation-1", It.IsAny<CancellationToken>()))
             .ReturnsAsync(record);
+        query.Setup(value => value.GetHeaderAsync(tenantId, "conversation-1", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => ConversationHeader.FromRecord(record));
         query.Setup(value => value.SoftDeleteAsync(tenantId, "conversation-1", It.IsAny<CancellationToken>()))
             .ReturnsAsync(true);
         WebApplicationBuilder builder = WebApplication.CreateBuilder();
@@ -89,6 +91,11 @@ public sealed class ConversationOwnershipEndpointTests
             using HttpResponseMessage cancel = await client.PostAsync("/api/v1/agent/conversations/conversation-1/cancel", null);
             Assert.Equal(expectedGet == HttpStatusCode.OK ? HttpStatusCode.NoContent : expectedGet, cancel.StatusCode);
         }
+        int statuses = Enum.GetValues<ConversationStatus>().Length;
+        query.Verify(value => value.GetRecordAsync(tenantId, "conversation-1", It.IsAny<CancellationToken>()),
+            Times.Exactly(statuses)); // Only the detail route loads messages.
+        query.Verify(value => value.GetHeaderAsync(tenantId, "conversation-1", It.IsAny<CancellationToken>()),
+            Times.Exactly(3 * statuses));
         query.Verify(value => value.SoftDeleteAsync(tenantId, "conversation-1", It.IsAny<CancellationToken>()),
             Times.Exactly(expectedGet == HttpStatusCode.OK ? Enum.GetValues<ConversationStatus>().Length : 0));
     }
