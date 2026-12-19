@@ -54,6 +54,7 @@ public sealed class EfToolApprovalStore(IDbContextFactory<OpenAgentDbContext> co
         await using OpenAgentDbContext database = await contexts.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         int updated = await database.ToolApprovals
             .Where(item => item.ApprovalId == approvalId && item.TenantId == tenantId && item.State == (int)from)
+            .Where(item => to == ToolApprovalState.Timeout || item.ExpiresAt > DateTimeOffset.UtcNow)
             .ExecuteUpdateAsync(set => set
                 .SetProperty(item => item.State, (int)to)
                 .SetProperty(item => item.DecidedBy, decidedBy)
@@ -75,7 +76,7 @@ public sealed class EfToolApprovalStore(IDbContextFactory<OpenAgentDbContext> co
     {
         await using OpenAgentDbContext database = await contexts.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         int updated = await database.ToolApprovals
-            .Where(item => item.ApprovalId == approvalId && item.TenantId == tenantId)
+            .Where(item => item.ApprovalId == approvalId && item.TenantId == tenantId && item.State == (int)ToolApprovalState.Approved)
             .ExecuteUpdateAsync(set => set
                 .SetProperty(item => item.Execution, (int)execution)
                 .SetProperty(item => item.ExecutionError, error is null ? null : error.Length > 2048 ? error[..2048] : error), cancellationToken)
