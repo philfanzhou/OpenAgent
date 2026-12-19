@@ -86,20 +86,13 @@ public sealed class RuntimeAgentExecutor
 
     private async Task PublishAuditAttachmentsAsync(
         AgentRequest request,
-        IAgentUserContext user,
         TurnContext turn,
         CancellationToken cancellationToken)
     {
         try
         {
-            FileAssetScope scope = new()
-            {
-                TenantId = turn.TenantId,
-                UserId = turn.UserId,
-                ConversationId = turn.ConversationId
-            };
             IReadOnlyList<AuditAttachment> attachments = await AuditAttachmentBuilder.BuildAsync(
-                _fileReader, request.FileIds, scope, cancellationToken).ConfigureAwait(false);
+                _fileReader, request.FileIds, turn.ToFileAssetScope(), cancellationToken).ConfigureAwait(false);
             AuditActivityEnrichment.PublishAttachments(attachments);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -141,7 +134,7 @@ public sealed class RuntimeAgentExecutor
         AuditActivityEnrichment.PublishContent(request.Query, null);
         // 附件同样立即发布（尽力而为）：审计网关加密转存后删除 base64 标签，
         // 会话详情里才能看到用户传了什么文件。失败绝不影响对话本身。
-        await PublishAuditAttachmentsAsync(request, user, turn, cancellationToken).ConfigureAwait(false);
+        await PublishAuditAttachmentsAsync(request, turn, cancellationToken).ConfigureAwait(false);
         AgentRuntimeProfile profile = await _profiles.ResolveAsync(agentId, request.LlmProfileId ?? string.Empty, user, cancellationToken).ConfigureAwait(false);
         if (!string.IsNullOrWhiteSpace(request.RuntimeId))
         {
