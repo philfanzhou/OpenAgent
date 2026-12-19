@@ -22,8 +22,10 @@ namespace OpenAgent.Application.Tests.Capabilities;
 
 public class CapabilityServiceRegistrationTests
 {
-    [Fact]
-    public async Task AddAgentApplication_ResolvesConsolidatedCapabilitySources()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AddAgentApplication_ResolvesConsolidatedCapabilitySources(bool enabled)
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -33,7 +35,8 @@ public class CapabilityServiceRegistrationTests
         services.AddSingleton(Mock.Of<IRoleAccessStore>());
         services.AddSingleton<IConversationStore, InMemoryConversationStore>();
         services.AddSingleton<IFileAssetRepository, EmptyFileAssetRepository>();
-        IConfiguration configuration = new ConfigurationBuilder().Build();
+        IConfiguration configuration = new ConfigurationBuilder().AddInMemoryCollection().Build();
+        if (!enabled) configuration["BuiltinTools:get_current_user_profile"] = "false";
         services.AddSingleton(configuration);
         services.AddAgentApplication(configuration);
 
@@ -44,7 +47,7 @@ public class CapabilityServiceRegistrationTests
             .GetRequiredService<IEnumerable<ICapabilitySource>>();
 
         Assert.Contains(sources, source => source is RagCapabilitySource);
-        Assert.Contains(sources, source => source is UserProfileCapabilitySource);
+        Assert.Equal(enabled, sources.Any(source => source is UserProfileCapabilitySource));
         Assert.DoesNotContain(sources, source => source.GetType().Name.Contains("HttpSkill", StringComparison.Ordinal));
         IEnumerable<OpenAgent.Application.Tooling.Abstractions.IAgentFeatureFactory> features = scope.ServiceProvider
             .GetRequiredService<IEnumerable<OpenAgent.Application.Tooling.Abstractions.IAgentFeatureFactory>>();
