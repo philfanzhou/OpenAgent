@@ -37,4 +37,5 @@ jobs:
             OPENCODE_VERSION=${{ env.OPENCODE_VERSION }}
           push: false
           cache-from: type=gha,scope=opencode-runtime-tests
-          cache-to: type=gha,mode=max,scope=opencode-runtime-tests
+          # PR 只读缓存；dev 推送/发布 tag 才写入缓存（同一 scope），避免每个 PR 上传数 GB 反拖慢门禁。
+          cache-to: "${{ github.event_name != 'pull_request' && 'type=gha,mode=max,scope=opencode-runtime-tests' || '' }}"
