@@ -68,10 +68,8 @@ internal sealed class TurnAdmission : IDisposable
 
     internal TurnAdmissionLoad GetLoad()
     {
-        lock (_gate)
-        {
-            return new(_active, _waiting.Count, _limits.MaxConcurrentTurns);
-        }
+        bool pressure = _memory?.IsUnderPressure() == true;
+        lock (_gate) return new(_active, _waiting.Count, _limits.MaxConcurrentTurns, pressure);
     }
 
     private bool Eligible(AdmissionTicket ticket) =>
