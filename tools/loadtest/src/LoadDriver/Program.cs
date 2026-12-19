@@ -57,18 +57,16 @@ static async Task PreflightAsync(HttpClient client, RunOptions options, Cancella
         return;
     }
 
-    using HttpRequestMessage agents = new(HttpMethod.Get, options.BaseUrl + "/api/v1/agent/agents");
-    if (options.Auth.Length > 0)
-    {
-        agents.Headers.TryAddWithoutValidation("Authorization", options.Auth);
-    }
+    if (options.ConvMode == "shared" && options.Accounts.Length > 1)
+        throw new InvalidOperationException("shared conversations require a single account");
 
-    using HttpResponseMessage response = await client.SendAsync(agents, cancellationToken);
-    string body = await response.Content.ReadAsStringAsync(cancellationToken);
-    Console.WriteLine($"== preflight /api/v1/agent/agents -> {(int)response.StatusCode} {Cfg.Truncate(body, 400)}");
-    if (!response.IsSuccessStatusCode)
+    for (int i = 0; i < options.Accounts.Length; i++)
     {
-        throw new InvalidOperationException("agent catalog is not available");
+        using HttpRequestMessage agents = new(HttpMethod.Get, options.BaseUrl + "/api/v1/agent/agents");
+        options.Authorize(agents, i);
+        using HttpResponseMessage response = await client.SendAsync(agents, cancellationToken);
+        Console.WriteLine($"== preflight account {i} -> {(int)response.StatusCode}");
+        response.EnsureSuccessStatusCode();
     }
 }
 
@@ -98,8 +96,12 @@ internal sealed class RunOptions
 
     public string BaseUrl { get; init; } = Cfg.Str("TARGET", "http://engine:5208").TrimEnd('/');
 
-    public string Auth { get; init; } = Cfg.Str("AUTH",
-        "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes(Cfg.Str("USER", "admin") + ":" + Cfg.Str("PASSWORD", "admin"))));
+    public string[] Accounts { get; } = Cfg.Str("AUTH") is { Length: > 0 } auth ? [auth] :
+        Cfg.Str("USERS", Cfg.Str("USER", "admin")).Split(',', StringSplitOptions.TrimEntries)
+            .Select(user => "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes(user + ":" + Cfg.Str("PASSWORD", "admin")))).ToArray();
+
+    public void Authorize(HttpRequestMessage request, int worker) =>
+        request.Headers.Add("Authorization", Accounts[worker % Accounts.Length]);
 
     public string AgentId { get; init; } = Cfg.Str("AGENT_ID", "default");
 
@@ -551,14 +553,6 @@ internal sealed class Driver(HttpClient client, RunOptions options, string outDi
     private Task<Result> ExecuteAsync(ChatCall call, CancellationToken cancellationToken) =>
         options.Op == "get" ? ExecuteGetAsync(call, cancellationToken) : ExecuteChatAsync(call, cancellationToken);
 
-    private void Authorize(HttpRequestMessage request)
-    {
-        if (options.Auth.Length > 0)
-        {
-            request.Headers.TryAddWithoutValidation("Authorization", options.Auth);
-        }
-    }
-
     private async Task<Result> ExecuteGetAsync(ChatCall call, CancellationToken cancellationToken)
     {
         Result result = new()
@@ -586,7 +580,7 @@ internal sealed class Driver(HttpClient client, RunOptions options, string outDi
         try
         {
             using HttpRequestMessage request = new(HttpMethod.Get, options.BaseUrl + path);
-            Authorize(request);
+            options.Authorize(request, result.Worker);
             using HttpResponseMessage response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cts.Token)
                 .ConfigureAwait(false);
             result.StatusCode = (int)response.StatusCode;
@@ -645,7 +639,7 @@ internal sealed class Driver(HttpClient client, RunOptions options, string outDi
         request.Content = new StringContent(
             JsonSerializer.Serialize(new { message = options.Message, fileIds = Array.Empty<string>(), context = requestContext }),
             Encoding.UTF8, "application/json");
-        Authorize(request);
+        options.Authorize(request, result.Worker);
         request.Headers.Accept.ParseAdd("text/event-stream");
         if (options.SendConversationHeader)
         {
@@ -836,7 +830,7 @@ internal sealed class Driver(HttpClient client, RunOptions options, string outDi
                 state.AbortTriggered = true;
                 if (options.CancelApi)
                 {
-                    state.CancelTask = CancelAsync(result.ConversationId, CancellationToken.None);
+                    state.CancelTask = CancelAsync(result, CancellationToken.None);
                 }
                 else
                 {
@@ -846,13 +840,13 @@ internal sealed class Driver(HttpClient client, RunOptions options, string outDi
         }
     }
 
-    private async Task<int> CancelAsync(string conversationId, CancellationToken cancellationToken)
+    private async Task<int> CancelAsync(Result result, CancellationToken cancellationToken)
     {
         using CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         cts.CancelAfter(TimeSpan.FromSeconds(30));
         using HttpRequestMessage request = new(HttpMethod.Post,
-            options.BaseUrl + "/api/v1/agent/conversations/" + Uri.EscapeDataString(conversationId) + "/cancel");
-        Authorize(request);
+            options.BaseUrl + "/api/v1/agent/conversations/" + Uri.EscapeDataString(result.ConversationId) + "/cancel");
+        options.Authorize(request, result.Worker);
         try
         {
             using HttpResponseMessage response = await client.SendAsync(request, cts.Token).ConfigureAwait(false);
