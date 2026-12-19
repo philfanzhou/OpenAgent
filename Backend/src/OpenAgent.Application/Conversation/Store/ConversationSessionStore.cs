@@ -1,5 +1,4 @@
 using Microsoft.Extensions.Options;
-using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Conversation;
 using OpenAgent.Contracts.Requests;
 using OpenAgent.Contracts.Security;
@@ -24,8 +23,6 @@ internal sealed class ConversationSessionStore
         _store = store;
         _options = options.Value;
     }
-
-    internal IConversationStore Store => _store;
 
     internal async Task<ConversationSession> OpenAsync(
         ConversationContext context,
@@ -54,16 +51,22 @@ internal sealed class ConversationSessionStore
 
         EnsureOwnership(context, record);
 
+        return BuildSession(record);
+    }
+
+    internal static ConversationSession BuildSession(ConversationRecord record)
+    {
+        ContextSummary? latest = ResolveSummary(record);
         return new ConversationSession(
             record.Version,
             record.MessageCount + 1,
-            ResolveModelHistory(record),
-            ResolveSummary(record)?.CompressionId ?? string.Empty);
+            BuildModelHistory(record, latest),
+            latest?.CompressionId ?? string.Empty);
     }
 
-    internal static IReadOnlyList<ConversationMessage> ResolveModelHistory(ConversationRecord record)
+    private static IReadOnlyList<ConversationMessage> BuildModelHistory(
+        ConversationRecord record, ContextSummary? latest)
     {
-        ContextSummary? latest = ResolveSummary(record);
         if (latest == null)
         {
             return record.Messages.AsReadOnly();
@@ -244,25 +247,17 @@ internal sealed class ConversationSessionStore
         int sequence,
         string role,
         string content,
-        string? toolCallId = null,
-        string? toolName = null,
         ConversationMessageMetadata? metadata = null,
         IReadOnlyList<string>? fileIds = null,
-        TokenUsage? tokenUsage = null,
-        string? modelId = null,
-        string? traceId = null) => new()
+        string? modelId = null) => new()
     {
         MessageId = Guid.NewGuid().ToString("N"),
         Sequence = sequence,
         Role = role,
         Content = content,
-        ToolCallId = toolCallId,
-        ToolName = toolName,
         Timestamp = DateTimeOffset.UtcNow,
-        TraceId = traceId,
         Metadata = metadata,
         FileIds = fileIds ?? Array.Empty<string>(),
-        TokenUsage = tokenUsage,
         ModelId = modelId
     };
 

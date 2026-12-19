@@ -11,7 +11,7 @@ namespace OpenAgent.Application.Tests.Conversation;
 public sealed class ConversationSessionStoreTests
 {
     [Fact]
-    public void ResolveModelHistory_ManualCompression_UsesProjectionAndAppendsNewMessages()
+    public void BuildSession_ManualCompression_UsesProjectionAndAppendsNewMessages()
     {
         ConversationRecord record = RecordWithMessages(8);
         record.ContextSummaries.Add(new ContextSummary
@@ -29,17 +29,18 @@ public sealed class ConversationSessionStoreTests
             ]
         });
 
-        IReadOnlyList<ConversationMessage> modelHistory =
-            ConversationSessionStore.ResolveModelHistory(record);
+        ConversationSession session = ConversationSessionStore.BuildSession(record);
+
+        Assert.Equal("compression-1", session.ContextGeneration);
 
         Assert.Equal(
             ["Earlier conversation summary", "Most recent retained response", "message-7", "message-8"],
-            modelHistory.Select(message => message.Content));
+            session.History.Select(message => message.Content));
         Assert.Equal(8, record.Messages.Count);
     }
 
     [Fact]
-    public void ResolveModelHistory_AutomaticCompression_UsesLatestProjection()
+    public void BuildSession_AutomaticCompression_UsesLatestProjection()
     {
         ConversationRecord record = RecordWithMessages(4);
         record.ContextSummaries.Add(new ContextSummary
@@ -53,14 +54,15 @@ public sealed class ConversationSessionStoreTests
             CompactedMessages = [Message(1, "assistant", "automatic projection")]
         });
 
-        IReadOnlyList<ConversationMessage> modelHistory =
-            ConversationSessionStore.ResolveModelHistory(record);
+        ConversationSession session = ConversationSessionStore.BuildSession(record);
 
-        Assert.Equal(["automatic projection"], modelHistory.Select(message => message.Content));
+        Assert.Equal("compression-1", session.ContextGeneration);
+
+        Assert.Equal(["automatic projection"], session.History.Select(message => message.Content));
     }
 
     [Fact]
-    public void ResolveModelHistory_UnavailableSummary_FallsBackToPreviousSuccessfulProjection()
+    public void BuildSession_UnavailableSummary_FallsBackToPreviousSuccessfulProjection()
     {
         ConversationRecord record = RecordWithMessages(8);
         record.ContextSummaries.Add(new ContextSummary
@@ -84,12 +86,13 @@ public sealed class ConversationSessionStoreTests
             CompactedMessages = [Message(1, "assistant", "[Summary unavailable]")]
         });
 
-        IReadOnlyList<ConversationMessage> modelHistory =
-            ConversationSessionStore.ResolveModelHistory(record);
+        ConversationSession session = ConversationSessionStore.BuildSession(record);
+
+        Assert.Equal("compression-valid", session.ContextGeneration);
 
         Assert.Equal(
             ["Useful prior state", "message-7", "message-8"],
-            modelHistory.Select(message => message.Content));
+            session.History.Select(message => message.Content));
     }
 
     [Fact]
