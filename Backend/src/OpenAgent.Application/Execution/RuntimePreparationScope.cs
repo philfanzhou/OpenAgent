@@ -34,12 +34,13 @@ internal sealed class RuntimePreparationScope(
     private bool _completed;
 
     internal string? LlmProfileId { set => history.LlmProfileId = value; }
-    internal string? HistoryCheckpoint => history.Checkpoint;
+    internal string? PreferenceVersion { private get; set; }
+    internal string? HistoryCheckpoint => history.Checkpoint is { } value ? value + PreferenceVersion : null;
 
     internal async Task<string?> CommitAsync(CancellationToken ct)
     {
         await CompleteAsync(ct).ConfigureAwait(false);
-        return history.Checkpoint;
+        return HistoryCheckpoint;
     }
 
     internal AgentStreamEvent Observe(AgentStreamEvent item)

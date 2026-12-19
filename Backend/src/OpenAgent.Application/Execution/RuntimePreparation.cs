@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.AI;
@@ -163,14 +164,18 @@ internal sealed class RuntimePreparation(
                     logger.LogWarning("Account memory unavailable ({ErrorType}).", error.GetType().Name);
                 }
                 if (note != null)
+                {
+                    // Tag both sides of native resume. A changed or cleared note invalidates only the previous checkpoint.
+                    scope.PreferenceVersion = ":" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(note)));
                     messages[^1] = messages[^1] with { Content = $"User preferences: {JsonSerializer.Serialize(note)}\n\n{messages[^1].Content}" };
+                }
             }
             scope.InvocationRequest = new RuntimeInvocation(profile, turn, context.Instructions ?? string.Empty,
                 messages, exported, skills, mcpServers)
             {
                 Username = user.Username,
                 // 自定义 Provider 可改写非持久化上下文，此时维持完整历史的新会话路径。
-                HistoryCheckpoint = note != null || features.Any(feature => feature.ContextProviders.Count > 0) ? null : scope.HistoryCheckpoint,
+                HistoryCheckpoint = features.Any(feature => feature.ContextProviders.Count > 0) ? null : scope.HistoryCheckpoint,
                 CommitAsync = scope.CommitAsync,
                 PrepareFilesAsync = exchange.Enabled
                     ? (workspace, token) => exchange.PrepareAsync(workspace, attachments, token)
