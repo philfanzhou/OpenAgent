@@ -12,48 +12,60 @@ namespace OpenAgent.Application.Execution;
 internal static class TurnEventMerge
 {
     internal static async IAsyncEnumerable<AgentStreamEvent> MergeAsync(
-        IAsyncEnumerator<AgentStreamEvent> primary,
+        Func<CancellationToken, IAsyncEnumerable<AgentStreamEvent>> run,
         ChannelReader<AgentStreamEvent> secondary,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
+        using CancellationTokenSource stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        await using IAsyncEnumerator<AgentStreamEvent> primary = run(stop.Token).GetAsyncEnumerator();
         Task<bool>? pendingMove = null;
         Task<bool>? pendingWait = null;
-        while (true)
+        bool channelOpen = true;
+        try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            pendingMove ??= primary.MoveNextAsync().AsTask();
-            pendingWait ??= secondary.WaitToReadAsync(cancellationToken).AsTask();
-            Task completed = await Task.WhenAny(pendingMove!, pendingWait!).ConfigureAwait(false);
-            if (completed == pendingMove)
+            while (true)
             {
-                if (!await pendingMove.ConfigureAwait(false))
+                cancellationToken.ThrowIfCancellationRequested();
+                pendingMove ??= primary.MoveNextAsync().AsTask();
+                if (channelOpen)
+                {
+                    pendingWait ??= secondary.WaitToReadAsync(cancellationToken).AsTask();
+                    if (await Task.WhenAny(pendingMove, pendingWait).ConfigureAwait(false) != pendingMove)
+                    {
+                        channelOpen = await pendingWait.ConfigureAwait(false);
+                        pendingWait = null;
+                        while (secondary.TryRead(out AgentStreamEvent? buffered))
+                        {
+                            yield return buffered;
+                        }
+                        continue;
+                    }
+                }
+
+                Task<bool> move = pendingMove;
+                pendingMove = null;
+                if (!await move.ConfigureAwait(false))
                 {
                     break;
                 }
                 yield return primary.Current;
-                pendingMove = null;
             }
-            else
+        }
+        finally
+        {
+            if (pendingMove != null)
             {
-                // 通道在轮次结束（scope 释放）时完成；完成并不代表驱动流结束，
-                // 只是不再等它，继续单独消费驱动流。
-                if (!await pendingWait.ConfigureAwait(false))
-                {
-                    pendingWait = null;
-                    continue;
-                }
-                while (secondary.TryRead(out AgentStreamEvent? buffered))
-                {
-                    yield return buffered!;
-                }
-                pendingWait = null;
+                // 取消或在审批事件后停止读取时，驱动可能仍在 MoveNextAsync 中。
+                // 先等它退出再释放枚举器，保留导致本次退出的原始异常。
+                await stop.CancelAsync().ConfigureAwait(false);
+                await ((Task)pendingMove).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             }
         }
         // 驱动流结束：只冲刷已缓冲事件；通道未完成也立即返回，
         // 避免等待 scope 释放（发生在本枚举之后）造成死锁。
         while (secondary.TryRead(out AgentStreamEvent? buffered))
         {
-            yield return buffered!;
+            yield return buffered;
         }
     }
 }
