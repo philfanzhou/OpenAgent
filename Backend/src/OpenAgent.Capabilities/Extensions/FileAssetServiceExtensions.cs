@@ -1,3 +1,4 @@
+using OpenAgent.Capabilities.Files.Tools.Images;
 using System.Net;
 using System.Net.Http;
 using System.Net.Security;
@@ -96,6 +97,18 @@ internal static class FileAssetServiceExtensions
                 return handler;
             });
         services.AddScoped<FileAssetUrlDownloader>();
+        services.AddOptions<ImageGenerationOptions>()
+            .Bind(configuration.GetSection("ImageGeneration"))
+            .Validate(o => !o.Enabled || (!string.IsNullOrWhiteSpace(o.ApiKey) && !string.IsNullOrWhiteSpace(o.Model)
+                && !string.IsNullOrWhiteSpace(o.TenantId) && !string.IsNullOrWhiteSpace(o.AgentId)),
+                "ImageGeneration requires ApiKey, Model, TenantId and AgentId.")
+            .ValidateOnStart();
+        services.AddHttpClient<OpenAIImageGenerator>(client =>
+        {
+            client.Timeout = TimeSpan.FromSeconds(180);
+            client.MaxResponseContentBufferSize = 24 * 1024 * 1024;
+        }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+        services.TryAddEnumerable(ServiceDescriptor.Scoped<ICapabilitySource, ImageGenerationCapabilitySource>());
         services.AddScoped<ICapabilitySource, FileAssetCapabilitySource>();
         return services;
     }
