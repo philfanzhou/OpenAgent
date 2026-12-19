@@ -29,12 +29,12 @@ internal class RedisRegistry : IEngineRegistry
         IOptionsMonitor<HeartbeatOptions> options,
         ILogger<RedisRegistry> logger,
         IEnumerable<IRuntimeLoadSource>? runtimeLoad = null,
-        AdmissionLoadPercent? admissionLoad = null)
+        ITurnAdmissionLoadSource? admissionLoad = null)
     {
         _logger = logger;
         _redis = redis;
         _options = options;
-        _loadCollector = new LoadCollector(runtimeLoad?.ToArray(), admissionLoad: admissionLoad);
+        _loadCollector = new LoadCollector(runtimeLoad?.ToArray() ?? [], admissionLoad: admissionLoad);
 
         var heartbeatOptions = _options.CurrentValue;
         _entry = new RegistryEntry

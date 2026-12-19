@@ -3,13 +3,13 @@ using OpenAgent.Contracts.Runtime;
 namespace OpenAgent.Engine.Registry;
 
 /// <summary>
-/// 随心跳上报 Engine 负载（0–100），取已注册运行时的名额饱和度与 Engine 进程压力的较大值。
+/// 随心跳上报 Engine 负载（0–100），取平台准入、运行时名额饱和度与 Engine 进程压力的最大值。
 /// </summary>
 internal sealed class LoadCollector(
     IReadOnlyList<IRuntimeLoadSource>? runtimeLoad = null,
     TimeProvider? timeProvider = null,
     Func<TimeSpan>? getTotalGcPauseDuration = null,
-    AdmissionLoadPercent? admissionLoad = null)
+    ITurnAdmissionLoadSource? admissionLoad = null)
 {
     private readonly IReadOnlyList<IRuntimeLoadSource> _runtimeLoad = runtimeLoad ?? [];
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
@@ -42,8 +42,13 @@ internal sealed class LoadCollector(
             capacity += source.TurnCapacity;
             demand += source.ActiveTurns + source.QueuedTurns;
         }
-        int runtime = capacity > 0 ? (int)((long)demand * 100 / capacity) : 0;
-        return Math.Clamp(Math.Max(runtime, admissionLoad?.Invoke() ?? 0), 0, 100);
+        // 已进入驱动的轮次同时占用平台名额，两层取较大值。
+        TurnAdmissionLoad platform = admissionLoad?.GetLoad() ?? default;
+        return platform.UnderPressure ? 100
+            : Math.Max(Saturation(demand, capacity), Saturation(platform.Active + platform.Queued, platform.Capacity));
+
+        static int Saturation(int turns, int slots) =>
+            slots > 0 ? (int)Math.Clamp((long)turns * 100 / slots, 0, 100) : 0;
     }
 
     /// <summary>Engine 托管堆占 GC 可用内存的比例。</summary>

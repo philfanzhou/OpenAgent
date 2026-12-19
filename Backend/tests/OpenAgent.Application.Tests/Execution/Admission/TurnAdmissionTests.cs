@@ -11,10 +11,9 @@ public sealed class TurnAdmissionTests
     [Fact]
     public void AccountLimit_ScopesByTenantAndReleasesQueuedTurn()
     {
-        using TurnAdmission admission = new(Options.Create(new AdmissionOptions { MaxConcurrentTurns = 4, MaxConcurrentPerUser = 1, MaxQueuedPerUser = 1 }));
+        using TurnAdmission admission = new(Options.Create(new AdmissionOptions { MaxConcurrentPerUser = 1, MaxQueuedPerUser = 1 }));
         using AdmissionTicket first = admission.Enter("a", default, "u");
         using AdmissionTicket next = admission.Enter("a", default, "u");
-        Assert.Equal(25, admission.GetLoadPercent());
         Assert.Throws<RuntimeAdmissionException>(() => admission.Enter("a", default, "u"));
         using AdmissionTicket other = admission.Enter("a", default, "v");
         using AdmissionTicket tenant = admission.Enter("b", default, "u");

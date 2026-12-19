@@ -19,6 +19,3 @@ public interface IRuntimeLoadSource
     /// <summary>保活池中空闲的运行时进程数。它们不占名额，但每个仍驻留内存。</summary>
     int KeptProcesses { get; }
 }
-
-/// <summary>所有运行时共用的宿主准入负载（0–100），与单个驱动名额分别计算。</summary>
-public delegate int AdmissionLoadPercent();
