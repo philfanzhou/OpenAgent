@@ -172,10 +172,30 @@ public sealed class TestEngineHost(string responseName, bool sendHeartbeats = fa
                 retryAfterSeconds = 1,
             }, context.RequestAborted);
         });
-        application.MapGet("/api/v1/agent/models", () => Results.NoContent());
+        // Accept either verb downstream so that method restrictions are tested at the Router.
+        string[] workspaceRoutes =
+        [
+            "me", "models", "runtimes", "health-report", "tasks", "tasks/{turnId}/stop",
+            "conversation-directory", "conversations/{id}/branches", "conversations/{id}/approvals/{**path}",
+            "files/catalog/{fileId}/content", "files/{fileId}/reference"
+        ];
+        foreach (string route in workspaceRoutes)
+        {
+            application.MapMethods("/api/v1/agent/" + route, [HttpMethods.Get, HttpMethods.Post], async context =>
+            {
+                HttpRequest request = context.Request;
+                using var reader = new StreamReader(request.Body);
+                string body = await reader.ReadToEndAsync(context.RequestAborted).ConfigureAwait(false);
+                await context.Response.WriteAsJsonAsync(new
+                {
+                    method = request.Method,
+                    path = request.Path.Value + request.QueryString.Value,
+                    hasCredentials = request.Headers.Authorization.ToString().StartsWith("Basic ", StringComparison.Ordinal),
+                    body
+                }, context.RequestAborted).ConfigureAwait(false);
+            });
+        }
         application.MapGet("/api/v1/admin/llm", () => Results.NoContent());
-        application.MapMethods("/api/v1/agent/conversations/{id}/approvals/{**path}",
-            ["GET", "POST"], () => Results.NoContent());
         application.MapGet("/api/v1/agent/conversations", () => Results.Json(Array.Empty<object>()));
         application.MapPost("/api/v1/agent/files", async context =>
         {
