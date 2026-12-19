@@ -26,6 +26,10 @@ public sealed class AdmissionOptions
     /// </summary>
     public int MaxQueuedPerTenant { get; set; } = 16;
 
+    /// <summary>同租户内每个账号的执行、排队上限，仍受租户和节点配额约束。</summary>
+    public int MaxConcurrentPerUser { get; set; } = int.MaxValue;
+    public int MaxQueuedPerUser { get; set; } = int.MaxValue;
+
     /// <summary>
     /// 排队的最长等待时间，超时按错误收尾；已获准执行的轮次不受它限制。
     /// 队列 16、并发 8 时排在最后的请求要等约两轮，默认 120 秒让每轮 60 秒以内的回答也能排完。

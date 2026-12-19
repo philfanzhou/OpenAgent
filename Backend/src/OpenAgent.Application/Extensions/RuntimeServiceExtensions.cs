@@ -22,6 +22,7 @@ internal static class RuntimeServiceExtensions
                 && limits.MaxQueuedTurns is >= 0 and <= 4096
                 && limits.MaxConcurrentPerTenant > 0 && limits.MaxConcurrentPerTenant <= limits.MaxConcurrentTurns
                 && limits.MaxQueuedPerTenant >= 0 && limits.MaxQueuedPerTenant <= limits.MaxQueuedTurns
+                && limits.MaxConcurrentPerUser > 0 && limits.MaxQueuedPerUser >= 0
                 && limits.QueueTimeoutSeconds is > 0 and <= 3600
                 && limits.ExecutionTimeoutSeconds is > 0 and <= 86400
                 && limits.RetryAfterSeconds is > 0 and <= 3600
