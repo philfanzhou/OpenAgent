@@ -1,0 +1,1 @@
+clean probe run at 2026-12-19T11:46Z (fresh PR ref, read-only cache)
