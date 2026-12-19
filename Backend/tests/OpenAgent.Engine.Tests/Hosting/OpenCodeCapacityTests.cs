@@ -1,8 +1,14 @@
+using System.Security.Claims;
+using Microsoft.AspNetCore.Http;
+using OpenAgent.Engine.Hosting.Security;
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using System.Globalization;
 using System.Text.Json;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using OpenAgent.Application.Execution;
+using OpenAgent.Contracts.Security;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Runtime;
 using OpenAgent.Runtime.Tests;
@@ -16,6 +22,62 @@ namespace OpenAgent.Engine.Tests.Hosting;
 [Collection(RealOpenCodeCollection.Name)]
 public sealed class OpenCodeCapacityTests
 {
+    [CapacityFact]
+    public async Task Soak_RepeatedBurstsKeepAccountHistoryIsolated()
+    {
+        if (!int.TryParse(Environment.GetEnvironmentVariable("OPENAGENT_SOAK_MINUTES"), out int minutes)) return;
+        Assert.InRange(minutes, 1, 1440);
+        string output = Environment.GetEnvironmentVariable("OPENAGENT_SOAK_OUTPUT") ?? Path.GetTempFileName();
+        string root = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            await using var model = await ModelFixture.StartAsync((context, request) =>
+            {
+                var users = Enumerable.Range(0, 4).Where(i => request.GetRawText().Contains($"soak-user-{i}", StringComparison.Ordinal));
+                return ModelFixture.TextAsync(context, $"reply-{Assert.Single(users)}");
+            });
+            var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["OpenCode:Executable"] = Environment.GetEnvironmentVariable("OPENAGENT_TEST_OPENCODE"),
+                ["OpenCode:WorkspaceRoot"] = Path.Combine(root, "work"),
+                ["OpenCode:SessionStateRoot"] = Path.Combine(root, "state"),
+                ["OpenCode:KeepAliveSeconds"] = "15"
+            }).Build();
+            var accessor = new HttpContextAccessor();
+            await using var host = await StreamingHost.StartAsync(configure: services =>
+                services.AddSingleton<ICurrentUserContext>(new HttpCurrentUserContext(accessor)).AddOpenCodeRuntime(config),
+                model: new LlmConfig { ModelId = "fixture", Endpoint = model.Endpoint, ApiKey = "local-test", ContextTokens = 100000 });
+            var clock = Stopwatch.StartNew();
+            using var timer = new PeriodicTimer(TimeSpan.FromMinutes(Math.Min(minutes, 2)));
+            for (int round = 0; ; round++)
+            {
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+                var burst = Stopwatch.StartNew();
+                await Task.WhenAll(Enumerable.Range(0, 4).Select(async i =>
+                {
+                    string user = $"soak-user-{i}", id = $"soak-{round / 4}-{i}";
+                    accessor.HttpContext = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity(
+                        [new Claim("sub", user), new Claim("tid", "tenant-1")], "fixture")) };
+                    await using var scope = host.Services.CreateAsyncScope();
+                    var executor = scope.ServiceProvider.GetRequiredService<RuntimeAgentExecutor>();
+                    var response = await executor.ExecuteAsync(new() { Query = user, ConversationId = id,
+                        AgentId = "default", LlmProfileId = DirectStreamProfileId },
+                        new AgentUserContext { TenantId = "tenant-1", UserId = user }, deadline.Token);
+                    Assert.Equal($"reply-{i}", response.Content.Trim());
+                    Assert.Equal(user, (await host.Store.GetRecordAsync("tenant-1", id))?.UserId);
+                }));
+                long elapsedMs = burst.ElapsedMilliseconds;
+                await Task.Delay(TimeSpan.FromSeconds(22), deadline.Token);
+                var idle = await SampleAsync();
+                await File.AppendAllTextAsync(output, JsonSerializer.Serialize(new { at = DateTimeOffset.UtcNow, round, elapsedMs, idle }) + "\n");
+                Assert.Equal(0, idle.OpenCodeProcesses);
+                Assert.True(idle.RssKiB < 3L * 1024 * 1024);
+                if (clock.Elapsed >= TimeSpan.FromMinutes(minutes) || !await timer.WaitForNextTickAsync()) break;
+            }
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
     [CapacityFact]
     public async Task Capacity_ColdSingleTenant_RecordsStepsAndStopsAtResourceLimit()
     {
