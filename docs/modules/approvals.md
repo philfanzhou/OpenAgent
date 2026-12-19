@@ -35,9 +35,7 @@ CapabilityDefinition.Approval（能力域声明 + 预览构造）
 
 ## 决策端点
 
-主仓库的 Router 转发下列四个端点。请求必须通过身份验证，Router 优先使用路径中的会话 ID 选择 Engine。
-
-路由挂在会话域下（`Engine.Host/Endpoints/Approvals/ApprovalEndpoints.cs`），按会话所有者（同租户+同用户）鉴权：
+Router 将以下已认证路由转发到 Engine。路由挂在会话域下（`Engine.Host/Endpoints/Approvals/ApprovalEndpoints.cs`），按会话所有者（同租户+同用户）鉴权：
 
 | 端点 | 行为 |
 |---|---|

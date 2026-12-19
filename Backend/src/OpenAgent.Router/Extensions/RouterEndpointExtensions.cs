@@ -13,14 +13,15 @@ public static class RouterEndpointExtensions
         var requestConfig = new ForwarderRequestConfig { ActivityTimeout = TimeSpan.FromSeconds(100) };
         ForwarderRequestConfig streamingRequestConfig = AgentForwarder.CreateStreamingRequestConfig(configuration);
 
-        Task<IResult> ForwardToEngine(
+        Task<IResult> ForwardAuthenticatedAsync(
             HttpContext context,
             IHttpForwarder forwarder,
             IAgentUserContext userContext,
             IRouteTable routeTable,
             ILogger<Program> logger) =>
             GatewayProxyHandler.HandleAsync(
-                context, forwarder, userContext, routeTable, logger, httpClient, requestConfig);
+                context, forwarder, userContext, routeTable, logger, httpClient, requestConfig,
+                requireAuthentication: true);
 
         app.MapPost("/api/v1/agent/chat/{*action}", (
             string? action,
@@ -82,7 +83,7 @@ public static class RouterEndpointExtensions
         app.MapMethods(
             "/api/v1/agent/conversations/{conversationId}",
             [HttpMethods.Get, HttpMethods.Delete],
-            ForwardToEngine)
+            ForwardAuthenticatedAsync)
             .WithName("RouterGetOrDeleteConversation")
             .WithTags("Conversations");
         app.MapGet(
@@ -100,33 +101,34 @@ public static class RouterEndpointExtensions
                     routeTable,
                     logger,
                     httpClient,
-                    streamingRequestConfig))
+                    streamingRequestConfig,
+                    requireAuthentication: true))
             .WithName("RouterResumeConversationStream")
             .WithTags("Conversations");
         app.MapPost(
             "/api/v1/agent/conversations/{conversationId}/cancel",
-            ForwardToEngine)
+            ForwardAuthenticatedAsync)
             .WithName("RouterCancelConversation")
             .WithTags("Conversations");
         app.MapGet(
             "/api/v1/agent/conversations/{conversationId}/llm-interactions",
-            ForwardToEngine)
+            ForwardAuthenticatedAsync)
             .WithName("RouterListLlmInteractions")
             .WithTags("Conversations");
         const string ApprovalPath = "/api/v1/agent/conversations/{conversationId}/approvals";
-        app.MapGet(ApprovalPath, ForwardToEngine)
+        app.MapGet(ApprovalPath, ForwardAuthenticatedAsync)
             .WithName("RouterListConversationApprovals").WithTags("Conversations");
-        app.MapGet(ApprovalPath + "/{approvalId}", ForwardToEngine)
+        app.MapGet(ApprovalPath + "/{approvalId}", ForwardAuthenticatedAsync)
             .WithName("RouterGetConversationApproval").WithTags("Conversations");
-        app.MapPost(ApprovalPath + "/{approvalId}/approve", ForwardToEngine)
+        app.MapPost(ApprovalPath + "/{approvalId}/approve", ForwardAuthenticatedAsync)
             .WithName("RouterApproveConversationApproval").WithTags("Conversations");
-        app.MapPost(ApprovalPath + "/{approvalId}/deny", ForwardToEngine)
+        app.MapPost(ApprovalPath + "/{approvalId}/deny", ForwardAuthenticatedAsync)
             .WithName("RouterDenyConversationApproval").WithTags("Conversations");
 
-        app.MapGet("/api/v1/agent/me", ForwardToEngine)
+        app.MapGet("/api/v1/agent/me", ForwardAuthenticatedAsync)
             .WithName("RouterCurrentUser")
             .WithTags("Agent Catalog");
-        app.MapGet("/api/v1/agent/runtimes", ForwardToEngine)
+        app.MapGet("/api/v1/agent/runtimes", ForwardAuthenticatedAsync)
             .WithName("RouterAvailableAgentRuntimes");
         // File assets are owned by Engine, but clients use the Router as their
         // single API origin. Preserve multipart request bodies and binary
@@ -134,7 +136,7 @@ public static class RouterEndpointExtensions
         app.MapMethods(
             "/api/v1/agent/files/{**path}",
             [HttpMethods.Get, HttpMethods.Post],
-            ForwardToEngine)
+            ForwardAuthenticatedAsync)
             .WithName("RouterFiles")
             .WithTags("Files");
         IHostEnvironment environment = app.ServiceProvider.GetRequiredService<IHostEnvironment>();
@@ -146,7 +148,7 @@ public static class RouterEndpointExtensions
             app.MapMethods(
                 "/api/v1/admin/{**path}",
                 [HttpMethods.Get, HttpMethods.Post, HttpMethods.Put, HttpMethods.Delete, HttpMethods.Patch],
-                ForwardToEngine)
+                ForwardAuthenticatedAsync)
                 .WithName("RouterAdminProxy")
                 .WithTags("Admin");
         }
