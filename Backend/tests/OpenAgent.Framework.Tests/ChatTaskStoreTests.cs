@@ -37,7 +37,7 @@ public sealed class ChatTaskStoreTests
         try
         {
             await writer.StartAsync(new(a, now, "a", "demo", "same"), "running", default);
-            await writer.StartAsync(new(b, now, "b", "demo", "same"), "queued", default);
+            await writer.StartAsync(new(b, now.AddDays(-2), "b", "demo", "same"), "queued", default);
             await writer.UpdateAsync(a, "waiting_approval", "approve-a", false, default);
             var page = await reader.ListAsync(tenant, "u", null, null, null, 1, _ => true, default);
             Assert.Equal(1, page.PendingCount);
@@ -67,8 +67,10 @@ public sealed class ChatTaskStoreTests
             await writer.UpdateAsync(a, "running", null, false, default);
             Assert.Equal("finished", await reader.GetStopStatusAsync(a, default));
             Assert.False(Assert.Single((await reader.ListAsync(tenant, "u", "completed", a.ConversationId, null, 5, _ => true, default)).Items).CanStop);
-            // A new single Engine reconciles abandoned runs once, without reactivating approvals.
+            var recent = b with { TurnId = Guid.NewGuid().ToString("N") };
+            await writer.StartAsync(new(recent, now, "recent", "demo", "same"), "running", default);
             await reader.InterruptUnfinishedAsync(default);
+            Assert.Equal("running", await reader.GetStopStatusAsync(recent, default));
             Assert.Equal("finished", await reader.GetStopStatusAsync(b, default));
             var interrupted = Assert.Single((await reader.ListAsync(tenant, "u", "interrupted", null, null, 5, _ => true, default)).Items);
             Assert.Equal(b.TurnId, interrupted.TurnId);

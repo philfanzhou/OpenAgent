@@ -70,7 +70,7 @@ internal sealed class ChatTaskTracker(IChatTaskStore store, ILogger<ChatTaskTrac
     }
 }
 
-/// <summary>After migration and before accepting requests, close rows from a previous Engine process.</summary>
+/// <summary>After migration and before accepting requests, close expired rows only.</summary>
 internal sealed class ChatTaskStartupRecovery(IChatTaskStore store, ILogger<ChatTaskStartupRecovery> logger) : IHostedService
 {
     public async Task StartAsync(CancellationToken cancellationToken)
