@@ -61,3 +61,18 @@ python3 tools/loadtest/scripts/lt.py compare before after
 ## 局限
 
 模型桩的轮次很短，会放大平台固定开销在时延中的占比；真实模型的回答更长，每台主机的吞吐更接近「并发上限 ÷ 平均轮次时长」。数值属于运行压测栈的那台主机，与其他负载共享 CPU 和内存时偏保守。
+
+## ACP 空进程基线
+
+在 macOS arm64、Node 24 下，使用仓库锁定的 OpenCode 2.4.3 和 openma-pi-acp 0.1.8（Pi 1.6.0），交替启动各三次。每次使用新的临时目录作为 HOME 和 cwd，环境仅传 PATH、HOME、OPENCODE_DISABLE_AUTOUPDATE=1、PI_SKIP_VERSION_CHECK=1。分别启动 `opencode acp` 和 `openma-pi-acp`，向标准输入发送以下单行并保持管道打开。
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}
+```
+
+| 运行时 | 启动至握手响应（ms） | 响应后 1 秒主进程 RSS（MiB） |
+|---|---|---|
+| OpenCode | 3094 / 241 / 268 | 125.8 / 122.8 / 128.4 |
+| Pi | 955 / 457 / 366 | 132.2 / 134.2 / 133.6 |
+
+用单调时钟记录创建进程到读完首条响应的时差，确认返回的 agentInfo 版本，再用 `ps -o rss= -p PID` 的读数除以 1024。每次采样后终止进程组并等待退出。首次运行包含系统冷启动影响。该样本未建会话、未加载业务 MCP 或调用模型，不能代替 Linux 下进程树峰值和实际吞吐压测。
