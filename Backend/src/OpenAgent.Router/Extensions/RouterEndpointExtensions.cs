@@ -233,6 +233,8 @@ public static class RouterEndpointExtensions
         roleAccess.MapDelete("/invitations/{invitationId:guid}", ForwardAuthenticatedAsync);
         roleAccess.MapPut("/agents/{agentId}", ForwardAuthenticatedAsync);
 
+        app.MapMethods("/api/v1/agent/me/memory", [HttpMethods.Get, HttpMethods.Put, HttpMethods.Delete],
+            ForwardAuthenticatedAsync).WithName("RouterAccountMemory");
         app.MapGet("/api/v1/agent/tasks", ForwardAuthenticatedAsync).WithName("RouterListChatTasks");
         app.MapPost("/api/v1/agent/tasks/{turnId}/stop", ForwardAuthenticatedAsync).WithName("RouterStopChatTask");
 
