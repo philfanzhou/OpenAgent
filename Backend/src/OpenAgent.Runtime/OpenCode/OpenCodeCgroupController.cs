@@ -47,7 +47,7 @@ internal sealed class OpenCodeCgroupFs : IOpenCodeCgroupFs
             {
                 System.Threading.Thread.Sleep(50);
             }
-            catch (Exception error) when (error is UnauthorizedAccessException or ArgumentException)
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
             {
                 return false;
             }
@@ -249,7 +249,9 @@ internal sealed class OpenCodeCgroupController : IDisposable
         }
         catch (AggregateException) { }
         _stopping.Dispose();
-        // 进程树已由 Keeper 先停止；此时组内应已无进程，目录可直接移除（小重试容忍竞态）。
+        // 主进程已退出，脱离父进程的工具仍可能占用本轮独立子组。
+        if (!string.IsNullOrWhiteSpace(_fs.TryRead(Path.Combine(_directory, "cgroup.procs"))))
+            _fs.TryWrite(Path.Combine(_directory, "cgroup.kill"), "1");
         for (int attempt = 0; attempt < 3; attempt++)
         {
             if (_fs.TryDeleteDirectory(_directory))
