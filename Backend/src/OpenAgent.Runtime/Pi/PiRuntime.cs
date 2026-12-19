@@ -72,8 +72,7 @@ internal sealed class PiRuntime(PiOptions options, RuntimeToolBridge bridge, ILo
                 || initialize.AgentCapabilities?.SessionCapabilities?.AdditionalDirectories is null)
                 throw new AgentException(AgentErrorCode.ConfigurationError, "The supported Pi ACP adapter is openma-pi-acp 0.1.8.");
 
-            await using RuntimeToolLease tools = await bridge.RegisterAsync(invocation.Tools, ct, invocation.Turn.ConversationId ?? string.Empty,
-                invocation.Turn.UserId, invocation.Username ?? string.Empty, invocation.Profile.AgentId).ConfigureAwait(false);
+            await using RuntimeToolLease tools = await bridge.RegisterAsync(invocation.Tools, ct, invocation.Turn, invocation.Username).ConfigureAwait(false);
             McpServer[] servers = [tools.Server, .. AcpSessionMcp.Map(invocation.McpServers)];
             await using AcpSession session = await client.NewSessionAsync(new(workspace, servers, AdditionalDirectories: []), ct).ConfigureAwait(false);
             yield return new AgentStreamEvent
