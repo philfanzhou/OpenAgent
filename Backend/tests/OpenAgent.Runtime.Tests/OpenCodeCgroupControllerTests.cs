@@ -109,6 +109,7 @@ public sealed class OpenCodeCgroupControllerTests
 
         controller!.Dispose();
 
+        Assert.Equal("1", fs.Files[Path.Combine(controller.Directory, "cgroup.kill")]);
         Assert.False(fs.DirectoryExists(controller.Directory));
     }
 
