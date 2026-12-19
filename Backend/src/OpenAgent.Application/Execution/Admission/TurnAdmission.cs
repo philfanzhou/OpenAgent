@@ -36,6 +36,11 @@ internal sealed class TurnAdmission : IDisposable
         bool pressure = _memory is not null && _memory.IsUnderPressure();
         lock (_gate)
         {
+            // 压力解除后，下一次清扫前到达的请求也必须让已有合资格等待者先执行。
+            if (!pressure && _waiting.Count > 0)
+            {
+                StartEligibleLocked();
+            }
             if (!pressure && _active < _limits.MaxConcurrentTurns && ActiveFor(tenant) < _limits.MaxConcurrentPerTenant)
             {
                 Start(ticket);
@@ -57,6 +62,14 @@ internal sealed class TurnAdmission : IDisposable
         // Cancellation may run synchronously. Register outside the scheduler lock.
         ticket.Arm(ct, TimeSpan.FromSeconds(_limits.QueueTimeoutSeconds));
         return ticket;
+    }
+
+    internal TurnAdmissionLoad GetLoad()
+    {
+        lock (_gate)
+        {
+            return new(_active, _waiting.Count, _limits.MaxConcurrentTurns);
+        }
     }
 
     private int ActiveFor(string tenant) => _activeTenants.GetValueOrDefault(tenant);

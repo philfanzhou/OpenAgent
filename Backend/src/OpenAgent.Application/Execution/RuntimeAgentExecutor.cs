@@ -86,7 +86,6 @@ public sealed class RuntimeAgentExecutor
 
     private async Task PublishAuditAttachmentsAsync(
         AgentRequest request,
-        IAgentUserContext user,
         TurnContext turn,
         CancellationToken cancellationToken)
     {
@@ -139,9 +138,6 @@ public sealed class RuntimeAgentExecutor
         }
         // 用户输入立即上标签：即使轮次中途失败，审计台也能看到用户问了什么。
         AuditActivityEnrichment.PublishContent(request.Query, null);
-        // 附件同样立即发布（尽力而为）：审计网关加密转存后删除 base64 标签，
-        // 会话详情里才能看到用户传了什么文件。失败绝不影响对话本身。
-        await PublishAuditAttachmentsAsync(request, user, turn, cancellationToken).ConfigureAwait(false);
         AgentRuntimeProfile profile = await _profiles.ResolveAsync(agentId, request.LlmProfileId ?? string.Empty, user, cancellationToken).ConfigureAwait(false);
         if (!string.IsNullOrWhiteSpace(request.RuntimeId))
         {
@@ -220,6 +216,11 @@ public sealed class RuntimeAgentExecutor
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        // 审计正文占用当前轮次的名额和超时预算。仅传播上下文时无需读取文件。
+        if (request.FileIds.Count > 0 && Activity.Current?.IsAllDataRequested == true)
+        {
+            await PublishAuditAttachmentsAsync(request, turn, cancellationToken).ConfigureAwait(false);
+        }
         StringBuilder responseText = new();
         AgentRequest resolved = new()
         {
