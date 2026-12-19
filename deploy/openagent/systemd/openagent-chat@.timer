@@ -1,0 +1,9 @@
+[Unit]
+Description=OpenAgent schedule %i
+
+[Timer]
+OnCalendar=*-*-* 09:00:00 Asia/Shanghai
+Persistent=yes
+
+[Install]
+WantedBy=timers.target
