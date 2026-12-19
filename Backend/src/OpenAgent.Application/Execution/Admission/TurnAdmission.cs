@@ -29,6 +29,13 @@ internal sealed class TurnAdmission : IDisposable
         _pressureSweep = memory is null ? Task.CompletedTask : SweepPressureReliefAsync();
     }
 
+    internal int GetLoadPercent()
+    {
+        if (_memory?.IsUnderPressure() == true) return 100;
+        // 仅因租户或账号配额排队时，空余名额仍可接纳其他用户。
+        lock (_gate) return (int)(100L * _active / _limits.MaxConcurrentTurns);
+    }
+
     internal AdmissionTicket Enter(string tenant, CancellationToken ct, string user = "")
     {
         ct.ThrowIfCancellationRequested();

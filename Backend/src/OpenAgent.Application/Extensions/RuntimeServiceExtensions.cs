@@ -32,6 +32,7 @@ internal static class RuntimeServiceExtensions
         // 内存压力准入（#349）：高压时新轮次排队而非执行；采样失败按无压力处理。
         services.TryAddSingleton<IMemoryLoadSource, SystemMemoryLoadSource>();
         services.TryAddSingleton<TurnAdmission>();
+        services.TryAddSingleton<AdmissionLoadPercent>(sp => sp.GetRequiredService<TurnAdmission>().GetLoadPercent);
         services.TryAddScoped<AgentRuntimeResolver>();
         services.TryAddScoped<IModelCatalog, ModelCatalog>();
         services.TryAddScoped<IAgentRuntimeResolver>(provider => provider.GetRequiredService<AgentRuntimeResolver>());

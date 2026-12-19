@@ -8,7 +8,8 @@ namespace OpenAgent.Engine.Registry;
 internal sealed class LoadCollector(
     IReadOnlyList<IRuntimeLoadSource>? runtimeLoad = null,
     TimeProvider? timeProvider = null,
-    Func<TimeSpan>? getTotalGcPauseDuration = null)
+    Func<TimeSpan>? getTotalGcPauseDuration = null,
+    AdmissionLoadPercent? admissionLoad = null)
 {
     private readonly IReadOnlyList<IRuntimeLoadSource> _runtimeLoad = runtimeLoad ?? [];
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
@@ -41,9 +42,8 @@ internal sealed class LoadCollector(
             capacity += source.TurnCapacity;
             demand += source.ActiveTurns + source.QueuedTurns;
         }
-        return capacity > 0
-            ? Math.Min(100, (int)((long)demand * 100 / capacity))
-            : 0;
+        int runtime = capacity > 0 ? (int)((long)demand * 100 / capacity) : 0;
+        return Math.Clamp(Math.Max(runtime, admissionLoad?.Invoke() ?? 0), 0, 100);
     }
 
     /// <summary>Engine 托管堆占 GC 可用内存的比例。</summary>

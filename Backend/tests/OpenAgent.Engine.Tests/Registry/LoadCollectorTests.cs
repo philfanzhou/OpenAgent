@@ -34,6 +34,15 @@ public sealed class LoadCollectorTests
     }
 
     [Fact]
+    public void SharedAdmissionAndDriver_UseHigherLoadWithoutCountingTurnsTwice()
+    {
+        FixedLoadSource driver = new(2, 0, 4);
+        Assert.Equal(75, new LoadCollector([driver], admissionLoad: () => 75).GetTurnSaturation());
+        Assert.Equal(50, new LoadCollector([driver], admissionLoad: () => 25).GetTurnSaturation());
+        Assert.Equal(100, new LoadCollector(admissionLoad: () => 100).GetCurrentLoad());
+    }
+
+    [Fact]
     public void GetTurnSaturation_NoRuntime_ReportsZero()
     {
         Assert.Equal(0, new LoadCollector().GetTurnSaturation());

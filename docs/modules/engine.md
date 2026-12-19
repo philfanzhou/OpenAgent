@@ -182,7 +182,7 @@ HeartbeatService (BackgroundService)
 停机: ApplicationStopping → ShutdownService.ShutdownAsync → DeregisterAsync
 ```
 
-- 心跳发布 intent 并刷新 TTL。负载分数（0–100）取来源名额饱和度和 Engine 进程压力的较大值。当前负载来源是 OpenCode，其饱和度取运行与排队轮次总数除以名额容量，并将结果限制在 100% 以内。Engine 进程压力由托管堆、相邻心跳采样之间的 GC 暂停时间占比和线程池占用计算。
+- 心跳发布 intent 并刷新 TTL。负载分数（0–100）取宿主准入、OpenCode 和 Engine 进程压力三者的最大值。宿主按所有驱动（含 Pi）已占名额计，内存压力阻塞准入时记 100，单账号或租户排队不占其他人的名额。OpenCode 按运行与排队总数除以驱动容量计。Engine 进程压力由托管堆、相邻心跳采样之间的 GC 暂停时间占比和线程池占用计算。
 - Router 动态发现优先使用会话亲和结果，其余请求按注册表上的负载排序。网页聊天首轮已带会话 ID，走会话亲和。Router 通过自己的快照刷新周期读到新的心跳分数。
 - `/metrics` 中的 `openagent_engine_runtime_active_turns`、`_queued_turns`、`_kept_processes` 当前对应 OpenCode。保活进程数是独立的占用指标，心跳内存项反映 Engine 托管堆。启用 OpenTelemetry 时同时导出 .NET 运行时（`dotnet_*`）、Npgsql（`db_client_*`）与 ACP RPC（`acp_rpc_*`）指标。
 - Redis 不可用时降级为孤岛模式运行，不阻塞 Engine 启动。
