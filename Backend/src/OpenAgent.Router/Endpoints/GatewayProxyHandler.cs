@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using OpenAgent.Contracts.Requests;
 using OpenAgent.Contracts.Security;
 using OpenAgent.Engine.Hosting.Errors;
@@ -16,22 +15,17 @@ internal static class GatewayProxyHandler
         IRouteTable routeTable,
         ILogger logger,
         HttpMessageInvoker httpClient,
-        ForwarderRequestConfig requestConfig,
-        bool requireAuthentication)
+        ForwarderRequestConfig requestConfig)
     {
-        if (requireAuthentication && !userContext.IsAuthenticated)
+        if (!userContext.IsAuthenticated)
         {
             return TypedResults.Problem(AgentProblemDetails.AuthenticationRequired(
                 "Authentication is required.", context));
         }
 
-        string? tenantId = userContext.IsAuthenticated
-            ? userContext.TenantId
-            : null;
-        string? conversationId = userContext.IsAuthenticated
-            ? context.Request.RouteValues["conversationId"]?.ToString()
-                ?? context.Request.Headers["X-Conversation-Id"].FirstOrDefault()
-            : null;
+        string? tenantId = userContext.TenantId;
+        string? conversationId = context.Request.RouteValues["conversationId"]?.ToString()
+            ?? context.Request.Headers["X-Conversation-Id"].FirstOrDefault();
         string? targetEndpoint = routeTable.GetTargetEndpoint(
             "chat",
             tenantId,
@@ -58,12 +52,8 @@ internal static class GatewayProxyHandler
                 targetEndpoint,
                 httpClient,
                 requestConfig,
-                (_, proxyRequest) => userContext.IsAuthenticated
-                    ? ApplyAuthenticatedAsync(
-                        proxyRequest,
-                        new Uri(targetUrl),
-                        traceId)
-                    : ApplyAnonymousAsync(proxyRequest, new Uri(targetUrl), traceId)).ConfigureAwait(false);
+                (_, proxyRequest) => ForwardingContextBuilder.ApplyAsync(
+                    proxyRequest, new Uri(targetUrl), traceId)).ConfigureAwait(false);
         }
         catch
         {
@@ -99,24 +89,5 @@ internal static class GatewayProxyHandler
             context.Request.Path,
             AgentProblemDetails.ResolveTraceId(context),
             ("errorCode", (int)AgentErrorCode.DependencyUnavailable)));
-    }
-
-    private static ValueTask ApplyAuthenticatedAsync(
-        HttpRequestMessage proxyRequest,
-        Uri targetUri,
-        string traceId)
-    {
-        return ForwardingContextBuilder.ApplyAsync(
-            proxyRequest,
-            targetUri,
-            traceId);
-    }
-
-    private static ValueTask ApplyAnonymousAsync(
-        HttpRequestMessage proxyRequest,
-        Uri targetUri,
-        string traceId)
-    {
-        return ForwardingContextBuilder.ApplyAsync(proxyRequest, targetUri, traceId);
     }
 }
