@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Requests;
 using OpenAgent.Contracts.Runtime;
@@ -13,7 +14,7 @@ using OpenAgent.Runtime.OpenCode;
 namespace OpenAgent.Runtime.Pi;
 
 /// <summary>Replays committed platform history in a private ACP session per turn.</summary>
-internal sealed class PiRuntime(PiOptions options, RuntimeToolBridge bridge, ILogger<PiRuntime> logger) : IAgentRuntimeDriver
+internal sealed class PiRuntime(PiOptions options, RuntimeToolBridge bridge, ILogger<PiRuntime> logger, IOptions<OpenCodeOptions>? limits = null) : IAgentRuntimeDriver
 {
     public string Provider => "Pi";
 
@@ -56,6 +57,7 @@ internal sealed class PiRuntime(PiOptions options, RuntimeToolBridge bridge, ILo
         string workspace = Path.Combine(root, "workspace");
         string agentDirectory = Path.Combine(root, "agent");
         OpenCodeWorkspace.CreatePrivateDirectory(root);
+        OpenCodeCgroupController? group = null;
         try
         {
             OpenCodeWorkspace.CreatePrivateDirectory(workspace);
@@ -64,6 +66,7 @@ internal sealed class PiRuntime(PiOptions options, RuntimeToolBridge bridge, ILo
             await PiProcessConfiguration.WriteAsync(options, invocation, workspace, agentDirectory, ct).ConfigureAwait(false);
             AcpProcessOptions processOptions = PiProcessConfiguration.Launch(options, invocation, workspace, agentDirectory);
             await using AcpProcess process = AcpProcess.Start(processOptions);
+            if (limits is not null) group = OpenCodeCgroupController.TryCreate(limits.Value, process.Id, process.Kill, logger);
             await using AcpClient client = new(process.Transport);
             InitializeResponse initialize = await client.InitializeAsync(new("OpenAgent", "1"), ct).ConfigureAwait(false);
             if (initialize.AgentInfo?.Version != "0.1.8"
@@ -126,6 +129,7 @@ internal sealed class PiRuntime(PiOptions options, RuntimeToolBridge bridge, ILo
         }
         finally
         {
+            group?.Dispose();
             try { Directory.Delete(root, recursive: true); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {

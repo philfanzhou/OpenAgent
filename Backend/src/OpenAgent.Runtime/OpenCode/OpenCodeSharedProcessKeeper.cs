@@ -131,6 +131,7 @@ internal sealed class OpenCodeSharedProcessKeeper : IAsyncDisposable
         OpenCodeWorkspace.CreatePrivateDirectory(Path.GetDirectoryName(home)!);
         FileStream owner = await OpenCodeOwnerLease.AcquireAsync(home, startup.Token).ConfigureAwait(false);
         OpenCodeSessionState? databaseLease = null;
+        OpenCodeCgroupController? group = null;
         AcpProcess? process = null;
         AcpClient? client = null;
         OpenCodeAgentProcess? agent = null;
@@ -139,18 +140,18 @@ internal sealed class OpenCodeSharedProcessKeeper : IAsyncDisposable
         {
             databaseLease = OpenCodeSessionState.TryAcquire(home);
             if (databaseLease is null) return null;
-            (process, client, InitializeResponse initialized) = await OpenCodeProcess.StartAsync(
+            (process, client, InitializeResponse initialized, group) = await OpenCodeProcess.StartAsync(
                 OpenCodeProcess.Create(launch, invocation, _options.AllowedNativeTools, home), new()
                 {
                     RequestTimeout = TimeSpan.FromSeconds(_options.RequestTimeoutSeconds),
                     MaxSessions = _options.SharedSessionsPerProcess,
                     IsolateSessionFailures = true
-                }, _logger, startup.Token).ConfigureAwait(false);
+                }, _options, _logger, startup.Token).ConfigureAwait(false);
             agent = new OpenCodeAgentProcess(process, client, initialized, string.Empty, home)
             {
                 // 共享进程下内存限额不可归因单任务：OpenCodeRuntime 在 MemoryLimitMegabytes>0 时不走共享池，
                 // 此处仅 CPU 限速（防干扰性目的，按进程限已足够）会生效。
-                Cgroup = OpenCodeCgroupController.TryCreate(_options, process.Id, process.Kill, _logger)
+                Cgroup = group
             };
             if (!agent.CanResumeSession) return null;
             using CancellationTokenSource prune = CancellationTokenSource.CreateLinkedTokenSource(startup.Token);
@@ -171,7 +172,7 @@ internal sealed class OpenCodeSharedProcessKeeper : IAsyncDisposable
                 try
                 {
                     await OpenCodeProcess.StopAsync(client, process, _logger).ConfigureAwait(false);
-                    agent?.Cgroup?.Dispose();
+                    group?.Dispose();
                 }
                 finally
                 {
