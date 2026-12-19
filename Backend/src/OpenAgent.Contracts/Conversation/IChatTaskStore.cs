@@ -7,7 +7,7 @@ public sealed record ChatTaskItem(long Cursor, string ConversationId, string Tur
     bool CanStop, string? ApprovalId, bool StopRequested = false);
 public sealed record ChatTaskPage(IReadOnlyList<ChatTaskItem> Items, long? NextCursor, int PendingCount);
 
-/// <summary>Durable history for user chat streams. Active runs are managed by the single Engine.</summary>
+/// <summary>Durable history for user chat streams.</summary>
 public interface IChatTaskStore
 {
     Task StartAsync(ChatTaskStart task, string state, CancellationToken ct);
@@ -16,4 +16,12 @@ public interface IChatTaskStore
         long? before, int take, Func<ChatTaskKey, bool> isActive, CancellationToken ct);
     Task<string> GetStopStatusAsync(ChatTaskKey key, CancellationToken ct);
     Task InterruptUnfinishedAsync(CancellationToken ct);
+}
+
+/// <summary>Ephemeral presence only. A missing signal never authorizes re-execution.</summary>
+public interface IChatTaskSignals
+{
+    Task WatchAsync(ChatTaskKey key, Action stop, CancellationToken ct);
+    Task<bool> RequestStopAsync(ChatTaskKey key, CancellationToken ct);
+    Task<bool?> ReadStopAsync(ChatTaskKey key, CancellationToken ct);
 }

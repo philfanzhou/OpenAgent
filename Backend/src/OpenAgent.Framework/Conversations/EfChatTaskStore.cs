@@ -4,7 +4,7 @@ using OpenAgent.Framework.Entities;
 
 namespace OpenAgent.Framework.Conversations;
 
-internal sealed class EfChatTaskStore(IDbContextFactory<OpenAgentDbContext> contexts) : IChatTaskStore
+internal sealed class EfChatTaskStore(IDbContextFactory<OpenAgentDbContext> contexts, IChatTaskSignals? signals = null) : IChatTaskStore
 {
     public async Task StartAsync(ChatTaskStart task, string state, CancellationToken ct)
     {
@@ -48,7 +48,11 @@ internal sealed class EfChatTaskStore(IDbContextFactory<OpenAgentDbContext> cont
         var unfinished = await owned.Where(row => row.EndedAt == null)
             .Select(row => new ChatTaskKey(tenant, user, row.ConversationId, row.TurnId))
             .ToListAsync(ct).ConfigureAwait(false);
-        var missing = unfinished.Where(key => !isActive(key)).Select(key => key.TurnId).ToArray();
+        var remote = unfinished.Where(key => !isActive(key)).ToArray();
+        var states = signals == null ? new bool?[remote.Length] :
+            await Task.WhenAll(remote.Select(key => signals.ReadStopAsync(key, ct))).ConfigureAwait(false);
+        var missing = remote.Where((_, i) => states[i] == null).Select(key => key.TurnId).ToArray();
+        var stopping = remote.Where((_, i) => states[i] == true).Select(key => key.TurnId).ToHashSet();
         var tasks = owned.Select(row => new
         {
             Row = row,
@@ -68,7 +72,7 @@ internal sealed class EfChatTaskStore(IDbContextFactory<OpenAgentDbContext> cont
             bool live = row.EndedAt == null && task.State != "interrupted";
             return new ChatTaskItem(row.Cursor, row.ConversationId, row.TurnId, row.TraceId,
                 row.Title, row.AgentId, task.State,
-                row.StartedAt, row.EndedAt, live, live ? row.ApprovalId : null);
+                row.StartedAt, row.EndedAt, live, live ? row.ApprovalId : null, live && stopping.Contains(row.TurnId));
         }).ToArray();
         return new(items, rows.Count > limit ? items[^1].Cursor : null, pending);
     }

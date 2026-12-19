@@ -98,3 +98,7 @@ RuntimeAgentExecutor.ExecuteStreamingAsync
 - HTTP 错误：Backend/src/OpenAgent.Engine/Hosting/Errors/AgentExceptionHandling.cs。
 - 工具隔离与预算：Backend/src/OpenAgent.Application/Tooling/Invocation/（IsolatedToolFunction、ToolResultBudgets、AgentExecutionOptions）。
 - 契约：Backend/src/OpenAgent.Contracts/Security/Exceptions.cs、Requests/AgentErrorCode.cs、Capabilities/ToolResult.cs。
+
+### 跨 Engine 任务状态
+
+启用 Redis 会话缓存后，同一部署的 Engine 需共用 PostgreSQL 和 Redis。任务列表先按身份筛选数据库记录，再查询本机没有的未结束轮次。执行节点每三秒刷新存活信号，三十秒过期。停止请求只写已存在的信号，由执行节点按租户、账号、会话、轮次四项匹配并取消。requested 仅表示收到请求，最终状态以任务记录为准。未启用 Redis 时保持单节点行为。信号过期不触发接管或重放，网络分区时可能暂时显示中断。此机制不转发 SSE 和审批。
