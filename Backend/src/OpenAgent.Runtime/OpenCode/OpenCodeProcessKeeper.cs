@@ -43,6 +43,7 @@ internal sealed class OpenCodeAgentProcess(
 /// <summary>每个会话保留一个空闲进程；池满时回收最久未使用者，工作区随进程回收。</summary>
 internal sealed class OpenCodeProcessKeeper : IAsyncDisposable
 {
+    private readonly IMemoryLoadSource? _memory;
     private readonly OpenCodeOptions _options;
     private readonly ILogger<OpenCodeProcessKeeper> _logger;
     private readonly Dictionary<string, OpenCodeAgentProcess> _kept = new(StringComparer.Ordinal);
@@ -55,9 +56,10 @@ internal sealed class OpenCodeProcessKeeper : IAsyncDisposable
     internal int KeptCount { get { lock (_gate) { return _kept.Count; } } }
     internal int ReusedCount { get { lock (_gate) { return _reused; } } }
 
-    public OpenCodeProcessKeeper(IOptions<OpenCodeOptions> options, ILogger<OpenCodeProcessKeeper> logger)
+    public OpenCodeProcessKeeper(IOptions<OpenCodeOptions> options, ILogger<OpenCodeProcessKeeper> logger, IMemoryLoadSource? memory = null)
     {
         _options = options.Value;
+        _memory = memory;
         _logger = logger;
         _sweep = _options.KeepAliveSeconds > 0 ? Task.Run(SweepAsync) : Task.CompletedTask;
     }
@@ -163,7 +165,7 @@ internal sealed class OpenCodeProcessKeeper : IAsyncDisposable
             while (await timer.WaitForNextTickAsync(_stopping.Token).ConfigureAwait(false))
             {
                 OpenCodeAgentProcess[] expired;
-                bool pressure = OpenCodeMemoryPressure.IsHigh();
+                bool pressure = _memory?.ShouldReclaimIdle() == true;
                 lock (_gate)
                 {
                     expired = _kept.Values.Where(process => pressure || !process.IsAlive || DateTimeOffset.UtcNow >= process.IdleDeadline).ToArray();

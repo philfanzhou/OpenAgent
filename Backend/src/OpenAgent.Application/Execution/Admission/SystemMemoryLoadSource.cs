@@ -20,7 +20,7 @@ internal sealed class SystemMemoryLoadSource : IMemoryLoadSource
     private readonly Func<string, string?>? _tryReadFile;
     private readonly object _gate = new();
     private long _sampledAt;
-    private bool _lastPressure;
+    private (bool Block, bool Reclaim) _lastPressure;
 
     public SystemMemoryLoadSource(IOptions<AdmissionOptions> options)
         : this(options.Value, TimeProvider.System, null)
@@ -34,40 +34,30 @@ internal sealed class SystemMemoryLoadSource : IMemoryLoadSource
         _tryReadFile = tryReadFile;
     }
 
-    public bool IsUnderPressure()
+    public bool IsUnderPressure() => Pressure().Block;
+    public bool ShouldReclaimIdle() => Pressure().Reclaim;
+
+    private (bool Block, bool Reclaim) Pressure()
     {
-        // Windows 开发环境与任何无 /proc 平台都不做压力准入。
-        if (!OperatingSystem.IsLinux() && _tryReadFile is null)
-        {
-            return false;
-        }
+        if (!OperatingSystem.IsLinux() && _tryReadFile is null) return default;
         lock (_gate)
         {
-            if (_sampledAt != 0
-                && _time.GetElapsedTime(_sampledAt) < TimeSpan.FromSeconds(Math.Max(1, _limits.MemoryPressureSamplingSeconds)))
+            if (_sampledAt == 0 || _time.GetElapsedTime(_sampledAt) >= TimeSpan.FromSeconds(_limits.MemoryPressureSamplingSeconds))
             {
-                return _lastPressure;
+                _lastPressure = Sample(_tryReadFile ?? TryReadFile);
+                _sampledAt = _time.GetTimestamp();
             }
-            _lastPressure = Sample();
-            _sampledAt = _time.GetTimestamp();
             return _lastPressure;
         }
     }
 
-    private bool Sample()
+    private (bool Block, bool Reclaim) Sample(Func<string, string?> read)
     {
-        Func<string, string?> read = _tryReadFile ?? TryReadFile;
-        (long? limit, long? usage) = ReadCgroupMemory(read);
-        if (limit is > 0 and long maximum && usage is long current)
-        {
-            return IsUnderPressure(maximum, maximum - current, _limits.MemoryPressureHeadroomPercent);
-        }
-        (long? available, long? total) = ReadMemInfo(read);
-        if (total is > 0 and long memTotal && available is long memAvailable)
-        {
-            return IsUnderPressure(memTotal, memAvailable, _limits.MemoryPressureHeadroomPercent);
-        }
-        return false;
+        var (limit, usage) = ReadCgroupMemory(read);
+        var (available, total) = limit.HasValue ? (limit - usage, limit) : ReadMemInfo(read);
+        if (total is not > 0 || available is null) return default;
+        bool block = IsUnderPressure(total.Value, available.Value, _limits.MemoryPressureHeadroomPercent);
+        return (block, block || available.Value <= total.Value / 5);
     }
 
     /// <summary>纯判定：可用余量占总量比例低于阈值即高压（限额剩余与整机可用同口径）。</summary>
@@ -77,7 +67,7 @@ internal sealed class SystemMemoryLoadSource : IMemoryLoadSource
         {
             return false;
         }
-        return available * 100 < (long)total * Math.Clamp(headroomPercent, 1, 50);
+        return (decimal)available * 100 < (decimal)total * Math.Clamp(headroomPercent, 1, 50);
     }
 
     private (long? Limit, long? Usage) ReadCgroupMemory(Func<string, string?> read)
@@ -91,13 +81,15 @@ internal sealed class SystemMemoryLoadSource : IMemoryLoadSource
         // 纯字符串沿父链向上（不用 DirectoryInfo/Path.Combine：前者会把 Unix 形态路径规范化
         // 成 Windows 盘符形态，后者会插入平台分隔符，都会破坏注入假文件系统的测试键匹配）。
         string path = CgroupMount + "/" + unified[4..].Trim().TrimStart('/');
+        (long? Limit, long? Usage) tightest = default;
         while (IsWithinMount(path))
         {
             long? limit = ParseKValue(read(path + "/memory.max"));
             long? usage = ParseKValue(read(path + "/memory.current"));
             if (limit is > 0 && usage is not null)
             {
-                return (limit, usage);
+                if (tightest.Limit is null || (decimal)usage.Value / limit.Value > (decimal)tightest.Usage!.Value / tightest.Limit.Value)
+                    tightest = (limit, usage);
             }
             int slash = path.LastIndexOf('/');
             if (slash <= 0)
@@ -106,7 +98,7 @@ internal sealed class SystemMemoryLoadSource : IMemoryLoadSource
             }
             path = path[..slash];
         }
-        return (null, null);
+        return tightest;
     }
 
     private static (long? Available, long? Total) ReadMemInfo(Func<string, string?> read)
