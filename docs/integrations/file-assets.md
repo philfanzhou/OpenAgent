@@ -23,7 +23,7 @@ LLM Profile 选择 `Multimodal` 时，聊天请求中的 `image/*` 资产会在�
 
 | 端点 | 用途 |
 |---|---|
-| `POST /api/v1/agent/files` | 上传一个独立资产，返回 `fileId` |
+| `POST /api/v1/agent/files` | 用 `multipart/form-data` 上传单个文件，返回 `fileId` |
 | `GET /api/v1/agent/files/{fileId}` | 读取资产元数据 |
 | `GET /api/v1/agent/files/{fileId}/content` | 认证预览内容 |
 | `GET /api/v1/agent/files/{fileId}/download` | 认证下载 |
@@ -31,6 +31,8 @@ LLM Profile 选择 `Multimodal` 时，聊天请求中的 `image/*` 资产会在�
 | `GET /api/v1/agent/files/shares` | 查询当前用户在该租户下仍有效的分享链接（认证，按创建时间倒序；已过期/已用尽/已撤销的不返回） |
 | `DELETE /api/v1/agent/files/shares/{shareId}` | 撤销一条分享链接（认证，软删除）；标记失效后令牌立即 404，不存在/已失效/非本人统一 404 |
 | `GET /api/v1/share/{token}` | 匿名分享下载；令牌即凭证，过期或超次数统一 404 |
+
+通过 Router 访问时，创建、查询和撤销分享均要求登录。下载分享的 GET 路由仅向 Engine 传递分享令牌和跟踪上下文，Engine 负责核销。普通附件预览和下载需要传入关联的 `conversationId` 查询参数。
 
 权限校验通过 `FileAssetScope` 的 TenantId/OwnerUserId 边界在 `FileAssetService` 内强制执行（缺失时抛 `TenantDataIsolationException`）。
 

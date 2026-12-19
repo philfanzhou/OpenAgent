@@ -1,3 +1,4 @@
+using OpenAgent.Contracts.Files;
 using OpenAgent.Contracts.Security;
 using OpenAgent.Router.Endpoints;
 using Yarp.ReverseProxy.Forwarder;
@@ -125,6 +126,16 @@ public static class RouterEndpointExtensions
             ForwardAuthenticatedAsync)
             .WithName("RouterFiles")
             .WithTags("Files");
+        app.MapDelete("/api/v1/agent/files/shares/{shareId}", ForwardAuthenticatedAsync)
+            .WithName("RouterRevokeFileShare").WithTags("Files");
+        app.MapGet(IFileShareService.RoutePrefix + "/{token:guid}", (
+            string token, HttpContext context, IHttpForwarder forwarder,
+            IRouteTable routeTable, ILogger<Program> logger) =>
+            GatewayProxyHandler.DownloadShareAsync(
+                token, context, forwarder, routeTable, logger, httpClient, requestConfig))
+            .AllowAnonymous()
+            .WithName("RouterDownloadFileShare").WithTags("Files");
+
         IHostEnvironment environment = app.ServiceProvider.GetRequiredService<IHostEnvironment>();
         if (environment.IsDevelopment())
         {

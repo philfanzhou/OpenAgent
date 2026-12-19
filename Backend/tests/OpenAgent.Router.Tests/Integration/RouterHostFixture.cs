@@ -181,6 +181,13 @@ public sealed class TestEngineHost(string responseName, bool sendHeartbeats = fa
                 "{\"fileId\":\"file-1\"}",
                 context.RequestAborted).ConfigureAwait(false);
         });
+        application.MapDelete("/api/v1/agent/files/shares/share-1", () => Results.NoContent());
+        application.MapGet("/api/v1/share/12345678123456781234567812345678", (HttpContext context) =>
+        {
+            if (context.Request.Headers.ContainsKey("Authorization") || context.Request.Headers.ContainsKey("Cookie"))
+                return Results.BadRequest();
+            return Results.File(DownloadBytes, "application/octet-stream", "shared.bin");
+        });
         application.MapGet("/api/v1/agent/files/file-1/download", async context =>
         {
             context.Response.ContentType = "application/octet-stream";
