@@ -19,6 +19,7 @@ internal sealed class TurnAdmission : IDisposable
     private readonly Dictionary<string, int> _activeTenants = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource _stopping = new();
     private readonly Task _pressureSweep;
+    private readonly Dictionary<(string, string), int> _accounts = new();
     private int _active;
 
     public TurnAdmission(IOptions<AdmissionOptions> options, IMemoryLoadSource? memory = null)
@@ -28,10 +29,10 @@ internal sealed class TurnAdmission : IDisposable
         _pressureSweep = memory is null ? Task.CompletedTask : SweepPressureReliefAsync();
     }
 
-    internal AdmissionTicket Enter(string tenant, CancellationToken ct)
+    internal AdmissionTicket Enter(string tenant, CancellationToken ct, string user = "")
     {
         ct.ThrowIfCancellationRequested();
-        AdmissionTicket ticket = new(this, tenant);
+        AdmissionTicket ticket = new(this, tenant, user);
         // 文件采样在锁外执行；压力只影响"是否立即执行"，不改变排队/拒绝语义。
         bool pressure = _memory is not null && _memory.IsUnderPressure();
         lock (_gate)
@@ -41,14 +42,15 @@ internal sealed class TurnAdmission : IDisposable
             {
                 StartEligibleLocked();
             }
-            if (!pressure && _active < _limits.MaxConcurrentTurns && ActiveFor(tenant) < _limits.MaxConcurrentPerTenant)
+            if (!pressure && _active < _limits.MaxConcurrentTurns && Eligible(ticket))
             {
                 Start(ticket);
             }
             else
             {
                 if (_waiting.Count >= _limits.MaxQueuedTurns
-                    || _waiting.Count(item => item.Tenant == tenant) >= _limits.MaxQueuedPerTenant)
+                    || _waiting.Count(item => item.Tenant == tenant) >= _limits.MaxQueuedPerTenant
+                    || _waiting.Count(item => item.Account == ticket.Account) >= _limits.MaxQueuedPerUser)
                 {
                     AdmissionMetrics.Rejected.Add(1);
                     throw new RuntimeAdmissionException(AgentErrorCode.RuntimeQueueFull,
@@ -72,12 +74,17 @@ internal sealed class TurnAdmission : IDisposable
         }
     }
 
+    private bool Eligible(AdmissionTicket ticket) =>
+        ActiveFor(ticket.Tenant) < _limits.MaxConcurrentPerTenant
+        && _accounts.GetValueOrDefault(ticket.Account) < _limits.MaxConcurrentPerUser;
+
     private int ActiveFor(string tenant) => _activeTenants.GetValueOrDefault(tenant);
 
     private void Start(AdmissionTicket ticket)
     {
         ticket.StartedAt = Stopwatch.GetTimestamp();
         _active++;
+        _accounts[ticket.Account] = _accounts.GetValueOrDefault(ticket.Account) + 1;
         _activeTenants[ticket.Tenant] = ActiveFor(ticket.Tenant) + 1;
         AdmissionMetrics.Active.Add(1);
         AdmissionMetrics.QueueTime.Record(Stopwatch.GetElapsedTime(ticket.EnqueuedAt).TotalSeconds);
@@ -127,6 +134,7 @@ internal sealed class TurnAdmission : IDisposable
             else if (ticket.StartedAt != 0)
             {
                 _active--;
+                if (--_accounts[ticket.Account] == 0) _accounts.Remove(ticket.Account);
                 int count = ActiveFor(ticket.Tenant) - 1;
                 if (count == 0) _activeTenants.Remove(ticket.Tenant);
                 else _activeTenants[ticket.Tenant] = count;
@@ -148,7 +156,7 @@ internal sealed class TurnAdmission : IDisposable
         {
             LinkedListNode<AdmissionTicket> current = next;
             next = next.Next;
-            if (ActiveFor(current.Value.Tenant) >= _limits.MaxConcurrentPerTenant)
+            if (!Eligible(current.Value))
             {
                 continue;
             }

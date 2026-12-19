@@ -9,6 +9,21 @@ namespace OpenAgent.Application.Tests.Execution.Admission;
 public sealed class TurnAdmissionTests
 {
     [Fact]
+    public void AccountLimit_ScopesByTenantAndReleasesQueuedTurn()
+    {
+        using TurnAdmission admission = new(Options.Create(new AdmissionOptions { MaxConcurrentPerUser = 1, MaxQueuedPerUser = 1 }));
+        using AdmissionTicket first = admission.Enter("a", default, "u");
+        using AdmissionTicket next = admission.Enter("a", default, "u");
+        Assert.Throws<RuntimeAdmissionException>(() => admission.Enter("a", default, "u"));
+        using AdmissionTicket other = admission.Enter("a", default, "v");
+        using AdmissionTicket tenant = admission.Enter("b", default, "u");
+        Assert.True(other.Ready.Task.IsCompletedSuccessfully && tenant.Ready.Task.IsCompletedSuccessfully);
+        Assert.False(next.Ready.Task.IsCompleted);
+        first.Dispose();
+        Assert.True(next.Ready.Task.IsCompletedSuccessfully);
+    }
+
+    [Fact]
     public async Task Enter_SaturatedTenant_DoesNotBlockEligibleTenantAndPreservesFifo()
     {
         TurnAdmission admission = Create(concurrent: 2, perTenant: 1);
@@ -60,13 +75,13 @@ public sealed class TurnAdmissionTests
         {
             for (int i = 0; i < 8; i++)
             {
-                AdmissionTicket ticket = admission.Enter("a", default);
+                AdmissionTicket ticket = admission.Enter("a", default, $"user-{i % 4}");
                 Assert.False(ticket.WasQueued);
                 held.Add(ticket);
             }
             for (int i = 0; i < 16; i++)
             {
-                AdmissionTicket ticket = admission.Enter("a", default);
+                AdmissionTicket ticket = admission.Enter("a", default, $"user-{i % 4}");
                 Assert.True(ticket.WasQueued);
                 held.Add(ticket);
             }
@@ -158,6 +173,7 @@ public sealed class TurnAdmissionTests
         new(Options.Create(new AdmissionOptions
         {
             MaxConcurrentTurns = concurrent, MaxConcurrentPerTenant = perTenant,
+            MaxConcurrentPerUser = perTenant, MaxQueuedPerUser = tenantQueue,
             MaxQueuedTurns = queue, MaxQueuedPerTenant = tenantQueue, QueueTimeoutSeconds = timeout
         }));
 }

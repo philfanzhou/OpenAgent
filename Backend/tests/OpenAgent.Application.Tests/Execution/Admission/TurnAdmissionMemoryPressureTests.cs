@@ -32,6 +32,32 @@ public sealed class TurnAdmissionMemoryPressureTests
         }), memory);
 
     [Fact]
+    public void Enter_AfterPressureRelief_SkipsSaturatedAccountButRespectsEarlierEligiblePeers()
+    {
+        FakeMemoryLoadSource memory = new();
+        using TurnAdmission admission = new(Options.Create(new AdmissionOptions
+        {
+            MaxConcurrentTurns = 2,
+            MaxConcurrentPerTenant = 2,
+            MaxConcurrentPerUser = 1,
+            MemoryPressureSamplingSeconds = 5
+        }), memory);
+        using AdmissionTicket active = admission.Enter("tenant", default, "one");
+        memory.Set(true);
+        using AdmissionTicket blocked = admission.Enter("tenant", default, "one");
+        using AdmissionTicket eligible = admission.Enter("tenant", default, "two");
+        memory.Set(false);
+        using AdmissionTicket newcomer = admission.Enter("tenant", default, "three");
+
+        Assert.False(blocked.Ready.Task.IsCompleted);
+        Assert.True(eligible.Ready.Task.IsCompletedSuccessfully);
+        Assert.False(newcomer.Ready.Task.IsCompleted);
+        active.Dispose();
+        Assert.True(blocked.Ready.Task.IsCompletedSuccessfully);
+        Assert.False(newcomer.Ready.Task.IsCompleted);
+    }
+
+    [Fact]
     public void Enter_AfterPressureRelief_AdmitsExistingQueueBeforeNewArrival()
     {
         FakeMemoryLoadSource memory = new();
