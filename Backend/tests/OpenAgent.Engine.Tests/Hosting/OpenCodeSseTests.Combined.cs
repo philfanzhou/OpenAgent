@@ -120,10 +120,10 @@ public sealed partial class OpenCodeSseTests
         Assert.Equal("Bob,2000.00,0.05,100.00", rowsA["Bob"]);
         Assert.Equal("Carol,3000.00,0.05,150.00", rowsA["Carol"]);
         Assert.Equal("TOTAL,,0.05,300.00", rowsA["TOTAL"]);
-        // 相同订单 × tenant-b 的 8%：结果随租户政策变化，证明数值来自真实计算而非固定结果。
-        Assert.Equal("Alice,1000.00,0.08,80.00", rowsB["Alice"]);
-        Assert.Equal("Bob,2000.00,0.08,160.00", rowsB["Bob"]);
-        Assert.Equal("Carol,3000.00,0.08,240.00", rowsB["Carol"]);
+        // tenant-b 的订单 × 8%：结果随租户政策变化，证明数值来自真实计算而非固定结果。
+        Assert.Equal("Alice,2000.00,0.08,160.00", rowsB["Alice"]);
+        Assert.Equal("Bob,3000.00,0.08,240.00", rowsB["Bob"]);
+        Assert.Equal("Carol,1000.00,0.08,80.00", rowsB["Carol"]);
         Assert.Equal("TOTAL,,0.08,480.00", rowsB["TOTAL"]);
         Assert.DoesNotContain("480.00", csvA, StringComparison.Ordinal);
         Assert.DoesNotContain("300.00", csvB, StringComparison.Ordinal);
@@ -138,8 +138,7 @@ public sealed partial class OpenCodeSseTests
         Assert.DoesNotContain("commission_report.csv", await metadata.Content.ReadAsStringAsync(), StringComparison.Ordinal);
 
         // 两轮都只以各自租户的凭据取数、按各自租户过滤政策。
-        Assert.Equal(2, orders.Calls.ToArray().Length);
-        Assert.All(orders.Calls, call => Assert.Contains(call.Credential, new[] { "member-a", "member-b" }));
+        Assert.Equal(new[] { "member-a", "member-b" }, orders.Calls.Select(call => call.Credential));
         Assert.Equal(2, store.Searches.Count);
         Assert.Equal(ScenarioWorld.TenantA, store.Searches.ElementAt(0).TenantFilter);
         Assert.Equal(ScenarioWorld.TenantB, store.Searches.ElementAt(1).TenantFilter);
@@ -385,6 +384,8 @@ public sealed partial class OpenCodeSseTests
             .Last(message => message.Role == "assistant").FileIds);
         (_, _, string csvA) = await DownloadReportAsync(host, alice, fileIdA, "combo-parallel-a");
         (_, _, string csvB) = await DownloadReportAsync(host, bob, fileIdB, "combo-parallel-b");
+        Assert.Equal("Alice,1000.00,0.05,50.00", ParseReport(csvA)["Alice"]);
+        Assert.Equal("Alice,2000.00,0.08,160.00", ParseReport(csvB)["Alice"]);
         Assert.Equal("TOTAL,,0.05,300.00", ParseReport(csvA)["TOTAL"]);
         Assert.Equal("TOTAL,,0.08,480.00", ParseReport(csvB)["TOTAL"]);
         string[] credentials = ["member-a", "member-b"];

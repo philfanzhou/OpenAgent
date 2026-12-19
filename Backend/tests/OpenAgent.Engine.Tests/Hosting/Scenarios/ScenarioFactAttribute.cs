@@ -60,20 +60,7 @@ internal sealed class PiScenarioFactAttribute : ScenarioFactAttribute
 {
     public PiScenarioFactAttribute()
     {
-        Skip = ScenarioFactAttribute.SkipUnlessRequired("OPENAGENT_TEST_PI_ACP",
+        Skip ??= SkipUnlessRequired("OPENAGENT_TEST_PI_ACP",
             "Set OPENAGENT_TEST_PI_ACP to the pinned Pi ACP executable.");
-    }
-}
-
-/// <summary>需要 Python 3（Skill 附属脚本真实执行）的 POSIX 场景用例。</summary>
-internal sealed class PythonScenarioFactAttribute : ScenarioFactAttribute
-{
-    internal const string Variable = "OPENAGENT_TEST_PYTHON";
-
-    public PythonScenarioFactAttribute()
-    {
-        Skip = OperatingSystem.IsWindows()
-            ? "Requires a POSIX shell and Python 3 for real script execution."
-            : ScenarioFactAttribute.SkipUnlessRequired(Variable, $"Set {Variable} to a Python 3 executable.");
     }
 }

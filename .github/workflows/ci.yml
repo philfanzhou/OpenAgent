@@ -34,12 +34,18 @@ jobs:
 
       # 默认套件逐测试项目运行并输出 TRX；scenario-summary 以必测模式核对进程内层的已有场景，
       # 映射的用例缺失或未通过即失败。真实运行时场景在 opencode 门禁的镜像内运行，这里按设计跳过。
+      - name: Validate scenario coverage and report gates
+        run: |
+          sh scripts/test-scenarios.sh manifest
+          python3 scripts/test-scenario-summary.py
+
       - name: Run tests
         run: sh scripts/test-scenarios.sh unit --no-build --require
         env:
           CONFIGURATION: Release
 
       - name: Upload test results
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: backend-test-results

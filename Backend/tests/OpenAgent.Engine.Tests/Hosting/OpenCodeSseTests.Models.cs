@@ -281,8 +281,7 @@ public sealed partial class OpenCodeSseTests
         AssertNoRuntimeSideEffects(host, model, "model-denied");
     }
 
-    /// <summary>让模型服务收到请求后先吐出一段正文，然后一直挂起直到客户端断开。</summary>
-    private static async Task HangAfterContentAsync(ModelCall call, string content)
+    private static async Task WriteContentAsync(ModelCall call, string content)
     {
         call.Context.Response.ContentType = "text/event-stream";
         await call.Context.Response.StartAsync();
@@ -292,6 +291,11 @@ public sealed partial class OpenCodeSseTests
             choices = new[] { new { index = 0, delta = new { role = "assistant", content }, finish_reason = (string?)null } }
         }) + "\n\n");
         await call.Context.Response.Body.FlushAsync();
+    }
+
+    private static async Task HangAfterContentAsync(ModelCall call, string content)
+    {
+        await WriteContentAsync(call, content);
         try
         {
             await Task.Delay(Timeout.Infinite, call.Context.RequestAborted);
@@ -360,11 +364,8 @@ public sealed partial class OpenCodeSseTests
         ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
         SseResult result = await host.StreamAsync(member, "model-broken-stream", "MODEL-14");
         AssertCompleted(result, host);
-        // 运行时对中断的响应重试一次。被放弃的那段正文不会进入持久化历史：最终回答只含重试后的完整输出。
-        // （重试前，中断响应里已到达的半截正文有可能先作为 content 帧下发——这是运行时的时序行为，
-        //   见 docs/operations/scenario-regression.md 的验证备注；本用例固定的是持久化不变量。）
         Assert.Equal(2, attempts);
-        Assert.EndsWith("recovered-answer", result.Text, StringComparison.Ordinal);
+        Assert.Equal("recovered-answer", result.Text);
         ConversationRecord record = host.RecordAsync(ScenarioWorld.TenantA, "model-broken-stream")!;
         Assert.Equal(ConversationStatus.Completed, record.Status);
         ConversationMessage assistant = Assert.Single(record.Messages, message => message.Role == "assistant");
@@ -373,18 +374,75 @@ public sealed partial class OpenCodeSseTests
 
     [ScenarioFact]
     [Trait(CategoryTrait, Models)]
+    [Trait(IdTrait, "MODEL-18")]
+    public async Task Scenario_Model_DisconnectAfterDeliveredContent()
+    {
+        TaskCompletionSource delivered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int attempts = 0;
+        await using ScenarioModel model = await ScenarioModel.StartAsync(async call =>
+        {
+            if (Interlocked.Increment(ref attempts) > 1)
+            {
+                await call.TextAsync("second-answer");
+                return;
+            }
+
+            await WriteContentAsync(call, "first-part");
+            await delivered.Task.WaitAsync(TimeSpan.FromSeconds(20), call.Context.RequestAborted);
+            call.Context.Abort();
+        });
+        await using ScenarioHost host = await StartScenarioHostAsync(model);
+        ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
+        using HttpRequestMessage request = host.ChatRequest(member, "model-delivered", "MODEL-18");
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(45));
+        using HttpResponseMessage response = await host.Client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+        using StreamReader reader = new(await response.Content.ReadAsStreamAsync(timeout.Token));
+        string? line;
+        while ((line = await reader.ReadLineAsync(timeout.Token)) is not null)
+        {
+            if (line.StartsWith("data:", StringComparison.Ordinal) && line.Contains("first-part", StringComparison.Ordinal))
+            {
+                delivered.SetResult();
+                break;
+            }
+        }
+        Assert.True(delivered.Task.IsCompletedSuccessfully);
+        string tail = await reader.ReadToEndAsync(timeout.Token);
+        Assert.Contains("event: done", tail);
+        Assert.Contains("event: error", tail);
+        Assert.Contains("llmconnectionfailed", tail, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("second-answer", tail);
+        ConversationRecord record = host.RecordAsync(ScenarioWorld.TenantA, "model-delivered")!;
+        Assert.Equal(ConversationStatus.Failed, record.Status);
+        ConversationMessage partial = Assert.Single(record.Messages, message => message.Role == "assistant");
+        Assert.Equal("first-part", partial.Content);
+        Assert.Equal("LlmConnectionFailed", partial.Metadata?.Error?.Code);
+
+        SseResult resumed = await host.StreamAsync(member, "model-delivered", "try again");
+        AssertCompleted(resumed, host);
+        Assert.Equal("second-answer", resumed.Text);
+        Assert.Equal(2, attempts);
+    }
+
+    [ScenarioFact]
+    [Trait(CategoryTrait, Models)]
     [Trait(IdTrait, "MODEL-16")]
     public async Task Scenario_Model_ConcurrentConversationsRunIndependentlyAndSameConversationIsExclusive()
     {
+        TaskCompletionSource bothStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int arrivals = 0;
+        TaskCompletionSource hangingStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         async Task Respond(ModelCall call)
         {
             string marker = call.LastUserText.Contains("CONVO-B", StringComparison.Ordinal) ? "CONVO-B" : "CONVO-A";
             if (call.LastUserText.Contains("HANG", StringComparison.Ordinal))
             {
+                hangingStarted.SetResult();
                 await HangAfterContentAsync(call, "hanging");
                 return;
             }
-            await Task.Delay(150);
+            if (Interlocked.Increment(ref arrivals) == 2) bothStarted.SetResult();
+            await bothStarted.Task.WaitAsync(TimeSpan.FromSeconds(20), call.Context.RequestAborted);
             await call.TextAsync("reply-for-" + marker);
         }
         await using ScenarioModel model = await ScenarioModel.StartAsync(Respond);
@@ -406,12 +464,13 @@ public sealed partial class OpenCodeSseTests
         // 同一会话同时只允许一个在跑的轮次：第二个请求被拒绝，且不触达模型。
         using HttpRequestMessage hang = host.ChatRequest(member, "model-exclusive", "HANG here");
         using HttpResponseMessage hanging = await host.Client.SendAsync(hang, HttpCompletionOption.ResponseHeadersRead);
+        await hangingStarted.Task.WaitAsync(TimeSpan.FromSeconds(20));
         using HttpResponseMessage duplicate = await host.Client.SendAsync(host.ChatRequest(member, "model-exclusive", "second"));
         Assert.Equal(HttpStatusCode.Conflict, duplicate.StatusCode);
         using HttpResponseMessage cancel = await host.SendAsync(member, HttpMethod.Post, "/api/v1/agent/conversations/model-exclusive/cancel");
         Assert.Equal(HttpStatusCode.NoContent, cancel.StatusCode);
         await hanging.Content.ReadAsStringAsync();
-        Assert.Equal(2, model.Requests.Count);
+        Assert.Equal(3, model.Requests.Count);
     }
 
     [ScenarioFact]

@@ -1,6 +1,6 @@
 # 场景回归测试
 
-OpenAgent 的自动化场景回归：以**真实 OpenCode / Pi 运行时 + 本地脚本模型 + 真实 HTTP/SSE** 驱动平台完整链路，覆盖权限、模型、Skill、MCP、RAG、文件、会话与组合共 130 个逻辑场景。不读取任何模型凭据，不访问付费模型。
+OpenAgent 的自动化场景回归：以**真实 OpenCode / Pi 运行时 + 本地脚本模型 + 真实 HTTP/SSE** 驱动平台完整链路，覆盖权限、模型、Skill、MCP、RAG、文件、会话与组合共 131 个逻辑场景。不读取任何模型凭据，不访问付费模型。
 
 场景清单的唯一机器可读来源是 `scripts/scenario-summary.py` 里的 `MANIFEST`；本文的覆盖矩阵必须与它一致（`sh scripts/test-scenarios.sh manifest` 校验）。
 
@@ -44,19 +44,19 @@ sh scripts/test-scenarios.sh manifest
 OPENAGENT_REQUIRE_SCENARIOS=1 sh scripts/test-scenarios.sh all --require
 ```
 
-TRX 与 `summary.md` 输出到 `Backend/tests/OpenAgent.Engine.Tests/bin/scenario-results`（`--results DIR` 可改）。必测模式下由 `scripts/scenario-summary.py --require` 判定：带场景编号的用例必须全部通过，本层每个场景至少有一条已通过的用例，TRX 中不得出现清单之外的编号。
+TRX 与 `summary.md` 输出到 `Backend/tests/OpenAgent.Engine.Tests/bin/scenario-results`（`--results DIR` 可改）。必测模式下由 `scripts/scenario-summary.py --require` 判定：带场景编号的用例必须全部通过，每个映射的类或方法都必须有结果且全部通过。运行时的参数化用例还须满足 `RUNTIME_CASES` 中的最少行数。TRX 不包含场景编号，按类名和方法名核对。
 
 本地未设置 `OPENAGENT_TEST_OPENCODE` 时，运行时用例显式 Skip（默认 `dotnet test Backend/OpenAgent.sln` 行为不变）。
 
 ## CI
 
-- **backend 作业**（`ci.yml`）：`sh scripts/test-scenarios.sh unit --no-build`，Release 构建后逐测试项目运行默认套件，上传各项目 TRX 与 `summary.md`，并以 `--require` 核对 unit 层场景。
+- **backend 作业**（`ci.yml`）：`sh scripts/test-scenarios.sh unit --no-build --require`，Release 构建后逐测试项目运行默认套件，上传各项目 TRX 与 `summary.md`，并以 `--require` 核对 unit 层场景。
 - **OpenCode 回归门禁**（`opencode.yml` → Dockerfile `runtime-tests` 目标）：固定版本的 OpenCode 与 Pi 镜像内运行 `Runtime.Tests` 与 `sh scripts/test-scenarios.sh all --require`，导出 TRX 与汇总到构件并写入作业摘要。PR、dev/main 推送与发布共用同一门禁。
 - CI 不调用付费模型。
 
 ## 真实模型 Smoke（可选）
 
-`LiveModelSmokeTests` 是显式开启的付费模型冒烟：同时设置 `OPENAGENT_RUN_LIVE_MODEL=1`、`OPENAGENT_TEST_OPENCODE` 与模型 Key 环境变量 `OPENAGENT_TEST_GLM_KEY`后才会运行，否则 Skip；任何 CI 作业都不设置这些变量。它只验证真实模型经 OpenCode 返回并持久化一句话，不属于编号场景，结果不进入覆盖汇总。
+`LiveModelSmokeTests` 是显式开启的付费模型冒烟：同时设置 `OPENAGENT_RUN_LIVE_MODEL=1`、`OPENAGENT_TEST_OPENCODE` 与模型 Key 环境变量 `OPENAGENT_TEST_GLM_KEY` 后，通过 `dotnet test Backend/tests/OpenAgent.Engine.Tests --filter FullyQualifiedName~LiveModelSmokeTests` 单独运行。分类运行器 `scripts/test-scenarios.sh` 会在子进程中清除付费开关和密钥。缺少开关或 OpenCode 时跳过，显式开启后缺少密钥会失败。CI 不设置付费开关或模型密钥。它只验证真实模型经 OpenCode 返回并持久化一句话，不属于编号场景，结果不进入覆盖汇总。
 
 ## 覆盖矩阵
 
@@ -87,7 +87,7 @@ TRX 与 `summary.md` 输出到 `Backend/tests/OpenAgent.Engine.Tests/bin/scenari
 | PERM-19 | 管理端点缺少管理员角色返回 403 | 已有 | `RoleAccessEndpointsTests` |
 | PERM-20 | 系统设置按角色过滤与保护写入 | 已有 | `ConfigurationEndpointTests.Visibility` |
 
-### 模型（15）
+### 模型（16）
 
 | 编号 | 场景 | 覆盖 | 用例 |
 |---|---|---|---|
@@ -106,6 +106,7 @@ TRX 与 `summary.md` 输出到 `Backend/tests/OpenAgent.Engine.Tests/bin/scenari
 | MODEL-15 | 真实请求携带所选模型、连接密钥与授权工具表 | 新增 | `Scenario_Model_RealRequestCarriesSelectedModelKeyAndOnlyAuthorizedTools` |
 | MODEL-16 | 并发会话互不影响；同一会话并发被拒 | 新增 | `Scenario_Model_ConcurrentConversationsRunIndependentlyAndSameConversationIsExclusive` |
 | MODEL-17 | 模型目录只列出本租户且调用方有权使用的连接 | 新增 | `Scenario_Model_CatalogListsOnlyOwnTenantProfilesAuthorizedForTheCaller` |
+| MODEL-18 | 已收到正文再断流，标记失败且允许显式续聊 | 新增 | `Scenario_Model_DisconnectAfterDeliveredContent` |
 
 ### Skill（15）
 
@@ -183,7 +184,7 @@ TRX 与 `summary.md` 输出到 `Backend/tests/OpenAgent.Engine.Tests/bin/scenari
 | FILE-05 | 分享链接的受众、有效期与下载上限 | 已有 | `FileShareServiceTests` |
 | FILE-06 | S3 对象存储下的上传/原生处理/导出/下载与冷启动恢复 | 已有（门控） | `OpenCodeFileExchangeTests` |
 | FILE-07 | 工作区导出拒绝 outputs/ 之外、空与超大文件和链接 | 已有 | `OpenCodeWorkspaceFilesTests` |
-| FILE-08 | 上传必须恰好一个文件 | 新增 | `Scenario_File_UploadRequiresExactlyOneFile` |
+| FILE-08 | 上传仅接受包含一个文件的有效表单 | 新增 | `Scenario_File_UploadRequiresExactlyOneFile` |
 | FILE-09 | download_file 从公网地址拉取文件 | 缺口 | CI 无出网，且下载器拒绝回环地址 |
 | FILE-10 | 文件工具的错误信封与参数校验 | 已有 | `FileAssetCapabilitySourceTests` |
 
@@ -236,10 +237,10 @@ TRX 与 `summary.md` 输出到 `Backend/tests/OpenAgent.Engine.Tests/bin/scenari
 
 `Scenario_Combined_CommissionReportIsComputedDownloadedAndIsolatedPerTenant` 是端到端的完整业务闭环，测试不模拟任何最终结果：
 
-1. 模型调用外部 MCP 订单系统，取回 Alice / Bob / Carol 的 1000 / 2000 / 3000。
+1. 模型调用外部 MCP 订单系统，取回 Alice / Bob / Carol 的订单。tenant-a 分别为 1000 / 2000 / 3000，tenant-b 分别为 2000 / 3000 / 1000。
 2. 模型调用平台知识库工具，取回本租户的佣金政策：tenant-a 为 5%，tenant-b 为 8%（同一集合、同一批文档，仅靠平台下发的租户过滤隔离）。
 3. 模型把两段工具输出**原样**交给报表 Skill 附带的 Python 脚本；脚本在运行时工作区里真实执行，逐笔计算佣金并写出 `outputs/commission_report.csv`。
-4. 模型调用 `publish_files`；测试通过 `GET /api/v1/agent/files/{fileId}/download` 下载文件并按 CSV 解析：tenant-a 佣金 50 / 100 / 150、合计 **300.00**；tenant-b 为 80 / 160 / 240、合计 **480.00**。
+4. 模型调用 `publish_files`；测试通过 `GET /api/v1/agent/files/{fileId}/download` 下载文件并按 CSV 解析：tenant-a 佣金 50 / 100 / 150、合计 **300.00**；tenant-b 为 160 / 240 / 80、合计 **480.00**。
 5. 跨租户不可见：对方租户下载同一文件返回 404，文件元数据同样 404。
 
 ## 验证备注
@@ -247,8 +248,9 @@ TRX 与 `summary.md` 输出到 `Backend/tests/OpenAgent.Engine.Tests/bin/scenari
 以下为编写场景时在真实运行时上观察到并已由用例固定的行为：
 
 - OpenCode 2.x 对 429 与 5xx 的模型响应会按退避重试（约 80 秒）后才定性，等待期间平台持续下发 SSE 心跳；401 不重试。
-- provider 流在正文开始后断开时，运行时重试一次，被放弃的半截正文不会进入持久化历史（最终回答只含重试后的输出）。但该半截正文**有可能在重试前已作为 `content` 帧下发给客户端**（取决于运行时检测到断流的时序，多次运行结果不一），`MODEL-14` 固定的是持久化不变量；客户端是否会短暂显示被放弃的片段，建议产品侧确认。
+- `MODEL-14` 在首个 SSE 帧尚未完整送达时断开，允许 OpenCode 自动重试并保存完整回答。
+- `MODEL-18` 等待 HTTP 客户端实际读到正文再断开。此时 SSE 无法撤回正文，若 OpenCode 发出 `provider.transport` 重试通知，当前轮以 `LlmConnectionFailed` 失败，保留已发送片段且不拼接新回答。用户可显式续聊。
 - 未识别形态的 provider 错误（500）沿用通用执行失败码：SSE `type` 带分类，持久化消息记 `Failed` 状态但 `Error.Code` 为空。
 - Pi 的每次模型步骤各落一条 assistant 消息（工具调用步骤正文为空）；Pi 把工具按需暴露，模型需先调用 `tool_search`。
 - OpenCode 2.x 把宿主放行的 `bash` 以 `shell` 名称提供给模型，并在连接 MCP server 时先探测非标准的 `server/discover`。
-- 空 multipart 表单上传（未带任何文件部分）当前返回 500 而不是 400；用例只覆盖“多个文件 → 400”，该行为待产品侧确认。
+- `FILE-08` 覆盖空 multipart、没有文件、多个文件、非表单及缺少 boundary。均返回 400 且不创建文件。

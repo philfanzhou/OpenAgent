@@ -72,10 +72,6 @@ internal sealed class ScenarioHost : IAsyncDisposable
         ScenarioHost next = await StartAsync(options, this);
         _ownsRoot = false;
         Client.Dispose();
-        if (_unhandledHook is not null)
-        {
-            AppDomain.CurrentDomain.FirstChanceException -= _unhandledHook;
-        }
         await _application.StopAsync();
         await _application.DisposeAsync();
         return next;
@@ -98,29 +94,11 @@ internal sealed class ScenarioHost : IAsyncDisposable
 
     internal IReadOnlyList<SseToolStreamingTests.CapturedLog> Logs => _logs.Logs;
 
-    /// <summary>启动后出现的首批未处理异常（含抛出点堆栈），只用于把失败原因带进断言消息。</summary>
-    internal System.Collections.Concurrent.ConcurrentQueue<string> Unhandled { get; } = new();
-
-    private EventHandler<System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs>? _unhandledHook;
-
-    private void CaptureUnhandled()
-    {
-        _unhandledHook = (_, args) =>
-        {
-            if (args.Exception is NullReferenceException or AgentException or InvalidOperationException or KeyNotFoundException or ArgumentException
-                && Unhandled.Count < 4)
-            {
-                Unhandled.Enqueue(args.Exception.GetType().Name + ": " + args.Exception.Message + "\n" + args.Exception.StackTrace);
-            }
-        };
-        AppDomain.CurrentDomain.FirstChanceException += _unhandledHook;
-    }
-
-    /// <summary>把 SSE 正文、告警日志与未处理异常拼成一段诊断文本。</summary>
+    /// <summary>仅记录当前测试宿主的告警及异常堆栈，避免进程级异常钩子混入其他并发测试。</summary>
     internal string Diagnostics(SseResult result) =>
         result.Body + Environment.NewLine + string.Join(Environment.NewLine, Logs
-            .Where(entry => entry.Level >= LogLevel.Warning).Select(entry => $"{entry.Level} {entry.Category}: {entry.Message}"))
-            + Environment.NewLine + string.Join(Environment.NewLine, Unhandled);
+            .Where(entry => entry.Level >= LogLevel.Warning)
+            .Select(entry => $"{entry.Level} {entry.Category}: {entry.Message} {entry.StackTrace}"));
 
     /// <summary>
     /// 等待测试进程直接子进程中的 OpenCode 数量达到 expected（进程回收/保活的可观测口径），
@@ -283,9 +261,7 @@ internal sealed class ScenarioHost : IAsyncDisposable
             world.SeedAgent(ScenarioWorld.TenantB, "default", _ => { });
         }
         await application.StartAsync();
-        ScenarioHost host = new(application, world, identities, store, logs, root);
-        host.CaptureUnhandled();
-        return host;
+        return new ScenarioHost(application, world, identities, store, logs, root);
     }
 
     /// <summary>构造带调用方凭据的请求；who 为 null 表示匿名请求。</summary>
@@ -377,10 +353,6 @@ internal sealed class ScenarioHost : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         Client.Dispose();
-        if (_unhandledHook is not null)
-        {
-            AppDomain.CurrentDomain.FirstChanceException -= _unhandledHook;
-        }
         await _application.DisposeAsync();
         if (!_ownsRoot)
         {

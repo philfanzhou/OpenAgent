@@ -257,6 +257,7 @@ public sealed partial class OpenCodeSseTests
     public async Task Scenario_Conversation_ReconnectReplaysTheActiveRunWithoutStartingAnother()
     {
         TaskCompletionSource contentSent = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource finish = new(TaskCreationOptions.RunContinuationsAsynchronously);
         async Task Respond(ModelCall call)
         {
             call.Context.Response.ContentType = "text/event-stream";
@@ -268,7 +269,7 @@ public sealed partial class OpenCodeSseTests
             }) + "\n\n");
             await call.Context.Response.Body.FlushAsync();
             contentSent.TrySetResult();
-            await Task.Delay(3000);
+            await finish.Task.WaitAsync(TimeSpan.FromSeconds(20), call.Context.RequestAborted);
             // 正文结束后补上收尾块，模型请求才算完整结束。
             await call.Context.Response.WriteAsync("data: " + JsonSerializer.Serialize(new
             {
@@ -288,6 +289,7 @@ public sealed partial class OpenCodeSseTests
             host.CreateRequest(member, HttpMethod.Get, "/api/v1/agent/conversations/conv-reconnect/stream"),
             HttpCompletionOption.ResponseHeadersRead);
         using HttpResponseMessage duplicate = await host.Client.SendAsync(host.ChatRequest(member, "conv-reconnect", "duplicate"));
+        finish.SetResult();
         string replay = await reconnect.Content.ReadAsStringAsync();
         SseResult finished = await original;
 

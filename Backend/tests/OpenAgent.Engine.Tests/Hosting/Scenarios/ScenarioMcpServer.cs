@@ -25,15 +25,16 @@ internal sealed record ScenarioToolCall(string Tool, string? Credential, string 
 /// </summary>
 internal sealed class ScenarioMcpServer : IAsyncDisposable
 {
-    private static readonly AsyncLocal<string?> Credential = new();
+    private static readonly AsyncLocal<ScenarioMcpServer?> Current = new();
+    private readonly AsyncLocal<string?> _credential = new();
 
     private readonly WebApplication _app;
 
-    /// <summary>各租户的订单：两个租户都有 Alice/Bob/Carol 的 1000/2000/3000。</summary>
+    /// <summary>各租户的订单：总额相同，分配不同，逐行校验能识别两边拿反订单。</summary>
     private readonly Dictionary<string, List<ScenarioOrder>> _orders = new(StringComparer.Ordinal)
     {
         ["member-a"] = [new("Alice", 1000), new("Bob", 2000), new("Carol", 3000)],
-        ["member-b"] = [new("Alice", 1000), new("Bob", 2000), new("Carol", 3000)]
+        ["member-b"] = [new("Alice", 2000), new("Bob", 3000), new("Carol", 1000)]
     };
 
     private ScenarioMcpServer(WebApplication app) => _app = app;
@@ -49,8 +50,6 @@ internal sealed class ScenarioMcpServer : IAsyncDisposable
     private string? _endpoint;
 
     internal string Endpoint => _endpoint!;
-
-    internal static ScenarioMcpServer? Current { get; private set; }
 
     internal static async Task<ScenarioMcpServer> StartAsync()
     {
@@ -70,13 +69,14 @@ internal sealed class ScenarioMcpServer : IAsyncDisposable
         // 把平台随会话下发的租户凭据放进本次请求的调用上下文。
         app.Use(async (context, next) =>
         {
-            Credential.Value = context.Request.Headers["X-API-Key"].ToString();
+            Current.Value = server;
+            server._credential.Value = context.Request.Headers["X-API-Key"].ToString();
             context.Request.EnableBuffering();
             using System.Text.Json.JsonDocument document = await System.Text.Json.JsonDocument.ParseAsync(context.Request.Body);
             context.Request.Body.Position = 0;
             server.Protocol.Enqueue(context.Request.Method + " " + context.Request.Path
                 + (document.RootElement.TryGetProperty("method", out System.Text.Json.JsonElement method) ? " " + method.GetString() : " (response)")
-                + " key=" + Credential.Value);
+                + " key=" + server._credential.Value);
             // OpenCode 先探测 server/discover（非标准方法）；与真实 server 一样回一个空的成功结果，
             // 让运行时继续走标准 initialize → tools/list。
             if (document.RootElement.TryGetProperty("method", out System.Text.Json.JsonElement probed) && probed.GetString() == "server/discover")
@@ -94,27 +94,25 @@ internal sealed class ScenarioMcpServer : IAsyncDisposable
         await app.StartAsync();
         server._endpoint = app.Services.GetRequiredService<IServer>()
             .Features.Get<IServerAddressesFeature>()!.Addresses.Single() + "/mcp";
-        Current = server;
         return server;
     }
 
     private string Record(string tool, string arguments)
     {
-        Calls.Enqueue(new ScenarioToolCall(tool, Credential.Value, arguments));
-        return Credential.Value ?? string.Empty;
+        Calls.Enqueue(new ScenarioToolCall(tool, _credential.Value, arguments));
+        return _credential.Value ?? string.Empty;
     }
 
     private static JsonSerializerOptions Json { get; } = new(JsonSerializerDefaults.Web);
 
     private static string Serialize<T>(T value) => JsonSerializer.Serialize(value, Json);
 
-    internal static string? CurrentCredential => Credential.Value;
-
     public ValueTask DisposeAsync() => _app.DisposeAsync();
 
     [McpServerToolType]
     internal sealed class Tools
-    {        private static ScenarioMcpServer Server => Current ?? throw new InvalidOperationException("Scenario MCP server is not running.");
+    {
+        private static ScenarioMcpServer Server => Current.Value ?? throw new InvalidOperationException("Scenario MCP server is not running.");
 
         [McpServerTool(Name = "list_orders")]
         public string ListOrders()

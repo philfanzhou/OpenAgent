@@ -192,24 +192,40 @@ public sealed partial class OpenCodeSseTests
         }
     }
 
-    [ScenarioFact]
+    [ScenarioTheory]
     [Trait(CategoryTrait, Files)]
     [Trait(IdTrait, "FILE-08")]
-    public async Task Scenario_File_UploadRequiresExactlyOneFile()
+    [InlineData("empty")]
+    [InlineData("no-file")]
+    [InlineData("multiple")]
+    [InlineData("not-form")]
+    [InlineData("missing-boundary")]
+    public async Task Scenario_File_UploadRequiresExactlyOneFile(string input)
     {
         await using ScenarioModel model = await ScenarioModel.StartAsync(ScenarioScripts.Saying("unused"));
         await using ScenarioHost host = await StartFileHostAsync(model);
         ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
-        using MultipartFormDataContent form = new();
-        form.Add(new ByteArrayContent("x"u8.ToArray()), "file", "first.txt");
-        form.Add(new ByteArrayContent("y"u8.ToArray()), "file", "second.txt");
         using HttpRequestMessage request = host.CreateRequest(member, HttpMethod.Post, "/api/v1/agent/files");
-        request.Content = form;
+        using MultipartFormDataContent form = new();
+        if (input == "multiple")
+        {
+            form.Add(new ByteArrayContent("x"u8.ToArray()), "file", "first.txt");
+            form.Add(new ByteArrayContent("y"u8.ToArray()), "file", "second.txt");
+        }
+        if (input == "no-file") form.Add(new StringContent("note"), "description");
+        request.Content = input switch
+        {
+            "not-form" => new StringContent("text"),
+            "missing-boundary" => new StringContent("not a valid form", System.Text.Encoding.UTF8, "multipart/form-data"),
+            _ => form
+        };
 
         using HttpResponseMessage response = await host.Client.SendAsync(request);
+        string body = await response.Content.ReadAsStringAsync();
 
-        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-        Assert.Contains("Exactly one file is required", await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        Assert.True(response.StatusCode == HttpStatusCode.BadRequest, body);
+        Assert.Contains("Exactly one file is required", body, StringComparison.Ordinal);
         Assert.Empty(host.World.FileAssets.Assets);
+        Assert.Empty(model.Requests);
     }
 }
