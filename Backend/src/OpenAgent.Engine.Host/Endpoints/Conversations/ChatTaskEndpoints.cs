@@ -28,7 +28,8 @@ internal static class ChatTaskEndpoints
             var key = new ChatTaskKey(AgentEndpointRequestMapper.RequireTenant(context), user.UserId,
                 item.ConversationId, item.TurnId);
             var run = runs.FindExact(key);
-            return item with { CanStop = run?.CanCancel == true, StopRequested = run?.StopRequested == true };
+            return run == null ? item with { CanStop = !item.StopRequested }
+                : item with { CanStop = run.CanCancel, StopRequested = run.StopRequested };
         }).ToArray();
         return TypedResults.Ok(page with { Items = items });
     }
@@ -43,7 +44,8 @@ internal static class ChatTaskEndpoints
         string status = await store.GetStopStatusAsync(key, ct).ConfigureAwait(false);
         if (status == "not_found") return TypedResults.NotFound();
         if (status == "finished") return TypedResults.Ok(new { status });
-        return runs.StopExact(key)
+        var signals = context.RequestServices.GetService<IChatTaskSignals>();
+        return runs.StopExact(key) || (signals != null && await signals.RequestStopAsync(key, ct).ConfigureAwait(false))
             ? TypedResults.Ok(new { status = "requested" })
             : TypedResults.Conflict(new { status = "not_running" });
     }

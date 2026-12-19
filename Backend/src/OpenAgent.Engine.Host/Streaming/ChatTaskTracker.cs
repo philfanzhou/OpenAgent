@@ -5,7 +5,8 @@ using OpenAgent.Contracts.Requests;
 namespace OpenAgent.Engine.Host.Streaming;
 
 /// <summary>Project only accepted conversation streams. Index outages must not repeat or fail chat execution.</summary>
-internal sealed class ChatTaskTracker(IChatTaskStore store, ILogger<ChatTaskTracker> logger)
+internal sealed class ChatTaskTracker(IChatTaskStore store, ILogger<ChatTaskTracker> logger,
+    ConversationRunRegistry runs, IChatTaskSignals? signals = null)
 {
     internal async IAsyncEnumerable<AgentStreamEvent> TrackAsync(
         ChatTaskKey key, AgentRequest request, IAsyncEnumerable<AgentStreamEvent> events,
@@ -15,47 +16,42 @@ internal sealed class ChatTaskTracker(IChatTaskStore store, ILogger<ChatTaskTrac
         var task = new ChatTaskStart(key, DateTimeOffset.UtcNow, title.Replace('\0', ' '),
             request.AgentId ?? "default", request.TraceId);
         var waiting = new HashSet<string>(StringComparer.Ordinal);
-        bool started = false;
         await using var stream = events.GetAsyncEnumerator(ct);
-        while (true)
+        // First frame follows authentication, model selection and admission.
+        if (!await stream.MoveNextAsync().ConfigureAwait(false)) yield break;
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        Task? watch = signals?.WatchAsync(key, () => runs.StopExact(key), lifetime.Token);
+        string terminal = "cancelled";
+        try
         {
-            bool available;
-            try
+            string initial = stream.Current.Status == "queued" ? "queued" : "running";
+            await SaveAsync(token => store.StartAsync(task, initial, token)).ConfigureAwait(false);
+            while (true)
             {
-                available = await stream.MoveNextAsync().ConfigureAwait(false);
-            }
-            catch (Exception error)
-            {
-                if (started)
+                yield return stream.Current;
+                bool available;
+                try { available = await stream.MoveNextAsync().ConfigureAwait(false); }
+                catch (Exception error)
                 {
-                    string state = error is OperationCanceledException ? "cancelled" : "failed";
-                    await SaveAsync(token => store.UpdateAsync(key, state, null, true, token)).ConfigureAwait(false);
+                    terminal = error is OperationCanceledException ? "cancelled" : "failed";
+                    throw;
                 }
-                throw;
+                if (!available) { terminal = "completed"; yield break; }
+                var item = stream.Current;
+                if (item.Type == AgentStreamEventType.ExecutionStatus
+                    || (item.Type == AgentStreamEventType.ApprovalRequested && item.ApprovalId != null && waiting.Add(item.ApprovalId))
+                    || (item.Type == AgentStreamEventType.ApprovalResolved && item.ApprovalId != null && waiting.Remove(item.ApprovalId)))
+                {
+                    string state = waiting.Count > 0 ? "waiting_approval" : item.Status == "queued" ? "queued" : "running";
+                    await SaveAsync(token => store.UpdateAsync(key, state, waiting.FirstOrDefault(), false, token)).ConfigureAwait(false);
+                }
             }
-            if (!available)
-            {
-                if (started)
-                    await SaveAsync(token => store.UpdateAsync(key, "completed", null, true, token)).ConfigureAwait(false);
-                yield break;
-            }
-
-            var item = stream.Current;
-            if (!started)
-            {
-                // The executor yields its first frame only after identity, model and admission checks.
-                string state = item.Status == "queued" ? "queued" : "running";
-                await SaveAsync(token => store.StartAsync(task, state, token)).ConfigureAwait(false);
-                started = true;
-            }
-            else if (item.Type == AgentStreamEventType.ExecutionStatus
-                || (item.Type == AgentStreamEventType.ApprovalRequested && item.ApprovalId != null && waiting.Add(item.ApprovalId))
-                || (item.Type == AgentStreamEventType.ApprovalResolved && item.ApprovalId != null && waiting.Remove(item.ApprovalId)))
-            {
-                string state = waiting.Count > 0 ? "waiting_approval" : item.Status == "queued" ? "queued" : "running";
-                await SaveAsync(token => store.UpdateAsync(key, state, waiting.FirstOrDefault(), false, token)).ConfigureAwait(false);
-            }
-            yield return item;
+        }
+        finally
+        {
+            lifetime.Cancel();
+            await SaveAsync(token => store.UpdateAsync(key, terminal, null, true, token)).ConfigureAwait(false);
+            if (watch != null) await watch.ConfigureAwait(false);
         }
     }
 

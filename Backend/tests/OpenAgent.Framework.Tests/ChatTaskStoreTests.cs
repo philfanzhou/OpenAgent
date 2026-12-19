@@ -1,6 +1,8 @@
 using Microsoft.EntityFrameworkCore;
 using OpenAgent.Contracts.Conversation;
 using OpenAgent.Framework.Conversations;
+using Microsoft.Extensions.Logging.Abstractions;
+using StackExchange.Redis;
 using Xunit;
 
 namespace OpenAgent.Framework.Tests;
@@ -10,10 +12,12 @@ public sealed class ChatTaskStoreTests
     private const string Variable = "OPENAGENT_TEST_TASK_DATABASE";
     private sealed class TaskDatabaseFactAttribute : FactAttribute
     {
-        public TaskDatabaseFactAttribute()
+        public TaskDatabaseFactAttribute(bool needsRedis = false)
         {
             if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(Variable)))
                 Skip = $"Set {Variable} to a migrated PostgreSQL test database.";
+            else if (needsRedis && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("OPENAGENT_TEST_TASK_REDIS")))
+                Skip = "Set OPENAGENT_TEST_TASK_REDIS to a test Redis instance.";
         }
     }
 
@@ -21,6 +25,41 @@ public sealed class ChatTaskStoreTests
     {
         public OpenAgentDbContext CreateDbContext() => new(new DbContextOptionsBuilder<OpenAgentDbContext>()
             .UseNpgsql(Environment.GetEnvironmentVariable(Variable)).Options);
+    }
+
+    [TaskDatabaseFact(true)]
+    public async Task RemoteSignal_TracksExactTurnAndRequestsStop()
+    {
+        string redis = Environment.GetEnvironmentVariable("OPENAGENT_TEST_TASK_REDIS")!;
+        using var connection = await ConnectionMultiplexer.ConnectAsync(redis);
+        var signals = new RedisChatTaskSignals(connection, NullLogger<RedisChatTaskSignals>.Instance);
+        var contexts = new Contexts();
+        var remote = new EfChatTaskStore(contexts, signals);
+        var key = new ChatTaskKey(Guid.NewGuid().ToString("N"), "u", "c", Guid.NewGuid().ToString("N"));
+        using var timeout = new CancellationTokenSource();
+        var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var db = contexts.CreateDbContext();
+        Assert.False(await signals.RequestStopAsync(key, default));
+        var watch = signals.WatchAsync(key, () => stopped.SetResult(), timeout.Token);
+        try
+        {
+            await remote.StartAsync(new(key, DateTimeOffset.UtcNow, "test", "agent", null), "running", default);
+            var page = await remote.ListAsync(key.TenantId, "u", null, null, null, 10, _ => false, default);
+            Assert.Equal("running", Assert.Single(page.Items).State);
+            Assert.Equal("not_found", await remote.GetStopStatusAsync(key with { UserId = "other" }, default));
+            Assert.True(await signals.RequestStopAsync(key, default));
+            await stopped.Task.WaitAsync(TimeSpan.FromSeconds(12));
+            Assert.True(await signals.ReadStopAsync(key, default));
+            await remote.UpdateAsync(key, "cancelled", null, true, default);
+            var ended = await remote.ListAsync(key.TenantId, "u", null, null, null, 10, _ => false, default);
+            Assert.Equal("cancelled", Assert.Single(ended.Items).State);
+        }
+        finally
+        {
+            timeout.Cancel();
+            await watch;
+            await db.ChatTasks.Where(row => row.TenantId == key.TenantId).ExecuteDeleteAsync();
+        }
     }
 
     [TaskDatabaseFact]
