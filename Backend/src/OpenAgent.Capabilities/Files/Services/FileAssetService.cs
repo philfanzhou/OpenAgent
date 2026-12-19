@@ -205,6 +205,16 @@ internal sealed class FileAssetService : IFileAssetService
         return new FileAssetContent { Asset = asset, Data = data };
     }
 
+    public async Task<FileDownload> PrepareDownloadAsync(
+        string fileId,
+        FileAssetScope scope,
+        CancellationToken cancellationToken)
+    {
+        FileAsset asset = await GetAccessibleAssetAsync(fileId, scope, cancellationToken).ConfigureAwait(false);
+        return new FileDownload(asset.FileName, asset.MediaType, asset.Length, (destination, ct) =>
+            _objectStore.CopyToAsync(asset.ObjectKey, destination, Math.Min(asset.Length, _options.MaxFileSizeBytes), ct));
+    }
+
     public async Task CopyReferencedToAsync(string fileId, FileAssetScope scope, Stream destination, long maxBytes, CancellationToken cancellationToken)
     {
         FileAsset asset = await GetAccessibleAssetAsync(fileId, scope, cancellationToken).ConfigureAwait(false);
@@ -266,29 +276,38 @@ internal sealed class FileAssetService : IFileAssetService
         }
     }
 
-    public Task<byte[]> ReadPreviewAsync(string objectKey, FileAssetScope scope, int limit, CancellationToken ct)
-    {
-        EnsureEnabled();
-        ValidateScope(scope);
-        string normalized = NormalizeObjectKey(objectKey);
-        FileObjectTenantScope.EnsureTenantPartition(normalized, scope.TenantId);
-        return _objectStore.ReadPrefixAsync(normalized, (int)Math.Min(limit, _options.MaxFileSizeBytes), ct);
-    }
+    public Task CopyObjectToAsync(
+        string objectKey,
+        FileAssetScope scope,
+        Stream destination,
+        CancellationToken cancellationToken,
+        long? maxBytes = null) =>
+        _objectStore.CopyToAsync(
+            GetScopedObjectKey(objectKey, scope),
+            destination,
+            Math.Min(maxBytes ?? long.MaxValue, _options.MaxFileSizeBytes),
+            cancellationToken);
 
-    public async Task<byte[]> ReadObjectAsync(
+    public Task<byte[]> ReadPreviewAsync(string objectKey, FileAssetScope scope, int limit, CancellationToken ct) =>
+        _objectStore.ReadPrefixAsync(GetScopedObjectKey(objectKey, scope), (int)Math.Min(limit, _options.MaxFileSizeBytes), ct);
+
+    public Task<byte[]> ReadObjectAsync(
         string objectKey,
         FileAssetScope scope,
         CancellationToken cancellationToken,
-        long? maxBytes = null)
+        long? maxBytes = null) =>
+        ReadObjectBytesAsync(
+            GetScopedObjectKey(objectKey, scope),
+            maxBytes ?? _options.MaxFileSizeBytes,
+            cancellationToken);
+
+    private string GetScopedObjectKey(string objectKey, FileAssetScope scope)
     {
         EnsureEnabled();
         ValidateScope(scope);
         string normalized = NormalizeObjectKey(objectKey);
         FileObjectTenantScope.EnsureTenantPartition(normalized, scope.TenantId);
-        return await ReadObjectBytesAsync(
-            normalized,
-            maxBytes ?? _options.MaxFileSizeBytes,
-            cancellationToken).ConfigureAwait(false);
+        return normalized;
     }
 
     private Task<byte[]> ReadObjectBytesAsync(
