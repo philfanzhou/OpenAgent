@@ -31,7 +31,10 @@ class DeploymentLayoutTests(DeploymentFixture):
         self.assertEqual(app['networks']['infrastructure']['name'], 'openagent-infrastructure')
         for name in ('engine', 'router', 'chat'):
             self.assertEqual(app['services'][name]['image'], 'openagent-' + name + ':latest')
-        self.assertEqual(nginx['services']['nginx']['image'], 'nginx:latest')
+        runtime = nginx['services']['nginx']['image']
+        self.assertRegex(runtime, r'^nginx:1\.31\.10-alpine3\.24@sha256:[0-9a-f]{64}$')
+        static = (self.tmp / 'nginx/Dockerfile.static-chat').read_text().splitlines()
+        self.assertEqual([line for line in static if line.startswith('FROM ')], ['FROM ' + runtime])
 
     def test_shared_configuration_and_secret_scoping(self):
         services = self.config('openagent')['services']
@@ -169,6 +172,7 @@ class NginxDeploymentTests(DeploymentFixture):
                     '--file', str(compose), 'up', '--detach', '--pull', 'never', '--wait')
         self.nginx = self.prefix + '-nginx-1'
         self.containers.append(self.nginx)
+        self.assertEqual(self.docker('exec', self.nginx, 'nginx', '-v'), 'nginx version: nginx/1.31.10')
         self.context = ssl._create_unverified_context()
 
     def cleanup_docker(self):
