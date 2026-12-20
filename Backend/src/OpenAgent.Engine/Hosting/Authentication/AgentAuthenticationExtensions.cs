@@ -69,6 +69,7 @@ internal static class AgentAuthenticationExtensions
                         RoleClaimType = "roles",
                         ValidateIssuer = true,
                         ValidateAudience = true,
+                        IgnoreTrailingSlashWhenValidatingAudience = !boundary.Enabled,
                         ValidAudiences = boundary.Enabled
                             ? [options.Audience!, boundary.Audience]
                             : null,

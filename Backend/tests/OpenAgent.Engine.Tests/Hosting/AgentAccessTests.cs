@@ -64,6 +64,7 @@ public class AgentAccessTests
     [InlineData("expired")]
     [InlineData("conflict")]
     [InlineData("wrong-audience")]
+    [InlineData("audience-slash")]
     [InlineData("wrong-issuer")]
     [InlineData("direct")]
     public async Task JwtDispatchAndScopedIdentity(string scenario)
@@ -82,7 +83,11 @@ public class AgentAccessTests
         http.RequestServices = provider;
         var now = DateTime.UtcNow;
         var payload = new JwtPayload(scenario == "wrong-issuer" ? "https://other.example.org" : Issuer,
-            scenario switch { "wrong-audience" => "foreign", "direct" => "interactive", _ => "work-api" },
+            scenario switch
+            {
+                "wrong-audience" => "foreign", "audience-slash" => "work-api/",
+                "direct" => "interactive", _ => "work-api"
+            },
             [], now.AddSeconds(-10), now.AddSeconds(scenario == "expired" ? -1 : 120), now.AddSeconds(-10))
         {
             ["sub"] = "account", ["role"] = scenario == "wrong-role" ? "other" : "reader",
@@ -93,7 +98,7 @@ public class AgentAccessTests
             new JwtHeader(new SigningCredentials(key, SecurityAlgorithms.RsaSha256)) { ["typ"] = "at+jwt" }, payload));
         http.Request.Headers.Authorization = "Bearer " + raw;
         var ticket = await http.AuthenticateAsync();
-        if (scenario is "wrong-audience" or "wrong-issuer") { Assert.False(ticket.Succeeded); return; }
+        if (scenario is "wrong-audience" or "wrong-issuer" or "audience-slash") { Assert.False(ticket.Succeeded); return; }
         Assert.True(ticket.Succeeded, ticket.Failure?.Message);
         http.User = ticket.Principal!;
         if (scenario == "wrong-peer") http.Connection.RemoteIpAddress = IPAddress.IPv6Loopback;
@@ -107,6 +112,23 @@ public class AgentAccessTests
             http.User.FindFirst("sub")?.Value);
         Assert.Equal("north", Assert.IsType<Dictionary<string,string>>(http.Items["oa.context"])["region"]);
         Assert.Equal(0, http.Request.Body.Position);
+    }
+
+    [Theory]
+    [InlineData("Object", 403)]
+    [InlineData("SHARES", 403)]
+    [InlineData("file123", 200)]
+    public async Task ServiceFileReadsExcludeReservedRoutes(string resource, int status)
+    {
+        var http = Chat("{}");
+        http.Request.Method = "GET";
+        http.Request.Path = "/api/v1/agent/files/" + resource;
+        http.Request.Headers.Remove("X-OpenAgent-Verified-Client");
+        http.Request.Headers["X-Agent-Id"] = "extract";
+        http.User = new(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "scanner"),
+            new Claim("tenant_id", "org"), new Claim("scope", "agent.execute model.invoke file.read")], "ApiKey"));
+        await ApplyAsync(http);
+        Assert.Equal(status, http.Response.StatusCode);
     }
 
     [Fact]

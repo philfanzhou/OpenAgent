@@ -85,7 +85,8 @@ public sealed class AgentAccessMiddleware(RequestDelegate next, AgentAccessPolic
             || string.IsNullOrWhiteSpace(policy.Instance)
             || !string.Equals(configuration["Authorization:Mode"], "Claims", StringComparison.OrdinalIgnoreCase)
             || !Regex.IsMatch(path, @"\A/api/v1/agent/(agents|chat(/stream)?|(?:provider/)?conversations(/[a-zA-Z0-9_-]+(/(stream|cancel))?)?|files(/[a-zA-Z0-9_-]+(/(content|download))?)?)\z")
-            || path.Contains("/files/shares", StringComparison.Ordinal) || path.EndsWith("/files/object", StringComparison.Ordinal)
+            || path.Equals("/api/v1/agent/files/shares", StringComparison.OrdinalIgnoreCase)
+            || path.Equals("/api/v1/agent/files/object", StringComparison.OrdinalIgnoreCase)
             || headers.ContainsKey("X-OpenAgent-Llm-Profile-Id") || headers.ContainsKey("X-Gina-Agent-Id")) return false;
         string? subject = service ? One(ClaimTypes.NameIdentifier) : One("sub");
         string? tenant = TenantIdentityResolver.Resolve(principal, headers);
