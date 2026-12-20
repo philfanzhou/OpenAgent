@@ -1,7 +1,5 @@
 using System.IO.Compression;
 using System.Text;
-using Microsoft.Extensions.Logging.Abstractions;
-using OpenAgent.Application.Capabilities.Skill;
 using OpenAgent.Contracts.Skills;
 using Xunit;
 
@@ -10,11 +8,24 @@ namespace OpenAgent.Application.Tests.Capabilities;
 public sealed class AgentSkillPackageArchiveTests
 {
     [Fact]
-    public void InspectAsync_UsesOfficialSkillFrontmatter()
+    public void InspectMarkdown_OptionalCompatibility_PreservesNameAndDescription()
+    {
+        byte[] markdown = Encoding.UTF8.GetBytes(
+            "---\nname: reports\ncompatibility: python\ndescription: Assemble reports\n---\n");
+
+        AgentSkillPackageMetadata metadata = AgentSkillPackageArchive.InspectMarkdown(markdown, default);
+
+        Assert.Equal("reports", metadata.Name);
+        Assert.Equal("Assemble reports", metadata.Description);
+    }
+
+    [Fact]
+    public void InspectFiles_UsesOfficialSkillFrontmatter()
     {
         byte[] package = CreatePackage("customer-lookup", "Looks up customers");
 
-        AgentSkillPackageMetadata metadata = AgentSkillPackageArchive.Inspect(package, default);
+        IReadOnlyList<SkillPackageFile> files = AgentSkillPackageArchive.ReadZipFiles(package, default);
+        AgentSkillPackageMetadata metadata = AgentSkillPackageArchive.InspectFiles(files, default);
 
         Assert.Equal("customer-lookup", metadata.Name);
         Assert.Equal("Looks up customers", metadata.Description);
@@ -23,7 +34,7 @@ public sealed class AgentSkillPackageArchiveTests
     }
 
     [Fact]
-    public void InspectAsync_RejectsArchiveWithoutSkillFile()
+    public void InspectFiles_RejectsArchiveWithoutSkillFile()
     {
         byte[] package;
         using (var stream = new MemoryStream())
@@ -36,12 +47,13 @@ public sealed class AgentSkillPackageArchiveTests
             package = stream.ToArray();
         }
 
+        IReadOnlyList<SkillPackageFile> files = AgentSkillPackageArchive.ReadZipFiles(package, default);
         Assert.Throws<InvalidOperationException>(() =>
-            AgentSkillPackageArchive.Inspect(package, default));
+            AgentSkillPackageArchive.InspectFiles(files, default));
     }
 
     [Fact]
-    public void InspectAsync_CountsResources()
+    public void InspectFiles_CountsResources()
     {
         byte[] package = CreateArchive(archive =>
         {
@@ -49,7 +61,8 @@ public sealed class AgentSkillPackageArchiveTests
             WriteEntry(archive, "analysis/resources/sample.csv", "value\n42\n");
         });
 
-        AgentSkillPackageMetadata metadata = AgentSkillPackageArchive.Inspect(package, default);
+        IReadOnlyList<SkillPackageFile> files = AgentSkillPackageArchive.ReadZipFiles(package, default);
+        AgentSkillPackageMetadata metadata = AgentSkillPackageArchive.InspectFiles(files, default);
 
         Assert.Equal(1, metadata.ResourceCount);
     }

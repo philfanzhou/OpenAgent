@@ -29,7 +29,7 @@ RuntimePreparation
 - **Schema 硬化**：内置工具 schema 全部封闭（`additionalProperties:false`、参数带 type、required 引用校验）；非法 schema 生产降级 + Error 日志、Development 直接抛错；`BuiltInToolSchemaTests` 在 CI 兜底。
 - **计划工具**：`update_plan`（对标 Claude Code TodoWrite / Codex update_plan）：全量重发步骤列表，≤1 个 in_progress；结果快照落进会话时间线，SSE 附加 `plan_updated` 事件。
 
-工具路由：`search_knowledge_base`→RAG，`load_skill`/`read_skill_resource`/`read_skill_file`→Skill 能力。代码执行不再由平台工具提供：独立 Runner 沙箱已移除，模型经宿主放行的 OpenCode 原生工具（如 `bash`，见 [OpenCode 运行时](../integrations/opencode-runtime.md)）执行代码。
+工具路由：`search_knowledge_base`→RAG，`read_skill_file`→Skill 能力。历史消息中的 `load_skill` 和 `read_skill_resource` 仍可在 Chat 显示，当前平台不再注册这两个工具。代码执行不再由平台工具提供：独立 Runner 沙箱已移除，模型经宿主放行的 OpenCode 原生工具（如 `bash`，见 [OpenCode 运行时](../integrations/opencode-runtime.md)）执行代码。
 
 工具描述按开发指南维护：写明何时用/何时不用/失败怎么办/与其他工具的配合（如 `write_file` 明确不能修改已有文件、`read_file` 明确二进制走 publish 路径）。
 

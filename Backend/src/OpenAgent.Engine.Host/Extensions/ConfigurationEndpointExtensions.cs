@@ -175,7 +175,7 @@ internal static class ConfigurationEndpointExtensions
             using HttpRequestMessage httpRequest = new(HttpMethod.Get, instance.ApiEndpoint);
             if (!string.IsNullOrWhiteSpace(instance.ApiKey))
                 httpRequest.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", instance.ApiKey);
-            using HttpResponseMessage response = await httpClientFactory.CreateClient("AgentLogin")
+            using HttpResponseMessage response = await httpClientFactory.CreateClient(ConfigurationProbeClient.Name)
                 .SendAsync(httpRequest, cancellationToken).ConfigureAwait(false);
             stopwatch.Stop();
             return TypedResults.Ok(new RagConnectionTestResult
