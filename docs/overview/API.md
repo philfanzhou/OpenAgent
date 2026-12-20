@@ -82,7 +82,7 @@ private static async Task<Results<Ok<ConversationRecord>, NotFound, ForbidHttpRe
 ## 路由与命名
 
 - 资源复数名词：`/api/v1/agent/conversations/{conversationId}`；子动作用 POST 子路径
-  （`/compact`）。
+  （`/cancel`）。
 - 字面路由必须先于参数路由注册（如 `/files/object` 先于 `/files/{fileId}`）。
 - operationId 全服务唯一；Router 端点带 `Router` 前缀避免与 Engine 文档冲突。
 - 遗留别名 `/api/v1/agents` 仅为兼容保留，已 `ExcludeFromDescription()`，禁止新增别名。

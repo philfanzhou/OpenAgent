@@ -1,6 +1,8 @@
 # LlmInteractionLogs
 
-`openagent.llm_interaction_logs` 记录每一次发往大模型的交互日志（含工具循环的多次迭代与上下文压缩摘要调用），主键 `InteractionId`，外键级联删除指向 `openagent.conversations`（`ConversationId` 可空，兼容无会话上下文的调用）。表只追加，不做更新。
+`openagent.llm_interaction_logs` 保存旧版模型调用和压缩摘要的历史记录。切换到 ACP 后，平台保留[会话交互日志查询](../../modules/conversation.md)，不再向此表写入新的模型请求或响应。
+
+主键为 InteractionId，ConversationId 可空，关联会话的外键保留级联删除。
 
 ## 字段定义（C# 契约）
 
@@ -35,10 +37,9 @@
 
 ## 安全与保留
 
-- 载荷写入前经过脱敏投影：API Key 永不参与序列化；`DataContent` 二进制仅记录媒体类型与字节数占位符（附件字节永不落日志）；超长单字段按 `LlmInteraction:MaxContentLength`（默认 100_000 字符）截断。
-- 记录失败只降级为警告日志，绝不影响对话主流程。
-- 保留策略跟随会话软删除（数据保留供审计）；当前不做自动清理。
-- 可通过 `LlmInteraction:Enabled=false` 关闭。
+- 历史载荷经过脱敏和截断，二进制内容使用占位符。
+- 查询要求当前租户和会话属主匹配，且会话为未删除的用户会话。记录按 StartedAt、CallIndex 升序分页，每页最多 200 条。
+- 会话软删除后保留历史行，不再通过会话接口返回。
 
 ## 相关迁移
 
