@@ -166,8 +166,8 @@ public sealed class AgentAccessMiddleware(RequestDelegate next, AgentAccessPolic
         if (http.Request.Headers.TryGetValue("X-OpenAgent-Contract", out var version) && version != "1") return false;
         http.Response.Headers.CacheControl = "private, no-store";
         logger.LogInformation("Agent access granted for {Kind} {Source} {Agent} {Partition} {TraceId}",
-            kind, actor, agent, owner[..20], http.TraceIdentifier);
-        Activity.Current?.SetTag("agent.source", actor).SetTag("agent.principal_type", kind)
+            kind, rule.Actor, rule.Agent, owner[..20], http.TraceIdentifier);
+        Activity.Current?.SetTag("agent.source", rule.Actor).SetTag("agent.principal_type", kind)
             .SetTag("agent.partition", owner[..20]).SetTag("agent.authorized", true);
         return true;
     }
