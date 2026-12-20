@@ -20,6 +20,9 @@ internal static class AgentAuthenticationExtensions
         AgentAuthenticationOptions options = configuration
             .GetSection("Authentication")
             .Get<AgentAuthenticationOptions>() ?? new AgentAuthenticationOptions();
+        var boundary = configuration.GetSection("AgentAccess").Get<AgentAccessPolicy>() ?? new();
+        services.AddSingleton(boundary);
+        services.AddSingleton<OpenAgent.Contracts.Security.IAgentAccessBoundary>(boundary);
         services.AddOptions<AgentAuthenticationOptions>()
             .Validate(
                 value => value.Mode != AgentAuthenticationMode.JwtBearer
@@ -66,6 +69,10 @@ internal static class AgentAuthenticationExtensions
                         RoleClaimType = "roles",
                         ValidateIssuer = true,
                         ValidateAudience = true,
+                        IgnoreTrailingSlashWhenValidatingAudience = !boundary.Enabled,
+                        ValidAudiences = boundary.Enabled
+                            ? [options.Audience!, boundary.Audience]
+                            : null,
                         ValidateLifetime = true,
                         ValidateIssuerSigningKey = true,
                         ClockSkew = TimeSpan.FromSeconds(options.ClockSkewSeconds)
@@ -73,7 +80,6 @@ internal static class AgentAuthenticationExtensions
                 });
         }
 
-        var authenticationSchemes = new List<string> { primaryScheme };
         if (options.EnableApiKey)
         {
             authentication
@@ -96,14 +102,13 @@ internal static class AgentAuthenticationExtensions
                     return primaryScheme;
                 };
             });
-            authenticationSchemes.Add(ApiKeyAuthenticationHandler.SchemeName);
         }
 
         // Authentication only establishes an identity for now. Resource and
         // capability authorization will be implemented separately.
         services.AddAuthorization(authorization =>
         {
-            AuthorizationPolicy defaultPolicy = new AuthorizationPolicyBuilder(authenticationSchemes.ToArray())
+            AuthorizationPolicy defaultPolicy = new AuthorizationPolicyBuilder(defaultScheme)
                 .RequireAuthenticatedUser()
                 .Build();
             authorization.DefaultPolicy = defaultPolicy;
@@ -116,7 +121,7 @@ internal static class AgentAuthenticationExtensions
             {
                 authorization.AddPolicy(policyName, policy =>
                 {
-                    policy.AddAuthenticationSchemes(authenticationSchemes.ToArray());
+                    policy.AddAuthenticationSchemes(defaultScheme);
                     policy.RequireAuthenticatedUser();
                 });
             }

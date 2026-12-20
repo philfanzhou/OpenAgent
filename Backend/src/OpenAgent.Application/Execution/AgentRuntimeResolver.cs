@@ -11,7 +11,8 @@ namespace OpenAgent.Application.Execution;
 internal sealed class AgentRuntimeResolver(
     IAgentConfigProvider configs,
     ILlmConfigProvider models,
-    AgentAuthorizationGate authorization) : IAgentRuntimeResolver
+    AgentAuthorizationGate authorization,
+    IAgentAccessBoundary? boundary = null) : IAgentRuntimeResolver
 {
     public async Task<AgentRuntimeProfile> ResolveAsync(
         string agentId,
@@ -24,6 +25,9 @@ internal sealed class AgentRuntimeResolver(
             throw new ArgumentException("Agent id is required.", nameof(agentId));
         }
 
+        if (boundary?.Allows(userContext, agentId) == false)
+            throw new AgentException(
+                OpenAgent.Contracts.Requests.AgentErrorCode.PermissionDenied, "Agent access denied.");
         string tenantId = userContext.TenantId
             ?? throw new TenantDataIsolationException(
                 null,

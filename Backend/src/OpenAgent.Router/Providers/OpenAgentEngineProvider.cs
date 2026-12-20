@@ -73,6 +73,9 @@ internal sealed class OpenAgentEngineProvider : IAgentProvider, IDisposable
         using HttpResponseMessage response = await _httpClient.SendAsync(
             request,
             cancellationToken).ConfigureAwait(false);
+        if (requestContext.UserContext.Claims.ContainsKey("oa.agent")
+            && (!response.Headers.TryGetValues("X-OpenAgent-Contract", out var versions)
+                || !versions.SequenceEqual(["1"]))) return new AgentProviderCatalog([], false);
         RouterLog.ProviderHttpResponse(
             _logger,
             Id,
@@ -270,6 +273,7 @@ internal sealed class OpenAgentEngineProvider : IAgentProvider, IDisposable
         if (requestContext != null
             && !string.IsNullOrWhiteSpace(requestContext.AuthenticationToken))
         {
+            OpenAgent.Engine.Hosting.Security.AgentAccessPolicy.CopyBoundary(requestContext.UserContext, request);
             request.Headers.Remove("Authorization");
             request.Headers.TryAddWithoutValidation(
                 "Authorization",

@@ -283,6 +283,10 @@ internal static class ConversationEndpoints
                 && (!string.Equals(run.User.TenantId, tenantId, StringComparison.Ordinal)
                     || !string.Equals(run.User.UserId, userId, StringComparison.Ordinal))))
         {
+            if (context.GetAgentRequest().User.Claims.ContainsKey("oa.agent")
+                || record?.UserId.StartsWith("oa1_", StringComparison.Ordinal) == true
+                || run?.User.UserId.StartsWith("oa1_", StringComparison.Ordinal) == true)
+                return (null, null, TypedResults.NotFound());
             return (null, null, TypedResults.Forbid());
         }
 

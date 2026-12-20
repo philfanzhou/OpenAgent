@@ -146,6 +146,10 @@ namespace OpenAgent.Framework.Migrations
                     b.Property<int>("MessageCount")
                         .HasColumnType("integer");
 
+                    b.Property<string>("PartitionId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
                     b.Property<int>("Status")
                         .HasColumnType("integer");
 
@@ -182,6 +186,8 @@ namespace OpenAgent.Framework.Migrations
                     b.HasIndex("TenantId", "LastMessageAt");
 
                     b.HasIndex("TenantId", "IsDeletedByUser", "LastMessageAt");
+
+                    b.HasIndex("TenantId", "PartitionId", "LastMessageAt");
 
                     b.ToTable("conversations", "openagent");
                 });
@@ -310,6 +316,10 @@ namespace OpenAgent.Framework.Migrations
                         .HasMaxLength(256)
                         .HasColumnType("character varying(256)");
 
+                    b.Property<string>("PartitionId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
                     b.Property<string>("RuntimeOutputPath")
                         .HasMaxLength(1024)
                         .HasColumnType("character varying(1024)");
@@ -333,6 +343,8 @@ namespace OpenAgent.Framework.Migrations
                     b.HasKey("FileId");
 
                     b.HasIndex("TenantId", "OwnerUserId", "CreatedAt");
+
+                    b.HasIndex("TenantId", "PartitionId", "CreatedAt");
 
                     b.ToTable("file_assets", "openagent");
                 });

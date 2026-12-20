@@ -4,7 +4,7 @@ using OpenAgent.Contracts.Security;
 namespace OpenAgent.Router.Security;
 
 internal sealed class AgentAccessControl(
-    IAgentVisibilityService visibilityService) : IAgentAccessControl
+    IAgentVisibilityService visibilityService, IAgentAccessBoundary? boundary = null) : IAgentAccessControl
 {
     public async Task<IReadOnlyList<AgentSummary>> GetAuthorizedAgentsAsync(
         IAgentUserContext userContext,
@@ -14,7 +14,8 @@ internal sealed class AgentAccessControl(
         List<AgentSummary> authorized = [];
         foreach (AgentSummary agent in agents)
         {
-            if (await visibilityService.IsAgentVisibleToUserAsync(
+            if ((boundary?.Allows(userContext, agent.AgentId) ?? true)
+                && await visibilityService.IsAgentVisibleToUserAsync(
                 agent.AgentId,
                 userContext,
                 cancellationToken).ConfigureAwait(false))

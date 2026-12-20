@@ -14,6 +14,7 @@ public class AgentRequest
     public string? TraceId { get; init; }
     public ClientType ClientType { get; init; } = ClientType.Web;
     public string? IdempotencyKey { get; init; }
+    public string? ScopeId { get; init; }
     public Dictionary<string, string>? ExternalContext { get; init; }
     [JsonIgnore]
     public IReadOnlyList<string> FileIds { get; init; } = Array.Empty<string>();
