@@ -22,7 +22,6 @@ builder.Services.AddAgentHost(builder.Configuration, options =>
     options.AdditionalTraceSources = ["YARP.ReverseProxy"];
 });
 
-builder.Services.AddHttpContextAccessor();
 builder.Services.AddHttpClient(EngineApiKeyIdentityResolver.ClientName);
 builder.Services.AddScoped<IThirdPartyApiKeyIdentityResolver, EngineApiKeyIdentityResolver>();
 builder.Services.AddAuthorization();
