@@ -3,6 +3,7 @@ using OpenAgent.Runtime;
 using Microsoft.EntityFrameworkCore;
 using OpenAgent.Engine.Extensions;
 using OpenAgent.Engine.Host;
+using OpenAgent.Engine.Host.Endpoints.Admin;
 using OpenAgent.Engine.Host.Endpoints.Admin.Runtime;
 using OpenAgent.Engine.Host.Endpoints.Admin.Skills;
 using OpenAgent.Engine.Host.Endpoints.Files;
@@ -41,6 +42,10 @@ builder.Services.AddAgentEngine(builder.Configuration);
 builder.Services.AddHealthChecks()
     .AddCheck<DatabaseHealthCheck>("database", tags: ["infrastructure", "ready"],
         timeout: TimeSpan.FromSeconds(5));
+if (builder.Environment.IsDevelopment())
+{
+    builder.Services.AddConfigurationProbeClient();
+}
 builder.Services.AddEngineErrorHandling();
 builder.Services.AddSingleton<ConversationRunRegistry>();
 builder.Services.AddHostedService(services => services.GetRequiredService<ConversationRunRegistry>());
