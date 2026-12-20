@@ -57,9 +57,16 @@ if (app.Configuration.GetValue<bool>("Database:ApplyMigrationsOnStartup"))
 
 app.UseAgentHost(builder.Configuration);
 app.UseAgentErrorHandling();
+app.UseMiddleware<OpenAgent.Engine.Hosting.Security.AgentAccessMiddleware>();
 // 工具桥复用主站端口：自闸门（loopback 远端 + 每轮 bearer）在用户上下文/准入之前短路桥流量，
 // 不再为桥启动独立监听站点；主站无可 loopback 直连绑定时桥自动回退自建端点。
 app.MapRuntimeToolBridge();
+app.Use(async (context, next) =>
+{
+    if (context.Items.ContainsKey("oa.context"))
+        context.Response.Headers["X-OpenAgent-Contract"] = "1";
+    await next(context);
+});
 app.UseMiddleware<AgentUserContextMiddleware>();
 app.UseMiddleware<EngineAdmissionMiddleware>();
 app.MapAgentAuthenticationEndpoints();

@@ -58,11 +58,13 @@ var app = builder.Build();
 
 app.UseAgentHost(builder.Configuration);
 app.UseAgentErrorHandling();
+app.UseMiddleware<OpenAgent.Engine.Hosting.Security.AgentAccessMiddleware>();
 app.UseMiddleware<JwtUserContextMiddleware>();
 app.UseWhen(RateLimitingMiddleware.AppliesTo,
     branch => branch.UseMiddleware<RateLimitingMiddleware>());
 app.UseWhen(
-    context => context.Request.Path.StartsWithSegments("/api/v1/agent/chat"),
+    context => !context.Items.ContainsKey("oa.context")
+        && context.Request.Path.StartsWithSegments("/api/v1/agent/chat"),
     branch =>
     {
         branch.UseMiddleware<IdempotencyMiddleware>();

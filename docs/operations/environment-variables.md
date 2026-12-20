@@ -317,3 +317,7 @@ Chat 只使用浏览器中保存的连接，不读取前端环境变量或部署
 - [Keycloak 本地认证集成](../integrations/keycloak.md)：Realm 导入、用户与租户创建、验证命令
 - [认证模块文档](../modules/security.md)：认证方案行为矩阵与源码索引
 - [文件资产](../integrations/file-assets.md)、[OpenCode 运行时](../integrations/opencode-runtime.md)、[可观测性](../overview/Observability.md)
+
+## 委托访问
+
+[实例配置和灰度步骤](../integrations/delegated-access.md)说明 AgentAccess 的可选键。环境变量使用双下划线，例如 `AgentAccess__Delegates__0__Actor`。未启用的实例无需配置任何业务地址。

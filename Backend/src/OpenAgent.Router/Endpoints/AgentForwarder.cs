@@ -40,6 +40,11 @@ internal sealed class AgentForwarder(
         long forwardingStarted = Stopwatch.GetTimestamp();
         IAgentUserContext userContext = context.RequestServices
             .GetRequiredService<IAgentUserContext>();
+        if (userContext.Claims.ContainsKey("oa.agent") && provider is not OpenAgentEngineProvider)
+        {
+            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return;
+        }
         string? tenantId = userContext.TenantId;
         string? conversationId = context.Features.Get<AgentRoutingFeature>()?.ConversationId
             ?? context.Request.Headers["X-Conversation-Id"].FirstOrDefault();

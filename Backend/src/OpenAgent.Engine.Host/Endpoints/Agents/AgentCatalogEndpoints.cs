@@ -1,4 +1,6 @@
 using Microsoft.AspNetCore.Mvc;
+using OpenAgent.Contracts.Security;
+using OpenAgent.Engine.Host.Middleware;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Engine.Host.Endpoints;
 
@@ -18,8 +20,11 @@ internal static class AgentCatalogEndpoints
         HttpContext context,
         CancellationToken cancellationToken)
     {
-        return await configProvider.ListAgentsAsync(
+        var agents = await configProvider.ListAgentsAsync(
             AgentEndpointRequestMapper.RequireTenant(context),
             cancellationToken).ConfigureAwait(false);
+        var boundary = context.RequestServices.GetService<IAgentAccessBoundary>();
+        return boundary == null ? agents : agents.Where(a =>
+            boundary.Allows(context.GetAgentRequest().User, a.AgentId)).ToArray();
     }
 }
