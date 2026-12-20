@@ -36,7 +36,14 @@ Nginx 失败时不启动业务；业务失败时保留入口。脚本不会操�
 
 项目固定为 `openagent-nginx` / `openagent-app`；Nginx 管理 `openagent` 网络，应用以 external 方式加入。
 Engine/Router 另加入既有 `openagent-infrastructure` 网络。项目、网络和镜像名称不接受环境变量覆盖。
-镜像固定为 `openagent-engine:latest`、`openagent-router:latest`、`openagent-chat:latest` 和 `nginx:latest`。
+The application images are `openagent-engine:latest`, `openagent-router:latest` and `openagent-chat:latest`.
+Nginx uses the 1.31.10 Alpine 3.24 index pinned in [Compose](../../deploy/nginx/docker-compose.yml).
+After configuring the environment, preload it with `docker compose -f deploy/nginx/docker-compose.yml pull nginx` on a connected host.
+For offline deployment, verify that `docker image inspect` resolves the complete pinned reference on the target before running the deployment script with its offline pull policy.
+
+For a standalone gateway serving static Chat files, use [Dockerfile.static-chat](../../deploy/nginx/Dockerfile.static-chat) with a separate build directory containing only `html/` copied from the approved static Chat bundle. Run `docker build -f deploy/nginx/Dockerfile.static-chat -t "$NEW_IMAGE" "$BUILD_DIR"` from the repository root. Keep the existing site configuration and TLS material mounted at runtime. The standard proxy stack and .NET Chat image do not need this packaging step.
+
+Check the asset hashes, `nginx -v`, `nginx -t`, TLS endpoints and protected routes before and after switching. Update the standalone deployment generator and its rendered Compose image together. To roll back, restore both references and recreate only the gateway using the retained image.
 
 | 示例文件（以 deploy/ 为根） | 对应 .env 的用途 |
 |---|---|
