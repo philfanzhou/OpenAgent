@@ -11,29 +11,10 @@ public static class AgentSkillPackageArchive
     public const int MaxFileCount = 128;
     public const int MaxExpandedBytes = 4 * 1024 * 1024;
 
-    public static AgentSkillPackageMetadata Inspect(
-        byte[] content,
-        CancellationToken cancellationToken)
-    {
-        IReadOnlyList<SkillPackageFile> files = ReadZipFiles(content, cancellationToken);
-        return InspectSkillFiles(files);
-    }
-
     public static AgentSkillPackageMetadata InspectMarkdown(
         byte[] content,
-        CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        return InspectSkillFiles([new SkillPackageFile("SKILL.md", content)]);
-    }
-
-    public static AgentSkillPackageMetadata InspectFiles(
-        IReadOnlyList<SkillPackageFile> files,
-        CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        return InspectSkillFiles(files);
-    }
+        CancellationToken cancellationToken) =>
+        InspectFiles([new SkillPackageFile("SKILL.md", content)], cancellationToken);
 
     /// <summary>
     /// Reads a zip package into its canonical layout. Consumers resolve SKILL.md at
@@ -89,7 +70,7 @@ public static class AgentSkillPackageArchive
     /// sits inside a wrapper directory, that prefix is stripped from every entry.
     /// Files outside the wrapper are rejected — silently rehoming them would change
     /// the layout the skill author described. A no-op when SKILL.md is already at
-    /// the root or missing (missing files stay InspectSkillFiles' error).
+    /// the root or missing (InspectFiles validates missing files).
     /// </summary>
     public static IReadOnlyList<SkillPackageFile> NormalizeLayout(IReadOnlyList<SkillPackageFile> files)
     {
@@ -179,9 +160,11 @@ public static class AgentSkillPackageArchive
         }
     }
 
-    private static AgentSkillPackageMetadata InspectSkillFiles(
-        IReadOnlyList<SkillPackageFile> files)
+    public static AgentSkillPackageMetadata InspectFiles(
+        IReadOnlyList<SkillPackageFile> files,
+        CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         SkillPackageFile[] skillFiles = files
             .Where(file => string.Equals(Path.GetFileName(file.RelativePath), "SKILL.md", StringComparison.OrdinalIgnoreCase))
             .ToArray();
@@ -190,16 +173,12 @@ public static class AgentSkillPackageArchive
             throw new InvalidOperationException("Each Skill package must contain exactly one SKILL.md.");
         }
 
-        AgentSkillFrontmatter frontmatter = ReadFrontmatter(skillFiles[0].Content);
+        (string name, string description) = ReadFrontmatter(skillFiles[0].Content);
         int resourceCount = files.Count(file => HasPathSegment(file.RelativePath, "resources"));
-        return new AgentSkillPackageMetadata(
-            frontmatter.Name,
-            frontmatter.Description,
-            1,
-            resourceCount);
+        return new AgentSkillPackageMetadata(name, description, 1, resourceCount);
     }
 
-    private static AgentSkillFrontmatter ReadFrontmatter(byte[] content)
+    private static (string Name, string Description) ReadFrontmatter(byte[] content)
     {
         string[] lines = System.Text.Encoding.UTF8.GetString(content).Split('\n');
         int start = Array.FindIndex(lines, line => line.TrimStart('\uFEFF').Trim() == "---");
@@ -210,7 +189,6 @@ public static class AgentSkillPackageArchive
 
         string? name = null;
         string? description = null;
-        string? compatibility = null;
         bool closed = false;
         for (int index = start + 1; index < lines.Length; index++)
         {
@@ -229,14 +207,13 @@ public static class AgentSkillPackageArchive
             string value = line[(separator + 1)..].Trim().Trim('"', '\'');
             if (key.Equals("name", StringComparison.OrdinalIgnoreCase)) name = value;
             if (key.Equals("description", StringComparison.OrdinalIgnoreCase)) description = value;
-            if (key.Equals("compatibility", StringComparison.OrdinalIgnoreCase)) compatibility = value;
         }
 
         if (!closed || string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(description))
         {
             throw new InvalidOperationException("SKILL.md frontmatter requires name and description.");
         }
-        return new AgentSkillFrontmatter(name!, description!, compatibility ?? string.Empty);
+        return (name, description);
     }
 
     private static bool IsSafeRelativePath(string path)
