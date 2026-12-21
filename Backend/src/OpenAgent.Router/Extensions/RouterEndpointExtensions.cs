@@ -67,6 +67,10 @@ public static class RouterEndpointExtensions
                 conversationQueryPath: $"/api/v1/agent/conversations/search?keyword={Uri.EscapeDataString(keyword)}&skip={skip}&take={take}"))
             .WithName("RouterSearchConversations")
             .WithTags("Conversations");
+        // Explicit empty-conversation creation for API integrators (the body is forwarded as-is).
+        app.MapPost("/api/v1/agent/conversations", ForwardAuthenticatedAsync)
+            .WithName("RouterCreateConversation")
+            .WithTags("Conversations");
         app.MapMethods(
             "/api/v1/agent/conversations/{conversationId}",
             [HttpMethods.Get, HttpMethods.Delete],
