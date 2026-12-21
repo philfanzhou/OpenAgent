@@ -114,6 +114,17 @@ if args[0] == 'compose':
         self.assertTrue(all('--no-build' in call and '--wait' in call for call in updates))
         self.assertFalse(any(call[:2] == ['network', 'create'] for call in calls))
 
+    def test_server_chat_is_explicit_and_only_changes_application_files(self):
+        overlay = 'deploy/openagent/chat-server.compose.yml'
+        result, calls = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(any(overlay in call for call in calls))
+        (self.tmp / 'openagent/chat/.env').write_text('OPENAGENT_CHAT_PUBLIC_ORIGIN=https://chat.example')
+        result, calls = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([call[-1] for call in calls if overlay in call], ['--quiet', '--wait'])
+        self.assertTrue(all('openagent-app' in call for call in calls if overlay in call))
+
     def test_app_requires_nginx_network_and_never_touches_entrypoint(self):
         self.env['MISSING_NETWORK'] = '1'
         result, calls = self.run_script('deploy.sh', 'app')

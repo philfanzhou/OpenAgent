@@ -3,7 +3,7 @@ using OpenAgent.Contracts.Security;
 
 namespace OpenAgent.Engine.Hosting.Security;
 
-/// <summary>Router 与 Engine 使用相同的主体和资料映射。只有平台 API Key 携带机器授权。</summary>
+/// <summary>Router 与 Engine 使用相同的主体和资料映射。普通登录不使用令牌中的权限声明。</summary>
 public static class RequestIdentity
 {
     public static string Subject(ClaimsPrincipal principal) =>
@@ -16,7 +16,9 @@ public static class RequestIdentity
         IReadOnlyList<string> audience, SsoIdentity? sso = null, SsoIdentity? basic = null,
         AccessRole? role = null)
     {
-        bool key = principal.Identity?.AuthenticationType == ApiKeyAuthenticationHandler.SchemeName;
+        string? scheme = principal.Identity?.AuthenticationType;
+        bool key = scheme is ApiKeyAuthenticationHandler.SchemeName or "service";
+        bool scoped = key || scheme == "delegated";
         return new AgentUserContext
         {
             UserId = Subject(principal),
@@ -24,11 +26,11 @@ public static class RequestIdentity
                 ?? principal.FindFirst("username")?.Value ?? principal.Identity?.Name,
             Email = principal.FindFirst("email")?.Value ?? principal.FindFirst(ClaimTypes.Email)?.Value,
             TenantId = tenantId,
-            Roles = key ? AgentRoleClaims.Read(principal) : role == null ? [] : [role.Name],
+            Roles = scoped ? AgentRoleClaims.Read(principal) : role == null ? [] : [role.Name],
             Groups = key ? principal.Claims.Where(c => c.Type is "groups" or "group")
                 .Select(c => c.Value).Distinct(StringComparer.OrdinalIgnoreCase).ToArray() : [],
             Claims = principal.Claims
-                .Where(c => key || c.Type is "preferred_username" or "username" or "name" or "email"
+                .Where(c => scoped || c.Type is "oa.direct_scope" or "preferred_username" or "username" or "name" or "email"
                     or ClaimTypes.Name or ClaimTypes.Email)
                 .GroupBy(c => c.Type, StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(g => g.Key, g => string.Join(",", g.Select(c => c.Value)), StringComparer.OrdinalIgnoreCase),

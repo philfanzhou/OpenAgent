@@ -223,10 +223,9 @@ Redis 行为细节见 [Redis 集成](../overview/DataOwnership.md#redis-键与�
 
 | 变量 | 默认 | 作用 |
 |---|---|---|
-| `Llm__NetworkTimeoutSeconds` | `900`（0=不限） | 模型 SDK 网络超时（适配推理模型长停顿） |
-| `ConversationStore__DefaultModelContextTokens` / `__TitleTruncateLength` / `__EnableAutoCompaction` | `1000` / `50` / `false` | 上下文窗口回退值、标题截取、自动压缩 |
+| `ConversationStore__TitleTruncateLength` | `50` | 从首轮用户消息截取初始标题的最大字符数 |
 | `AgentExecution__ToolCallTimeoutSeconds` | `300` | 工具调用超时 |
-| `AgentExecution__ReadToolResultCharBudget` / `__ExecutionToolResultCharBudget` / `__DefaultToolResultCharBudget` | `80000` / `40000` / `60000` | 工具结果字符预算 |
+| `AgentExecution__ReadToolResultCharBudget` / `__DefaultToolResultCharBudget` | `80000` / `60000` | 工具结果字符预算 |
 
 模型 Endpoint / ApiKey 本身存数据库（`LlmConfig`），**不是环境变量**；录入界面见管理端点。
 
@@ -319,3 +318,7 @@ Redis 行为细节见 [Redis 集成](../overview/DataOwnership.md#redis-键与�
 - [Keycloak 本地认证集成](../integrations/keycloak.md)：Realm 导入、用户与租户创建、验证命令
 - [认证模块文档](../modules/security.md)：认证方案行为矩阵与源码索引
 - [文件资产](../integrations/file-assets.md)、[OpenCode 运行时](../integrations/opencode-runtime.md)、[可观测性](../overview/Observability.md)
+
+## 委托访问
+
+[实例配置和灰度步骤](../integrations/delegated-access.md)说明 AgentAccess 的可选键。环境变量使用双下划线，例如 `AgentAccess__Delegates__0__Actor`。未启用的实例无需配置任何业务地址。

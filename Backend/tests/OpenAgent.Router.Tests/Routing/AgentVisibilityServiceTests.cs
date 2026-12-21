@@ -15,6 +15,18 @@ namespace OpenAgent.Router.Tests.Routing;
 public sealed class AgentVisibilityServiceTests
 {
     [Fact]
+    public async Task Catalog_WithoutRedis_StillFiltersByAgentBoundary()
+    {
+        AgentUserContext user = new() { UserId = "caller" };
+        Mock<IAgentAccessBoundary> boundary = new();
+        boundary.Setup(b => b.Allows(user, "allowed")).Returns(true);
+        AgentVisibilityService service = new(NullLogger<AgentVisibilityService>.Instance, boundary: boundary.Object);
+        var visible = await service.GetAuthorizedAgentsAsync(user,
+            [new() { AgentId = "allowed" }, new() { AgentId = "other" }], default);
+        Assert.Equal("allowed", Assert.Single(visible).AgentId);
+    }
+
+    [Fact]
     public async Task Acl_UsesValidSnapshotDuringOutageAndFailsClosedWhenExpired()
     {
         Mock<IConnectionMultiplexer> redis = new();

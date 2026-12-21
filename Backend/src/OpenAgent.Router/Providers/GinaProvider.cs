@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.Text.Json;
 using Microsoft.Extensions.Logging.Abstractions;
 using OpenAgent.Contracts.Configuration;
-using OpenAgent.Engine.Hosting;
 using OpenAgent.Router.Models;
 using OpenAgent.Router.Observability;
 
@@ -30,21 +29,13 @@ internal sealed class GinaProvider : IAgentProvider, IDisposable
         bool allowInsecureTls = false)
     {
         Id = id;
-        _agentListPath = NormalizePath(settings["AgentListPath"], "/api/agentlist");
-        _chatPath = NormalizePath(settings["ChatPath"], "/api/chat");
+        _agentListPath = ProviderHttpSettings.ReadPath(settings, "AgentListPath", "/api/agentlist");
+        _chatPath = ProviderHttpSettings.ReadPath(settings, "ChatPath", "/api/chat");
         _defaultAgentId = FirstNonEmpty(settings["DefaultAgentId"]);
-        _baseUrl = string.IsNullOrWhiteSpace(settings["BaseUrl"])
-            ? null
-            : settings["BaseUrl"]!.TrimEnd('/');
+        _baseUrl = ProviderHttpSettings.ReadBaseUrl(settings);
         _serverToken = FirstNonEmpty(settings["ServerToken"], settings["Token"]);
-        _serviceHeaders = settings.GetSection("ServiceHeaders")
-            .GetChildren()
-            .Where(header => header.Value != null)
-            .ToDictionary(
-                header => header.Key,
-                header => header.Value!,
-                StringComparer.OrdinalIgnoreCase);
-        _httpClient = new HttpMessageInvoker(handler ?? CreateHandler(settings, allowInsecureTls));
+        _serviceHeaders = ProviderHttpSettings.ReadServiceHeaders(settings);
+        _httpClient = new HttpMessageInvoker(handler ?? ProviderHttpSettings.CreateHandler(settings, allowInsecureTls));
         _logger = logger ?? NullLogger<GinaProvider>.Instance;
     }
 
@@ -54,15 +45,14 @@ internal sealed class GinaProvider : IAgentProvider, IDisposable
         AgentProviderRequestContext requestContext,
         CancellationToken cancellationToken)
     {
-        string? endpoint = ResolveEndpoint();
-        if (string.IsNullOrWhiteSpace(endpoint))
+        if (string.IsNullOrWhiteSpace(_baseUrl))
         {
             return new AgentProviderCatalog([], false);
         }
 
         using HttpRequestMessage request = CreateServiceRequest(
             HttpMethod.Get,
-            $"{endpoint.TrimEnd('/')}{_agentListPath}",
+            $"{_baseUrl}{_agentListPath}",
             requestContext);
         RouterLog.ProviderHttpRequest(
             _logger,
@@ -144,16 +134,15 @@ internal sealed class GinaProvider : IAgentProvider, IDisposable
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        string? endpoint = ResolveEndpoint();
-        if (string.IsNullOrWhiteSpace(endpoint))
+        if (string.IsNullOrWhiteSpace(_baseUrl))
         {
             return Task.FromResult<AgentForwardingTarget?>(null);
         }
 
         // Gina has one chat endpoint; Router stream/sse actions are transport details.
-        string targetUrl = $"{endpoint.TrimEnd('/')}{_chatPath}";
+        string targetUrl = $"{_baseUrl}{_chatPath}";
         AgentForwardingTarget target = new(
-            endpoint.TrimEnd('/'),
+            _baseUrl,
             new Uri(targetUrl));
         RouterLog.ProviderForwardingTargetResolved(
             _logger,
@@ -188,7 +177,7 @@ internal sealed class GinaProvider : IAgentProvider, IDisposable
             }
         }
 
-        if (!_serviceHeaders.Keys.Any(IsAuthorizationHeader)
+        if (!_serviceHeaders.ContainsKey("Authorization")
             && !string.IsNullOrWhiteSpace(_serverToken))
         {
             ReplaceHeader(request, "Authorization", FormatBearerToken(_serverToken));
@@ -199,13 +188,6 @@ internal sealed class GinaProvider : IAgentProvider, IDisposable
 
     public void Dispose() => _httpClient.Dispose();
 
-    private static SocketsHttpHandler CreateHandler(
-        IConfiguration settings,
-        bool allowInsecureTls) => HttpClientSecurity.CreateSocketsHttpHandler(
-            settings,
-            TimeSpan.FromSeconds(15),
-            allowInsecureTls);
-
     private HttpRequestMessage CreateServiceRequest(
         HttpMethod method,
         string url,
@@ -213,12 +195,12 @@ internal sealed class GinaProvider : IAgentProvider, IDisposable
     {
         HttpRequestMessage request = new(method, url);
         ApplyServiceHeaders(request);
-        if (!_serviceHeaders.Keys.Any(IsAuthorizationHeader)
+        if (!_serviceHeaders.ContainsKey("Authorization")
             && !string.IsNullOrWhiteSpace(_serverToken))
         {
             ReplaceHeader(request, "Authorization", FormatBearerToken(_serverToken));
         }
-        else if (!_serviceHeaders.Keys.Any(IsAuthorizationHeader)
+        else if (!_serviceHeaders.ContainsKey("Authorization")
             && !string.IsNullOrWhiteSpace(requestContext?.AuthenticationToken))
         {
             ReplaceHeader(request, "Authorization", requestContext.AuthenticationToken);
@@ -235,8 +217,6 @@ internal sealed class GinaProvider : IAgentProvider, IDisposable
             request.Headers.TryAddWithoutValidation(name, value);
         }
     }
-
-    private string? ResolveEndpoint() => _baseUrl;
 
     private static IReadOnlyList<AgentSummary> ParseAgents(JsonElement root)
     {
@@ -337,9 +317,6 @@ internal sealed class GinaProvider : IAgentProvider, IDisposable
         request.Headers.TryAddWithoutValidation(name, value);
     }
 
-    private static bool IsAuthorizationHeader(string name) =>
-        string.Equals(name, "Authorization", StringComparison.OrdinalIgnoreCase);
-
     private static string? FirstNonEmpty(params string?[] values) =>
         values.FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
 
@@ -347,10 +324,4 @@ internal sealed class GinaProvider : IAgentProvider, IDisposable
         token.Contains(' ', StringComparison.Ordinal)
             ? token
             : $"Bearer {token}";
-
-    private static string NormalizePath(string? value, string fallback)
-    {
-        string path = string.IsNullOrWhiteSpace(value) ? fallback : value;
-        return path.StartsWith("/", StringComparison.Ordinal) ? path : $"/{path}";
-    }
 }

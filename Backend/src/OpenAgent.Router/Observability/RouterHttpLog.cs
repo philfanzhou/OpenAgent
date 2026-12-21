@@ -71,7 +71,8 @@ internal static class RouterHttpLog
     }
 
     private static bool IsSensitiveHeader(string name) =>
-        name.Equals("Authorization", StringComparison.OrdinalIgnoreCase)
+        name.StartsWith("X-OpenAgent-Scope", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("Authorization", StringComparison.OrdinalIgnoreCase)
         || name.Equals("Proxy-Authorization", StringComparison.OrdinalIgnoreCase)
         || name.Equals("Cookie", StringComparison.OrdinalIgnoreCase)
         || name.Equals("baggage", StringComparison.OrdinalIgnoreCase)

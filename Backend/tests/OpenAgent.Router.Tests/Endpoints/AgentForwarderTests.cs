@@ -95,14 +95,50 @@ public class AgentForwarderTests
         Assert.Equal(StatusCodes.Status200OK, context.Response.StatusCode);
     }
 
+    [Theory]
+    [InlineData("stream", 245)]
+    [InlineData("StReAm", 245)]
+    [InlineData("stream/", 245)]
+    [InlineData("SSE", 245)]
+    [InlineData("upstream", 100)]
+    [InlineData(null, 100)]
+    public async Task ForwardAsync_SelectsIdleTimeoutWithoutRewritingAction(string? action, int seconds)
+    {
+        RecordingProvider provider = new()
+        {
+            Target = new AgentForwardingTarget(
+                "http://localhost:5208", new Uri("http://localhost:5208/api/v1/agent/chat"))
+        };
+        using ServiceProvider services = new ServiceCollection()
+            .AddSingleton<IAgentUserContext>(new AgentUserContext { UserId = "user-1", IsAuthenticated = true })
+            .BuildServiceProvider();
+        DefaultHttpContext context = new() { RequestServices = services };
+        IConfigurationRoot config = new ConfigurationBuilder().AddInMemoryCollection().Build();
+        config["RouterSettings:Routing:StreamingIdleTimeoutSeconds"] = "245";
+        FixedResultForwarder transport = new(ForwarderError.None);
+        using AgentForwarder forwarder = new(
+            transport, NullLogger<AgentForwarder>.Instance, new StubEndpointHealthTracker(), config);
+
+        await forwarder.ForwardAsync(context, provider, action, CancellationToken.None);
+
+        Assert.Equal(TimeSpan.FromSeconds(seconds), transport.ActivityTimeout);
+        Assert.Equal(action, provider.Action);
+    }
+
     private sealed class FixedResultForwarder(ForwarderError result) : IHttpForwarder
     {
+        internal TimeSpan? ActivityTimeout { get; private set; }
+
         public ValueTask<ForwarderError> SendAsync(
             HttpContext context,
             string destinationPrefix,
             HttpMessageInvoker httpClient,
             ForwarderRequestConfig requestConfig,
-            [AllowNull] HttpTransformer transformer) => ValueTask.FromResult(result);
+            [AllowNull] HttpTransformer transformer)
+        {
+            ActivityTimeout = requestConfig.ActivityTimeout;
+            return ValueTask.FromResult(result);
+        }
     }
 
     private sealed class RecordingProvider : IAgentProvider
