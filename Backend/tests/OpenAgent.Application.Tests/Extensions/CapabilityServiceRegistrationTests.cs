@@ -8,9 +8,7 @@ using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Conversation;
 using OpenAgent.Contracts.Files;
 using OpenAgent.Contracts.Security;
-using OpenAgent.Application.Capabilities.Mcp;
 using OpenAgent.Capabilities.Rag;
-using OpenAgent.Application.Capabilities.Skill;
 using OpenAgent.Capabilities.UserProfile;
 using OpenAgent.Application.Conversation.Store;
 using OpenAgent.Application.Exten;
@@ -46,8 +44,8 @@ public class CapabilityServiceRegistrationTests
         Assert.Contains(sources, source => source is RagCapabilitySource);
         Assert.Contains(sources, source => source is UserProfileCapabilitySource);
         Assert.DoesNotContain(sources, source => source.GetType().Name.Contains("HttpSkill", StringComparison.Ordinal));
-        IEnumerable<OpenAgent.Application.Tooling.Abstractions.IAgentFeatureFactory> features = scope.ServiceProvider
-            .GetRequiredService<IEnumerable<OpenAgent.Application.Tooling.Abstractions.IAgentFeatureFactory>>();
+        IEnumerable<IAgentFeatureFactory> features = scope.ServiceProvider
+            .GetRequiredService<IEnumerable<IAgentFeatureFactory>>();
         Assert.Contains(features, feature => feature is OpenAgent.Application.Capabilities.Skill.AgentSkillsProviderFactory);
         Assert.Contains(features, feature => feature is OpenAgent.Application.Capabilities.Mcp.McpFeatureFactory);
     }

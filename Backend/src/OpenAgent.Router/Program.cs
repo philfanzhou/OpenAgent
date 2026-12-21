@@ -21,8 +21,7 @@ builder.Services.AddAgentHost(builder.Configuration, options =>
     options.AdditionalTraceSources = ["YARP.ReverseProxy"];
 });
 
-builder.Services.AddHttpContextAccessor();
-builder.Services.AddHttpClient("ThirdPartyApiKeyEngine");
+builder.Services.AddHttpClient(EngineApiKeyIdentityResolver.ClientName);
 builder.Services.AddHttpClient("PlatformRoles").ConfigurePrimaryHttpMessageHandler(
     () => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
 builder.Services.AddScoped<EngineRoleReader>();
@@ -47,11 +46,13 @@ builder.Services.AddHealthChecks()
 var app = builder.Build();
 
 app.UseAgentHost(builder.Configuration);
+app.UseMiddleware<OpenAgent.Engine.Hosting.Security.AgentAccessMiddleware>();
 app.UseMiddleware<JwtUserContextMiddleware>();
 app.UseWhen(RateLimitingMiddleware.AppliesTo,
     branch => branch.UseMiddleware<RateLimitingMiddleware>());
 app.UseWhen(
-    context => context.Request.Path.StartsWithSegments("/api/v1/agent/chat"),
+    context => !context.Items.ContainsKey("oa.context")
+        && context.Request.Path.StartsWithSegments("/api/v1/agent/chat"),
     branch =>
     {
         branch.UseMiddleware<IdempotencyMiddleware>();

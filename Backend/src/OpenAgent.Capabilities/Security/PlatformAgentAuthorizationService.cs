@@ -16,7 +16,8 @@ internal sealed class PlatformAgentAuthorizationService(IRoleAccessStore roles) 
         if (!userContext.IsAuthenticated || string.IsNullOrWhiteSpace(userContext.TenantId)
             || string.IsNullOrWhiteSpace(userContext.UserId)) return false;
 
-        if (userContext.IsApiKey && !HasApiKeyGrant(request, userContext)) return false;
+        if ((userContext.IsApiKey || userContext.IsDelegated || userContext.Claims.ContainsKey("oa.direct_scope"))
+            && !HasScopeGrant(request, userContext)) return false;
         if (request.ResourceType == AgentResourceType.Model) return request.Action == "invoke";
         if (string.IsNullOrWhiteSpace(request.AgentId)) return false;
 
@@ -46,15 +47,15 @@ internal sealed class PlatformAgentAuthorizationService(IRoleAccessStore roles) 
         }
     }
 
-    private static bool HasApiKeyGrant(AgentAuthorizationRequest request, IAgentUserContext userContext)
+    private static bool HasScopeGrant(AgentAuthorizationRequest request, IAgentUserContext userContext)
     {
-        // These grants come from the platform's API key store, never a login token.
-        if (userContext.Roles.Contains("Admin", StringComparer.OrdinalIgnoreCase)) return true;
+        // 单租户的 DirectScopes 来自服务端配置，SSO 角色不替代该限制。
+        if (userContext.IsApiKey && userContext.Roles.Contains("Admin", StringComparer.OrdinalIgnoreCase)) return true;
 
         string resource = request.ResourceType.ToString().ToLowerInvariant();
         string action = request.Action.ToLowerInvariant();
         HashSet<string> scopes = userContext.Claims
-            .Where(item => item.Key is "scope" or "scp" or "permissions")
+            .Where(item => item.Key is "scope" or "scp" or "permissions" or "oa.direct_scope")
             .SelectMany(item => item.Value.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         return scopes.Contains("agent.admin")

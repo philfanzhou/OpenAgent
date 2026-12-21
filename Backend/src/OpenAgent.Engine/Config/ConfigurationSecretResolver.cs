@@ -59,7 +59,7 @@ internal sealed class ConfigurationSecretResolver : IAgentSecretResolver
             }
         }
 
-        string? legacy = null;
+        string? legacy;
         try
         {
             ValidateReference(protectedSecret);

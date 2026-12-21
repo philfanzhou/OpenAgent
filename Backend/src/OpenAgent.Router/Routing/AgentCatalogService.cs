@@ -25,6 +25,8 @@ internal sealed class AgentCatalogService(
         bool hasAvailableProvider = false;
         foreach (IAgentProvider provider in providers.Providers)
         {
+            if (requestContext.UserContext.Claims.ContainsKey("oa.agent")
+                && provider is not OpenAgent.Router.Providers.OpenAgentEngineProvider) continue;
             AgentProviderCatalog catalog;
             try
             {

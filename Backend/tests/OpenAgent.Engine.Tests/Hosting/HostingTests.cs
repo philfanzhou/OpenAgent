@@ -79,6 +79,7 @@ public class HostingTests
             ("/api/v1/agent/models", "GET", "AvailableAgentModels", "Agent"),
             ("/api/v1/agent/runtimes", "GET", "AvailableAgentRuntimes", "Agent"),
             ("/api/v1/agent/conversations", "GET", "ListConversations", "Conversation"),
+            ("/api/v1/agent/conversations", "POST", "CreateConversation", "Conversation"),
             ("/api/v1/agent/conversations/search", "GET", "SearchConversations", "Conversation"),
             ("/api/v1/agent/conversation-directory", "GET", "PageConversationDirectory", "Conversation"),
             ("/api/v1/agent/conversation-directory", "POST", "ChangeConversationDirectory", "Conversation"),

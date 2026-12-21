@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using OpenAgent.Engine.Extensions;
 using OpenAgent.Engine.Host;
 using OpenAgent.Engine.Host.Endpoints.Admin.Roles;
+using OpenAgent.Engine.Host.Endpoints.Admin;
 using OpenAgent.Engine.Host.Endpoints.Admin.Runtime;
 using OpenAgent.Engine.Host.Endpoints.Admin.Skills;
 using OpenAgent.Engine.Host.Endpoints.Files;
@@ -43,6 +44,7 @@ builder.Services.AddAgentEngine(builder.Configuration);
 builder.Services.AddHealthChecks()
     .AddCheck<DatabaseHealthCheck>("database", tags: ["infrastructure", "ready"],
         timeout: TimeSpan.FromSeconds(5));
+builder.Services.AddConfigurationProbeClient();
 builder.Services.AddEngineErrorHandling();
 builder.Services.AddSingleton<ConversationRunRegistry>();
 builder.Services.AddHostedService(services => services.GetRequiredService<ConversationRunRegistry>());
@@ -60,9 +62,16 @@ if (app.Configuration.GetValue<bool>("Database:ApplyMigrationsOnStartup"))
 }
 
 app.UseAgentHost(builder.Configuration);
+app.UseMiddleware<OpenAgent.Engine.Hosting.Security.AgentAccessMiddleware>();
 // 工具桥复用主站端口：自闸门（loopback 远端 + 每轮 bearer）在用户上下文/准入之前短路桥流量，
 // 不再为桥启动独立监听站点；主站无可 loopback 直连绑定时桥自动回退自建端点。
 app.MapRuntimeToolBridge();
+app.Use(async (context, next) =>
+{
+    if (context.Items.ContainsKey("oa.context"))
+        context.Response.Headers["X-OpenAgent-Contract"] = "1";
+    await next(context);
+});
 app.UseMiddleware<AgentUserContextMiddleware>();
 app.UseMiddleware<EngineAdmissionMiddleware>();
 var management = app.MapGroup("").RequireAuthorization(PlatformAdminPolicy.Name);

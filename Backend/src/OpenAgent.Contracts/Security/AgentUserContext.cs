@@ -34,6 +34,7 @@ public interface IAgentUserContext
     SsoIdentity? VerifiedBasicIdentity => null;
     SsoIdentity? PlatformIdentity => SsoIdentity ?? VerifiedBasicIdentity;
     bool IsApiKey => false;
+    bool IsDelegated => Claims.ContainsKey("oa.actor");
     bool IsAuthenticated { get; }
 }
 

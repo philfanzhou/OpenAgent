@@ -150,7 +150,7 @@ internal static class LlmConfigurationEndpoints
             }
 
             using HttpResponseMessage response = await httpClientFactory
-                .CreateClient("AgentLogin")
+                .CreateClient(ConfigurationProbeClient.Name)
                 .SendAsync(httpRequest, cancellationToken)
                 .ConfigureAwait(false);
             stopwatch.Stop();

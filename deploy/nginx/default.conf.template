@@ -17,7 +17,7 @@ resolver 127.0.0.11 valid=10s ipv6=off;
 
 upstream openagent_chat {
     zone openagent_chat 64k;
-    server chat:8080 resolve;
+    server chat:${OPENAGENT_CHAT_UPSTREAM_PORT} resolve;
 }
 
 upstream openagent_router {
@@ -59,19 +59,30 @@ server {
     listen 8081 ssl;
     server_name ${OPENAGENT_NGINX_SERVER_NAME};
 
-    # 维护模式：文件即开关，每次请求实时检查，无需 reload；删除文件即恢复。
-    if (-f /etc/nginx/maintenance/maintenance.html) {
-        return 503;
-    }
-
-    error_page 503 @maintenance;
     location @maintenance {
         add_header Retry-After 300 always;
         root /etc/nginx/maintenance;
         rewrite ^(.*)$ /maintenance.html break;
     }
 
+    # A callback contains a one-time code. Select this location before any
+    # filesystem checks. Nginx diagnostics can include the full request line.
+    location = /auth/callback {
+        access_log off;
+        error_log /dev/null;
+        if (-f /etc/nginx/maintenance/maintenance.html) {
+            return 503;
+        }
+        proxy_connect_timeout 5s;
+        proxy_pass http://openagent_chat;
+    }
+
     location / {
+        # 维护模式按请求检查，无需 reload。
+        if (-f /etc/nginx/maintenance/maintenance.html) {
+            return 503;
+        }
+        error_page 503 @maintenance;
         client_max_body_size ${OPENAGENT_NGINX_CLIENT_MAX_BODY_SIZE};
         proxy_pass http://openagent_chat;
     }

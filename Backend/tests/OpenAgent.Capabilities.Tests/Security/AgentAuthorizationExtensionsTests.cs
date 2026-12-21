@@ -28,6 +28,25 @@ public class AgentAuthorizationExtensionsTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ScopedAccess_ModelGrantDoesNotAuthorizeTools(bool delegated)
+    {
+        var roles = new Moq.Mock<IRoleAccessStore>(Moq.MockBehavior.Strict);
+        var service = new PlatformAgentAuthorizationService(roles.Object);
+        AgentUserContext user = new()
+        {
+            UserId = "caller", TenantId = "t1",
+            Claims = delegated
+                ? new Dictionary<string, string> { ["oa.actor"] = "partner", ["scope"] = "model.invoke" }
+                : new Dictionary<string, string> { ["oa.direct_scope"] = "model.invoke" }
+        };
+        Assert.True(await service.IsAuthorizedAsync(new("a1", AgentResourceType.Model, "m", "invoke"), user));
+        Assert.False(await service.IsAuthorizedAsync(new("a1", AgentResourceType.Tool, "t", "invoke"), user));
+        roles.VerifyNoOtherCalls();
+    }
+
+    [Theory]
     [InlineData("agent.execute", false, true)]
     [InlineData("agent.execute", true, false)]
     [InlineData("agent.admin", true, false)]

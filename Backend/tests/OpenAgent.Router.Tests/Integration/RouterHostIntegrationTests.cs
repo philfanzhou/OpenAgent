@@ -40,6 +40,40 @@ public sealed class RouterHostIntegrationTests : IClassFixture<RouterHostFixture
     }
 
     [Fact]
+    public async Task CreateConversation_ForwardsBodyAndIdentityToEngine()
+    {
+        using RouterApplicationFactory factory = _fixture.CreateFactory();
+        using HttpClient client = factory.CreateClient();
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/v1/agent/conversations")
+        {
+            Content = JsonContent.Create(new { agentId = "agent-1", title = "报价分析" })
+        };
+        AddAuthentication(request);
+
+        using HttpResponseMessage response = await client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        using JsonDocument created = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal("created-1", created.RootElement.GetProperty("conversationId").GetString());
+        Assert.StartsWith("Basic ", _fixture.PrimaryEngine.LastAuthorization, StringComparison.Ordinal);
+        using JsonDocument forwarded = JsonDocument.Parse(_fixture.PrimaryEngine.CreatedConversationBody!);
+        Assert.Equal("agent-1", forwarded.RootElement.GetProperty("agentId").GetString());
+        Assert.Equal("报价分析", forwarded.RootElement.GetProperty("title").GetString());
+    }
+
+    [Fact]
+    public async Task CreateConversation_WithoutAuthentication_ReturnsUnauthorized()
+    {
+        using RouterApplicationFactory factory = _fixture.CreateFactory();
+        using HttpClient client = factory.CreateClient();
+
+        using HttpResponseMessage response = await client.PostAsJsonAsync(
+            "/api/v1/agent/conversations", new { agentId = "agent-1" });
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
     public async Task Chat_WithValidRequest_ForwardsIdentityAndRecordsSelection()
     {
         using RouterApplicationFactory factory = _fixture.CreateFactory();
@@ -127,6 +161,21 @@ public sealed class RouterHostIntegrationTests : IClassFixture<RouterHostFixture
         Assert.Equal(HttpStatusCode.OK, downloadResponse.StatusCode);
         Assert.Equal("application/octet-stream", downloadResponse.Content.Headers.ContentType?.MediaType);
         Assert.Equal(TestEngineHost.ExpectedDownloadBytes.ToArray(), downloadBytes);
+    }
+
+    [Theory]
+    [InlineData("approve", HttpStatusCode.Unauthorized)]
+    [InlineData("deny", HttpStatusCode.Unauthorized)]
+    [InlineData("unknown", HttpStatusCode.NotFound)]
+    public async Task Approval_AnonymousPost_OnlyMatchesKnownActions(string action, HttpStatusCode expected)
+    {
+        using RouterApplicationFactory factory = _fixture.CreateFactory();
+        using HttpClient client = factory.CreateClient();
+
+        using HttpResponseMessage response = await client.PostAsync(
+            $"/api/v1/agent/conversations/conversation-1/approvals/approval-1/{action}", null);
+
+        Assert.Equal(expected, response.StatusCode);
     }
 
     [Fact]

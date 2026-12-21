@@ -16,20 +16,24 @@ internal sealed class AgentVisibilityService : IAgentAccessControl
     private readonly ConcurrentDictionary<string, AclSnapshot> _cache = new(StringComparer.Ordinal);
     private readonly TimeProvider _clock;
     private readonly IHttpContextAccessor? _http;
+    private readonly IAgentAccessBoundary? _boundary;
 
     public AgentVisibilityService(
         ILogger<AgentVisibilityService> logger,
         IConnectionMultiplexer? redis = null,
-        TimeProvider? clock = null, IHttpContextAccessor? http = null)
+        TimeProvider? clock = null, IHttpContextAccessor? http = null,
+        IAgentAccessBoundary? boundary = null)
     {
         _logger = logger;
         _redis = redis;
         _http = http;
+        _boundary = boundary;
         _clock = clock ?? TimeProvider.System;
     }
 
     public async Task<bool> IsAgentVisibleToUserAsync(string agentId, IAgentUserContext userContext, CancellationToken cancellationToken = default)
     {
+        if (_boundary?.Allows(userContext, agentId) == false) return false;
         var acl = await GetAclEntryAsync(agentId, cancellationToken);
 
         if (acl == null)
@@ -38,7 +42,7 @@ internal sealed class AgentVisibilityService : IAgentAccessControl
         }
 
         bool allowed = IsAllowedForUser(acl, userContext);
-        if (!allowed && !userContext.IsApiKey && acl.AllowedRoles.Count > 0
+        if (!allowed && !userContext.IsApiKey && !userContext.IsDelegated && acl.AllowedRoles.Count > 0
             && _http?.HttpContext is { } context && ReferenceEquals(context.Features.Get<IAgentUserContext>(), userContext))
         {
             var reader = context.RequestServices.GetRequiredService<EngineRoleReader>();
@@ -56,7 +60,7 @@ internal sealed class AgentVisibilityService : IAgentAccessControl
     public async Task<IReadOnlyList<AgentSummary>> GetAuthorizedAgentsAsync(
         IAgentUserContext userContext, IReadOnlyList<AgentSummary> agents, CancellationToken cancellationToken)
     {
-        if (_redis == null) return agents;
+        if (_redis == null && _boundary == null) return agents;
         List<AgentSummary> authorized = [];
         AgentRoutingException? unavailable = null;
         foreach (AgentSummary agent in agents)
@@ -137,6 +141,6 @@ internal sealed class AgentVisibilityService : IAgentAccessControl
             && acl.AllowedGroups.Intersect(userContext.Groups).Any()
         || userContext.TenantId != null
             && acl.AllowedTenantIds.Contains(userContext.TenantId)
-        || userContext.IsApiKey && userContext.Roles != null
+        || (userContext.IsApiKey || userContext.IsDelegated) && userContext.Roles != null
             && acl.AllowedRoles.Intersect(userContext.Roles).Any();
 }

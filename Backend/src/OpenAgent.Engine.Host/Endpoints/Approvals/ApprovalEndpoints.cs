@@ -24,11 +24,11 @@ internal static class ApprovalEndpoints
             .WithName("GetConversationApproval")
             .WithTags(ConversationTag);
 
-        group.MapPost("/conversations/{conversationId}/approvals/{approvalId}/approve", DecideAsync)
+        group.MapPost("/conversations/{conversationId}/approvals/{approvalId}/approve", ApproveAsync)
             .WithName("ApproveConversationApproval")
             .WithTags(ConversationTag);
 
-        group.MapPost("/conversations/{conversationId}/approvals/{approvalId}/deny", DecideAsync)
+        group.MapPost("/conversations/{conversationId}/approvals/{approvalId}/deny", DenyAsync)
             .WithName("DenyConversationApproval")
             .WithTags(ConversationTag);
     }
@@ -51,27 +51,29 @@ internal static class ApprovalEndpoints
             records.Where(record => IsOwner(record, user!)).ToArray());
     }
 
-    private static async Task<IResult> GetAsync(
+    private static Task<IResult> GetAsync(
         [FromServices] IToolApprovalService approvals,
         HttpContext context,
         string conversationId,
         string approvalId,
-        CancellationToken cancellationToken = default)
-    {
-        return await RespondAsync(approvals, context, conversationId, approvalId, approved: null, cancellationToken).ConfigureAwait(false);
-    }
+        CancellationToken cancellationToken = default) =>
+        RespondAsync(approvals, context, conversationId, approvalId, approved: null, cancellationToken);
 
-    private static async Task<IResult> DecideAsync(
+    private static Task<IResult> ApproveAsync(
         [FromServices] IToolApprovalService approvals,
         HttpContext context,
         string conversationId,
         string approvalId,
-        CancellationToken cancellationToken = default)
-    {
-        // 路由名区分动作：approve=true / deny=false。
-        bool approved = context.Request.Path.Value?.EndsWith("/approve", StringComparison.OrdinalIgnoreCase) == true;
-        return await RespondAsync(approvals, context, conversationId, approvalId, approved, cancellationToken).ConfigureAwait(false);
-    }
+        CancellationToken cancellationToken = default) =>
+        RespondAsync(approvals, context, conversationId, approvalId, approved: true, cancellationToken);
+
+    private static Task<IResult> DenyAsync(
+        [FromServices] IToolApprovalService approvals,
+        HttpContext context,
+        string conversationId,
+        string approvalId,
+        CancellationToken cancellationToken = default) =>
+        RespondAsync(approvals, context, conversationId, approvalId, approved: false, cancellationToken);
 
     private static async Task<IResult> RespondAsync(
         IToolApprovalService approvals,

@@ -11,7 +11,7 @@ internal sealed class ConversationProviderResolver(
         string conversationId,
         CancellationToken cancellationToken)
     {
-        string tenantId = RequireTenantId(requestContext);
+        string tenantId = AffinityPartition(requestContext);
         ConversationProviderAffinity? affinity = await store.GetAsync(
             tenantId,
             conversationId,
@@ -38,7 +38,7 @@ internal sealed class ConversationProviderResolver(
         CancellationToken cancellationToken)
     {
         return store.BindAsync(
-            RequireTenantId(requestContext),
+            AffinityPartition(requestContext),
             conversationId,
             new ConversationProviderAffinity(providerId, ConversationAffinityState.Pending),
             cancellationToken);
@@ -50,9 +50,10 @@ internal sealed class ConversationProviderResolver(
         ConversationProviderAffinity affinity,
         CancellationToken cancellationToken)
     {
-        string tenantId = RequireTenantId(requestContext);
+        string tenantId = AffinityPartition(requestContext);
         if (!providers.TryGet(affinity.ProviderId, out IAgentProvider? provider)
-            || provider == null)
+            || provider == null || (requestContext.UserContext.Claims.ContainsKey("oa.agent")
+                && provider is not OpenAgent.Router.Providers.OpenAgentEngineProvider))
         {
             throw ProviderUnavailable();
         }
@@ -106,12 +107,14 @@ internal sealed class ConversationProviderResolver(
         CancellationToken cancellationToken,
         string? excludedProviderId = null)
     {
-        string tenantId = RequireTenantId(requestContext);
+        string tenantId = AffinityPartition(requestContext);
         List<string> owners = [];
         bool unavailable = false;
         bool forbidden = false;
         foreach (IAgentProvider provider in providers.Providers)
         {
+            if (requestContext.UserContext.Claims.ContainsKey("oa.agent")
+                && provider is not OpenAgent.Router.Providers.OpenAgentEngineProvider) continue;
             if (string.Equals(provider.Id, excludedProviderId, StringComparison.OrdinalIgnoreCase))
             {
                 continue;
@@ -165,7 +168,7 @@ internal sealed class ConversationProviderResolver(
             return affinity;
         }
 
-        if (forbidden)
+        if (forbidden || requestContext.UserContext.Claims.ContainsKey("oa.agent"))
         {
             throw ConversationNotFound();
         }
@@ -202,10 +205,13 @@ internal sealed class ConversationProviderResolver(
         RouterErrorCodes.ConversationNotFound,
         "Conversation was not found");
 
-    private static string RequireTenantId(AgentProviderRequestContext requestContext) =>
-        requestContext.UserContext.TenantId
-        ?? throw new AgentRoutingException(
+    private static string AffinityPartition(AgentProviderRequestContext requestContext)
+    {
+        var user = requestContext.UserContext;
+        var tenant = user.TenantId ?? throw new AgentRoutingException(
             StatusCodes.Status400BadRequest,
             RouterErrorCodes.InvalidTenant,
             "Tenant ID is required");
+        return user.Claims.ContainsKey("oa.agent") ? user.UserId : tenant;
+    }
 }
