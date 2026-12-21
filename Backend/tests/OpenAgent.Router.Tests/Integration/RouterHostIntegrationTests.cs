@@ -18,6 +18,15 @@ public sealed class RouterHostIntegrationTests : IClassFixture<RouterHostFixture
     }
 
     [Fact]
+    public async Task Health_DoesNotRequireAnAuthenticatedUser()
+    {
+        using RouterApplicationFactory factory = _fixture.CreateFactory();
+        using HttpClient client = factory.CreateClient();
+        using var response = await client.GetAsync("/health");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    [Fact]
     public async Task Chat_WithoutAuthentication_ReturnsUnauthorized()
     {
         using RouterApplicationFactory factory = _fixture.CreateFactory();

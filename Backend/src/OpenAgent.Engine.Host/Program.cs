@@ -12,6 +12,7 @@ using OpenAgent.Engine.Host.Extensions;
 using OpenAgent.Engine.Host.Health;
 using OpenAgent.Engine.Host.Middleware;
 using OpenAgent.Engine.Host.Streaming;
+using OpenAgent.Engine.Host.Security;
 using OpenAgent.Engine.Hosting;
 using OpenAgent.Framework;
 
@@ -31,6 +32,7 @@ builder.Services.AddAgentHost(builder.Configuration, options =>
     options.OpenTelemetrySource = "OpenAgent.Engine";
 });
 
+builder.Services.AddPlatformAdminPolicy();
 builder.Services.AddAgentApplication(builder.Configuration);
 builder.Services.AddOpenCodeRuntime(builder.Configuration);
 builder.Services.AddOpenAgentFramework(builder.Configuration);
@@ -58,14 +60,12 @@ if (app.Configuration.GetValue<bool>("Database:ApplyMigrationsOnStartup"))
 }
 
 app.UseAgentHost(builder.Configuration);
-app.UseAgentErrorHandling();
 // 工具桥复用主站端口：自闸门（loopback 远端 + 每轮 bearer）在用户上下文/准入之前短路桥流量，
 // 不再为桥启动独立监听站点；主站无可 loopback 直连绑定时桥自动回退自建端点。
 app.MapRuntimeToolBridge();
 app.UseMiddleware<AgentUserContextMiddleware>();
 app.UseMiddleware<EngineAdmissionMiddleware>();
-var management = app.MapGroup("").RequireAuthorization()
-    .AddEndpointFilter<OpenAgent.Engine.Host.Security.SettingsAccessFilter>();
+var management = app.MapGroup("").RequireAuthorization(PlatformAdminPolicy.Name);
 management.MapManagementEndpoints();
 management.MapConfigurationEndpoints();
 management.MapRuntimeEndpoints();

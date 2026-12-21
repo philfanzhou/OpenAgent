@@ -7,15 +7,19 @@ namespace OpenAgent.Engine.Host.Security;
 
 internal static class RoleAccessIdentity
 {
-    internal static SsoIdentity? ManagementIdentity(ClaimsPrincipal principal, IAgentUserContext user)
+    internal static (SsoIdentity? Sso, SsoIdentity? Basic) Resolve(ClaimsPrincipal principal, string? tenant)
     {
-        if (!user.IsAuthenticated) return null;
-        if (user.SsoIdentity != null) return user.SsoIdentity;
+        var sso = Read(principal);
+        return sso != null ? (sso, null) : (null, ReadBasic(principal, RequestIdentity.Subject(principal), tenant));
+    }
+
+    internal static SsoIdentity? ReadBasic(ClaimsPrincipal principal, string userId, string? tenantId)
+    {
         return principal.Identities.Any(identity => identity.IsAuthenticated
             && identity.AuthenticationType == BasicAuthenticationHandler.SchemeName
-            && identity.HasClaim("basic_verified", "true") && identity.HasClaim("tenant_id", user.TenantId ?? "")
-            && identity.HasClaim("sub", user.UserId))
-            ? new SsoIdentity("urn:openagent:basic", user.UserId) : null;
+            && identity.HasClaim("basic_verified", "true") && identity.HasClaim("tenant_id", tenantId ?? "")
+            && identity.HasClaim("sub", userId))
+            ? new SsoIdentity("urn:openagent:basic", userId) : null;
     }
 
     internal static SsoIdentity? Read(ClaimsPrincipal principal)
