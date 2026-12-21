@@ -83,6 +83,11 @@ private static async Task<Results<Ok<ConversationRecord>, NotFound, ForbidHttpRe
 
 - 资源复数名词：`/api/v1/agent/conversations/{conversationId}`；子动作用 POST 子路径
   （`/cancel`）。
+- 显式创建空会话：`POST /api/v1/agent/conversations`，请求体 `{ "agentId": "us-stock-dcf", "title": "可选" }`
+  （或省略 body 里的 agentId、改用请求头 `X-Agent-Id`），返回 `201 Created` + 会话记录（`conversationId`
+  为 UUID，`status` 为 `Completed`、无消息）；随后把该 `conversationId` 放进 `context.conversationId`
+  即可多轮对话。Agent 必须存在于当前租户且当前身份可用，否则 404；委托/服务身份只能为自己的
+  绑定 Agent 建会话。不传 title 时由首轮消息生成标题。
 - 字面路由必须先于参数路由注册（如 `/files/object` 先于 `/files/{fileId}`）。
 - operationId 全服务唯一；Router 端点带 `Router` 前缀避免与 Engine 文档冲突。
 - 遗留别名 `/api/v1/agents` 仅为兼容保留，已 `ExcludeFromDescription()`，禁止新增别名。
