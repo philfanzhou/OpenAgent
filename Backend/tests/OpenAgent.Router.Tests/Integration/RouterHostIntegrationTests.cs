@@ -30,6 +30,40 @@ public sealed class RouterHostIntegrationTests : IClassFixture<RouterHostFixture
     }
 
     [Fact]
+    public async Task CreateConversation_ForwardsBodyAndIdentityToEngine()
+    {
+        using RouterApplicationFactory factory = _fixture.CreateFactory();
+        using HttpClient client = factory.CreateClient();
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/v1/agent/conversations")
+        {
+            Content = JsonContent.Create(new { agentId = "agent-1", title = "报价分析" })
+        };
+        AddAuthentication(request);
+
+        using HttpResponseMessage response = await client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        using JsonDocument created = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal("created-1", created.RootElement.GetProperty("conversationId").GetString());
+        Assert.StartsWith("Basic ", _fixture.PrimaryEngine.LastAuthorization, StringComparison.Ordinal);
+        using JsonDocument forwarded = JsonDocument.Parse(_fixture.PrimaryEngine.CreatedConversationBody!);
+        Assert.Equal("agent-1", forwarded.RootElement.GetProperty("agentId").GetString());
+        Assert.Equal("报价分析", forwarded.RootElement.GetProperty("title").GetString());
+    }
+
+    [Fact]
+    public async Task CreateConversation_WithoutAuthentication_ReturnsUnauthorized()
+    {
+        using RouterApplicationFactory factory = _fixture.CreateFactory();
+        using HttpClient client = factory.CreateClient();
+
+        using HttpResponseMessage response = await client.PostAsJsonAsync(
+            "/api/v1/agent/conversations", new { agentId = "agent-1" });
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
     public async Task Chat_WithValidRequest_ForwardsIdentityAndRecordsSelection()
     {
         using RouterApplicationFactory factory = _fixture.CreateFactory();
