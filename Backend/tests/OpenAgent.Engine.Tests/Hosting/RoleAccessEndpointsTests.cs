@@ -8,11 +8,14 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Moq;
+using OpenAgent.Contracts.Requests;
 using OpenAgent.Contracts.Security;
+using OpenAgent.Engine.Hosting;
 using OpenAgent.Engine.Host.Endpoints.Admin.Roles;
 using OpenAgent.Engine.Host.Middleware;
 using OpenAgent.Engine.Host.Security;
@@ -36,6 +39,8 @@ public sealed class RoleAccessEndpointsTests : IAsyncDisposable
         _store.Setup(store => store.GetAssignedRoleAsync("tenant-1", Administrator, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new AccessRole(AccessRole.AdminId, "Admin"));
         WebApplicationBuilder builder = WebApplication.CreateBuilder();
+        builder.Configuration.Sources.Clear();
+        builder.Configuration.AddInMemoryCollection();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Logging.ClearProviders();
         builder.Services.AddSingleton(_store.Object);
@@ -43,9 +48,16 @@ public sealed class RoleAccessEndpointsTests : IAsyncDisposable
         builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddScheme<
             AuthenticationSchemeOptions, BearerAuthenticationHandler>(JwtBearerDefaults.AuthenticationScheme, _ => { });
         builder.Services.AddPlatformAdminPolicy();
+        builder.Services.AddAgentErrorHandling();
+        builder.Services.Configure<AgentHostOptions>(options =>
+        {
+            options.EnableCors = false;
+            options.EnableSwagger = false;
+            options.EnableHealthChecks = false;
+            options.EnableOpenTelemetry = false;
+        });
         _app = builder.Build();
-        _app.UseAuthentication();
-        _app.UseAuthorization();
+        _app.UseAgentHost(builder.Configuration);
         _app.UseMiddleware<AgentUserContextMiddleware>();
         _app.MapRoleAccessEndpoints();
         _app.StartAsync().GetAwaiter().GetResult();
@@ -112,6 +124,26 @@ public sealed class RoleAccessEndpointsTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task GetUsers_ConflictingTenantClaims_ReturnsTenantMismatchBeforeRoleLookup()
+    {
+        _client.DefaultRequestHeaders.Add("X-Test-Tenant-Id", "tenant-2");
+        using var response = await _client.GetAsync($"{Base}/users");
+
+        await AssertForbiddenAsync(response, AgentErrorCode.TenantMismatch);
+        _store.VerifyNoOtherCalls();
+    }
+
+    private static async Task AssertForbiddenAsync(HttpResponseMessage response, AgentErrorCode code)
+    {
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Equal("no-store", response.Headers.CacheControl?.ToString());
+        Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
+        using JsonDocument json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal((int)code, json.RootElement.GetProperty("errorCode").GetInt32());
+        Assert.False(string.IsNullOrWhiteSpace(json.RootElement.GetProperty("traceId").GetString()));
+    }
+
+    [Fact]
     public async Task Routes_WithoutAdministratorRole_Return403AndKeepTheStoreUntouched()
     {
         _store.Setup(store => store.GetAssignedRoleAsync("tenant-1", Administrator, It.IsAny<CancellationToken>()))
@@ -120,9 +152,8 @@ public sealed class RoleAccessEndpointsTests : IAsyncDisposable
         using HttpResponseMessage created = await _client.PostAsJsonAsync($"{Base}/invitations", new { login = "wangwu", roleId = Finance });
         using HttpResponseMessage listed = await _client.GetAsync($"{Base}/users");
 
-        Assert.Equal(HttpStatusCode.Forbidden, created.StatusCode);
-        Assert.Equal("no-store", created.Headers.CacheControl?.ToString());
-        Assert.Equal(HttpStatusCode.Forbidden, listed.StatusCode);
+        await AssertForbiddenAsync(created, AgentErrorCode.PermissionDenied);
+        await AssertForbiddenAsync(listed, AgentErrorCode.PermissionDenied);
         _store.Verify(store => store.CreateInvitationAsync(
             It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
         _store.Verify(store => store.ListUsersAsync(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<Guid?>(),
@@ -271,6 +302,8 @@ public sealed class RoleAccessEndpointsTests : IAsyncDisposable
                 new Claim("sub", "admin-1"),
                 new Claim("tid", Request.Headers["X-Test-Tenant"].FirstOrDefault() ?? "tenant-1")
             ], JwtBearerDefaults.AuthenticationScheme);
+            if (Request.Headers["X-Test-Tenant-Id"].FirstOrDefault() is { } tenant)
+                identity.AddClaim(new Claim("tenant_id", tenant));
             return Task.FromResult(AuthenticateResult.Success(
                 new AuthenticationTicket(new ClaimsPrincipal(identity), JwtBearerDefaults.AuthenticationScheme)));
         }

@@ -10,8 +10,14 @@ internal sealed class AgentCatalogService(
 {
     private readonly IReadOnlyList<IAgentAccessControl> _accessControls = accessControls.ToArray();
 
-    public async Task<IReadOnlyList<AgentCatalogEntry>> GetAuthorizedAsync(
+    public Task<IReadOnlyList<AgentCatalogEntry>> GetAuthorizedAsync(
         AgentProviderRequestContext requestContext,
+        CancellationToken cancellationToken) =>
+        GetAuthorizedAsync(requestContext, null, cancellationToken);
+
+    private async Task<IReadOnlyList<AgentCatalogEntry>> GetAuthorizedAsync(
+        AgentProviderRequestContext requestContext,
+        string? requestedAgentId,
         CancellationToken cancellationToken)
     {
         List<AgentCatalogEntry> entries = [];
@@ -40,9 +46,14 @@ internal sealed class AgentCatalogService(
 
             hasAvailableProvider = true;
 
+            // 显式选择只校验同名候选，避免其他可用条目掩盖目标的授权故障。
             IReadOnlyList<AgentSummary> authorized = catalog.Agents
-                .Where(agent => !string.IsNullOrWhiteSpace(agent.AgentId))
+                .Where(agent => !string.IsNullOrWhiteSpace(agent.AgentId)
+                    && (requestedAgentId == null || string.Equals(
+                        agent.AgentId, requestedAgentId, StringComparison.OrdinalIgnoreCase)))
                 .ToArray();
+            if (authorized.Count == 0) continue;
+
             try
             {
                 foreach (IAgentAccessControl accessControl in _accessControls)
@@ -53,7 +64,8 @@ internal sealed class AgentCatalogService(
                         cancellationToken).ConfigureAwait(false);
                 }
             }
-            catch (AgentRoutingException error) when (error.Code == RouterErrorCodes.AgentAuthorizationUnavailable)
+            catch (AgentRoutingException error) when (requestedAgentId == null
+                && error.Code == RouterErrorCodes.AgentAuthorizationUnavailable)
             {
                 unavailable ??= error;
                 continue;
@@ -94,14 +106,8 @@ internal sealed class AgentCatalogService(
         CancellationToken cancellationToken)
     {
         IReadOnlyList<AgentCatalogEntry> entries = await GetAuthorizedAsync(
-            requestContext,
-            cancellationToken).ConfigureAwait(false);
-        AgentCatalogEntry? entry = entries.FirstOrDefault(candidate =>
-            string.Equals(
-                candidate.Agent.AgentId,
-                agentId,
-                StringComparison.OrdinalIgnoreCase));
-        return entry ?? throw new AgentRoutingException(
+            requestContext, agentId, cancellationToken).ConfigureAwait(false);
+        return entries.SingleOrDefault() ?? throw new AgentRoutingException(
             StatusCodes.Status404NotFound,
             RouterErrorCodes.AgentNotFound,
             "Agent was not found");

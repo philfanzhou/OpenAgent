@@ -47,7 +47,6 @@ builder.Services.AddHealthChecks()
 var app = builder.Build();
 
 app.UseAgentHost(builder.Configuration);
-app.UseAgentErrorHandling();
 app.UseMiddleware<JwtUserContextMiddleware>();
 app.UseWhen(RateLimitingMiddleware.AppliesTo,
     branch => branch.UseMiddleware<RateLimitingMiddleware>());

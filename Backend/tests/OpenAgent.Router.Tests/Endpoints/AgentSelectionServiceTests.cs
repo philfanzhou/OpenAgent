@@ -20,9 +20,26 @@ public class AgentSelectionServiceTests
         var service = CreateService([engine, partner], accessControls: [control]);
         Assert.Equal("partner", (await service.SelectAsync("hello", null, "general", default))?.ProviderId);
 
+        Assert.Equal("partner", (await service.SelectAsync("hello", null, null, default))?.ProviderId);
         var isolated = CreateService([engine], accessControls: [control]);
+        var outage = await Assert.ThrowsAsync<AgentRoutingException>(
+            () => isolated.SelectAsync("hello", null, null, default));
+        Assert.Equal(RouterErrorCodes.AgentAuthorizationUnavailable, outage.Code);
+
         var failure = await Assert.ThrowsAsync<AgentRoutingException>(
-            () => isolated.SelectAsync("hello", null, "finance", default));
+            () => service.SelectAsync("hello", null, "finance", default));
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, failure.StatusCode);
+        Assert.Equal(RouterErrorCodes.AgentAuthorizationUnavailable, failure.Code);
+    }
+
+    [Fact]
+    public async Task SelectAsync_ExplicitAgent_OnlyChecksMatchingCandidates()
+    {
+        var engine = new StubProvider("self-engine", [Agent("finance"), Agent("general")]);
+        var service = CreateService([engine], accessControls: [new UnavailableFinanceAccessControl()]);
+        Assert.Equal("general", (await service.SelectAsync("hello", null, "GENERAL", default))?.AgentId);
+        var failure = await Assert.ThrowsAsync<AgentRoutingException>(
+            () => service.SelectAsync("hello", null, "finance", default));
         Assert.Equal(RouterErrorCodes.AgentAuthorizationUnavailable, failure.Code);
     }
 
