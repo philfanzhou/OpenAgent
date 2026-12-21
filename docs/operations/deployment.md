@@ -83,6 +83,17 @@ Engine 的 OpenCode 版本从 `Backend/opencode.version` 读取并经 `OPENCODE_
 保留平台版本 label。升级版本先修改锁文件，并运行 Engine Dockerfile 的 `runtime-tests` 真实进程门禁。
 从 1.x 升到 2.x 前，在停写后备份 `OpenCode:SessionStateRoot`。使用同一状态卷的 Engine 应统一 OpenCode 大版本。2.x 可迁移旧版原生数据库，回退时使用升级前备份的原生状态。运行时检测到检查点由更高的大版本写入、平台检查点已推进或原生恢复被拒绝时，会回放平台历史重建会话。
 Chat 源码位于 [OpenAgent.Chat](https://github.com/philfanzhou/OpenAgent.Chat)。`deploy/openagent/chat-image` 锁定经过验证的镜像摘要，镜像不携带部署地址：在登录页连接设置中填写实际 Router/Engine 地址。
+
+### 可选的服务端 Chat
+
+默认部署和 preview 继续使用原来的静态镜像。独立部署可按以下步骤启用服务端会话。
+
+1. 在部署主机预载服务端 Chat 镜像，在 deploy/openagent/.env 增加 OPENAGENT_CHAT_SERVER_IMAGE 指向已验证的镜像或摘要。部署脚本不会主动拉取镜像。
+2. 复制 deploy/openagent/chat/.env.example 为同目录 .env，填写浏览器使用的 HTTPS 根地址。Chat 只接收专用配置和 Router 的认证模式、签发方。Basic 无需 OIDC 设置。JwtBearer 还需在提供方登记 /auth/callback 和退出返回地址 /，填写客户端 ID。机密客户端的密钥仅保存在 Chat 专用文件中。
+3. 运行 scripts/deploy.sh check 和 scripts/deploy.sh all。脚本检测到专用文件时加载 chat-server.compose.yml，并将 Nginx 内部上游从 80 切到 8080。对外端口不变。检查 /health/live 和工作台登录。回滚时移走专用文件并重新执行 all。
+
+Keycloak 使用在线会话即可。若提供方要求显式申请刷新权限，按其客户端设置配置 OPENAGENT_CHAT_OIDC_SCOPES。Chat 不会添加离线权限。自动登录默认关闭。会话存于单个 Chat 进程，重启后需要重新建立会话。
+
 Windows 在 WSL 中执行同一套 Bash 脚本，不再维护重复 PowerShell 实现或跨宿主 Docker 模式分支。
 发布仓库中的镜像须先拉取/导入并 retag 为上述固定本地名称；入口镜像也需提前准备。版本规则与发版步骤见[版本与发布](releases.md)。
 
