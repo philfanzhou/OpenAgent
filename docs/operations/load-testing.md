@@ -64,7 +64,7 @@ python3 tools/loadtest/scripts/lt.py compare before after
 
 ## ACP 空进程基线
 
-在 macOS arm64、Node 24 下，使用仓库锁定的 OpenCode 2.4.3 和 openma-pi-acp 0.1.8（Pi 1.6.0），交替启动各三次。每次使用新的临时目录作为 HOME 和 cwd，环境仅传 PATH、HOME、OPENCODE_DISABLE_AUTOUPDATE=1、PI_SKIP_VERSION_CHECK=1。分别启动 `opencode acp` 和 `openma-pi-acp`，向标准输入发送以下单行并保持管道打开。
+在 macOS arm64、Node 24 下，使用仓库锁定的 OpenCode 2.4.3 和 openma-pi-acp 0.1.8（Pi 1.6.0），交替启动各三次。每次使用新的临时目录作为 HOME 和 cwd，环境仅传 PATH、HOME、OPENCODE_DISABLE_AUTOUPDATE=true、PI_SKIP_VERSION_CHECK=1。分别启动 `opencode acp` 和 `openma-pi-acp`，向标准输入发送以下单行并保持管道打开。
 
 ```json
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}
