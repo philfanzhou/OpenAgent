@@ -34,7 +34,7 @@ Browser -> OpenAgent.Chat -> OpenAgent.Router -> Engine or third-party Agent Pro
 - `GET /api/v1/agent/conversations/{conversationId}/stream` 重放当前轮已产生的事件并继续订阅；当前轮已结束时返回 `204`，客户端随后读取会话详情；
 - `POST /api/v1/agent/conversations/{conversationId}/cancel` 显式停止生成并等待持久化结束；
 - `GET /api/v1/agent/me`；
-- `GET /api/v1/agent/models` 返回可用连接的 ID、名称、模型 ID、上下文容量和宿主管理功能开关，无端点和密钥。聊天省略 `llmProfileId` 时，意图与执行 Agent 分别使用自己的内嵌配置。
+- 工作台通过 Router 请求 `GET /api/v1/agent/models`。Engine 仅返回当前租户中用户有调用权限的连接。响应的 `models` 数组包含 `id`、`name`、`modelId` 和 `contextTokens`。Agent 目录的 `hasEmbeddedModel` 仅表示已配置内嵌模型。实际发送时仍按目标 Agent 和模型再次校验调用权限。目录读取失败应提示重试，与请求成功且目录为空分开处理。聊天省略 `llmProfileId` 时，意图与执行 Agent 分别使用自己的内嵌配置。
 - [会话审批](approvals.md)列表、详情、批准和拒绝，均要求登录。
 - 通用 `/api/v1/admin/{**path}` 代理只在 Development 注册，角色管理继续使用独立路由。
 

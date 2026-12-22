@@ -98,8 +98,8 @@ public sealed class ConfigurationService : IAgentConfigProvider, ILlmConfigProvi
             Description = entity.Description,
             Status = (int)entity.Status,
             CurrentVersion = entity.CurrentVersion,
-            HasEmbeddedModel = entity.Config.OpenCode.Model != null,
-            DefaultLlmProfileId = entity.Config.OpenCode.DefaultLlmProfileId
+            HasEmbeddedModel = entity.Config.OpenCode?.Model != null,
+            DefaultLlmProfileId = entity.Config.OpenCode?.DefaultLlmProfileId
         }).ToArray();
     }
 

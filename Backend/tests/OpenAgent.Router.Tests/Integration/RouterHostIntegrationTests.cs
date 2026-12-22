@@ -27,6 +27,24 @@ public sealed class RouterHostIntegrationTests : IClassFixture<RouterHostFixture
     }
 
     [Fact]
+    public async Task ChatModelCatalog_RequiresIdentityAndPreservesChoices()
+    {
+        using RouterApplicationFactory factory = _fixture.CreateFactory(environment: Environments.Production);
+        using HttpClient client = factory.CreateClient();
+        const string path = "/api/v1/agent/models";
+        using HttpResponseMessage anonymous = await client.GetAsync(path);
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+
+        using HttpRequestMessage request = new(HttpMethod.Get, path);
+        AddAuthentication(request);
+        using HttpResponseMessage response = await client.SendAsync(request);
+        response.EnsureSuccessStatusCode();
+        Assert.True(response.Headers.CacheControl?.NoStore);
+        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal("example", json.RootElement.GetProperty("models")[0].GetProperty("id").GetString());
+    }
+
+    [Fact]
     public async Task Chat_WithoutAuthentication_ReturnsUnauthorized()
     {
         using RouterApplicationFactory factory = _fixture.CreateFactory();
@@ -385,7 +403,6 @@ public sealed class RouterHostIntegrationTests : IClassFixture<RouterHostFixture
     }
 
     [Theory]
-    [InlineData("GET", "/api/v1/agent/models")]
     [InlineData("GET", "/api/v1/agent/conversations/c/approvals")]
     [InlineData("GET", "/api/v1/agent/conversations/c/approvals/a")]
     [InlineData("POST", "/api/v1/agent/conversations/c/approvals/a/approve")]
