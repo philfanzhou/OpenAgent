@@ -64,15 +64,22 @@ public sealed class SystemMemoryLoadSourceTests
     }
 
     [Theory]
-    [InlineData(16000000, 1000000, true)]   // 可用 6.25% < 10% → 高压
-    [InlineData(16000000, 4000000, false)]  // 可用 25% → 正常
-    public void IsUnderPressure_NoCgroupLimit_FallsBackToMemInfo(long totalKb, long availableKb, bool expected)
+    [InlineData(1000, 0, true, true)]
+    [InlineData(1000, 99, true, true)]
+    [InlineData(1000, 100, false, true)]
+    [InlineData(1000, 200, false, true)]
+    [InlineData(1000, 201, false, false)]
+    [InlineData(1000, -1, false, false)]
+    [InlineData(0, 0, false, false)]
+    public void IsUnderPressure_NoCgroupLimit_FallsBackToMemInfo(
+        long totalKb, long availableKb, bool block, bool reclaim)
     {
         Dictionary<string, string?> files = MemInfoFiles(totalKb, availableKb);
         SystemMemoryLoadSource source = new(new AdmissionOptions(),
             TimeProvider.System, path => files.TryGetValue(path, out string? value) ? value : null);
 
-        Assert.Equal(expected, source.IsUnderPressure());
+        Assert.Equal(block, source.IsUnderPressure());
+        Assert.Equal(reclaim, source.ShouldReclaimIdle());
     }
 
     [Fact]
@@ -82,6 +89,7 @@ public sealed class SystemMemoryLoadSourceTests
         SystemMemoryLoadSource source = new(new AdmissionOptions(), TimeProvider.System, _ => null);
 
         Assert.False(source.IsUnderPressure());
+        Assert.False(source.ShouldReclaimIdle());
     }
 
     [Fact]

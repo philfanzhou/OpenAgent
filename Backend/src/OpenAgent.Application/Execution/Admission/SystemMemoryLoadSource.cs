@@ -120,7 +120,8 @@ internal sealed class SystemMemoryLoadSource : IMemoryLoadSource
                 available = ParseMemInfoKb(line);
             }
         }
-        return (available is > 0 && total is > 0 ? (available * 1024, total * 1024) : (null, null));
+        // MemAvailable 为 0 是有效的高压样本，缺失或解析失败时才为 null。
+        return available is >= 0 && total is > 0 ? (available * 1024, total * 1024) : (null, null);
     }
 
     private static long? ParseMemInfoKb(string line)
