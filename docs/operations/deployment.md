@@ -30,13 +30,17 @@ scripts/deploy.sh app    # 业务就绪后加入 Nginx 网络
 `check` 校验环境文件格式/路径、证书存在、Compose 结构及网络归属，不启动服务。
 它不验证数据库、S3 或 IdP 的真实连接与凭据；这些由服务启动和健康检查验证。
 Nginx 失败时不启动业务；业务失败时保留入口。脚本不会操作 infrastructure。
-维护页与维护开关尚未实现，本次提供独立入口生命周期。
+维护目录中放入 `maintenance.html` 后，工作台入口返回 503。移走文件即恢复。
 
 ## 固定名称与环境文件
 
 项目固定为 `openagent-nginx` / `openagent-app`；Nginx 管理 `openagent` 网络，应用以 external 方式加入。
-Engine/Router 另加入既有 `openagent-infrastructure` 网络。项目、网络和镜像名称不接受环境变量覆盖。
-镜像固定为 `openagent-engine:latest`、`openagent-router:latest`、`openagent-chat:latest` 和 `nginx:latest`。
+Engine/Router 另加入既有 `openagent-infrastructure` 网络。默认镜像为 `openagent-engine:latest`、`openagent-router:latest` 和 `openagent-chat:latest`。
+Nginx 采用 [Compose](../../deploy/nginx/docker-compose.yml) 锁定的 1.31.10 Alpine 3.24 镜像和摘要。配置环境后在联网主机运行 `docker compose -f deploy/nginx/docker-compose.yml pull nginx`。离线部署前在目标机用 `docker image inspect` 核对完整引用。
+
+工作台默认使用服务端 Chat，内部端口为 8080。需要独立指定镜像和 OIDC 参数时，在共享文件中设置 `OPENAGENT_CHAT_SERVER_IMAGE`，把 [chat/.env.example](../../deploy/openagent/chat/.env.example) 复制到同目录的 `.env` 并填写。保留共享文件的必填项。部署脚本检测到专用文件后加载 `chat-server.compose.yml`，使用 Compose 2.24.4 或更高版本的 `!override`。运行 `scripts/deploy.sh check` 后执行 `scripts/deploy.sh all`。移走专用文件并重新执行即可恢复默认部署。
+
+已有静态包可使用 [Dockerfile.static-chat](../../deploy/nginx/Dockerfile.static-chat)。准备只包含已核验的 `html/` 的构建目录，在仓库根目录运行 `docker build -f deploy/nginx/Dockerfile.static-chat -t "$NEW_IMAGE" "$BUILD_DIR"`。保留原站点配置和证书挂载。静态上游监听 80 时，在 Nginx 的 `.env` 设置 `OPENAGENT_CHAT_UPSTREAM_PORT=80`。切换前后核对资源摘要、`nginx -t`、TLS 和受保护路由。回滚时恢复镜像引用和端口，重建网关。
 
 | 示例文件（以 deploy/ 为根） | 对应 .env 的用途 |
 |---|---|

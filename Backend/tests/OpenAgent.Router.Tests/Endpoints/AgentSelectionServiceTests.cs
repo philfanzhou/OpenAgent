@@ -12,6 +12,38 @@ namespace OpenAgent.Router.Tests.Endpoints;
 public class AgentSelectionServiceTests
 {
     [Fact]
+    public async Task SelectAsync_AuthorizationUnavailable_IsolatesProviders()
+    {
+        var engine = new StubProvider("self-engine", [Agent("finance")]);
+        var partner = new StubProvider("partner", [Agent("general")]);
+        var control = new UnavailableFinanceAccessControl();
+        var service = CreateService([engine, partner], accessControls: [control]);
+        Assert.Equal("partner", (await service.SelectAsync("hello", null, "general", default))?.ProviderId);
+
+        Assert.Equal("partner", (await service.SelectAsync("hello", null, null, default))?.ProviderId);
+        var isolated = CreateService([engine], accessControls: [control]);
+        var outage = await Assert.ThrowsAsync<AgentRoutingException>(
+            () => isolated.SelectAsync("hello", null, null, default));
+        Assert.Equal(RouterErrorCodes.AgentAuthorizationUnavailable, outage.Code);
+
+        var failure = await Assert.ThrowsAsync<AgentRoutingException>(
+            () => service.SelectAsync("hello", null, "finance", default));
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, failure.StatusCode);
+        Assert.Equal(RouterErrorCodes.AgentAuthorizationUnavailable, failure.Code);
+    }
+
+    [Fact]
+    public async Task SelectAsync_ExplicitAgent_OnlyChecksMatchingCandidates()
+    {
+        var engine = new StubProvider("self-engine", [Agent("finance"), Agent("general")]);
+        var service = CreateService([engine], accessControls: [new UnavailableFinanceAccessControl()]);
+        Assert.Equal("general", (await service.SelectAsync("hello", null, "GENERAL", default))?.AgentId);
+        var failure = await Assert.ThrowsAsync<AgentRoutingException>(
+            () => service.SelectAsync("hello", null, "finance", default));
+        Assert.Equal(RouterErrorCodes.AgentAuthorizationUnavailable, failure.Code);
+    }
+
+    [Fact]
     public async Task SelectAsync_ExplicitAgent_ResolvesAuthorizedProvider()
     {
         var engine = new StubProvider("self-engine", [Agent("general")]);
@@ -365,6 +397,17 @@ public class AgentSelectionServiceTests
             CallCount++;
             return Task.FromResult(result);
         }
+    }
+
+    private sealed class UnavailableFinanceAccessControl : IAgentAccessControl
+    {
+        public Task<IReadOnlyList<AgentSummary>> GetAuthorizedAgentsAsync(
+            IAgentUserContext userContext,
+            IReadOnlyList<AgentSummary> agents,
+            CancellationToken cancellationToken) =>
+            agents.Any(agent => agent.AgentId == "finance")
+                ? throw new AgentRoutingException(503, RouterErrorCodes.AgentAuthorizationUnavailable, "offline")
+                : Task.FromResult(agents);
     }
 
     private sealed class AllowOnlyAccessControl(string agentId) : IAgentAccessControl

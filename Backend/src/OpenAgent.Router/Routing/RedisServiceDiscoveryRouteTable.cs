@@ -90,9 +90,10 @@ internal sealed class RedisServiceDiscoveryRouteTable : IRouteTable
         return selectedEngine;
     }
 
-    private static bool SupportsIntent(IReadOnlyCollection<string> advertisedIntents, string? intent) =>
-        string.IsNullOrWhiteSpace(intent) || advertisedIntents.Count == 0 ||
-        advertisedIntents.Contains(intent.Trim(), StringComparer.OrdinalIgnoreCase);
+    private static bool SupportsIntent(IReadOnlyCollection<string> intents, string? requestedIntent) =>
+        string.IsNullOrWhiteSpace(requestedIntent)
+        || intents.Count == 0
+        || intents.Contains(requestedIntent.Trim(), StringComparer.OrdinalIgnoreCase);
 
     private static string BuildEndpoint(EngineRegistryEntry entry) =>
         new UriBuilder("http", entry.Host, entry.Port).Uri.GetLeftPart(UriPartial.Authority);

@@ -27,6 +27,8 @@ public class ApiKeyAuthenticationHandlerTests
             ApiKeyAuthenticationHandler.SchemeName);
 
         Assert.True(result.Succeeded);
+        Assert.Single(result.Principal!.FindAll(System.Security.Claims.ClaimTypes.NameIdentifier));
+        Assert.Single(result.Principal.FindAll("sub"));
         Assert.Equal("integration:partner-a", result.Principal?.FindFirst("sub")?.Value);
         Assert.Equal("tenant-a", result.Principal?.FindFirst("tenant_id")?.Value);
         Assert.Equal("tenant-a", result.Principal?.FindFirst("tid")?.Value);
@@ -109,6 +111,9 @@ public class ApiKeyAuthenticationHandlerTests
                         TenantId = "tenant-a",
                         Claims = new Dictionary<string, string>
                         {
+                            [System.Security.Claims.ClaimTypes.NameIdentifier] = "integration:partner-a",
+                            ["sub"] = "integration:partner-a",
+                            ["tenant_id"] = "tenant-a",
                             ["scope"] = "agent.read conversation.write"
                         },
                         Audience = ["openagent-api"]

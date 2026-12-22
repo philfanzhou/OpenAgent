@@ -170,6 +170,36 @@ public class AgentExecutorAttachmentAuditTests
     }
 
     [Fact]
+    public async Task ExecuteAsync_AgentBoundRequest_RecordsIdentityWithoutReadingOrPublishingContent()
+    {
+        AgentUserContext bound = new()
+        {
+            TenantId = User.TenantId,
+            UserId = User.UserId,
+            Claims = new Dictionary<string, string> { ["oa.agent"] = "test-agent" }
+        };
+        FakeFileService files = new();
+        files.Assets["image"] = Asset("image", "a.png", "image/png", 4);
+        files.Data["image"] = [1, 2, 3, 4];
+        await using var runtime = AgentExecutorUsageTests.CreateRuntime(RespondDriver(),
+            configure: services => services.AddSingleton<IFileAssetService>(files));
+        using TurnActivityListener listener = new("trace-attachments");
+        using ActivitySource source = new("OpenAgent.Engine");
+        using Activity? activity = source.StartActivity("POST /api/v1/agent/chat");
+        Assert.NotNull(activity);
+        Assert.True(activity.IsAllDataRequested);
+
+        AgentResponse response = await runtime.Executor.ExecuteAsync(RequestWithFiles("image"), bound, default);
+
+        Assert.True(response.Success);
+        Assert.Equal("trace-attachments", activity.GetTagItem(AuditAttributeNames.TraceId));
+        Assert.Null(activity.GetTagItem("langfuse.observation.input"));
+        Assert.Null(activity.GetTagItem("langfuse.observation.output"));
+        Assert.Equal(0, files.ReadCount);
+        Assert.Null(activity.GetTagItem("openagent.attachment.0"));
+    }
+
+    [Fact]
     public async Task ExecuteAsync_WithFileIds_PublishesAttachmentTagsOnTheTurnActivity()
     {
         byte[] png = [0x89, 0x50, 0x4E, 0x47];

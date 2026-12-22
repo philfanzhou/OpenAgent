@@ -6,7 +6,7 @@ using OpenAgent.Contracts.Runtime;
 namespace OpenAgent.Application.Execution.Admission;
 
 /// <summary>
-/// FIFO among eligible tenants; a saturated tenant cannot block other tenants.
+/// FIFO among waiters eligible under both tenant and account limits.
 /// 内存高压（#349，注入 <see cref="IMemoryLoadSource"/> 时启用）：即使有空闲名额，新轮次也先
 /// 进入排队等待（不拒绝、不终止在跑轮次），采样确认压力解除后由清扫任务自动放行。
 /// </summary>
@@ -148,7 +148,7 @@ internal sealed class TurnAdmission : IDisposable
         }
     }
 
-    /// <summary>按 FIFO 放行等待中的可执行轮次（容量与租户配额允许时）。</summary>
+    /// <summary>按入队顺序放行满足进程、租户和账号配额的轮次。</summary>
     private void StartEligibleLocked()
     {
         LinkedListNode<AdmissionTicket>? next = _waiting.First;
