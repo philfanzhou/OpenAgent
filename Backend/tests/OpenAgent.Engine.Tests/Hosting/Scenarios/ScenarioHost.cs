@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
@@ -29,33 +28,25 @@ using Xunit;
 
 namespace OpenAgent.Engine.Tests.Hosting;
 
+internal sealed record ScenarioOptions(
+    bool EnablePi = false,
+    bool EnableFiles = false,
+    bool EnableBash = false,
+    int TurnTimeoutSeconds = 120,
+    bool NoKeepAlive = false);
+
 /// <summary>
 /// 场景宿主：按 Program.cs 的装配与中间件顺序启动真实 Kestrel —— 真实认证（Bearer API Key）、
 /// 用户上下文、错误处理、主站端口的工具桥、OpenCode/Pi 运行时与 Agent 端点。
 /// PostgreSQL/Redis/S3 等外部依赖换成进程内存储；配置读取、授权、能力发现与执行链路均为生产实现。
 /// </summary>
-internal sealed class ScenarioHost : IAsyncDisposable
+internal sealed class ScenarioHost(
+    WebApplication application,
+    ScenarioWorld world,
+    SseToolStreamingTests.CapturingLoggerProvider logs,
+    string root) : IAsyncDisposable
 {
-    private readonly WebApplication _application;
-    private readonly SseToolStreamingTests.CapturingLoggerProvider _logs;
     private bool _ownsRoot = true;
-
-    private ScenarioHost(
-        WebApplication application,
-        ScenarioWorld world,
-        ScenarioIdentities identities,
-        ScenarioConversationStore store,
-        SseToolStreamingTests.CapturingLoggerProvider logs,
-        string root)
-    {
-        _application = application;
-        _logs = logs;
-        World = world;
-        Identities = identities;
-        Store = store;
-        Root = root;
-        Client = new HttpClient { BaseAddress = new Uri(Endpoint) };
-    }
 
     /// <summary>
     /// 模拟引擎重启：停掉当前进程宿主（运行时进程随之回收），用同一份会话存储、配置与
@@ -66,27 +57,19 @@ internal sealed class ScenarioHost : IAsyncDisposable
         ScenarioHost next = await StartAsync(options, this);
         _ownsRoot = false;
         Client.Dispose();
-        await _application.StopAsync();
-        await _application.DisposeAsync();
+        await application.StopAsync();
+        await application.DisposeAsync();
         return next;
     }
 
-    internal ScenarioWorld World { get; }
-
-    internal ScenarioIdentities Identities { get; }
-
-    internal ScenarioConversationStore Store { get; }
-
-    internal IServiceProvider Services => _application.Services;
-
-    internal HttpClient Client { get; }
-
-    /// <summary>本次宿主的临时根目录（工作区、会话状态、对象存储）。</summary>
-    internal string Root { get; }
-
-    internal string Endpoint => _application.Urls.Single();
-
-    internal IReadOnlyList<SseToolStreamingTests.CapturedLog> Logs => _logs.Logs;
+    internal ScenarioWorld World { get; } = world;
+    internal ScenarioIdentities Identities => World.Identities;
+    internal ScenarioConversationStore Store => World.Store;
+    internal IServiceProvider Services => application.Services;
+    internal string Endpoint => Client.BaseAddress!.AbsoluteUri;
+    internal HttpClient Client { get; } = new() { BaseAddress = new Uri(application.Urls.Single()) };
+    internal string Root { get; } = root;
+    internal IReadOnlyList<SseToolStreamingTests.CapturedLog> Logs => logs.Logs;
 
     /// <summary>仅记录当前测试宿主的告警及异常堆栈，避免进程级异常钩子混入其他并发测试。</summary>
     internal string Diagnostics(SseResult result) =>
@@ -134,29 +117,14 @@ internal sealed class ScenarioHost : IAsyncDisposable
     internal static async Task<ScenarioHost> StartAsync(ScenarioOptions? options = null, ScenarioHost? prior = null)
     {
         options ??= new ScenarioOptions();
-        ScenarioFactAttribute.RequirePrerequisite("OPENAGENT_TEST_OPENCODE");
-        if (options.EnablePi)
-        {
-            ScenarioFactAttribute.RequirePrerequisite("OPENAGENT_TEST_PI_ACP");
-        }
         string root = prior?.Root ?? Path.Combine(Path.GetTempPath(), "openagent-scenario-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
-        ScenarioWorld world = prior?.World ?? new ScenarioWorld()
-        {
-            Agents = new InMemoryAgentConfigRepository(),
-            Models = new InMemoryLlmConfigRepository(),
-            Mcp = new InMemoryMcpConfigRepository(),
-            Skills = new ScenarioSkillStore(),
-            FileAssets = new RecordingFileAssetRepository(),
-            Secrets = new ScenarioSecrets(),
-            Objects = new ScenarioObjectStore(Path.Combine(root, "objects")),
-            Rag = new OpenAgent.Capabilities.Rag.RagRegistry()
-        };
+        ScenarioWorld world = prior?.World ?? new ScenarioWorld(root);
         Dictionary<string, string?> settings = new(StringComparer.OrdinalIgnoreCase)
         {
             ["Authentication:Mode"] = "Basic",
             ["Authentication:EnableApiKey"] = "true",
-            ["OpenCode:Executable"] = Environment.GetEnvironmentVariable("OPENAGENT_TEST_OPENCODE"),
+            ["OpenCode:Executable"] = ScenarioFactAttribute.Executable("OPENAGENT_TEST_OPENCODE"),
             ["OpenCode:WorkspaceRoot"] = Path.Combine(root, "workspaces"),
             ["OpenCode:SessionStateRoot"] = Path.Combine(root, "sessions"),
             ["OpenCode:TurnTimeoutSeconds"] = options.TurnTimeoutSeconds.ToString(),
@@ -165,26 +133,21 @@ internal sealed class ScenarioHost : IAsyncDisposable
             ["FileAssets:Enabled"] = options.EnableFiles ? "true" : "false",
             ["LocalDevelopment:FileStorageRoot"] = Path.Combine(root, "objects")
         };
-        for (int index = 0; index < options.NativeTools.Count; index++)
+        if (options.EnableBash)
         {
-            settings[$"OpenCode:AllowedNativeTools:{index}"] = options.NativeTools[index];
+            settings["OpenCode:AllowedNativeTools:0"] = "bash";
         }
         if (options.EnablePi)
         {
             settings["Pi:Enabled"] = "true";
-            settings["Pi:Executable"] = Environment.GetEnvironmentVariable("OPENAGENT_TEST_PI_ACP");
+            settings["Pi:Executable"] = ScenarioFactAttribute.Executable("OPENAGENT_TEST_PI_ACP");
             settings["Pi:AllowedTenants:0"] = ScenarioWorld.TenantA;
-        }
-        foreach ((string key, string? value) in options.Settings)
-        {
-            settings[key] = value;
         }
 
         WebApplicationBuilder builder = WebApplication.CreateBuilder(new WebApplicationOptions
         {
             EnvironmentName = Environments.Production
         });
-        builder.WebHost.UseKestrel().UseUrls("http://127.0.0.1:0");
         builder.WebHost.ConfigureKestrel(context => context.Limits.MaxRequestBodySize = 256L * 1024 * 1024);
         builder.Logging.ClearProviders();
         SseToolStreamingTests.CapturingLoggerProvider logs = new();
@@ -200,8 +163,7 @@ internal sealed class ScenarioHost : IAsyncDisposable
             host.EnableCors = false;
         });
         // 身份与密钥解析器在认证/配置之前登记：ApiKeyAuthenticationHandler 与 MCP 凭据解析均从容器取得。
-        ScenarioIdentities identities = prior?.Identities ?? new ScenarioIdentities();
-        builder.Services.AddSingleton<IThirdPartyApiKeyIdentityResolver>(identities);
+        builder.Services.AddSingleton<IThirdPartyApiKeyIdentityResolver>(world.Identities);
         builder.Services.RemoveAll<IAgentSecretResolver>();
         builder.Services.AddSingleton<IAgentSecretResolver>(world.Secrets);
         builder.Services.AddEngineExecution(configuration);
@@ -214,7 +176,6 @@ internal sealed class ScenarioHost : IAsyncDisposable
         builder.Services.AddSingleton<ILlmConfigProvider>(configs);
         builder.Services.AddSingleton<IAgentConfigRepository>(world.Agents);
         builder.Services.AddSingleton<ILlmConfigRepository>(world.Models);
-        builder.Services.AddSingleton(world.Mcp);
         builder.Services.AddSingleton<IMcpConfigRepository>(world.Mcp);
         Mock<IRoleAccessStore> roles = new(MockBehavior.Strict);
         roles.Setup(store => store.FindDeniedAgentsAsync(It.IsAny<string>(), It.IsAny<SsoIdentity?>(),
@@ -230,9 +191,7 @@ internal sealed class ScenarioHost : IAsyncDisposable
         builder.Services.AddSingleton<IFileShareRepository>(new RecordingFileShareRepository());
         builder.Services.RemoveAll<IConversationStore>();
         // 当前用户上下文沿用生产注册（Scoped HttpCurrentUserContext）；会话存储换成进程内实现。
-        ScenarioConversationStore store = prior?.Store ?? new ScenarioConversationStore();
-        builder.Services.AddSingleton(store);
-        builder.Services.AddSingleton<IConversationStore>(store);
+        builder.Services.AddSingleton<IConversationStore>(world.Store);
         builder.Services.AddSingleton<ShutdownService>();
         builder.Services.AddEngineStreaming();
 
@@ -246,7 +205,7 @@ internal sealed class ScenarioHost : IAsyncDisposable
             world.SeedAgent(ScenarioWorld.TenantB, "default", _ => { });
         }
         await application.StartAsync();
-        return new ScenarioHost(application, world, identities, store, logs, root);
+        return new ScenarioHost(application, world, logs, root);
     }
 
     /// <summary>构造带调用方凭据的请求；who 为 null 表示匿名请求。</summary>
@@ -261,13 +220,9 @@ internal sealed class ScenarioHost : IAsyncDisposable
     }
 
     internal async Task<HttpResponseMessage> SendAsync(
-        ScenarioIdentity? who, HttpMethod method, string path, object? body = null)
+        ScenarioIdentity? who, HttpMethod method, string path)
     {
         using HttpRequestMessage request = CreateRequest(who, method, path);
-        if (body is not null)
-        {
-            request.Content = JsonContent.Create(body);
-        }
         return await Client.SendAsync(request);
     }
 
@@ -285,13 +240,11 @@ internal sealed class ScenarioHost : IAsyncDisposable
         string message,
         string? llmProfileId = null,
         string? runtimeId = null,
-        string? agentId = null,
         IReadOnlyList<string>? fileIds = null)
     {
         Dictionary<string, object> context = new();
         if (llmProfileId is not null) context[ChatRequestContext.LlmProfileIdKey] = llmProfileId;
         if (runtimeId is not null) context[ChatRequestContext.RuntimeIdKey] = runtimeId;
-        if (agentId is not null) context[ChatRequestContext.AgentIdKey] = agentId;
         HttpRequestMessage request = CreateRequest(who, HttpMethod.Post, "/api/v1/agent/chat/stream");
         request.Headers.Add("X-Conversation-Id", conversationId);
         request.Content = JsonContent.Create(new ChatRequest
@@ -308,17 +261,16 @@ internal sealed class ScenarioHost : IAsyncDisposable
         string message,
         string? llmProfileId = null,
         string? runtimeId = null,
-        string? agentId = null,
         IReadOnlyList<string>? fileIds = null)
     {
-        using HttpRequestMessage request = ChatRequest(who, conversationId, message, llmProfileId, runtimeId, agentId, fileIds);
+        using HttpRequestMessage request = ChatRequest(who, conversationId, message, llmProfileId, runtimeId, fileIds);
         using HttpResponseMessage response = await Client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
         string body = await response.Content.ReadAsStringAsync();
         return new SseResult(response.StatusCode, body, SseToolStreamingTests.StreamingHost.ParseSse(body));
     }
 
     /// <summary>直接读取已持久化的会话记录（不限用户），供跨租户断言使用。</summary>
-    internal OpenAgent.Contracts.Conversation.ConversationRecord? RecordAsync(string tenantId, string conversationId) =>
+    internal ConversationRecord? FindRecord(string tenantId, string conversationId) =>
         Store.Peek(tenantId, conversationId);
 
     /// <summary>上传一个文件（multipart，单文件），返回响应 JSON。</summary>
@@ -338,7 +290,7 @@ internal sealed class ScenarioHost : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         Client.Dispose();
-        await _application.DisposeAsync();
+        await application.DisposeAsync();
         if (!_ownsRoot)
         {
             return;

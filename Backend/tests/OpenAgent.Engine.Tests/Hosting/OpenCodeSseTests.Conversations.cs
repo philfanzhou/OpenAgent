@@ -5,15 +5,12 @@ using Microsoft.Extensions.DependencyInjection;
 using OpenAgent.Runtime.OpenCode;
 using OpenAgent.Contracts.Conversation;
 using Xunit;
-using static OpenAgent.Engine.Tests.Hosting.ScenarioFactAttribute;
 
 namespace OpenAgent.Engine.Tests.Hosting;
 
 /// <summary>会话场景：多轮续聊、重启恢复、取消、并发、标题、进程回收与 Pi 切换。</summary>
 public sealed partial class OpenCodeSseTests
 {
-    private const string Session = "session";
-
     /// <summary>按用户消息里的标记回复对应答案；并记录每次请求的原文。</summary>
     private static Func<ModelCall, Task> EchoByMarker(List<string> prompts) => call =>
     {
@@ -24,14 +21,13 @@ public sealed partial class OpenCodeSseTests
     };
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Session)]
-    [Trait(IdTrait, "CONV-01")]
+    [Trait("TestCategory", "session"), Trait("Scenario", "CONV-01")]
     public async Task Scenario_Conversation_MultiTurnChatKeepsHistoryAndRuntimeTitle()
     {
         List<string> prompts = [];
         await using ScenarioModel model = await ScenarioModel.StartAsync(EchoByMarker(prompts));
         await using ScenarioHost host = await StartScenarioHostAsync(model);
-        ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
+        ScenarioIdentity member = Grant(host, "member");
         const string conversationId = "conv-multi";
 
         SseResult first = await host.StreamAsync(member, conversationId, "FIRST question");
@@ -41,7 +37,7 @@ public sealed partial class OpenCodeSseTests
         Assert.All(new[] { first, second, third }, result => AssertCompleted(result, host));
         string[] answers = ["answer-first", "answer-second", "answer-third"];
         Assert.Equal(answers, new[] { first.Text, second.Text, third.Text });
-        ConversationRecord record = host.RecordAsync(ScenarioWorld.TenantA, conversationId)!;
+        ConversationRecord record = host.FindRecord(ScenarioWorld.TenantA, conversationId)!;
         Assert.Equal(ConversationStatus.Completed, record.Status);
         string[] transcript =
         [
@@ -60,18 +56,17 @@ public sealed partial class OpenCodeSseTests
         // 运行时在后台生成的会话标题经 title_updated 下发并写入会话。
         Assert.Contains("title_updated", first.Events);
         Assert.Equal("Local test", record.Title);
-        Assert.Equal("Local test", host.RecordAsync(ScenarioWorld.TenantA, conversationId)!.Title);
+        Assert.Equal("Local test", host.FindRecord(ScenarioWorld.TenantA, conversationId)!.Title);
     }
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Session)]
-    [Trait(IdTrait, "CONV-02")]
+    [Trait("TestCategory", "session"), Trait("Scenario", "CONV-02")]
     public async Task Scenario_Conversation_HistorySurvivesAnEngineRestart()
     {
         List<string> prompts = [];
         await using ScenarioModel model = await ScenarioModel.StartAsync(EchoByMarker(prompts));
         ScenarioHost host = await StartScenarioHostAsync(model);
-        ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
+        ScenarioIdentity member = Grant(host, "member");
         AssertCompleted(await host.StreamAsync(member, "conv-restart", "FIRST question before restart"), host);
         string firstEndpoint = host.Endpoint;
 
@@ -87,21 +82,20 @@ public sealed partial class OpenCodeSseTests
             Assert.Equal("answer-second", second.Text);
             Assert.Contains("FIRST question before restart", prompts[1], StringComparison.Ordinal);
             Assert.Contains("answer-first", prompts[1], StringComparison.Ordinal);
-            ConversationRecord record = host.RecordAsync(ScenarioWorld.TenantA, "conv-restart")!;
+            ConversationRecord record = host.FindRecord(ScenarioWorld.TenantA, "conv-restart")!;
             Assert.Equal(4, record.Messages.Count);
             Assert.Equal(ConversationStatus.Completed, record.Status);
         }
     }
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Session)]
-    [Trait(IdTrait, "CONV-03")]
+    [Trait("TestCategory", "session"), Trait("Scenario", "CONV-03")]
     public async Task Scenario_Conversation_DetailAndReconnectEndpointsServeThePersistedConversation()
     {
         await using ScenarioModel model = await ScenarioModel.StartAsync(ScenarioScripts.Saying("stored-answer"));
         await using ScenarioHost host = await StartScenarioHostAsync(model);
-        ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
-        ScenarioIdentity eve = Grant(host, "eve", ScenarioIdentity.FullScopes);
+        ScenarioIdentity member = Grant(host, "member");
+        ScenarioIdentity eve = Grant(host, "eve");
         AssertCompleted(await host.StreamAsync(member, "conv-detail", "detail question with keyword pineapple"), host);
 
         JsonElement detail = await host.GetJsonAsync(member, "/api/v1/agent/conversations/conv-detail");
@@ -127,8 +121,7 @@ public sealed partial class OpenCodeSseTests
     }
 
     [ScenarioTheory]
-    [Trait(CategoryTrait, Session)]
-    [Trait(IdTrait, "CONV-07")]
+    [Trait("TestCategory", "session"), Trait("Scenario", "CONV-07")]
     [InlineData(true)]
     [InlineData(false)]
     public async Task Scenario_Conversation_ProcessIsRecycledAfterTheTurnUnlessKeptAlive(bool noKeepAlive)
@@ -138,9 +131,8 @@ public sealed partial class OpenCodeSseTests
         ScenarioHost host = await ScenarioHost.StartAsync(options);
         await using (host)
         {
-            host.World.AddModel(model.Profile(ScenarioWorld.TenantA, "default-model"));
-            host.World.SeedAgent(ScenarioWorld.TenantA, "default", config => config.OpenCode.DefaultLlmProfileId = "default-model");
-            ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
+            host.World.SetDefaultModel(model, ScenarioWorld.TenantA);
+            ScenarioIdentity member = Grant(host, "member");
 
             AssertCompleted(await host.StreamAsync(member, "conv-recycle", "CONV-07"), host);
 
@@ -158,14 +150,13 @@ public sealed partial class OpenCodeSseTests
     }
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Session)]
-    [Trait(IdTrait, "CONV-11")]
+    [Trait("TestCategory", "session"), Trait("Scenario", "CONV-11")]
     public async Task Scenario_Conversation_DeleteRemovesTheConversationForItsOwnerOnly()
     {
         await using ScenarioModel model = await ScenarioModel.StartAsync(ScenarioScripts.Saying("turn-done"));
         await using ScenarioHost host = await StartScenarioHostAsync(model);
-        ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
-        ScenarioIdentity eve = Grant(host, "eve", ScenarioIdentity.FullScopes);
+        ScenarioIdentity member = Grant(host, "member");
+        ScenarioIdentity eve = Grant(host, "eve");
         ScenarioIdentity mallory = Grant(host, "mallory", ScenarioIdentity.FullScopes, ScenarioWorld.TenantB);
         AssertCompleted(await host.StreamAsync(member, "conv-delete", "CONV-11"), host);
 
@@ -183,12 +174,11 @@ public sealed partial class OpenCodeSseTests
         Assert.Equal(HttpStatusCode.NotFound, gone.StatusCode);
         Assert.Empty(list.EnumerateArray());
         // 软删除：数据保留给审计，但不再对用户可见。
-        Assert.True(host.RecordAsync(ScenarioWorld.TenantA, "conv-delete")!.IsDeletedByUser);
+        Assert.True(host.FindRecord(ScenarioWorld.TenantA, "conv-delete")!.IsDeletedByUser);
     }
 
-    [PiScenarioFact]
-    [Trait(CategoryTrait, Session)]
-    [Trait(IdTrait, "CONV-08")]
+    [ScenarioFact(requiresPi: true)]
+    [Trait("TestCategory", "session"), Trait("Scenario", "CONV-08")]
     public async Task Scenario_Conversation_PiRuntimeRunsPlatformToolsThroughTheBridgeAndKeepsHistory()
     {
         async Task Respond(ModelCall call)
@@ -212,14 +202,12 @@ public sealed partial class OpenCodeSseTests
             await call.TextAsync("opencode-answer");
         }
         await using ScenarioModel model = await ScenarioModel.StartAsync(Respond);
-        ScenarioHost host = await ScenarioHost.StartAsync(new ScenarioOptions { EnablePi = true });
+        ScenarioHost host = await ScenarioHost.StartAsync(new(EnablePi: true));
         await using (host)
         {
-            host.World.AddModel(model.Profile(ScenarioWorld.TenantA, "default-model"));
-            host.World.SeedAgent(ScenarioWorld.TenantA, "default", config => config.OpenCode.DefaultLlmProfileId = "default-model");
-            host.World.AddModel(model.Profile(ScenarioWorld.TenantB, "default-model"));
-            host.World.SeedAgent(ScenarioWorld.TenantB, "default", config => config.OpenCode.DefaultLlmProfileId = "default-model");
-            ScenarioIdentity alice = Grant(host, "alice", ScenarioIdentity.FullScopes);
+            host.World.SetDefaultModel(model, ScenarioWorld.TenantA);
+            host.World.SetDefaultModel(model, ScenarioWorld.TenantB);
+            ScenarioIdentity alice = Grant(host, "alice");
             ScenarioIdentity bob = Grant(host, "bob", ScenarioIdentity.FullScopes, ScenarioWorld.TenantB);
             string runtimeId = OpenAgent.Contracts.Configuration.RuntimeProfile.PiId;
 
@@ -236,7 +224,7 @@ public sealed partial class OpenCodeSseTests
             Assert.Equal(2, pi.All("tool_result").ToArray().Length);
             Assert.Contains("tenant-a", pi.All("tool_result")[1].GetProperty("content").GetString());
             Assert.Equal("pi-tool-done", pi.Text);
-            ConversationRecord record = host.RecordAsync(ScenarioWorld.TenantA, "conv-pi")!;
+            ConversationRecord record = host.FindRecord(ScenarioWorld.TenantA, "conv-pi")!;
             // Pi 的每次模型步骤各落一条 assistant 消息：两次工具调用步骤正文为空，最后一步是回答。
             string[] replies = ["opencode-answer", "pi-tool-done"];
             ConversationMessage[] assistants = record.Messages.Where(message => message.Role == "assistant").ToArray();
@@ -251,14 +239,13 @@ public sealed partial class OpenCodeSseTests
                 Assert.Contains("The selected runtime is unavailable.", rejected.Body, StringComparison.Ordinal);
                 Assert.Empty(rejected.Frames);
             }
-            Assert.Null(host.RecordAsync(ScenarioWorld.TenantB, "conv-pi-denied"));
-            Assert.Null(host.RecordAsync(ScenarioWorld.TenantA, "conv-runtime-unknown"));
+            Assert.Null(host.FindRecord(ScenarioWorld.TenantB, "conv-pi-denied"));
+            Assert.Null(host.FindRecord(ScenarioWorld.TenantA, "conv-runtime-unknown"));
         }
     }
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Session)]
-    [Trait(IdTrait, "CONV-13")]
+    [Trait("TestCategory", "session"), Trait("Scenario", "CONV-13")]
     public async Task Scenario_Conversation_ReconnectReplaysTheActiveRunWithoutStartingAnother()
     {
         TaskCompletionSource contentSent = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -285,7 +272,7 @@ public sealed partial class OpenCodeSseTests
         }
         await using ScenarioModel model = await ScenarioModel.StartAsync(Respond);
         await using ScenarioHost host = await StartScenarioHostAsync(model);
-        ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
+        ScenarioIdentity member = Grant(host, "member");
         Task<SseResult> original = host.StreamAsync(member, "conv-reconnect", "CONV-13");
         await contentSent.Task.WaitAsync(TimeSpan.FromSeconds(20));
 
@@ -305,6 +292,6 @@ public sealed partial class OpenCodeSseTests
         AssertCompleted(finished, host);
         Assert.Equal("streaming answer", finished.Text);
         Assert.Single(model.Requests);
-        Assert.Single(host.RecordAsync(ScenarioWorld.TenantA, "conv-reconnect")!.Messages, message => message.Role == "assistant");
+        Assert.Single(host.FindRecord(ScenarioWorld.TenantA, "conv-reconnect")!.Messages, message => message.Role == "assistant");
     }
 }

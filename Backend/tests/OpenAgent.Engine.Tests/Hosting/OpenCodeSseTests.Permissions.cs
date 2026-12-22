@@ -5,31 +5,24 @@ using Microsoft.Extensions.Logging;
 using OpenAgent.Contracts.Conversation;
 using OpenAgent.Contracts.Requests;
 using Xunit;
-using static OpenAgent.Engine.Tests.Hosting.ScenarioFactAttribute;
 
 namespace OpenAgent.Engine.Tests.Hosting;
 
 /// <summary>权限场景：真实 Claims（scope/scp/permissions）、Admin、拒绝无副作用、租户隔离与权限变化。</summary>
 public sealed partial class OpenCodeSseTests
 {
-    private const string Permission = "permission";
-
     /// <summary>登记一个带默认模型连接（本地脚本模型）的宿主。</summary>
-    private static async Task<ScenarioHost> StartScenarioHostAsync(ScenarioModel model, string tenantId = ScenarioWorld.TenantA)
+    private static async Task<ScenarioHost> StartScenarioHostAsync(
+        ScenarioModel model, string tenantId = ScenarioWorld.TenantA, ScenarioOptions? options = null)
     {
-        ScenarioHost host = await ScenarioHost.StartAsync();
-        host.World.AddModel(model.Profile(tenantId, "default-model"));
-        host.World.SeedAgent(tenantId, "default", config => config.OpenCode.DefaultLlmProfileId = "default-model");
+        ScenarioHost host = await ScenarioHost.StartAsync(options);
+        host.World.SetDefaultModel(model, tenantId);
         return host;
     }
 
-    private static ScenarioIdentity Grant(ScenarioHost host, string userId, string scopes,
+    private static ScenarioIdentity Grant(ScenarioHost host, string userId, string scopes = ScenarioIdentity.FullScopes,
         string tenantId = ScenarioWorld.TenantA, string claimType = "scope", string[]? roles = null) =>
-        host.Identities.Register(new ScenarioIdentity
-        {
-            Name = userId, TenantId = tenantId, UserId = userId, ApiKey = "key-" + userId + "-" + tenantId,
-            ScopeClaimType = claimType, Scopes = scopes, Roles = roles ?? []
-        });
+        host.Identities.Register(new(userId, tenantId, scopes, claimType, roles ?? []));
 
     /// <summary>断言流中没有 error 帧且正常收尾；失败时把原始正文与告警日志带进断言消息。</summary>
     private static void AssertCompleted(SseResult result, ScenarioHost? host = null)
@@ -44,7 +37,7 @@ public sealed partial class OpenCodeSseTests
     private static void AssertNoRuntimeSideEffects(ScenarioHost host, ScenarioModel model, string conversationId)
     {
         Assert.Empty(model.Requests);
-        Assert.Null(host.RecordAsync(ScenarioWorld.TenantA, conversationId));
+        Assert.Null(host.FindRecord(ScenarioWorld.TenantA, conversationId));
         foreach (string directory in new[] { Path.Combine(host.Root, "sessions"), Path.Combine(host.Root, "workspaces") })
         {
             Assert.True(!Directory.Exists(directory) || Directory.GetFileSystemEntries(directory).Length == 0,
@@ -53,8 +46,7 @@ public sealed partial class OpenCodeSseTests
     }
 
     [ScenarioTheory]
-    [Trait(CategoryTrait, Permission)]
-    [Trait(IdTrait, "PERM-01")]
+    [Trait("TestCategory", "permission"), Trait("Scenario", "PERM-01")]
     [InlineData("scope")]
     [InlineData("scp")]
     [InlineData("permissions")]
@@ -77,8 +69,7 @@ public sealed partial class OpenCodeSseTests
     }
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Permission)]
-    [Trait(IdTrait, "PERM-04")]
+    [Trait("TestCategory", "permission"), Trait("Scenario", "PERM-04")]
     public async Task Scenario_Permission_AdminRoleNeedsNoScopes()
     {
         await using ScenarioModel model = await ScenarioModel.StartAsync(ScenarioScripts.ProfileThenReply);
@@ -93,8 +84,7 @@ public sealed partial class OpenCodeSseTests
     }
 
     [ScenarioTheory]
-    [Trait(CategoryTrait, Permission)]
-    [Trait(IdTrait, "PERM-05")]
+    [Trait("TestCategory", "permission"), Trait("Scenario", "PERM-05")]
     [InlineData("", "")]
     [InlineData("agent.read conversation.write", "")]
     [InlineData("", "Editor")]
@@ -115,8 +105,7 @@ public sealed partial class OpenCodeSseTests
     }
 
     [ScenarioTheory]
-    [Trait(CategoryTrait, Permission)]
-    [Trait(IdTrait, "PERM-06")]
+    [Trait("TestCategory", "permission"), Trait("Scenario", "PERM-06")]
     [InlineData("agent.admin")]
     [InlineData("agent.admin mcp.use skill.use")]
     public async Task Scenario_Permission_AdminScopeGrantsEverything(string scopes)
@@ -132,8 +121,7 @@ public sealed partial class OpenCodeSseTests
     }
 
     [ScenarioTheory]
-    [Trait(CategoryTrait, Permission)]
-    [Trait(IdTrait, "PERM-07")]
+    [Trait("TestCategory", "permission"), Trait("Scenario", "PERM-07")]
     [InlineData(null)]
     [InlineData("Bearer key-unknown")]
     public async Task Scenario_Permission_AnonymousOrUnknownKeyIsUnauthorized(string? authorization)
@@ -155,13 +143,12 @@ public sealed partial class OpenCodeSseTests
     }
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Permission)]
-    [Trait(IdTrait, "PERM-08")]
+    [Trait("TestCategory", "permission"), Trait("Scenario", "PERM-08")]
     public async Task Scenario_Permission_RevokedKeyStopsFurtherRequests()
     {
         await using ScenarioModel model = await ScenarioModel.StartAsync(ScenarioScripts.Saying("first-turn-ok"));
         await using ScenarioHost host = await StartScenarioHostAsync(model);
-        ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
+        ScenarioIdentity member = Grant(host, "member");
         AssertCompleted(await host.StreamAsync(member, "perm-revoke", "PERM-08 turn 1"), host);
         Assert.Single(model.Requests);
 
@@ -170,37 +157,35 @@ public sealed partial class OpenCodeSseTests
 
         Assert.Equal(HttpStatusCode.Unauthorized, denied.StatusCode);
         Assert.Single(model.Requests);
-        Assert.Equal(1, host.RecordAsync(ScenarioWorld.TenantA, "perm-revoke")!.Messages.Count(message => message.Role == "assistant"));
+        Assert.Equal(1, host.FindRecord(ScenarioWorld.TenantA, "perm-revoke")!.Messages.Count(message => message.Role == "assistant"));
     }
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Permission)]
-    [Trait(IdTrait, "PERM-09")]
+    [Trait("TestCategory", "permission"), Trait("Scenario", "PERM-09")]
     public async Task Scenario_Permission_ScopeRevokedBetweenTurns_DeniesNextTurnAndKeepsHistory()
     {
         await using ScenarioModel model = await ScenarioModel.StartAsync(ScenarioScripts.Saying("turn-done"));
         await using ScenarioHost host = await StartScenarioHostAsync(model);
-        ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
+        ScenarioIdentity member = Grant(host, "member");
         AssertCompleted(await host.StreamAsync(member, "perm-change", "PERM-09 turn 1"), host);
-        ConversationRecord first = host.RecordAsync(ScenarioWorld.TenantA, "perm-change")!;
+        ConversationRecord first = host.FindRecord(ScenarioWorld.TenantA, "perm-change")!;
         int messages = first.Messages.Count;
         int requests = model.Requests.Count;
 
         // 收回全部 scope：同一 API Key 的下一次请求立即按新权限评估。
-        host.Identities.Replace(member with { Scopes = string.Empty });
+        host.Identities.Register(member with { Scopes = string.Empty });
         SseResult denied = await host.StreamAsync(member, "perm-change", "PERM-09 turn 2");
 
         Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
         Assert.Equal(requests, model.Requests.Count);
-        ConversationRecord after = host.RecordAsync(ScenarioWorld.TenantA, "perm-change")!;
+        ConversationRecord after = host.FindRecord(ScenarioWorld.TenantA, "perm-change")!;
         Assert.Equal(messages, after.Messages.Count);
         Assert.Equal(ConversationStatus.Completed, after.Status);
         Assert.DoesNotContain(after.Messages, message => message.Content == "PERM-09 turn 2");
     }
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Permission)]
-    [Trait(IdTrait, "PERM-10")]
+    [Trait("TestCategory", "permission"), Trait("Scenario", "PERM-10")]
     public async Task Scenario_Permission_WithoutToolUseScope_ToolsAreHiddenButChatWorks()
     {
         List<string[]> seen = [];
@@ -221,8 +206,7 @@ public sealed partial class OpenCodeSseTests
     }
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Permission)]
-    [Trait(IdTrait, "PERM-11")]
+    [Trait("TestCategory", "permission"), Trait("Scenario", "PERM-11")]
     public async Task Scenario_Permission_WithoutInvokeScope_ToolIsListedButInvocationDenied()
     {
         string[]? offered = null;
@@ -252,22 +236,20 @@ public sealed partial class OpenCodeSseTests
     }
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Permission)]
-    [Trait(IdTrait, "PERM-12")]
+    [Trait("TestCategory", "permission"), Trait("Scenario", "PERM-12")]
     public async Task Scenario_Permission_ConversationsAreIsolatedPerTenantAndUser()
     {
         await using ScenarioModel model = await ScenarioModel.StartAsync(ScenarioScripts.Saying("owner-turn-done"));
         await using ScenarioHost host = await StartScenarioHostAsync(model);
-        host.World.AddModel(model.Profile(ScenarioWorld.TenantB, "default-model"));
-        host.World.SeedAgent(ScenarioWorld.TenantB, "default", config => config.OpenCode.DefaultLlmProfileId = "default-model");
-        ScenarioIdentity alice = Grant(host, "alice", ScenarioIdentity.FullScopes);
+        host.World.SetDefaultModel(model, ScenarioWorld.TenantB);
+        ScenarioIdentity alice = Grant(host, "alice");
         ScenarioIdentity mallory = Grant(host, "mallory", ScenarioIdentity.FullScopes, ScenarioWorld.TenantB);
         AssertCompleted(await host.StreamAsync(alice, "perm-isolated", "owner private question"), host);
 
         using HttpResponseMessage detail = await host.SendAsync(mallory, HttpMethod.Get, "/api/v1/agent/conversations/perm-isolated");
         using HttpResponseMessage cancel = await host.SendAsync(mallory, HttpMethod.Post, "/api/v1/agent/conversations/perm-isolated/cancel");
         JsonElement list = await host.GetJsonAsync(mallory, "/api/v1/agent/conversations");
-        ScenarioIdentity eve = Grant(host, "eve", ScenarioIdentity.FullScopes);
+        ScenarioIdentity eve = Grant(host, "eve");
         using HttpResponseMessage sameTenant = await host.SendAsync(eve, HttpMethod.Get, "/api/v1/agent/conversations/perm-isolated");
         using HttpResponseMessage sameTenantCancel = await host.SendAsync(eve, HttpMethod.Post, "/api/v1/agent/conversations/perm-isolated/cancel");
 
@@ -277,22 +259,21 @@ public sealed partial class OpenCodeSseTests
         Assert.Equal(HttpStatusCode.Forbidden, sameTenant.StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, sameTenantCancel.StatusCode);
         Assert.DoesNotContain(list.EnumerateArray(), record => record.GetProperty("conversationId").GetString() == "perm-isolated");
-        ConversationRecord owned = host.RecordAsync(ScenarioWorld.TenantA, "perm-isolated")!;
+        ConversationRecord owned = host.FindRecord(ScenarioWorld.TenantA, "perm-isolated")!;
         Assert.Equal("alice", owned.UserId);
         Assert.Equal(ConversationStatus.Completed, owned.Status);
         Assert.Equal(2, owned.Messages.Count);
     }
 
     [ScenarioTheory]
-    [Trait(CategoryTrait, Permission)]
-    [Trait(IdTrait, "PERM-13")]
+    [Trait("TestCategory", "permission"), Trait("Scenario", "PERM-13")]
     [InlineData("tenant-b")]
     [InlineData("tenant-a, tenant-b")]
     public async Task Scenario_Permission_TenantHeaderConflictingWithTokenIsRejected(string headerTenant)
     {
         await using ScenarioModel model = await ScenarioModel.StartAsync(ScenarioScripts.Saying("must not run"));
         await using ScenarioHost host = await StartScenarioHostAsync(model);
-        ScenarioIdentity alice = Grant(host, "alice", ScenarioIdentity.FullScopes);
+        ScenarioIdentity alice = Grant(host, "alice");
         using HttpRequestMessage request = host.CreateRequest(alice, HttpMethod.Get, "/api/v1/agent/conversations");
         request.Headers.TryAddWithoutValidation("X-Tenant-Id", headerTenant);
 
@@ -303,8 +284,7 @@ public sealed partial class OpenCodeSseTests
     }
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Permission)]
-    [Trait(IdTrait, "PERM-14")]
+    [Trait("TestCategory", "permission"), Trait("Scenario", "PERM-14")]
     public async Task Scenario_Permission_SameConversationIdInTwoTenants_NeverSharesRecordOrRuntimeContext()
     {
         List<string> prompts = [];
@@ -314,9 +294,8 @@ public sealed partial class OpenCodeSseTests
             return call.TextAsync("tenant-reply");
         });
         await using ScenarioHost host = await StartScenarioHostAsync(model);
-        host.World.AddModel(model.Profile(ScenarioWorld.TenantB, "default-model"));
-        host.World.SeedAgent(ScenarioWorld.TenantB, "default", config => config.OpenCode.DefaultLlmProfileId = "default-model");
-        ScenarioIdentity alice = Grant(host, "alice", ScenarioIdentity.FullScopes);
+        host.World.SetDefaultModel(model, ScenarioWorld.TenantB);
+        ScenarioIdentity alice = Grant(host, "alice");
         ScenarioIdentity bob = Grant(host, "bob", ScenarioIdentity.FullScopes, ScenarioWorld.TenantB);
         const string conversationId = "shared-id";
 
@@ -325,8 +304,8 @@ public sealed partial class OpenCodeSseTests
         AssertCompleted(await host.StreamAsync(alice, conversationId, "ALICE-PRIVATE-MARKER second"), host);
         AssertCompleted(await host.StreamAsync(bob, conversationId, "BOB-PRIVATE-MARKER second"), host);
 
-        ConversationRecord aliceRecord = host.RecordAsync(ScenarioWorld.TenantA, conversationId)!;
-        ConversationRecord bobRecord = host.RecordAsync(ScenarioWorld.TenantB, conversationId)!;
+        ConversationRecord aliceRecord = host.FindRecord(ScenarioWorld.TenantA, conversationId)!;
+        ConversationRecord bobRecord = host.FindRecord(ScenarioWorld.TenantB, conversationId)!;
         Assert.Equal("alice", aliceRecord.UserId);
         Assert.Equal("bob", bobRecord.UserId);
         Assert.Equal(4, aliceRecord.Messages.Count);
@@ -339,13 +318,12 @@ public sealed partial class OpenCodeSseTests
     }
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Permission)]
-    [Trait(IdTrait, "PERM-17")]
+    [Trait("TestCategory", "permission"), Trait("Scenario", "PERM-17")]
     public async Task Scenario_Permission_DirectRequestCannotForgeInternalContract()
     {
         await using ScenarioModel model = await ScenarioModel.StartAsync(ScenarioScripts.Saying("must not run"));
         await using ScenarioHost host = await StartScenarioHostAsync(model);
-        ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
+        ScenarioIdentity member = Grant(host, "member");
         using HttpRequestMessage request = host.ChatRequest(member, "perm-contract", "PERM-17");
         request.Headers.Add("X-OpenAgent-Contract", "1");
 

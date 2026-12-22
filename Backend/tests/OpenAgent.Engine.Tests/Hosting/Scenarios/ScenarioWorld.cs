@@ -1,6 +1,6 @@
 using OpenAgent.Capabilities.Tests.TestDoubles;
 using OpenAgent.Contracts.Capabilities;
-using OpenAgent.Engine.Abstractions;
+using Microsoft.Extensions.Configuration;
 using OpenAgent.Engine.Config;
 using OpenAgent.Engine.Tests.TestDoubles;
 using OpenAgent.Contracts.Configuration;
@@ -8,23 +8,18 @@ using OpenAgent.Contracts.Configuration;
 namespace OpenAgent.Engine.Tests.Hosting;
 
 /// <summary>场景宿主内的租户配置面：均由进程内存储承载，经平台真实配置服务读取。</summary>
-internal sealed class ScenarioWorld
+internal sealed class ScenarioWorld(string root)
 {
-    internal required InMemoryAgentConfigRepository Agents { get; init; }
-
-    internal required InMemoryLlmConfigRepository Models { get; init; }
-
-    internal required InMemoryMcpConfigRepository Mcp { get; init; }
-
-    internal required ScenarioSkillStore Skills { get; init; }
-
-    internal required RecordingFileAssetRepository FileAssets { get; init; }
-
-    internal required ScenarioSecrets Secrets { get; init; }
-
-    internal required ScenarioObjectStore Objects { get; init; }
-
-    internal required IRagRegistry Rag { get; init; }
+    internal ScenarioIdentities Identities { get; } = new();
+    internal ScenarioConversationStore Store { get; } = new();
+    internal InMemoryAgentConfigRepository Agents { get; } = new();
+    internal InMemoryLlmConfigRepository Models { get; } = new();
+    internal InMemoryMcpConfigRepository Mcp { get; } = new();
+    internal InMemorySkillCatalogStore Skills { get; } = new();
+    internal RecordingFileAssetRepository FileAssets { get; } = new();
+    internal ConfigurationSecretResolver Secrets { get; } = new(new ConfigurationBuilder().Build());
+    internal ScenarioObjectStore Objects { get; } = new(Path.Combine(root, "objects"));
+    internal IRagRegistry Rag { get; } = new OpenAgent.Capabilities.Rag.RagRegistry();
 
     internal const string TenantA = "tenant-a";
 
@@ -40,29 +35,21 @@ internal sealed class ScenarioWorld
         });
     }
 
-    /// <summary>登记一条租户模型连接（指向本地脚本模型）。</summary>
-    internal void AddModel(LlmProviderProfile profile) =>
-        Models.UpsertAsync(profile.TenantId, profile.Id, profile).GetAwaiter().GetResult();
-
-    /// <summary>
-    /// 登记外部 MCP server：凭据以 v1. 引用保存，由平台按租户解析后经 X-API-Key 请求头送达 server。
-    /// headerValue 为 null 时不带凭据。
-    /// </summary>
-    internal McpServerConfig AddMcpServer(
-        string tenantId, string name, string url, string headerName = "X-API-Key", string? headerValue = "member",
-        string[]? disabledTools = null)
+    internal void SetDefaultModel(ScenarioModel model, string tenantId)
     {
-        McpServerConfig server = new()
+        Models.Seed(model.Profile(tenantId, "default-model"));
+        SeedAgent(tenantId, "default", config => config.OpenCode.DefaultLlmProfileId = "default-model");
+    }
+
+    internal async Task AddMcpServerAsync(
+        string tenantId, string name, string url, string headerValue, string[]? disabledTools = null)
+    {
+        Mcp.Seed(tenantId, new McpServerConfig
         {
             Name = name, Url = url, Type = McpServerType.Http, TenantId = tenantId, AgentIds = [],
-            DisabledTools = disabledTools ?? []
-        };
-        if (headerValue is not null)
-        {
-            server.TokenHeader = headerName;
-            server.Token = Secrets.Protect(tenantId, headerValue);
-        }
-        Mcp.SaveAsync(tenantId, server).GetAwaiter().GetResult();
-        return server;
+            DisabledTools = disabledTools ?? [],
+            TokenHeader = "X-API-Key",
+            Token = await Secrets.ProtectAsync(tenantId, headerValue)
+        });
     }
 }

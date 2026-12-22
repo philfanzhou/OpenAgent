@@ -6,7 +6,6 @@ using OpenAgent.Contracts.Capabilities;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Conversation;
 using Xunit;
-using static OpenAgent.Engine.Tests.Hosting.ScenarioFactAttribute;
 
 namespace OpenAgent.Engine.Tests.Hosting;
 
@@ -16,8 +15,6 @@ namespace OpenAgent.Engine.Tests.Hosting;
 /// </summary>
 public sealed partial class OpenCodeSseTests
 {
-    private const string Combined = "combined";
-
     /// <summary>
     /// 报表 Skill 的执行脚本（模型台词）：订单与政策文本原样交给 Skill 附带的 Python 脚本，
     /// 佣金由脚本计算并写成 CSV，再经平台发布。模型与测试都不做任何算术。
@@ -61,26 +58,21 @@ public sealed partial class OpenCodeSseTests
 
     private static async Task<ScenarioHost> StartReportHostAsync(ScenarioModel model, ScenarioMcpServer orders, ScenarioVectorStore store)
     {
-        ScenarioHost host = await ScenarioHost.StartAsync(new ScenarioOptions { NativeTools = ["bash"], EnableFiles = true });
+        ScenarioHost host = await ScenarioHost.StartAsync(new(EnableBash: true, EnableFiles: true));
         foreach (string tenantId in new[] { ScenarioWorld.TenantA, ScenarioWorld.TenantB })
         {
-            host.World.AddModel(model.Profile(tenantId, "default-model"));
-            host.World.SeedAgent(tenantId, "default", config =>
-            {
-                config.OpenCode.DefaultLlmProfileId = "default-model";
-                config.Rag = new RagConfig { Enabled = true, Instances = [QdrantInstance(store)] };
-            });
-            host.World.AddMcpServer(tenantId, "orders", orders.Endpoint, headerValue: TenantCredential(tenantId));
+            host.World.Models.Seed(model.Profile(tenantId, "default-model"));
+            EnableKnowledgeBase(host, tenantId, QdrantInstance(store));
+            await host.World.AddMcpServerAsync(tenantId, "orders", orders.Endpoint, headerValue: TenantCredential(tenantId));
             await ScenarioSkills.UploadAsync(host, tenantId, "author-" + tenantId, ScenarioSkills.ReportPackage());
         }
         return host;
     }
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Combined)]
-    [Trait(IdTrait, "COMBO-01")]
-    [Trait(IdTrait, "COMBO-02")]
-    [Trait(IdTrait, "COMBO-04")]
+    [Trait("TestCategory", "combined"), Trait("Scenario", "COMBO-01")]
+    [Trait("Scenario", "COMBO-02")]
+    [Trait("Scenario", "COMBO-04")]
     public async Task Scenario_Combined_CommissionReportIsComputedDownloadedAndIsolatedPerTenant()
     {
         await using ScenarioMcpServer orders = await ScenarioMcpServer.StartAsync();
@@ -89,7 +81,7 @@ public sealed partial class OpenCodeSseTests
         string python = Environment.GetEnvironmentVariable("OPENAGENT_TEST_PYTHON") ?? "python3";
         await using ScenarioModel model = await ScenarioModel.StartAsync(call => RunReportSkillAsync(call, python));
         await using ScenarioHost host = await StartReportHostAsync(model, orders, store);
-        ScenarioIdentity alice = Grant(host, "alice", ScenarioIdentity.FullScopes);
+        ScenarioIdentity alice = Grant(host, "alice");
         ScenarioIdentity bob = Grant(host, "bob", ScenarioIdentity.FullScopes, ScenarioWorld.TenantB);
         const string conversationA = "combo-report-a";
         const string conversationB = "combo-report-b";
@@ -101,9 +93,9 @@ public sealed partial class OpenCodeSseTests
         AssertCompleted(reportB, host);
         Assert.Equal("report-ready", reportA.Text);
         Assert.Equal("report-ready", reportB.Text);
-        string fileIdA = Assert.Single(host.RecordAsync(ScenarioWorld.TenantA, conversationA)!.Messages
+        string fileIdA = Assert.Single(host.FindRecord(ScenarioWorld.TenantA, conversationA)!.Messages
             .Last(message => message.Role == "assistant").FileIds);
-        string fileIdB = Assert.Single(host.RecordAsync(ScenarioWorld.TenantB, conversationB)!.Messages
+        string fileIdB = Assert.Single(host.FindRecord(ScenarioWorld.TenantB, conversationB)!.Messages
             .Last(message => message.Role == "assistant").FileIds);
         Assert.NotEqual(fileIdA, fileIdB);
 
@@ -155,8 +147,7 @@ public sealed partial class OpenCodeSseTests
     }
 
     [ScenarioTheory]
-    [Trait(CategoryTrait, Combined)]
-    [Trait(IdTrait, "COMBO-08")]
+    [Trait("TestCategory", "combined"), Trait("Scenario", "COMBO-08")]
     [InlineData("Sales commission policy for tenant-a: the commission rate is 7% this quarter.", "TOTAL,,0.07,420.00")]
     [InlineData("No commission rate has been set.", null)]
     public async Task Scenario_Combined_UploadedPolicyFeedsTheKnowledgeBaseAndThenTheReport(string policy, string? expectedTotal)
@@ -169,7 +160,7 @@ public sealed partial class OpenCodeSseTests
                 ? call.TextAsync("attached")
                 : RunReportSkillAsync(call, python));
         await using ScenarioHost host = await StartReportHostAsync(model, orders, store);
-        ScenarioIdentity alice = Grant(host, "alice", ScenarioIdentity.FullScopes);
+        ScenarioIdentity alice = Grant(host, "alice");
         JsonElement uploaded = await host.UploadAsync(alice, "policy.txt", "text/plain", System.Text.Encoding.UTF8.GetBytes(policy));
 
         // 知识库起初是空的：先经真实 RagService 把上传文件的内容写入，再让报表流程使用它。
@@ -193,7 +184,7 @@ public sealed partial class OpenCodeSseTests
         AssertCompleted(report, host);
         Assert.Equal(PolicyCollection + ":1", Assert.Single(store.Writes));
         Assert.Single(store.Searches);
-        var outputs = host.RecordAsync(ScenarioWorld.TenantA, "combo-policy-file")!.Messages
+        var outputs = host.FindRecord(ScenarioWorld.TenantA, "combo-policy-file")!.Messages
             .Last(message => message.Role == "assistant").FileIds;
         if (expectedTotal is null)
         {
@@ -209,8 +200,7 @@ public sealed partial class OpenCodeSseTests
     }
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Combined)]
-    [Trait(IdTrait, "COMBO-03")]
+    [Trait("TestCategory", "combined"), Trait("Scenario", "COMBO-03")]
     public async Task Scenario_Combined_SkillInstructionsDriveExternalToolCalls()
     {
         await using ScenarioMcpServer orders = await ScenarioMcpServer.StartAsync();
@@ -234,9 +224,9 @@ public sealed partial class OpenCodeSseTests
         }
         await using ScenarioModel model = await ScenarioModel.StartAsync(Respond);
         await using ScenarioHost host = await StartScenarioHostAsync(model);
-        host.World.AddMcpServer(ScenarioWorld.TenantA, "orders", orders.Endpoint, headerValue: "member-a");
+        await host.World.AddMcpServerAsync(ScenarioWorld.TenantA, "orders", orders.Endpoint, headerValue: "member-a");
         await ScenarioSkills.UploadAsync(host, ScenarioWorld.TenantA, "author", ScenarioSkills.ReportPackage());
-        ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
+        ScenarioIdentity member = Grant(host, "member");
 
         SseResult result = await host.StreamAsync(member, "combo-skill-mcp", "按报表 Skill 查 Carol 的订单");
 
@@ -248,8 +238,7 @@ public sealed partial class OpenCodeSseTests
     }
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Combined)]
-    [Trait(IdTrait, "COMBO-05")]
+    [Trait("TestCategory", "combined"), Trait("Scenario", "COMBO-05")]
     public async Task Scenario_Combined_UploadedFileStaysReadableAfterSwitchingTheModel()
     {
         const string content = "Q3 revenue was 42 million.\n";
@@ -275,8 +264,8 @@ public sealed partial class OpenCodeSseTests
         await using ScenarioModel model = await ScenarioModel.StartAsync(Respond);
         await using ScenarioModel other = await ScenarioModel.StartAsync(Respond);
         await using ScenarioHost host = await StartFileHostAsync(model);
-        host.World.AddModel(other.Profile(ScenarioWorld.TenantA, "profile-b", "fixture-b"));
-        ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
+        host.World.Models.Seed(other.Profile(ScenarioWorld.TenantA, "profile-b", "fixture-b"));
+        ScenarioIdentity member = Grant(host, "member");
         JsonElement uploaded = await host.UploadAsync(member, "revenue.txt", "text/plain", System.Text.Encoding.UTF8.GetBytes(content));
         string fileId = uploaded.GetProperty("fileId").GetString()!;
 
@@ -291,8 +280,7 @@ public sealed partial class OpenCodeSseTests
     }
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Combined)]
-    [Trait(IdTrait, "COMBO-06")]
+    [Trait("TestCategory", "combined"), Trait("Scenario", "COMBO-06")]
     public async Task Scenario_Combined_RevokingScopesMidWayRemovesOnlyTheAffectedCapabilities()
     {
         await using ScenarioMcpServer orders = await ScenarioMcpServer.StartAsync();
@@ -319,12 +307,12 @@ public sealed partial class OpenCodeSseTests
         }
         await using ScenarioModel model = await ScenarioModel.StartAsync(Respond);
         await using ScenarioHost host = await StartReportHostAsync(model, orders, store);
-        ScenarioIdentity alice = Grant(host, "alice", ScenarioIdentity.FullScopes);
+        ScenarioIdentity alice = Grant(host, "alice");
         AssertCompleted(await host.StreamAsync(alice, "combo-revocation-1", "生成佣金报表"), host);
         int filesBefore = host.World.FileAssets.Assets.Count;
 
         // 收回 MCP 与 Skill 的 scope：下一轮外部订单工具和报表 Skill 都不再下发，知识库照常可用。
-        host.Identities.Replace(alice with
+        host.Identities.Register(alice with
         {
             Scopes = "agent.execute model.invoke tool.use function.use tool.invoke function.invoke"
         });
@@ -337,12 +325,11 @@ public sealed partial class OpenCodeSseTests
         Assert.Single(orders.Calls);
         Assert.Contains(PolicyA, knowledgeAfterRevocation!, StringComparison.Ordinal);
         Assert.Equal(filesBefore, host.World.FileAssets.Assets.Count);
-        Assert.Empty(host.RecordAsync(ScenarioWorld.TenantA, "combo-revocation-2")!.Messages.Last(message => message.Role == "assistant").FileIds);
+        Assert.Empty(host.FindRecord(ScenarioWorld.TenantA, "combo-revocation-2")!.Messages.Last(message => message.Role == "assistant").FileIds);
     }
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Combined)]
-    [Trait(IdTrait, "COMBO-07")]
+    [Trait("TestCategory", "combined"), Trait("Scenario", "COMBO-07")]
     public async Task Scenario_Combined_DependencyFailureProducesNoReportAndTheNextTurnRecovers()
     {
         await using ScenarioMcpServer orders = await ScenarioMcpServer.StartAsync();
@@ -361,7 +348,7 @@ public sealed partial class OpenCodeSseTests
         }
         await using ScenarioModel model = await ScenarioModel.StartAsync(Respond);
         await using ScenarioHost host = await StartReportHostAsync(model, orders, store);
-        ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
+        ScenarioIdentity member = Grant(host, "member");
 
         SseResult degraded = await host.StreamAsync(member, "combo-outage", "生成佣金报表");
         SseResult recovered = await host.StreamAsync(member, "combo-recovered", "生成佣金报表");
@@ -370,19 +357,18 @@ public sealed partial class OpenCodeSseTests
         AssertCompleted(degraded, host);
         Assert.Contains("commission rate or orders are missing", shellAndPublish[0], StringComparison.Ordinal);
         Assert.Contains("error", shellAndPublish[1], StringComparison.OrdinalIgnoreCase);
-        Assert.Empty(host.RecordAsync(ScenarioWorld.TenantA, "combo-outage")!.Messages.Last(message => message.Role == "assistant").FileIds);
+        Assert.Empty(host.FindRecord(ScenarioWorld.TenantA, "combo-outage")!.Messages.Last(message => message.Role == "assistant").FileIds);
         Assert.DoesNotContain(host.World.FileAssets.References, reference => reference.StartsWith("combo-outage:", StringComparison.Ordinal));
         Assert.Contains(host.Logs, entry => entry.Category.Contains("RagService", StringComparison.Ordinal));
         AssertCompleted(recovered, host);
-        string fileId = Assert.Single(host.RecordAsync(ScenarioWorld.TenantA, "combo-recovered")!.Messages
+        string fileId = Assert.Single(host.FindRecord(ScenarioWorld.TenantA, "combo-recovered")!.Messages
             .Last(message => message.Role == "assistant").FileIds);
         (_, _, string csv) = await DownloadReportAsync(host, member, fileId, "combo-recovered");
         Assert.Equal("TOTAL,,0.05,300.00", ParseReport(csv)["TOTAL"]);
     }
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Combined)]
-    [Trait(IdTrait, "COMBO-09")]
+    [Trait("TestCategory", "combined"), Trait("Scenario", "COMBO-09")]
     public async Task Scenario_Combined_ConcurrentTenantsGetTheirOwnOrdersPoliciesAndReports()
     {
         await using ScenarioMcpServer orders = await ScenarioMcpServer.StartAsync();
@@ -391,7 +377,7 @@ public sealed partial class OpenCodeSseTests
         string python = Environment.GetEnvironmentVariable("OPENAGENT_TEST_PYTHON") ?? "python3";
         await using ScenarioModel model = await ScenarioModel.StartAsync(call => RunReportSkillAsync(call, python));
         await using ScenarioHost host = await StartReportHostAsync(model, orders, store);
-        ScenarioIdentity alice = Grant(host, "alice", ScenarioIdentity.FullScopes);
+        ScenarioIdentity alice = Grant(host, "alice");
         ScenarioIdentity bob = Grant(host, "bob", ScenarioIdentity.FullScopes, ScenarioWorld.TenantB);
 
         Task<SseResult> reportA = host.StreamAsync(alice, "combo-parallel-a", "生成佣金报表");
@@ -399,9 +385,9 @@ public sealed partial class OpenCodeSseTests
         SseResult[] both = await Task.WhenAll(reportA, reportB);
 
         Assert.All(both, result => AssertCompleted(result, host));
-        string fileIdA = Assert.Single(host.RecordAsync(ScenarioWorld.TenantA, "combo-parallel-a")!.Messages
+        string fileIdA = Assert.Single(host.FindRecord(ScenarioWorld.TenantA, "combo-parallel-a")!.Messages
             .Last(message => message.Role == "assistant").FileIds);
-        string fileIdB = Assert.Single(host.RecordAsync(ScenarioWorld.TenantB, "combo-parallel-b")!.Messages
+        string fileIdB = Assert.Single(host.FindRecord(ScenarioWorld.TenantB, "combo-parallel-b")!.Messages
             .Last(message => message.Role == "assistant").FileIds);
         (_, _, string csvA) = await DownloadReportAsync(host, alice, fileIdA, "combo-parallel-a");
         (_, _, string csvB) = await DownloadReportAsync(host, bob, fileIdB, "combo-parallel-b");

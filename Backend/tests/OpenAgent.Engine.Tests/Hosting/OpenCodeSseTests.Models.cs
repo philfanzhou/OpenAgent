@@ -8,20 +8,15 @@ using OpenAgent.Runtime.OpenCode;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Conversation;
 using OpenAgent.Contracts.Requests;
-using OpenAgent.Runtime.Tests;
 using Xunit;
-using static OpenAgent.Engine.Tests.Hosting.ScenarioFactAttribute;
 
 namespace OpenAgent.Engine.Tests.Hosting;
 
 /// <summary>模型场景：默认/指定连接、拒绝、Profile 切换、并发、401/429/500、超时取消、流中断与真实请求工具表。</summary>
 public sealed partial class OpenCodeSseTests
 {
-    private const string Models = "model";
-
     [ScenarioTheory]
-    [Trait(CategoryTrait, Models)]
-    [Trait(IdTrait, "MODEL-09")]
+    [Trait("TestCategory", "model"), Trait("Scenario", "MODEL-09")]
     [InlineData(401, "llmauthfailed", "LlmAuthFailed")]
     [InlineData(429, "llmquotaexceeded", "LlmQuotaExceeded")]
     // 未识别形态的 provider 错误沿用通用执行失败码：SSE type 仍带分类，持久化消息只记 Failed 状态（Code 为空）。
@@ -35,7 +30,7 @@ public sealed partial class OpenCodeSseTests
             return call.Context.Response.WriteAsync("{\"error\":{\"message\":\"remote-secret-" + status + "-sk-probe\"}}");
         });
         await using ScenarioHost host = await StartScenarioHostAsync(model);
-        ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
+        ScenarioIdentity member = Grant(host, "member");
 
         SseResult result = await host.StreamAsync(member, "model-status-" + status, "MODEL-09");
 
@@ -44,7 +39,7 @@ public sealed partial class OpenCodeSseTests
         string traceId = error.GetProperty("traceId").GetString()!;
         Assert.DoesNotContain("remote-secret", result.Body, StringComparison.Ordinal);
         Assert.DoesNotContain("sk-probe", result.Body, StringComparison.Ordinal);
-        ConversationRecord record = host.RecordAsync(ScenarioWorld.TenantA, "model-status-" + status)!;
+        ConversationRecord record = host.FindRecord(ScenarioWorld.TenantA, "model-status-" + status)!;
         Assert.Equal(ConversationStatus.Failed, record.Status);
         ConversationMessage failure = record.Messages.Last(message => message.Role == "assistant");
         Assert.Equal(code, failure.Metadata?.Error?.Code);
@@ -65,10 +60,8 @@ public sealed partial class OpenCodeSseTests
     }
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Models)]
-    [Trait(IdTrait, "MODEL-12")]
-    [Trait(CategoryTrait, Combined)]
-    [Trait(IdTrait, "COMBO-15")]
+    [Trait("TestCategory", "model"), Trait("Scenario", "MODEL-12")]
+    [Trait("TestCategory", "combined"), Trait("Scenario", "COMBO-15")]
     public async Task Scenario_Model_TurnTimeoutStopsTheRunAndRuntimeRecovers()
     {
         async Task Respond(ModelCall call)
@@ -90,10 +83,8 @@ public sealed partial class OpenCodeSseTests
             await call.TextAsync("runtime-recovered");
         }
         await using ScenarioModel model = await ScenarioModel.StartAsync(Respond);
-        await using ScenarioHost host = await ScenarioHost.StartAsync(new ScenarioOptions { TurnTimeoutSeconds = 10, NoKeepAlive = true });
-        host.World.AddModel(model.Profile(ScenarioWorld.TenantA, "default-model"));
-        host.World.SeedAgent(ScenarioWorld.TenantA, "default", config => config.OpenCode.DefaultLlmProfileId = "default-model");
-        ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
+        await using ScenarioHost host = await StartScenarioHostAsync(model, options: new(TurnTimeoutSeconds: 10, NoKeepAlive: true));
+        ScenarioIdentity member = Grant(host, "member");
 
         SseResult timeout = await host.StreamAsync(member, "model-timeout", "HANG-MARKER forever");
         // 先确认故障轮到达模型，排除冷启动本身超时的假通过。
@@ -101,7 +92,7 @@ public sealed partial class OpenCodeSseTests
 
         JsonElement error = Assert.Single(timeout.Frames, frame => frame.Event == "error").Data;
         Assert.EndsWith("/runtimecputimelimitexceeded", error.GetProperty("type").GetString(), StringComparison.OrdinalIgnoreCase);
-        ConversationRecord failed = host.RecordAsync(ScenarioWorld.TenantA, "model-timeout")!;
+        ConversationRecord failed = host.FindRecord(ScenarioWorld.TenantA, "model-timeout")!;
         Assert.Equal(ConversationStatus.Failed, failed.Status);
         Assert.Equal("RuntimeCpuTimeLimitExceeded", failed.Messages.Last(message => message.Role == "assistant").Metadata?.Error?.Code);
         // 超时轮次释放了运行时闸门与进程：下一轮照常完成。
@@ -113,13 +104,12 @@ public sealed partial class OpenCodeSseTests
     }
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Models)]
-    [Trait(IdTrait, "MODEL-15")]
+    [Trait("TestCategory", "model"), Trait("Scenario", "MODEL-15")]
     public async Task Scenario_Model_RealRequestCarriesSelectedModelKeyAndOnlyAuthorizedTools()
     {
         await using ScenarioModel model = await ScenarioModel.StartAsync(ScenarioScripts.Saying("ok"));
         await using ScenarioHost host = await StartScenarioHostAsync(model);
-        ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
+        ScenarioIdentity member = Grant(host, "member");
 
         AssertCompleted(await host.StreamAsync(member, "model-request", "MODEL-15"), host);
 
@@ -139,15 +129,14 @@ public sealed partial class OpenCodeSseTests
     }
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Models)]
-    [Trait(IdTrait, "MODEL-01")]
+    [Trait("TestCategory", "model"), Trait("Scenario", "MODEL-01")]
     public async Task Scenario_Model_AgentDefaultProfileIsUsedWhenRequestSelectsNothing()
     {
         await using ScenarioModel model = await ScenarioModel.StartAsync(ScenarioScripts.Saying("default-answer"));
         await using ScenarioModel other = await ScenarioModel.StartAsync(ScenarioScripts.Saying("other-answer"));
         await using ScenarioHost host = await StartScenarioHostAsync(model);
-        host.World.AddModel(other.Profile(ScenarioWorld.TenantA, "other-model"));
-        ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
+        host.World.Models.Seed(other.Profile(ScenarioWorld.TenantA, "other-model"));
+        ScenarioIdentity member = Grant(host, "member");
 
         SseResult result = await host.StreamAsync(member, "model-default", "MODEL-01");
 
@@ -156,22 +145,21 @@ public sealed partial class OpenCodeSseTests
         Assert.Single(model.Requests);
         Assert.Empty(other.Requests);
         Assert.Equal("fixture", Assert.Single(model.Requests).Body.GetProperty("model").GetString());
-        ConversationMessage assistant = host.RecordAsync(ScenarioWorld.TenantA, "model-default")!.Messages
+        ConversationMessage assistant = host.FindRecord(ScenarioWorld.TenantA, "model-default")!.Messages
             .Last(message => message.Role == "assistant");
         // 未显式选择时元数据记录空 Profile（表示沿用 Agent 默认），而不是把默认连接写成用户选择。
         Assert.Equal(string.Empty, assistant.Metadata?.LlmProfileId);
     }
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Models)]
-    [Trait(IdTrait, "MODEL-03")]
+    [Trait("TestCategory", "model"), Trait("Scenario", "MODEL-03")]
     public async Task Scenario_Model_SelectedProfileOverridesAgentDefault()
     {
         await using ScenarioModel model = await ScenarioModel.StartAsync(ScenarioScripts.Saying("default-answer"));
         await using ScenarioModel selected = await ScenarioModel.StartAsync(ScenarioScripts.Saying("selected-answer"));
         await using ScenarioHost host = await StartScenarioHostAsync(model);
-        host.World.AddModel(selected.Profile(ScenarioWorld.TenantA, "profile-b", "fixture-b"));
-        ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
+        host.World.Models.Seed(selected.Profile(ScenarioWorld.TenantA, "profile-b", "fixture-b"));
+        ScenarioIdentity member = Grant(host, "member");
 
         SseResult result = await host.StreamAsync(member, "model-selected", "MODEL-03", llmProfileId: "profile-b");
 
@@ -181,20 +169,19 @@ public sealed partial class OpenCodeSseTests
         ModelRequest request = Assert.Single(selected.Requests);
         Assert.Equal("fixture-b", request.Body.GetProperty("model").GetString());
         Assert.Equal("Bearer key-for-profile-b", request.Authorization);
-        Assert.Equal("profile-b", host.RecordAsync(ScenarioWorld.TenantA, "model-selected")!.Messages
+        Assert.Equal("profile-b", host.FindRecord(ScenarioWorld.TenantA, "model-selected")!.Messages
             .Last(message => message.Role == "assistant").Metadata?.LlmProfileId);
     }
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Models)]
-    [Trait(IdTrait, "MODEL-07")]
+    [Trait("TestCategory", "model"), Trait("Scenario", "MODEL-07")]
     public async Task Scenario_Model_SwitchingProfileMidConversationKeepsHistory()
     {
         await using ScenarioModel model = await ScenarioModel.StartAsync(ScenarioScripts.Saying("answer-from-default"));
         await using ScenarioModel selected = await ScenarioModel.StartAsync(ScenarioScripts.Saying("answer-from-b"));
         await using ScenarioHost host = await StartScenarioHostAsync(model);
-        host.World.AddModel(selected.Profile(ScenarioWorld.TenantA, "profile-b", "fixture-b"));
-        ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
+        host.World.Models.Seed(selected.Profile(ScenarioWorld.TenantA, "profile-b", "fixture-b"));
+        ScenarioIdentity member = Grant(host, "member");
 
         AssertCompleted(await host.StreamAsync(member, "model-switch", "SWITCH-FIRST question"), host);
         AssertCompleted(await host.StreamAsync(member, "model-switch", "SWITCH-SECOND question", llmProfileId: "profile-b"), host);
@@ -204,21 +191,20 @@ public sealed partial class OpenCodeSseTests
         string second = Assert.Single(selected.Requests).Body.GetRawText();
         Assert.Contains("answer-from-default", second, StringComparison.Ordinal);
         Assert.Contains("SWITCH-FIRST question", second, StringComparison.Ordinal);
-        ConversationRecord record = host.RecordAsync(ScenarioWorld.TenantA, "model-switch")!;
+        ConversationRecord record = host.FindRecord(ScenarioWorld.TenantA, "model-switch")!;
         Assert.Equal("answer-from-default", record.Messages.Where(message => message.Role == "assistant").Select(message => message.Content).First());
     }
 
     [ScenarioTheory]
-    [Trait(CategoryTrait, Models)]
-    [Trait(IdTrait, "MODEL-04")]
+    [Trait("TestCategory", "model"), Trait("Scenario", "MODEL-04")]
     [InlineData("missing-profile")]
     [InlineData("foreign-profile")]
     public async Task Scenario_Model_UnknownOrForeignProfileFailsBeforeAnyModelCall(string profileId)
     {
         await using ScenarioModel model = await ScenarioModel.StartAsync(ScenarioScripts.Saying("must not run"));
         await using ScenarioHost host = await StartScenarioHostAsync(model);
-        host.World.AddModel(model.Profile(ScenarioWorld.TenantB, "foreign-profile"));
-        ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
+        host.World.Models.Seed(model.Profile(ScenarioWorld.TenantB, "foreign-profile"));
+        ScenarioIdentity member = Grant(host, "member");
 
         SseResult result = await host.StreamAsync(member, "model-unknown", "MODEL-04", llmProfileId: profileId);
 
@@ -232,15 +218,14 @@ public sealed partial class OpenCodeSseTests
     }
 
     [ScenarioTheory]
-    [Trait(CategoryTrait, Models)]
-    [Trait(IdTrait, "MODEL-02")]
+    [Trait("TestCategory", "model"), Trait("Scenario", "MODEL-02")]
     [InlineData(true)]
     [InlineData(false)]
     public async Task Scenario_Model_FallsBackToInlineModelOrReportsMissingDefault(bool inlineConfigured)
     {
         await using ScenarioModel model = await ScenarioModel.StartAsync(ScenarioScripts.Saying("inline-answer"));
         await using ScenarioHost host = await ScenarioHost.StartAsync();
-        host.World.AddModel(model.Profile(ScenarioWorld.TenantA, "default-model"));
+        host.World.Models.Seed(model.Profile(ScenarioWorld.TenantA, "default-model"));
         host.World.SeedAgent(ScenarioWorld.TenantA, "default", config =>
         {
             config.OpenCode.DefaultLlmProfileId = "deleted-profile";
@@ -252,7 +237,7 @@ public sealed partial class OpenCodeSseTests
                 };
             }
         });
-        ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
+        ScenarioIdentity member = Grant(host, "member");
 
         SseResult result = await host.StreamAsync(member, "model-fallback", "MODEL-05");
 
@@ -274,8 +259,7 @@ public sealed partial class OpenCodeSseTests
     }
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Models)]
-    [Trait(IdTrait, "MODEL-08")]
+    [Trait("TestCategory", "model"), Trait("Scenario", "MODEL-08")]
     public async Task Scenario_Model_WithoutModelInvokeScope_IsDeniedBeforeContactingProvider()
     {
         await using ScenarioModel model = await ScenarioModel.StartAsync(ScenarioScripts.Saying("must not run"));
@@ -313,13 +297,12 @@ public sealed partial class OpenCodeSseTests
     }
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Models)]
-    [Trait(IdTrait, "MODEL-13")]
+    [Trait("TestCategory", "model"), Trait("Scenario", "MODEL-13")]
     public async Task Scenario_Model_UserCancelStopsTheRunAndPersistsCancelledState()
     {
         await using ScenarioModel model = await ScenarioModel.StartAsync(call => HangAfterContentAsync(call, "partial answer"));
         await using ScenarioHost host = await StartScenarioHostAsync(model);
-        ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
+        ScenarioIdentity member = Grant(host, "member");
         using HttpRequestMessage request = host.ChatRequest(member, "model-cancel", "MODEL-13");
         using HttpResponseMessage response = await host.Client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
         List<string> lines = [];
@@ -338,7 +321,7 @@ public sealed partial class OpenCodeSseTests
         Assert.DoesNotContain("event: error", body, StringComparison.Ordinal);
         Assert.Contains("event: done", rest);
         Assert.Contains("\"status\":\"Cancelled\"", rest, StringComparison.Ordinal);
-        ConversationRecord record = host.RecordAsync(ScenarioWorld.TenantA, "model-cancel")!;
+        ConversationRecord record = host.FindRecord(ScenarioWorld.TenantA, "model-cancel")!;
         Assert.Equal(ConversationStatus.Cancelled, record.Status);
         Assert.Contains("partial answer", string.Concat(record.Messages.Where(message => message.Role == "assistant")
             .Select(message => message.Content)), StringComparison.Ordinal);
@@ -358,8 +341,7 @@ public sealed partial class OpenCodeSseTests
     }
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Models)]
-    [Trait(IdTrait, "MODEL-14")]
+    [Trait("TestCategory", "model"), Trait("Scenario", "MODEL-14")]
     public async Task Scenario_Model_BrokenProviderStreamNeverPersistsPartialOutputAsAFinalAnswer()
     {
         int attempts = 0;
@@ -368,20 +350,19 @@ public sealed partial class OpenCodeSseTests
                 ? BreakMidFrameAsync(call, "ABANDONED-PARTIAL")
                 : call.TextAsync("recovered-answer"));
         await using ScenarioHost host = await StartScenarioHostAsync(model);
-        ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
+        ScenarioIdentity member = Grant(host, "member");
         SseResult result = await host.StreamAsync(member, "model-broken-stream", "MODEL-14");
         AssertCompleted(result, host);
         Assert.Equal(2, attempts);
         Assert.Equal("recovered-answer", result.Text);
-        ConversationRecord record = host.RecordAsync(ScenarioWorld.TenantA, "model-broken-stream")!;
+        ConversationRecord record = host.FindRecord(ScenarioWorld.TenantA, "model-broken-stream")!;
         Assert.Equal(ConversationStatus.Completed, record.Status);
         ConversationMessage assistant = Assert.Single(record.Messages, message => message.Role == "assistant");
         Assert.Equal("recovered-answer", assistant.Content);
     }
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Models)]
-    [Trait(IdTrait, "MODEL-18")]
+    [Trait("TestCategory", "model"), Trait("Scenario", "MODEL-18")]
     public async Task Scenario_Model_DisconnectAfterDeliveredContent()
     {
         TaskCompletionSource delivered = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -399,7 +380,7 @@ public sealed partial class OpenCodeSseTests
             call.Context.Abort();
         });
         await using ScenarioHost host = await StartScenarioHostAsync(model);
-        ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
+        ScenarioIdentity member = Grant(host, "member");
         using HttpRequestMessage request = host.ChatRequest(member, "model-delivered", "MODEL-18");
         using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(45));
         using HttpResponseMessage response = await host.Client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
@@ -419,7 +400,7 @@ public sealed partial class OpenCodeSseTests
         Assert.Contains("event: error", tail);
         Assert.Contains("llmconnectionfailed", tail, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("second-answer", tail);
-        ConversationRecord record = host.RecordAsync(ScenarioWorld.TenantA, "model-delivered")!;
+        ConversationRecord record = host.FindRecord(ScenarioWorld.TenantA, "model-delivered")!;
         Assert.Equal(ConversationStatus.Failed, record.Status);
         ConversationMessage partial = Assert.Single(record.Messages, message => message.Role == "assistant");
         Assert.Equal("first-part", partial.Content);
@@ -432,8 +413,7 @@ public sealed partial class OpenCodeSseTests
     }
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Models)]
-    [Trait(IdTrait, "MODEL-16")]
+    [Trait("TestCategory", "model"), Trait("Scenario", "MODEL-16")]
     public async Task Scenario_Model_ConcurrentConversationsRunIndependentlyAndSameConversationIsExclusive()
     {
         TaskCompletionSource bothStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -454,7 +434,7 @@ public sealed partial class OpenCodeSseTests
         }
         await using ScenarioModel model = await ScenarioModel.StartAsync(Respond);
         await using ScenarioHost host = await StartScenarioHostAsync(model);
-        ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
+        ScenarioIdentity member = Grant(host, "member");
 
         Task<SseResult> first = host.StreamAsync(member, "model-concurrent-a", "CONVO-A hello");
         Task<SseResult> second = host.StreamAsync(member, "model-concurrent-b", "CONVO-B hello");
@@ -463,9 +443,9 @@ public sealed partial class OpenCodeSseTests
         Assert.All(both, result => AssertCompleted(result, host));
         Assert.Equal("reply-for-CONVO-A", both[0].Text);
         Assert.Equal("reply-for-CONVO-B", both[1].Text);
-        Assert.Equal("reply-for-CONVO-A", host.RecordAsync(ScenarioWorld.TenantA, "model-concurrent-a")!.Messages
+        Assert.Equal("reply-for-CONVO-A", host.FindRecord(ScenarioWorld.TenantA, "model-concurrent-a")!.Messages
             .Last(message => message.Role == "assistant").Content);
-        Assert.Equal("reply-for-CONVO-B", host.RecordAsync(ScenarioWorld.TenantA, "model-concurrent-b")!.Messages
+        Assert.Equal("reply-for-CONVO-B", host.FindRecord(ScenarioWorld.TenantA, "model-concurrent-b")!.Messages
             .Last(message => message.Role == "assistant").Content);
 
         // 同一会话同时只允许一个在跑的轮次：第二个请求被拒绝，且不触达模型。
@@ -481,15 +461,14 @@ public sealed partial class OpenCodeSseTests
     }
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Models)]
-    [Trait(IdTrait, "MODEL-17")]
+    [Trait("TestCategory", "model"), Trait("Scenario", "MODEL-17")]
     public async Task Scenario_Model_CatalogListsOnlyOwnTenantProfilesAuthorizedForTheCaller()
     {
         await using ScenarioModel model = await ScenarioModel.StartAsync(ScenarioScripts.Saying("unused"));
         await using ScenarioHost host = await StartScenarioHostAsync(model);
-        host.World.AddModel(model.Profile(ScenarioWorld.TenantA, "profile-b", "fixture-b"));
-        host.World.AddModel(model.Profile(ScenarioWorld.TenantB, "tenant-b-model"));
-        ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
+        host.World.Models.Seed(model.Profile(ScenarioWorld.TenantA, "profile-b", "fixture-b"));
+        host.World.Models.Seed(model.Profile(ScenarioWorld.TenantB, "tenant-b-model"));
+        ScenarioIdentity member = Grant(host, "member");
         ScenarioIdentity chatter = Grant(host, "chatter", "agent.execute");
         ScenarioIdentity outsider = Grant(host, "outsider", ScenarioIdentity.FullScopes, ScenarioWorld.TenantB);
 

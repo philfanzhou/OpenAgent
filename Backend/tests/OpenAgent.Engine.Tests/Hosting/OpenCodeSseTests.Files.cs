@@ -4,25 +4,14 @@ using System.Text.Json;
 using OpenAgent.Contracts.Conversation;
 using OpenAgent.Contracts.Files;
 using Xunit;
-using static OpenAgent.Engine.Tests.Hosting.ScenarioFactAttribute;
 
 namespace OpenAgent.Engine.Tests.Hosting;
 
 /// <summary>文件场景：上传、读取、导出、下载、内容一致、租户/用户/会话隔离与清理。</summary>
 public sealed partial class OpenCodeSseTests
 {
-    private const string Files = "file";
-
-    private static async Task<ScenarioHost> StartFileHostAsync(ScenarioModel model, bool nativeTools = false)
-    {
-        ScenarioHost host = await ScenarioHost.StartAsync(new ScenarioOptions
-        {
-            EnableFiles = true, NativeTools = nativeTools ? ["bash"] : []
-        });
-        host.World.AddModel(model.Profile(ScenarioWorld.TenantA, "default-model"));
-        host.World.SeedAgent(ScenarioWorld.TenantA, "default", config => config.OpenCode.DefaultLlmProfileId = "default-model");
-        return host;
-    }
+    private static Task<ScenarioHost> StartFileHostAsync(ScenarioModel model) =>
+        StartScenarioHostAsync(model, options: new(EnableFiles: true));
 
     private static JsonElement JsonObject(string toolText) =>
         JsonSerializer.Deserialize<JsonElement>(toolText.TrimStart().StartsWith("```")
@@ -30,8 +19,7 @@ public sealed partial class OpenCodeSseTests
             : toolText);
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Files)]
-    [Trait(IdTrait, "FILE-01")]
+    [Trait("TestCategory", "file"), Trait("Scenario", "FILE-01")]
     public async Task Scenario_File_UploadIsReadableByToolsAndSentToTheModelAsAWorkspaceFile()
     {
         const string content = "Quarterly notes: target is 120% of last year.\n";
@@ -57,15 +45,15 @@ public sealed partial class OpenCodeSseTests
         }
         await using ScenarioModel model = await ScenarioModel.StartAsync(Respond);
         await using ScenarioHost host = await StartFileHostAsync(model);
-        ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
+        ScenarioIdentity member = Grant(host, "member");
         JsonElement uploaded = await host.UploadAsync(member, "notes.txt", "text/plain", System.Text.Encoding.UTF8.GetBytes(content));
         fileId = uploaded.GetProperty("fileId").GetString()!;
 
         SseResult result = await host.StreamAsync(member, "file-upload", "FILE-01", fileIds: [fileId]);
 
         AssertCompleted(result, host);
-        Assert.Equal("file-upload", host.RecordAsync(ScenarioWorld.TenantA, "file-upload")!.ConversationId);
-        Assert.Equal(fileId, host.RecordAsync(ScenarioWorld.TenantA, "file-upload")!.Messages[0].FileIds.Single());
+        Assert.Equal("file-upload", host.FindRecord(ScenarioWorld.TenantA, "file-upload")!.ConversationId);
+        Assert.Equal(fileId, host.FindRecord(ScenarioWorld.TenantA, "file-upload")!.Messages[0].FileIds.Single());
         JsonElement listed = JsonObject(seen[0]).GetProperty("files")[0];
         Assert.Equal(fileId, listed.GetProperty("fileId").GetString());
         Assert.Equal("notes.txt", listed.GetProperty("fileName").GetString());
@@ -81,8 +69,7 @@ public sealed partial class OpenCodeSseTests
     }
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Files)]
-    [Trait(IdTrait, "FILE-02")]
+    [Trait("TestCategory", "file"), Trait("Scenario", "FILE-02")]
     public async Task Scenario_File_WrittenFileIsPublishedDownloadableAndInvisibleToOtherUsers()
     {
         const string content = "Summary written through the platform file tool.";
@@ -106,8 +93,8 @@ public sealed partial class OpenCodeSseTests
         }
         await using ScenarioModel model = await ScenarioModel.StartAsync(Respond);
         await using ScenarioHost host = await StartFileHostAsync(model);
-        ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
-        ScenarioIdentity eve = Grant(host, "eve", ScenarioIdentity.FullScopes);
+        ScenarioIdentity member = Grant(host, "member");
+        ScenarioIdentity eve = Grant(host, "eve");
         ScenarioIdentity mallory = Grant(host, "mallory", ScenarioIdentity.FullScopes, ScenarioWorld.TenantB);
 
         SseResult result = await host.StreamAsync(member, "file-written", "FILE-02");
@@ -115,7 +102,7 @@ public sealed partial class OpenCodeSseTests
         AssertCompleted(result, host);
         Assert.Equal(fileId, Assert.Single(JsonObject(publishResult).GetProperty("files").EnumerateArray())
             .GetProperty("fileId").GetString());
-        ConversationMessage assistant = host.RecordAsync(ScenarioWorld.TenantA, "file-written")!.Messages.Last(message => message.Role == "assistant");
+        ConversationMessage assistant = host.FindRecord(ScenarioWorld.TenantA, "file-written")!.Messages.Last(message => message.Role == "assistant");
         string[] published = [fileId];
         Assert.Equal(published, assistant.FileIds);
         Assert.Equal("summary.txt", Assert.Single(assistant.Metadata!.Files!).FileName);
@@ -135,8 +122,7 @@ public sealed partial class OpenCodeSseTests
     }
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Files)]
-    [Trait(IdTrait, "FILE-03")]
+    [Trait("TestCategory", "file"), Trait("Scenario", "FILE-03")]
     public async Task Scenario_File_OnlyFinishedOutputsAreExported_AndOnlyWhileTheTurnIsAlive()
     {
         List<string> seen = [];
@@ -164,15 +150,11 @@ public sealed partial class OpenCodeSseTests
             }
         }
         await using ScenarioModel model = await ScenarioModel.StartAsync(Respond);
-        ScenarioHost host = await ScenarioHost.StartAsync(new ScenarioOptions
-        {
-            EnableFiles = true, NativeTools = ["bash"], NoKeepAlive = true
-        });
+        ScenarioHost host = await StartScenarioHostAsync(model,
+            options: new(EnableFiles: true, EnableBash: true, NoKeepAlive: true));
         await using (host)
         {
-            host.World.AddModel(model.Profile(ScenarioWorld.TenantA, "default-model"));
-            host.World.SeedAgent(ScenarioWorld.TenantA, "default", config => config.OpenCode.DefaultLlmProfileId = "default-model");
-            ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
+            ScenarioIdentity member = Grant(host, "member");
 
             SseResult result = await host.StreamAsync(member, "file-export", "FILE-03");
 
@@ -193,8 +175,7 @@ public sealed partial class OpenCodeSseTests
     }
 
     [ScenarioTheory]
-    [Trait(CategoryTrait, Files)]
-    [Trait(IdTrait, "FILE-08")]
+    [Trait("TestCategory", "file"), Trait("Scenario", "FILE-08")]
     [InlineData("empty")]
     [InlineData("no-file")]
     [InlineData("multiple")]
@@ -204,7 +185,7 @@ public sealed partial class OpenCodeSseTests
     {
         await using ScenarioModel model = await ScenarioModel.StartAsync(ScenarioScripts.Saying("unused"));
         await using ScenarioHost host = await StartFileHostAsync(model);
-        ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
+        ScenarioIdentity member = Grant(host, "member");
         using HttpRequestMessage request = host.CreateRequest(member, HttpMethod.Post, "/api/v1/agent/files");
         using MultipartFormDataContent form = new();
         if (input == "multiple")

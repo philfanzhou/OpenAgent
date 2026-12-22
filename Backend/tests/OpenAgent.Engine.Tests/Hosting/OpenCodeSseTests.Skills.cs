@@ -3,15 +3,12 @@ using Microsoft.Extensions.DependencyInjection;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Conversation;
 using Xunit;
-using static OpenAgent.Engine.Tests.Hosting.ScenarioFactAttribute;
 
 namespace OpenAgent.Engine.Tests.Hosting;
 
 /// <summary>Skill 场景：多包、授权、版本、物化、附属文件、撤销、跨租户与进程级缓存。</summary>
 public sealed partial class OpenCodeSseTests
 {
-    private const string Skills = "skill";
-
     /// <summary>调用 OpenCode 的原生 skill 工具加载指定 Skill（参数名随版本为 name 或 id）。</summary>
     private static Task OpenSkillAsync(ModelCall call, string skill)
     {
@@ -35,8 +32,7 @@ public sealed partial class OpenCodeSseTests
             : toolText;
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Skills)]
-    [Trait(IdTrait, "SKILL-01")]
+    [Trait("TestCategory", "skill"), Trait("Scenario", "SKILL-01")]
     public async Task Scenario_Skill_PackageIsMaterializedAndAttachedFilesAreReadable()
     {
         SkillInstanceConfig published = null!;
@@ -67,7 +63,7 @@ public sealed partial class OpenCodeSseTests
         await using ScenarioModel model = await ScenarioModel.StartAsync(Respond);
         await using ScenarioHost host = await StartScenarioHostAsync(model);
         published = await ScenarioSkills.UploadAsync(host, ScenarioWorld.TenantA, "author", ScenarioSkills.ReportPackage());
-        ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
+        ScenarioIdentity member = Grant(host, "member");
 
         SseResult result = await host.StreamAsync(member, "skill-read-files", "SKILL-01");
 
@@ -86,8 +82,7 @@ public sealed partial class OpenCodeSseTests
     }
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Skills)]
-    [Trait(IdTrait, "SKILL-02")]
+    [Trait("TestCategory", "skill"), Trait("Scenario", "SKILL-02")]
     public async Task Scenario_Skill_MultiplePackagesKeepSeparateDirectoriesAndFiles()
     {
         const string greeting = "greeting-guide";
@@ -115,7 +110,7 @@ public sealed partial class OpenCodeSseTests
             "---\nname: greeting-guide\ndescription: How to greet customers.\n---\nSay hello in the customer's language.\n"));
         await ScenarioSkills.UploadAsync(host, ScenarioWorld.TenantA, "author", greetingPackage);
         await ScenarioSkills.UploadAsync(host, ScenarioWorld.TenantA, "author", ScenarioSkills.ReportPackage());
-        ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
+        ScenarioIdentity member = Grant(host, "member");
 
         SseResult result = await host.StreamAsync(member, "skill-multi", "SKILL-02");
 
@@ -137,8 +132,7 @@ public sealed partial class OpenCodeSseTests
     }
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Skills)]
-    [Trait(IdTrait, "SKILL-04")]
+    [Trait("TestCategory", "skill"), Trait("Scenario", "SKILL-04")]
     public async Task Scenario_Skill_NewPackageVersionIsUsedOnTheNextTurn()
     {
         const string updated = "print('commission report written by version 2')\n";
@@ -155,7 +149,7 @@ public sealed partial class OpenCodeSseTests
         });
         await using ScenarioHost host = await StartScenarioHostAsync(model);
         SkillInstanceConfig first = await ScenarioSkills.UploadAsync(host, ScenarioWorld.TenantA, "author", ScenarioSkills.ReportPackage());
-        ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
+        ScenarioIdentity member = Grant(host, "member");
 
         AssertCompleted(await host.StreamAsync(member, "skill-version", "SKILL-04 first"), host);
         string firstVersion = offered!;
@@ -173,8 +167,7 @@ public sealed partial class OpenCodeSseTests
     }
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Skills)]
-    [Trait(IdTrait, "SKILL-05")]
+    [Trait("TestCategory", "skill"), Trait("Scenario", "SKILL-05")]
     public async Task Scenario_Skill_PackageIsCopiedIntoTheRuntimeWorkspaceForNativeTools()
     {
         string? printed = null;
@@ -192,11 +185,9 @@ public sealed partial class OpenCodeSseTests
             printed = ScenarioScripts.ToolText(call.LastToolResult);
             await call.TextAsync("script-ran");
         });
-        await using ScenarioHost host = await ScenarioHost.StartAsync(new ScenarioOptions { NativeTools = ["bash"] });
-        host.World.AddModel(model.Profile(ScenarioWorld.TenantA, "default-model"));
-        host.World.SeedAgent(ScenarioWorld.TenantA, "default", config => config.OpenCode.DefaultLlmProfileId = "default-model");
+        await using ScenarioHost host = await StartScenarioHostAsync(model, options: new(EnableBash: true));
         await ScenarioSkills.UploadAsync(host, ScenarioWorld.TenantA, "author", ScenarioSkills.ReportPackage());
-        ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
+        ScenarioIdentity member = Grant(host, "member");
 
         SseResult result = await host.StreamAsync(member, "skill-native", "SKILL-05");
 
@@ -210,15 +201,14 @@ public sealed partial class OpenCodeSseTests
     }
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Skills)]
-    [Trait(IdTrait, "SKILL-06")]
+    [Trait("TestCategory", "skill"), Trait("Scenario", "SKILL-06")]
     public async Task Scenario_Skill_PackageIsCachedPerProcessAndReusedByLaterTurnsAndOtherUsers()
     {
         await using ScenarioModel model = await ScenarioModel.StartAsync(ScenarioScripts.Saying("skill-cached"));
         await using ScenarioHost host = await StartScenarioHostAsync(model);
         await ScenarioSkills.UploadAsync(host, ScenarioWorld.TenantA, "author", ScenarioSkills.ReportPackage());
-        ScenarioIdentity alice = Grant(host, "alice", ScenarioIdentity.FullScopes);
-        ScenarioIdentity bob = Grant(host, "bob", ScenarioIdentity.FullScopes);
+        ScenarioIdentity alice = Grant(host, "alice");
+        ScenarioIdentity bob = Grant(host, "bob");
 
         AssertCompleted(await host.StreamAsync(alice, "skill-cache-1", "SKILL-06 first"), host);
         int afterFirst = host.World.Objects.TotalReads;
@@ -233,8 +223,7 @@ public sealed partial class OpenCodeSseTests
     }
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Skills)]
-    [Trait(IdTrait, "SKILL-08")]
+    [Trait("TestCategory", "skill"), Trait("Scenario", "SKILL-08")]
     public async Task Scenario_Skill_RevokingACatalogEntryRemovesItFromLaterTurns()
     {
         List<string> raw = [];
@@ -245,22 +234,21 @@ public sealed partial class OpenCodeSseTests
         });
         await using ScenarioHost host = await StartScenarioHostAsync(model);
         SkillInstanceConfig published = await ScenarioSkills.UploadAsync(host, ScenarioWorld.TenantA, "author", ScenarioSkills.ReportPackage());
-        ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
+        ScenarioIdentity member = Grant(host, "member");
         AssertCompleted(await host.StreamAsync(member, "skill-revoked", "SKILL-08 first"), host);
         Assert.Contains(ScenarioSkills.ReportSkill, raw[0], StringComparison.Ordinal);
 
-        Assert.True(host.World.Skills.Remove(ScenarioWorld.TenantA, published.Id));
+        Assert.True(await host.World.Skills.DeleteAsync(ScenarioWorld.TenantA, published.Id));
         AssertCompleted(await host.StreamAsync(member, "skill-revoked", "SKILL-08 second"), host);
 
         // 撤销后的追问：Skill 不再进入运行时，配套的 read_skill_file 工具一并消失，历史消息保持不变。
         Assert.DoesNotContain(ScenarioSkills.ReportSkill, raw[1], StringComparison.Ordinal);
         Assert.DoesNotContain("read_skill_file", raw[1], StringComparison.Ordinal);
-        Assert.Equal(4, host.RecordAsync(ScenarioWorld.TenantA, "skill-revoked")!.Messages.Count);
+        Assert.Equal(4, host.FindRecord(ScenarioWorld.TenantA, "skill-revoked")!.Messages.Count);
     }
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Skills)]
-    [Trait(IdTrait, "SKILL-09")]
+    [Trait("TestCategory", "skill"), Trait("Scenario", "SKILL-09")]
     public async Task Scenario_Skill_TamperedPackageFileFailsIntegrityCheckBeforeReachingTheRuntime()
     {
         await using ScenarioModel model = await ScenarioModel.StartAsync(ScenarioScripts.Saying("must not run"));
@@ -269,42 +257,40 @@ public sealed partial class OpenCodeSseTests
         OpenAgent.Contracts.Skills.SkillPackageStorageIndex index = await ScenarioSkills.ReadIndexAsync(host, published);
         string scriptObject = index.Files.Single(file => file.RelativePath == "scripts/report.py").ObjectKey;
         await File.WriteAllTextAsync(Path.Combine(host.World.Objects.Root, scriptObject), "print('tampered')\n");
-        ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
+        ScenarioIdentity member = Grant(host, "member");
 
         SseResult result = await host.StreamAsync(member, "skill-integrity", "SKILL-09");
 
         Assert.Single(result.Frames, frame => frame.Event == "error");
-        Assert.Equal(ConversationStatus.Failed, host.RecordAsync(ScenarioWorld.TenantA, "skill-integrity")!.Status);
+        Assert.Equal(ConversationStatus.Failed, host.FindRecord(ScenarioWorld.TenantA, "skill-integrity")!.Status);
         Assert.Empty(model.Requests);
         Assert.DoesNotContain("print('tampered')", result.Body, StringComparison.Ordinal);
         Assert.Empty(Directory.GetDirectories(Path.Combine(host.Root, "sessions"), "commission-report", SearchOption.AllDirectories));
     }
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Skills)]
-    [Trait(IdTrait, "SKILL-07")]
+    [Trait("TestCategory", "skill"), Trait("Scenario", "SKILL-07")]
     public async Task Scenario_Skill_AnotherTenantsPackageStorageKeyIsRejectedAndNeverShared()
     {
         await using ScenarioModel model = await ScenarioModel.StartAsync(ScenarioScripts.Saying("skill-turn-done"));
         await using ScenarioHost host = await StartScenarioHostAsync(model);
-        host.World.AddModel(model.Profile(ScenarioWorld.TenantB, "default-model"));
-        host.World.SeedAgent(ScenarioWorld.TenantB, "default", config => config.OpenCode.DefaultLlmProfileId = "default-model");
+        host.World.SetDefaultModel(model, ScenarioWorld.TenantB);
         OpenAgent.Contracts.Configuration.SkillInstanceConfig tenantA = await ScenarioSkills.UploadAsync(
             host, ScenarioWorld.TenantA, "author", ScenarioSkills.ReportPackage());
         // tenant-b 的目录项指向 tenant-a 的对象键：对象存储按租户分区，必须在物化前被拒绝。
         OpenAgent.Contracts.Configuration.SkillInstanceConfig foreign = System.Text.Json.JsonSerializer.Deserialize<
             OpenAgent.Contracts.Configuration.SkillInstanceConfig>(System.Text.Json.JsonSerializer.Serialize(tenantA))!;
         foreign.TenantId = ScenarioWorld.TenantB;
-        host.World.Skills.Publish(foreign);
+        await host.World.Skills.PublishAsync(foreign);
         ScenarioIdentity bob = Grant(host, "bob", ScenarioIdentity.FullScopes, ScenarioWorld.TenantB);
 
         SseResult rejected = await host.StreamAsync(bob, "skill-foreign-key", "SKILL-07 foreign");
 
         Assert.Single(rejected.Frames, frame => frame.Event == "error");
-        Assert.Equal(ConversationStatus.Failed, host.RecordAsync(ScenarioWorld.TenantB, "skill-foreign-key")!.Status);
+        Assert.Equal(ConversationStatus.Failed, host.FindRecord(ScenarioWorld.TenantB, "skill-foreign-key")!.Status);
         Assert.Empty(model.Requests);
         // 改为 tenant-b 自己上传的同内容包：按（租户、对象键、哈希）独立物化，不复用 tenant-a 的缓存条目。
-        Assert.True(host.World.Skills.Remove(ScenarioWorld.TenantB, foreign.Id));
+        Assert.True(await host.World.Skills.DeleteAsync(ScenarioWorld.TenantB, foreign.Id));
         await ScenarioSkills.UploadAsync(host, ScenarioWorld.TenantB, "author-b", ScenarioSkills.ReportPackage());
         int readsBefore = host.World.Objects.TotalReads;
         AssertCompleted(await host.StreamAsync(bob, "skill-own-package", "SKILL-07 own"), host);
@@ -315,8 +301,7 @@ public sealed partial class OpenCodeSseTests
     }
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Permission)]
-    [Trait(IdTrait, "PERM-16")]
+    [Trait("TestCategory", "permission"), Trait("Scenario", "PERM-16")]
     public async Task Scenario_Permission_WithoutSkillUseScope_SkillsAndTheirReaderToolAreUnavailable()
     {
         string raw = string.Empty;

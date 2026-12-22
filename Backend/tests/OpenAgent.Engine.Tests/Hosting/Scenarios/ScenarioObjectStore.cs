@@ -3,52 +3,40 @@ using OpenAgent.Contracts.Files;
 
 namespace OpenAgent.Engine.Tests.Hosting;
 
-/// <summary>
-/// 包在真实 LocalFileObjectStore 外的计数器：按对象键记录读取次数，
-/// 用于断言 Skill 包是否命中进程级缓存，以及跨租户对象键是否被读取。
-/// </summary>
+/// <summary>统计本地对象存储读取次数，用于断言 Skill 包缓存命中与租户隔离。</summary>
 internal sealed class ScenarioObjectStore(string root) : IFileObjectStore
 {
     private readonly LocalFileObjectStore _inner = new(root);
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> _reads = new(StringComparer.Ordinal);
+    private int _reads;
 
     internal string Root { get; } = root;
+    internal int TotalReads => Volatile.Read(ref _reads);
 
-    internal IReadOnlyDictionary<string, int> Reads => _reads;
+    public Task<FileObjectReference> WriteAsync(FileObjectWriteRequest request, Stream content, CancellationToken cancellationToken) =>
+        _inner.WriteAsync(request, content, cancellationToken);
 
-    internal int TotalReads => _reads.Values.Sum();
-
-    private void Count(string objectKey) => _reads.AddOrUpdate(objectKey, 1, (_, count) => count + 1);
-
-    public async Task<FileObjectReference> WriteAsync(FileObjectWriteRequest request, Stream content, CancellationToken cancellationToken)
+    public Task<byte[]> ReadAsync(string objectKey, CancellationToken cancellationToken)
     {
-        FileObjectReference reference = await _inner.WriteAsync(request, content, cancellationToken);
-        _reads.TryAdd(reference.ObjectKey, 0);
-        return reference;
+        Interlocked.Increment(ref _reads);
+        return _inner.ReadAsync(objectKey, cancellationToken);
     }
 
-    public async Task<byte[]> ReadAsync(string objectKey, CancellationToken cancellationToken)
+    public Task<byte[]> ReadAsync(string objectKey, long maxBytes, CancellationToken cancellationToken)
     {
-        Count(objectKey);
-        return await _inner.ReadAsync(objectKey, cancellationToken);
+        Interlocked.Increment(ref _reads);
+        return _inner.ReadAsync(objectKey, maxBytes, cancellationToken);
     }
 
-    public async Task<byte[]> ReadAsync(string objectKey, long maxBytes, CancellationToken cancellationToken)
+    public Task<byte[]> ReadPrefixAsync(string objectKey, int limit, CancellationToken cancellationToken)
     {
-        Count(objectKey);
-        return await _inner.ReadAsync(objectKey, maxBytes, cancellationToken);
+        Interlocked.Increment(ref _reads);
+        return _inner.ReadPrefixAsync(objectKey, limit, cancellationToken);
     }
 
-    public async Task<byte[]> ReadPrefixAsync(string objectKey, int limit, CancellationToken cancellationToken)
+    public Task CopyToAsync(string objectKey, Stream destination, long maxBytes, CancellationToken cancellationToken)
     {
-        Count(objectKey);
-        return await _inner.ReadPrefixAsync(objectKey, limit, cancellationToken);
-    }
-
-    public async Task CopyToAsync(string objectKey, Stream destination, long maxBytes, CancellationToken cancellationToken)
-    {
-        Count(objectKey);
-        await _inner.CopyToAsync(objectKey, destination, maxBytes, cancellationToken);
+        Interlocked.Increment(ref _reads);
+        return _inner.CopyToAsync(objectKey, destination, maxBytes, cancellationToken);
     }
 
     public Task DeleteAsync(string objectKey, CancellationToken cancellationToken) => _inner.DeleteAsync(objectKey, cancellationToken);

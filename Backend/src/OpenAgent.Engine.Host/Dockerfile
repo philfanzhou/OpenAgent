@@ -51,6 +51,7 @@ FROM build AS runtime-test-runner
 COPY --from=opencode /opencode /usr/local/bin/opencode
 COPY --from=opencode /usr/local/bin/node /usr/local/bin/node
 COPY --from=pi /opt/pi /opt/pi
+COPY docs/operations/scenario-regression.md docs/operations/
 COPY scripts/scenario-summary.py scripts/test-scenarios.sh scripts/test-runtime.sh scripts/
 RUN chown -R ${APP_UID}:${APP_UID} /src /home/app
 ENV HOME=/home/app
@@ -65,11 +66,6 @@ RUN sh scripts/test-runtime.sh
 
 # 显式选择才构建的容量测试目标：生产镜像不安装 ps，也不运行负载测试。
 FROM runtime-tests AS capacity-tests
-USER root
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends procps \
-    && rm -rf /var/lib/apt/lists/*
-USER $APP_UID
 ENV OPENAGENT_TEST_OPENCODE=/usr/local/bin/opencode \
     OPENAGENT_RUN_CAPACITY=1 \
     OPENAGENT_CAPACITY_OUTPUT=/tmp/openagent-capacity.json

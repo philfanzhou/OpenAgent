@@ -20,21 +20,10 @@ public sealed class RealOpenCodeCollection
     public const string Name = "Real OpenCode";
 }
 
-/// <summary>一次到达本地模型端点的用户推理请求：序号、Authorization 头与完整请求体。</summary>
-internal sealed record ModelRequest(int Index, string? Authorization, JsonElement Body);
-
-internal sealed class ModelFixture(
-    WebApplication app,
-    ConcurrentQueue<Exception> failures,
-    ConcurrentQueue<ModelRequest> requests) : IAsyncDisposable
+internal sealed class ModelFixture(WebApplication app, ConcurrentQueue<Exception> failures) : IAsyncDisposable
 {
     internal string Endpoint => app.Services.GetRequiredService<IServer>()
         .Features.Get<IServerAddressesFeature>()!.Addresses.Single() + "/v1";
-
-    /// <summary>按到达顺序保存的主推理请求（不含标题生成等辅助请求）。</summary>
-    internal IReadOnlyList<ModelRequest> Requests => requests.ToArray();
-
-    internal int RequestCount => requests.Count;
 
     internal static async Task<ModelFixture> StartAsync(Func<HttpContext, JsonElement, Task> respond)
     {
@@ -43,7 +32,6 @@ internal sealed class ModelFixture(
         builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
         WebApplication app = builder.Build();
         ConcurrentQueue<Exception> failures = new();
-        ConcurrentQueue<ModelRequest> requests = new();
         app.MapPost("/v1/chat/completions", async (HttpContext context) =>
         {
             using JsonDocument document = await JsonDocument.ParseAsync(context.Request.Body);
@@ -58,11 +46,6 @@ internal sealed class ModelFixture(
             }
             try
             {
-                // 标题等辅助请求不计入；这里只记录受测的用户推理轮次。
-                requests.Enqueue(new ModelRequest(
-                    requests.Count + 1,
-                    context.Request.Headers.Authorization.ToString(),
-                    document.RootElement.Clone()));
                 await respond(context, document.RootElement);
             }
             catch (Exception error) when (error is not OperationCanceledException)
@@ -73,7 +56,7 @@ internal sealed class ModelFixture(
             }
         });
         await app.StartAsync();
-        return new ModelFixture(app, failures, requests);
+        return new ModelFixture(app, failures);
     }
 
     private static bool IsTitlePrompt(string prompt) =>
@@ -137,7 +120,7 @@ internal class OpenCodeFactAttribute : FactAttribute
     }
 }
 
-internal sealed class OpenCodeTheoryAttribute : TheoryAttribute
+internal class OpenCodeTheoryAttribute : TheoryAttribute
 {
     public OpenCodeTheoryAttribute()
     {

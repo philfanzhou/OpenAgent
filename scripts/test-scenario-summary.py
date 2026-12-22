@@ -24,6 +24,19 @@ class SummaryTests(unittest.TestCase):
                 command.append(str(report.with_name("absent.trx")))
             return subprocess.run(command, capture_output=True, text=True, check=False)
 
+    def test_invalid_matrix_cannot_silently_drop_a_case(self):
+        script = Path(__file__).with_name("scenario-summary.py")
+        matrix = (script.parent.parent / "docs/operations/scenario-regression.md").read_text(encoding="utf-8")
+        row = next(line for line in matrix.splitlines() if line.startswith("| PERM-01 |"))
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "matrix.md"
+            for invalid in ["", row + "\n" + row, row.replace("| runtime |", "| unknown |"), row.replace("| 3 |", "| 0 |")]:
+                path.write_text(matrix.replace(row, invalid), encoding="utf-8")
+                result = subprocess.run([sys.executable, str(script), "--layer", "unit", "--check-doc", str(path)],
+                                        capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("PERM-01", result.stderr)
+
     def test_missing_skip_duplicate_and_near_match_cannot_satisfy_a_mapping(self):
         cases = [(name + ".Example", "Passed") for name in (
             "ToolFailureIsolationTests", "ToolConcurrencyTests", "AuditAttachmentTests",

@@ -62,7 +62,7 @@ Capabilities 不依赖 MCP/模型 SDK 或 Application。Application 的 Executio
 ## 审查与验证
 
 - PR、推送到 dev/main 和版本发布共用 `.github/workflows/opencode.yml`，用 `Backend/opencode.version` 指定的真实进程在 `runtime-test-runner` 容器执行测试并导出报告，本地 `runtime-tests` 构建目标复用同一测试脚本。普通 `dotnet test` 在未配置 `OPENAGENT_TEST_OPENCODE` 时会跳过这类用例。涉及请求字段和历史记录的契约同时用进程内驱动验证，预期值取自请求输入。
-- 权限、模型、Skill、MCP、RAG、文件、会话及其组合的改动同时归属 [场景回归](../operations/scenario-regression.md) 的编号场景：新增场景在 `OpenCodeSseTests` 分部文件中以 `TestCategory` / `Scenario` 特征标注，并同步 `scripts/scenario-summary.py` 的清单；本地用 `sh scripts/test-scenarios.sh <分类>` 运行。
+- 权限、模型、Skill、MCP、RAG、文件、会话及其组合的改动同时归属 [场景回归](../operations/scenario-regression.md) 的编号场景：新增场景在 `OpenCodeSseTests` 分部文件中以 `TestCategory` / `Scenario` 特征标注，并在覆盖矩阵登记测试映射；本地用 `sh scripts/test-scenarios.sh <分类>` 运行。
 
 - 保持 HTTP 路由、JSON 字段、错误码、SSE 顺序、schema、Redis key 兼容；结构迁移与功能改变分别验收。Engine.Host 中间件和认证管道按现有 Program 保持，不在 Application 添加 Web 管道。
 - 正确传播 CancellationToken、释放流式/连接资源，保持现有 DI 生命周期；包版本在 Directory.Packages.props 管理，不全局压制警告。检查授权/租户边界、参数化查询及凭证泄露。

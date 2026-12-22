@@ -32,7 +32,7 @@ jobs:
       - name: Build solution
         run: dotnet build Backend/OpenAgent.sln --configuration Release --no-restore --nologo
 
-      # 默认套件逐测试项目运行并输出 TRX；scenario-summary 以必测模式核对进程内层的已有场景，
+      # 默认套件按解决方案运行并收集各项目 TRX；scenario-summary 以必测模式核对进程内层的已有场景，
       # 映射的用例缺失或未通过即失败。真实运行时场景在 opencode 门禁的镜像内运行，这里按设计跳过。
       - name: Validate scenario coverage and report gates
         run: |

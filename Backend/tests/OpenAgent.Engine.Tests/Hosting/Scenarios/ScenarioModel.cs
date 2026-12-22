@@ -1,8 +1,6 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.AspNetCore.Hosting.Server;
-using Microsoft.AspNetCore.Hosting.Server.Features;
 using OpenAgent.Runtime.Tests;
 
 namespace OpenAgent.Engine.Tests.Hosting;
@@ -46,9 +44,6 @@ internal sealed class ModelCall(HttpContext context, JsonElement request)
     internal string Tool(string suffix) =>
         ToolNames.Single(name => name == suffix || name.EndsWith("_" + suffix, StringComparison.Ordinal));
 
-    internal bool HasTool(string suffix) =>
-        ToolNames.Any(name => name == suffix || name.EndsWith("_" + suffix, StringComparison.Ordinal));
-
     internal Task CallAsync(string name, object arguments) => ModelFixture.ChunkAsync(Context, new
     {
         role = "assistant",
@@ -59,26 +54,32 @@ internal sealed class ModelCall(HttpContext context, JsonElement request)
     internal Task TextAsync(string text) => ModelFixture.TextAsync(Context, text);
 }
 
+internal sealed record ModelRequest(string Authorization, JsonElement Body);
+
 /// <summary>本地脚本模型：真实 HTTP 端点，按脚本对每次推理请求应答；断言失败在释放时原样抛出。</summary>
-internal sealed class ScenarioModel : IAsyncDisposable
+internal sealed class ScenarioModel(ModelFixture fixture, ConcurrentQueue<ModelRequest> requests) : IAsyncDisposable
 {
-    private readonly ModelFixture _fixture;
+    internal string Endpoint => fixture.Endpoint;
 
-    private ScenarioModel(ModelFixture fixture) => _fixture = fixture;
-
-    internal string Endpoint => _fixture.Endpoint;
-
-    internal IReadOnlyList<ModelRequest> Requests => _fixture.Requests;
+    internal IReadOnlyList<ModelRequest> Requests => requests.ToArray();
 
     /// <summary>指向同一端点的模型连接；ModelId 固定为 fixture，与 OpenCode 配置里的 openagent/ 前缀一致。</summary>
     internal OpenAgent.Contracts.Configuration.LlmProviderProfile Profile(string tenantId, string id, string modelId = "fixture") => new()
     {
-        TenantId = tenantId, Id = id, Name = id, ModelId = modelId, Endpoint = _fixture.Endpoint,
+        TenantId = tenantId, Id = id, Name = id, ModelId = modelId, Endpoint = fixture.Endpoint,
         ApiKey = "key-for-" + id, ContextTokens = 100_000
     };
 
-    internal static async Task<ScenarioModel> StartAsync(Func<ModelCall, Task> script) =>
-        new(await ModelFixture.StartAsync((context, request) => script(new ModelCall(context, request))));
+    internal static async Task<ScenarioModel> StartAsync(Func<ModelCall, Task> script)
+    {
+        ConcurrentQueue<ModelRequest> requests = new();
+        ModelFixture fixture = await ModelFixture.StartAsync((context, request) =>
+        {
+            requests.Enqueue(new(context.Request.Headers.Authorization.ToString(), request.Clone()));
+            return script(new ModelCall(context, request));
+        });
+        return new ScenarioModel(fixture, requests);
+    }
 
-    public ValueTask DisposeAsync() => _fixture.DisposeAsync();
+    public ValueTask DisposeAsync() => fixture.DisposeAsync();
 }

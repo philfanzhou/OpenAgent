@@ -5,7 +5,6 @@ using OpenAgent.Contracts.Capabilities;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Security;
 using Xunit;
-using static OpenAgent.Engine.Tests.Hosting.ScenarioFactAttribute;
 
 namespace OpenAgent.Engine.Tests.Hosting;
 
@@ -15,8 +14,6 @@ namespace OpenAgent.Engine.Tests.Hosting;
 /// </summary>
 public sealed partial class OpenCodeSseTests
 {
-    private const string Rag = "rag";
-
     private const string PolicyCollection = "commission-policies";
 
     /// <summary>两个租户的佣金政策落在同一个集合里，只靠平台下发的租户过滤隔离。</summary>
@@ -47,8 +44,7 @@ public sealed partial class OpenCodeSseTests
     }
 
     [ScenarioTheory]
-    [Trait(CategoryTrait, Rag)]
-    [Trait(IdTrait, "RAG-01")]
+    [Trait("TestCategory", "rag"), Trait("Scenario", "RAG-01")]
     [InlineData(ScenarioWorld.TenantA, PolicyA, PolicyB)]
     [InlineData(ScenarioWorld.TenantB, PolicyB, PolicyA)]
     public async Task Scenario_Rag_SearchIsFilteredByTheCallersTenant(string tenantId, string own, string foreign)
@@ -75,8 +71,7 @@ public sealed partial class OpenCodeSseTests
     }
 
     [ScenarioTheory]
-    [Trait(CategoryTrait, Rag)]
-    [Trait(IdTrait, "RAG-03")]
+    [Trait("TestCategory", "rag"), Trait("Scenario", "RAG-03")]
     [InlineData(null, 2)]
     [InlineData(1, 1)]
     public async Task Scenario_Rag_LimitControlsTheNumberOfExcerpts(int? limit, int expected)
@@ -93,7 +88,7 @@ public sealed partial class OpenCodeSseTests
             CallExternalTool("search_knowledge_base", arguments, text => seenByModel = text));
         await using ScenarioHost host = await StartScenarioHostAsync(model);
         EnableKnowledgeBase(host, ScenarioWorld.TenantA, QdrantInstance(store));
-        ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
+        ScenarioIdentity member = Grant(host, "member");
 
         AssertCompleted(await host.StreamAsync(member, "rag-limit", "RAG-03"), host);
 
@@ -103,8 +98,7 @@ public sealed partial class OpenCodeSseTests
     }
 
     [ScenarioTheory]
-    [Trait(CategoryTrait, Rag)]
-    [Trait(IdTrait, "RAG-04")]
+    [Trait("TestCategory", "rag"), Trait("Scenario", "RAG-04")]
     [InlineData("no-documents")]
     [InlineData("acl")]
     public async Task Scenario_Rag_NoAccessibleDocumentsYieldsAnExplicitEmptyAnswer(string reason)
@@ -126,7 +120,7 @@ public sealed partial class OpenCodeSseTests
             instance.AllowedTenantIds = [ScenarioWorld.TenantB];
         }
         EnableKnowledgeBase(host, ScenarioWorld.TenantA, instance);
-        ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
+        ScenarioIdentity member = Grant(host, "member");
 
         SseResult result = await host.StreamAsync(member, "rag-empty-" + reason, "RAG-04");
 
@@ -136,8 +130,7 @@ public sealed partial class OpenCodeSseTests
     }
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Rag)]
-    [Trait(IdTrait, "RAG-05")]
+    [Trait("TestCategory", "rag"), Trait("Scenario", "RAG-05")]
     public async Task Scenario_Rag_RetrievalFailureDegradesToEmptyResultWithAWarning()
     {
         await using ScenarioVectorStore store = await ScenarioVectorStore.StartAsync();
@@ -148,7 +141,7 @@ public sealed partial class OpenCodeSseTests
             CallExternalTool("search_knowledge_base", new { query = "sales commission rate" }, text => seenByModel = text));
         await using ScenarioHost host = await StartScenarioHostAsync(model);
         EnableKnowledgeBase(host, ScenarioWorld.TenantA, QdrantInstance(store));
-        ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
+        ScenarioIdentity member = Grant(host, "member");
 
         SseResult result = await host.StreamAsync(member, "rag-failure", "RAG-05");
 
@@ -160,8 +153,7 @@ public sealed partial class OpenCodeSseTests
     }
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Rag)]
-    [Trait(IdTrait, "RAG-06")]
+    [Trait("TestCategory", "rag"), Trait("Scenario", "RAG-06")]
     public async Task Scenario_Rag_IndexedDocumentsBecomeSearchableWithinTheirTenant()
     {
         await using ScenarioVectorStore store = await ScenarioVectorStore.StartAsync();
@@ -171,7 +163,7 @@ public sealed partial class OpenCodeSseTests
         await using ScenarioHost host = await StartScenarioHostAsync(model);
         RagInstanceConfig instance = QdrantInstance(store);
         EnableKnowledgeBase(host, ScenarioWorld.TenantA, instance);
-        ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
+        ScenarioIdentity member = Grant(host, "member");
 
         // 写入走真实 RagService：按调用方身份补 tenant_id / indexed_by 元数据后交给适配器。
         AsyncServiceScope scope = host.Services.CreateAsyncScope();
@@ -189,8 +181,7 @@ public sealed partial class OpenCodeSseTests
     }
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Rag)]
-    [Trait(IdTrait, "RAG-07")]
+    [Trait("TestCategory", "rag"), Trait("Scenario", "RAG-07")]
     public async Task Scenario_Rag_DisabledAgentDoesNotExposeTheKnowledgeBaseTool()
     {
         await using ScenarioVectorStore store = await ScenarioVectorStore.StartAsync();
@@ -201,7 +192,7 @@ public sealed partial class OpenCodeSseTests
             return call.TextAsync("no-knowledge-base");
         });
         await using ScenarioHost host = await StartScenarioHostAsync(model);
-        ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
+        ScenarioIdentity member = Grant(host, "member");
 
         AssertCompleted(await host.StreamAsync(member, "rag-disabled", "RAG-07"), host);
 
@@ -210,8 +201,7 @@ public sealed partial class OpenCodeSseTests
     }
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Rag)]
-    [Trait(IdTrait, "RAG-08")]
+    [Trait("TestCategory", "rag"), Trait("Scenario", "RAG-08")]
     public async Task Scenario_Rag_MissingQueryIsRejectedWithAnActionableErrorEnvelope()
     {
         await using ScenarioVectorStore store = await ScenarioVectorStore.StartAsync();
@@ -220,7 +210,7 @@ public sealed partial class OpenCodeSseTests
             CallExternalTool("search_knowledge_base", new { query = "" }, text => seenByModel = text));
         await using ScenarioHost host = await StartScenarioHostAsync(model);
         EnableKnowledgeBase(host, ScenarioWorld.TenantA, QdrantInstance(store));
-        ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
+        ScenarioIdentity member = Grant(host, "member");
 
         SseResult result = await host.StreamAsync(member, "rag-invalid", "RAG-08");
 
@@ -230,8 +220,7 @@ public sealed partial class OpenCodeSseTests
     }
 
     [ScenarioTheory]
-    [Trait(CategoryTrait, Rag)]
-    [Trait(IdTrait, "RAG-09")]
+    [Trait("TestCategory", "rag"), Trait("Scenario", "RAG-09")]
     [InlineData(ScenarioWorld.TenantA, "kb-a", PolicyA)]
     [InlineData(ScenarioWorld.TenantB, "kb-b", PolicyB)]
     public async Task Scenario_Rag_RagFlowAdapterIsolatesTenantsByKnowledgeBase(string tenantId, string dataset, string expected)
@@ -260,8 +249,7 @@ public sealed partial class OpenCodeSseTests
     }
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Rag)]
-    [Trait(IdTrait, "RAG-11")]
+    [Trait("TestCategory", "rag"), Trait("Scenario", "RAG-11")]
     public async Task Scenario_Rag_RegistryInstanceResolvesItsSecretReferenceBeforeSearching()
     {
         await using ScenarioVectorStore store = await ScenarioVectorStore.StartAsync();
@@ -275,14 +263,14 @@ public sealed partial class OpenCodeSseTests
         {
             Id = "shared-policy", Name = "shared-policy", Enabled = true, Type = RagAdapterType.Qdrant,
             ApiEndpoint = store.Endpoint, CollectionName = "secure-policies",
-            ApiKeySecretRef = host.World.Secrets.Protect(ScenarioWorld.TenantA, "rag-secret-key")
+            ApiKeySecretRef = await host.World.Secrets.ProtectAsync(ScenarioWorld.TenantA, "rag-secret-key")
         });
         host.World.SeedAgent(ScenarioWorld.TenantA, "default", config =>
         {
             config.OpenCode.DefaultLlmProfileId = "default-model";
             config.Rag = new RagConfig { Enabled = true, EnabledRagInstanceIds = ["shared-policy"] };
         });
-        ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
+        ScenarioIdentity member = Grant(host, "member");
 
         AssertCompleted(await host.StreamAsync(member, "rag-registry", "RAG-11"), host);
 

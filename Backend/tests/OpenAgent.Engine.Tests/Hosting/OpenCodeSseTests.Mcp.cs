@@ -8,20 +8,17 @@ using OpenAgent.Contracts.Security;
 using OpenAgent.Contracts.Runtime;
 using OpenAgent.Runtime;
 using Xunit;
-using static OpenAgent.Engine.Tests.Hosting.ScenarioFactAttribute;
 
 namespace OpenAgent.Engine.Tests.Hosting;
 
 /// <summary>MCP 场景：真实外部 MCP server、平台工具桥、参数/结果/错误、取消、权限隔离与回收。</summary>
 public sealed partial class OpenCodeSseTests
 {
-    private const string Mcp = "mcp";
-
-    /// <summary>登记连接到外部订单系统的宿主：server 按 X-Scenario-Key 区分租户。</summary>
+    /// <summary>登记连接到外部订单系统的宿主：server 按 X-API-Key 区分租户。</summary>
     private static async Task<ScenarioHost> StartMcpHostAsync(ScenarioModel model, ScenarioMcpServer orders, string tenantId = ScenarioWorld.TenantA)
     {
         ScenarioHost host = await StartScenarioHostAsync(model, tenantId);
-        host.World.AddMcpServer(tenantId, "orders", orders.Endpoint, headerValue: TenantCredential(tenantId));
+        await host.World.AddMcpServerAsync(tenantId, "orders", orders.Endpoint, headerValue: TenantCredential(tenantId));
         return host;
     }
 
@@ -41,15 +38,14 @@ public sealed partial class OpenCodeSseTests
         };
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Mcp)]
-    [Trait(IdTrait, "MCP-01")]
+    [Trait("TestCategory", "mcp"), Trait("Scenario", "MCP-01")]
     public async Task Scenario_Mcp_ExternalToolReturnsBusinessDataWithTenantCredential()
     {
         await using ScenarioMcpServer orders = await ScenarioMcpServer.StartAsync();
         string? seenByModel = null;
         await using ScenarioModel model = await ScenarioModel.StartAsync(CallExternalTool("orders_list_orders", new { }, text => seenByModel = text));
         await using ScenarioHost host = await StartMcpHostAsync(model, orders);
-        ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
+        ScenarioIdentity member = Grant(host, "member");
 
         SseResult result = await host.StreamAsync(member, "mcp-orders", "MCP-01");
 
@@ -69,8 +65,7 @@ public sealed partial class OpenCodeSseTests
     }
 
     [ScenarioTheory]
-    [Trait(CategoryTrait, Mcp)]
-    [Trait(IdTrait, "MCP-02")]
+    [Trait("TestCategory", "mcp"), Trait("Scenario", "MCP-02")]
     [InlineData(ScenarioWorld.TenantA)]
     [InlineData(ScenarioWorld.TenantB)]
     public async Task Scenario_Mcp_TenantCredentialAndServerCatalogAreIsolatedPerTenant(string tenantId)
@@ -86,7 +81,7 @@ public sealed partial class OpenCodeSseTests
         // vault 只登记给 tenant-a：其他租户的目录里没有它，也就无法调用。
         if (tenantId == ScenarioWorld.TenantA)
         {
-            host.World.AddMcpServer(ScenarioWorld.TenantA, "vault", orders.Endpoint, headerValue: "member-a");
+            await host.World.AddMcpServerAsync(ScenarioWorld.TenantA, "vault", orders.Endpoint, headerValue: "member-a");
         }
         ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes, tenantId);
 
@@ -101,8 +96,7 @@ public sealed partial class OpenCodeSseTests
     }
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Mcp)]
-    [Trait(IdTrait, "MCP-03")]
+    [Trait("TestCategory", "mcp"), Trait("Scenario", "MCP-03")]
     public async Task Scenario_Mcp_ToolArgumentsRoundTripAndBusinessErrorReachesModel()
     {
         await using ScenarioMcpServer orders = await ScenarioMcpServer.StartAsync();
@@ -128,7 +122,7 @@ public sealed partial class OpenCodeSseTests
         }
         await using ScenarioModel model = await ScenarioModel.StartAsync(Respond);
         await using ScenarioHost host = await StartMcpHostAsync(model, orders);
-        ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
+        ScenarioIdentity member = Grant(host, "member");
 
         SseResult result = await host.StreamAsync(member, "mcp-arguments", "MCP-03");
 
@@ -147,8 +141,7 @@ public sealed partial class OpenCodeSseTests
     }
 
     [ScenarioTheory]
-    [Trait(CategoryTrait, Mcp)]
-    [Trait(IdTrait, "MCP-04")]
+    [Trait("TestCategory", "mcp"), Trait("Scenario", "MCP-04")]
     [InlineData("error")]
     [InlineData("throw")]
     public async Task Scenario_Mcp_ToolFailureIsReportedToModelWithoutLeakingServerInternals(string mode)
@@ -157,7 +150,7 @@ public sealed partial class OpenCodeSseTests
         string? seenByModel = null;
         await using ScenarioModel model = await ScenarioModel.StartAsync(CallExternalTool("orders_fail", new { mode }, text => seenByModel = text));
         await using ScenarioHost host = await StartMcpHostAsync(model, orders);
-        ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
+        ScenarioIdentity member = Grant(host, "member");
 
         SseResult result = await host.StreamAsync(member, "mcp-fail-" + mode, "MCP-04");
 
@@ -177,12 +170,11 @@ public sealed partial class OpenCodeSseTests
         // server 的异常堆栈与内部消息不进入模型上下文、SSE 与持久化历史。
         Assert.DoesNotContain("remote-secret", seenByModel!, StringComparison.Ordinal);
         Assert.DoesNotContain("remote-secret", result.Body, StringComparison.Ordinal);
-        Assert.DoesNotContain("remote-secret", JsonSerializer.Serialize(host.RecordAsync(ScenarioWorld.TenantA, "mcp-fail-" + mode)), StringComparison.Ordinal);
+        Assert.DoesNotContain("remote-secret", JsonSerializer.Serialize(host.FindRecord(ScenarioWorld.TenantA, "mcp-fail-" + mode)), StringComparison.Ordinal);
     }
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Mcp)]
-    [Trait(IdTrait, "MCP-06")]
+    [Trait("TestCategory", "mcp"), Trait("Scenario", "MCP-06")]
     public async Task Scenario_Mcp_DisabledToolsAreHiddenWhileSiblingToolsStayAvailable()
     {
         await using ScenarioMcpServer orders = await ScenarioMcpServer.StartAsync();
@@ -193,9 +185,9 @@ public sealed partial class OpenCodeSseTests
             return call.TextAsync("policy-seen");
         });
         await using ScenarioHost host = await StartScenarioHostAsync(model);
-        host.World.AddMcpServer(ScenarioWorld.TenantA, "orders", orders.Endpoint, headerValue: "member-a",
+        await host.World.AddMcpServerAsync(ScenarioWorld.TenantA, "orders", orders.Endpoint, headerValue: "member-a",
             disabledTools: ["fail", "wait"]);
-        ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
+        ScenarioIdentity member = Grant(host, "member");
 
         AssertCompleted(await host.StreamAsync(member, "mcp-disabled", "MCP-06"), host);
 
@@ -207,8 +199,7 @@ public sealed partial class OpenCodeSseTests
     }
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Permission)]
-    [Trait(IdTrait, "PERM-15")]
+    [Trait("TestCategory", "permission"), Trait("Scenario", "PERM-15")]
     public async Task Scenario_Permission_WithoutMcpUseScope_ExternalServersAreNotPassedToTheRuntime()
     {
         await using ScenarioMcpServer orders = await ScenarioMcpServer.StartAsync();
@@ -229,10 +220,8 @@ public sealed partial class OpenCodeSseTests
     }
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Mcp)]
-    [Trait(IdTrait, "MCP-09")]
-    [Trait(CategoryTrait, Combined)]
-    [Trait(IdTrait, "COMBO-14")]
+    [Trait("TestCategory", "mcp"), Trait("Scenario", "MCP-09")]
+    [Trait("TestCategory", "combined"), Trait("Scenario", "COMBO-14")]
     public async Task Scenario_Mcp_CancellingTheTurnCutsOffTheExternalToolCall()
     {
         await using ScenarioMcpServer orders = await ScenarioMcpServer.StartAsync();
@@ -240,7 +229,7 @@ public sealed partial class OpenCodeSseTests
             ? call.CallAsync(call.Tool("orders_wait"), new { seconds = 60 })
             : call.TextAsync("wait-finished"));
         await using ScenarioHost host = await StartMcpHostAsync(model, orders);
-        ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
+        ScenarioIdentity member = Grant(host, "member");
         using HttpRequestMessage request = host.ChatRequest(member, "mcp-cancel", "MCP-09");
         using HttpResponseMessage response = await host.Client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
         using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(30));
@@ -267,7 +256,7 @@ public sealed partial class OpenCodeSseTests
         Assert.Contains("orders_wait", string.Join("\n", consumed), StringComparison.Ordinal);
         Assert.DoesNotContain("event: error", rest, StringComparison.Ordinal);
         Assert.Contains("\"status\":\"Cancelled\"", rest, StringComparison.Ordinal);
-        Assert.Equal(ConversationStatus.Cancelled, host.RecordAsync(ScenarioWorld.TenantA, "mcp-cancel")!.Status);
+        Assert.Equal(ConversationStatus.Cancelled, host.FindRecord(ScenarioWorld.TenantA, "mcp-cancel")!.Status);
         // 整轮取消会一路传到外部 server：进行中的调用被中断，而不是跑满 60 秒。
         Assert.NotEmpty(orders.CancelledWaits);
     }
@@ -289,8 +278,7 @@ public sealed partial class OpenCodeSseTests
     }
 
     [ScenarioFact]
-    [Trait(CategoryTrait, Mcp)]
-    [Trait(IdTrait, "MCP-10")]
+    [Trait("TestCategory", "mcp"), Trait("Scenario", "MCP-10")]
     public async Task Scenario_Mcp_ToolBridgeIsPerTurnAndRevokedWithTheTurn()
     {
         await using ScenarioModel model = await ScenarioModel.StartAsync(ScenarioScripts.Saying("unused"));
