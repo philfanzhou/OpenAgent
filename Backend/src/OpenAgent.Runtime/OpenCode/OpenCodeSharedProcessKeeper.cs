@@ -11,6 +11,7 @@ namespace OpenAgent.Runtime.OpenCode;
 /// <summary>Shares a process only within one trusted launch identity. Each lease owns one turn slot.</summary>
 internal sealed class OpenCodeSharedProcessKeeper : IAsyncDisposable
 {
+    private readonly IMemoryLoadSource? _memory;
     private readonly OpenCodeOptions _options;
     private readonly ILogger<OpenCodeSharedProcessKeeper> _logger;
     private readonly object _gate = new();
@@ -20,9 +21,10 @@ internal sealed class OpenCodeSharedProcessKeeper : IAsyncDisposable
     private TaskCompletionSource _changed = NewSignal();
     private bool _disposed;
 
-    public OpenCodeSharedProcessKeeper(IOptions<OpenCodeOptions> options, ILogger<OpenCodeSharedProcessKeeper> logger)
+    public OpenCodeSharedProcessKeeper(IOptions<OpenCodeOptions> options, ILogger<OpenCodeSharedProcessKeeper> logger, IMemoryLoadSource? memory = null)
     {
         _options = options.Value;
+        _memory = memory;
         _logger = logger;
         _sweep = _options.SharedSessionsPerProcess > 1 && _options.KeepAliveSeconds > 0
             ? SweepAsync() : Task.CompletedTask;
@@ -48,7 +50,7 @@ internal sealed class OpenCodeSharedProcessKeeper : IAsyncDisposable
         while (true)
         {
             ct.ThrowIfCancellationRequested();
-            bool pressure = OpenCodeMemoryPressure.IsHigh();
+            bool pressure = _memory?.ShouldReclaimIdle() == true;
             Entry? acquired = null;
             Task changed;
             lock (_gate)
@@ -268,7 +270,7 @@ internal sealed class OpenCodeSharedProcessKeeper : IAsyncDisposable
             while (await timer.WaitForNextTickAsync(_stopping.Token).ConfigureAwait(false))
             {
                 DateTimeOffset now = DateTimeOffset.UtcNow;
-                bool pressure = OpenCodeMemoryPressure.IsHigh();
+                bool pressure = _memory?.ShouldReclaimIdle() == true;
                 lock (_gate)
                 {
                     foreach (Entry entry in _entries.Values)

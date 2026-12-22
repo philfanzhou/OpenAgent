@@ -12,4 +12,7 @@ public interface IMemoryLoadSource
     /// 压力准入是尽力而为的过载保护，不能因为探测失败而拒绝服务。
     /// </summary>
     bool IsUnderPressure();
+
+    /// <summary>Reclaim idle workers before blocking admission.</summary>
+    bool ShouldReclaimIdle() => IsUnderPressure();
 }
