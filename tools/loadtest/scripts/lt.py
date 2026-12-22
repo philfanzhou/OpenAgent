@@ -681,6 +681,21 @@ def oom_kills_between(before, after):
     return after - before if before >= 0 and after >= 0 else -1
 
 
+def generator_args(values):
+    # 凭据仅通过子进程环境传递，不写入 Docker 参数、控制台和结果清单。
+    public = {}
+    env = compose_env()
+    args = []
+    for key, value in values.items():
+        if key.upper() in {"AUTH", "PASSWORD", "USER", "USERS"}:
+            env[key] = value
+            args += ["-e", key]
+        else:
+            public[key] = value
+            args += ["-e", f"{key}={value}"]
+    return args, env, public
+
+
 def cmd_run(args):
     scenario_env = parse_kv(args.env)
     scenario_env.setdefault("TARGET", ROUTER_TARGET if args.via == "router" else ENGINE_TARGET)
@@ -704,17 +719,15 @@ def cmd_run(args):
     out.mkdir(parents=True)
     scenario_env["OUT_DIR"] = f"/out/{out.name}"
     print(f"==> run {args.name} -> {out}")
-    print("==> generator env:", json.dumps(scenario_env))
+    env_args, process_env, public_env = generator_args(scenario_env)
+    print("==> generator env:", json.dumps(public_env))
     sampler = Sampler(out, interval=args.interval)
     sampler.start()
     oom_before = oom_kill_count()
     started = now_iso()
-    command = ["docker", "compose", "-f", COMPOSE, "-p", PROJECT, "run", "--rm", "-T"]
-    for key, value in scenario_env.items():
-        command += ["-e", f"{key}={value}"]
-    command.append("generator")
+    command = ["docker", "compose", "-f", COMPOSE, "-p", PROJECT, "run", "--rm", "-T", *env_args, "generator"]
     with open(out / "generator.log", "w") as log:
-        process = subprocess.Popen(command, env=compose_env(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        process = subprocess.Popen(command, env=process_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                    text=True, bufsize=1)
         for line in process.stdout:
             log.write(line)
@@ -740,7 +753,7 @@ def cmd_run(args):
         "startedUtc": started,
         "endedUtc": ended,
         "generatorExitCode": process.returncode,
-        "generatorEnv": scenario_env,
+        "generatorEnv": public_env,
         "modelStubConfig": json.loads(http("GET", STUB_URL + "/stats", auth=False)[1])["config"],
         "modelStubOverrides": stub_overrides,
         "sampleIntervalSec": args.interval,
@@ -762,6 +775,8 @@ def cmd_run(args):
     (out / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2))
     print(f"==> generator exit {process.returncode}; OOM kills during run: {oom_kills_between(oom_before, oom_after)}; results in {out}")
     print_report(out)
+    if process.returncode:
+        raise SystemExit(process.returncode)
 
 
 # ---------------------------------------------------------------- 评分卡
