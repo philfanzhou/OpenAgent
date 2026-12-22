@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.Extensions.Options;
 using OpenAgent.Contracts.Requests;
 using OpenAgent.Contracts.Runtime;
+using OpenAgent.Runtime.Acp.Protocol;
 using OpenAgent.Runtime.OpenCode;
 using Xunit;
 
@@ -9,6 +10,54 @@ namespace OpenAgent.Runtime.Tests;
 
 public sealed class ConversationTurnJournalTests
 {
+    [Theory]
+    [InlineData("completed", false)]
+    [InlineData("failed", false)]
+    [InlineData("completed", true)]
+    [InlineData("failed", true)]
+    public void Observe_TerminalOnlyToolEvent_PreservesResultWithoutDuration(string status, bool patch)
+    {
+        SessionUpdate terminal = patch
+            ? new ToolCallUpdate("a") { Status = status }
+            : new ToolCall("a", "search") { Status = status };
+        VerifyToolTiming(terminal, null, status);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Observe_TerminalNameUpdate_PreservesEarlierStart(bool patch)
+    {
+        SessionUpdate start = patch
+            ? new ToolCallUpdate("a") { Status = "in_progress" }
+            : new ToolCall("a", "tool");
+        VerifyToolTiming(new ToolCallUpdate("a") { Status = "completed", Name = "search" }, start, "completed");
+    }
+
+    private static void VerifyToolTiming(SessionUpdate terminal, SessionUpdate? start, string expectedState)
+    {
+        string root = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var journal = new ConversationTurnJournal(Options.Create(new OpenCodeOptions { SessionStateRoot = root }));
+            TurnContext turn = new() { TenantId = "t", UserId = "u", TraceId = "trace", ConversationId = "c" };
+            using var writer = journal.Begin(turn, "hello");
+            var mapper = new AcpEventMapper();
+            if (start != null) writer.Observe(Assert.Single(mapper.Map(start)));
+
+            var events = mapper.Map(terminal).ToArray();
+            Assert.Equal([AgentStreamEventType.ToolCall, AgentStreamEventType.ToolResult], events.Select(item => item.Type));
+            Assert.Null(writer.Observe(events[0])!.DurationMilliseconds);
+            var result = writer.Observe(events[1])!;
+            Assert.Equal(expectedState, result.State);
+            if (start == null) Assert.Null(result.DurationMilliseconds);
+            else Assert.True(result.DurationMilliseconds >= 0);
+            writer.Finish("completed");
+            Assert.Equal(result, Assert.Single(Assert.Single(journal.Read("t", "u", "c")).Steps));
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
     [Fact]
     public void Replay_SeparatesTurnsAndOwners_AndNeverPromotesUnknownResults()
     {

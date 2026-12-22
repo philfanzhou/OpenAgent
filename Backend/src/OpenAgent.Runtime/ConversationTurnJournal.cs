@@ -115,7 +115,9 @@ internal sealed class ConversationTurnJournal(IOptions<OpenCodeOptions> options)
                 if (step != null && !_turn.Steps.Contains(step))
                 {
                     if (step.State is "running" or "waiting")
-                        _started.TryAdd(step.Sequence, observed);
+                    {
+                        if (!item.IsTerminalToolSnapshot) _started.TryAdd(step.Sequence, observed);
+                    }
                     else if (step.State != "unknown" && _started.TryGetValue(step.Sequence, out long start))
                         step = step with { DurationMilliseconds = (long)Stopwatch.GetElapsedTime(start, observed).TotalMilliseconds };
 
