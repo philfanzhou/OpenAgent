@@ -8,6 +8,7 @@ internal interface IOpenCodeCgroupFs
 {
     bool DirectoryExists(string path);
     bool TryCreateDirectory(string path);
+    string[] GetDescendants(string path);
     string? TryRead(string path);
     bool TryWrite(string path, string content);
     bool TryDeleteDirectory(string path);
@@ -25,6 +26,22 @@ internal sealed class OpenCodeCgroupFs : IOpenCodeCgroupFs
     {
         try { Directory.CreateDirectory(path); return true; }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException) { return false; }
+    }
+
+    public string[] GetDescendants(string path)
+    {
+        try
+        {
+            return Directory.GetDirectories(path, "*", new EnumerationOptions
+            {
+                RecurseSubdirectories = true,
+                AttributesToSkip = FileAttributes.ReparsePoint
+            });
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return [];
+        }
     }
 
     public string? TryRead(string path)
@@ -47,7 +64,7 @@ internal sealed class OpenCodeCgroupFs : IOpenCodeCgroupFs
             {
                 System.Threading.Thread.Sleep(50);
             }
-            catch (Exception error) when (error is UnauthorizedAccessException or ArgumentException)
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
             {
                 return false;
             }
@@ -187,22 +204,24 @@ internal sealed class OpenCodeCgroupController : IDisposable
         return quota.ToString(CultureInfo.InvariantCulture) + " 100000";
     }
 
-    internal static long ParseOomKills(string? events)
+    internal static long ParseOomKills(string? events) => ReadCounter(events, "oom_kill") ?? 0;
+
+    private static long? ReadCounter(string? events, string key)
     {
         if (events is null)
         {
-            return 0;
+            return null;
         }
         foreach (string line in events.Split('\n'))
         {
             string[] parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length == 2 && parts[0] == "oom_kill"
-                && long.TryParse(parts[1], CultureInfo.InvariantCulture, out long kills))
+            if (parts.Length == 2 && parts[0] == key
+                && long.TryParse(parts[1], CultureInfo.InvariantCulture, out long value))
             {
-                return kills;
+                return value;
             }
         }
-        return 0;
+        return null;
     }
 
     private async Task MonitorAsync()
@@ -249,14 +268,31 @@ internal sealed class OpenCodeCgroupController : IDisposable
         }
         catch (AggregateException) { }
         _stopping.Dispose();
-        // 进程树已由 Keeper 先停止；此时组内应已无进程，目录可直接移除（小重试容忍竞态）。
+        // populated 覆盖整个子树。读不到时才逐组检查直接成员。
+        long? populated = ReadCounter(_fs.TryRead(Path.Combine(_directory, "cgroup.events")), "populated");
+        bool hasProcesses = populated == 1 || (populated == null &&
+            (HasDirectProcesses(_directory) || _fs.GetDescendants(_directory).Any(HasDirectProcesses)));
+        if (hasProcesses && !_fs.TryWrite(Path.Combine(_directory, "cgroup.kill"), "1"))
+        {
+            OpenCodeLog.CleanupFailure(_logger, "cgroup.kill", "WriteFailed");
+        }
+
+        // cgroupfs 只能逐层 rmdir。进程退出是异步的，重试时重新枚举尚未回收的目录。
         for (int attempt = 0; attempt < 3; attempt++)
         {
+            if (attempt > 0) Thread.Sleep(100);
+            foreach (string child in _fs.GetDescendants(_directory).OrderByDescending(path => path.Length))
+            {
+                _fs.TryDeleteDirectory(child);
+            }
             if (_fs.TryDeleteDirectory(_directory))
             {
                 return;
             }
-            System.Threading.Thread.Sleep(100);
         }
+        OpenCodeLog.CleanupFailure(_logger, "cgroup", "RemoveFailed");
     }
+
+    private bool HasDirectProcesses(string directory) =>
+        !string.IsNullOrWhiteSpace(_fs.TryRead(Path.Combine(directory, "cgroup.procs")));
 }
