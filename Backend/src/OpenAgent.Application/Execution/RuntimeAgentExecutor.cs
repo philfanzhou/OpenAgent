@@ -84,6 +84,9 @@ public sealed class RuntimeAgentExecutor
     public IAsyncEnumerable<AgentStreamEvent> ExecuteStreamingAsync(AgentRequest request, IAgentUserContext user, CancellationToken cancellationToken) =>
         ExecuteEventsAsync(request, user, "stream", cancellationToken);
 
+    // Agent-bound service and delegated requests retain identity tags only.
+    private static bool CanAuditContent(IAgentUserContext user) => !user.Claims.ContainsKey("oa.agent");
+
     private async Task PublishAuditAttachmentsAsync(
         AgentRequest request,
         TurnContext turn,
@@ -130,12 +133,7 @@ public sealed class RuntimeAgentExecutor
         {
             _auditWarning.ReportMissingIdentity();
         }
-        // 用户输入立即上标签：即使轮次中途失败，审计台也能看到用户问了什么。
-        if (!user.Claims.ContainsKey("oa.agent")) AuditActivityEnrichment.PublishContent(request.Query, null);
-        // 附件同样立即发布（尽力而为）：审计网关加密转存后删除 base64 标签，
-        // 会话详情里才能看到用户传了什么文件。失败绝不影响对话本身。
-        if (!user.Claims.ContainsKey("oa.agent"))
-            await PublishAuditAttachmentsAsync(request, turn, cancellationToken).ConfigureAwait(false);
+        if (CanAuditContent(user)) AuditActivityEnrichment.PublishContent(request.Query, null);
         AgentRuntimeProfile profile = await _profiles.ResolveAsync(agentId, request.LlmProfileId ?? string.Empty, user, cancellationToken).ConfigureAwait(false);
         if (!string.IsNullOrWhiteSpace(request.RuntimeId))
         {
@@ -214,6 +212,11 @@ public sealed class RuntimeAgentExecutor
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        // 审计正文占用当前轮次的名额和超时预算。仅传播上下文时无需读取文件。
+        if (request.FileIds.Count > 0 && Activity.Current?.IsAllDataRequested == true && CanAuditContent(user))
+        {
+            await PublishAuditAttachmentsAsync(request, turn, cancellationToken).ConfigureAwait(false);
+        }
         StringBuilder responseText = new();
         AgentRequest resolved = new()
         {
@@ -301,7 +304,7 @@ public sealed class RuntimeAgentExecutor
             }
             // done/usage 只能在保存成功后发送，客户端收到终态即可安全刷新会话。
             // 收尾时把完整问答写上 Activity：审计台由此展示对话内容（网关先掩码再转发）。
-            if (!user.Claims.ContainsKey("oa.agent"))
+            if (CanAuditContent(user))
                 AuditActivityEnrichment.PublishContent(request.Query, responseText.ToString());
             yield return terminal ?? new AgentStreamEvent
             {
