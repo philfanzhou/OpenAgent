@@ -44,7 +44,8 @@ internal sealed class LoadCollector(
         }
         // 已进入驱动的轮次同时占用平台名额，两层取较大值。
         TurnAdmissionLoad platform = admissionLoad?.GetLoad() ?? default;
-        return Math.Max(Saturation(demand, capacity), Saturation(platform.Active + platform.Queued, platform.Capacity));
+        return platform.UnderPressure ? 100
+            : Math.Max(Saturation(demand, capacity), Saturation(platform.Active + platform.Queued, platform.Capacity));
 
         static int Saturation(int turns, int slots) =>
             slots > 0 ? (int)Math.Clamp((long)turns * 100 / slots, 0, 100) : 0;

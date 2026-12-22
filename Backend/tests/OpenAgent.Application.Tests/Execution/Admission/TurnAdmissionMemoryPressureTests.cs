@@ -65,7 +65,7 @@ public sealed class TurnAdmissionMemoryPressureTests
         using TurnAdmission admission = Create(memory, samplingSeconds: 5);
         using AdmissionTicket first = admission.Enter("a", default);
         using AdmissionTicket second = admission.Enter("b", default);
-        Assert.Equal(new TurnAdmissionLoad(0, 2, 2), admission.GetLoad());
+        Assert.Equal(new TurnAdmissionLoad(0, 2, 2, UnderPressure: true), admission.GetLoad());
 
         memory.Set(false);
         using AdmissionTicket newcomer = admission.Enter("c", default);
