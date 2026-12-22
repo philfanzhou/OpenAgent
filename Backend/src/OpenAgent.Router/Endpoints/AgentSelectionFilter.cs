@@ -65,7 +65,8 @@ internal sealed class AgentSelectionFilter(
 
         context.Features.Set(new AgentRoutingFeature(
             routingConversationId,
-            selection.ProviderId));
+            selection.ProviderId,
+            selection.EngineId));
         if (!string.IsNullOrWhiteSpace(selection.AgentId))
         {
             context.Request.Headers["X-Agent-Id"] = selection.AgentId;

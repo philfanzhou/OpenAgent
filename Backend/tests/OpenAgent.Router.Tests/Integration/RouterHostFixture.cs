@@ -62,7 +62,10 @@ internal sealed class RouterApplicationFactory(
     }
 }
 
-public sealed class TestEngineHost(string responseName, bool sendHeartbeats = false) : IAsyncDisposable
+public sealed class TestEngineHost(
+    string responseName,
+    bool sendHeartbeats = false,
+    Func<string, bool>? conversationExists = null) : IAsyncDisposable
 {
     private static readonly byte[] DownloadBytes = [0x00, 0x01, 0x7f, 0x80, 0xfe, 0xff];
     private readonly TaskCompletionSource<bool> _sseCanceled = new(
@@ -178,6 +181,10 @@ public sealed class TestEngineHost(string responseName, bool sendHeartbeats = fa
         application.MapGet("/api/v1/admin/llm", () => Results.NoContent());
         application.MapMethods("/api/v1/agent/conversations/{id}/approvals/{**path}",
             ["GET", "POST"], () => Results.NoContent());
+        application.MapGet("/api/v1/agent/provider/conversations/{id}", (string id) =>
+            conversationExists?.Invoke(id) == true ? Results.NoContent() : Results.NotFound());
+        application.MapPost("/api/v1/agent/conversations/{id}/cancel", () => Results.Text(responseName));
+        application.MapGet("/api/v1/agent/conversations/{id}/stream", () => Results.Text(responseName));
         application.MapGet("/api/v1/agent/conversations", () => Results.Json(Array.Empty<object>()));
         application.MapPost("/api/v1/agent/conversations", async context =>
         {
