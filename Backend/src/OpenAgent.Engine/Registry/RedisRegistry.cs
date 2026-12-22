@@ -41,10 +41,7 @@ internal class RedisRegistry : IEngineRegistry
         {
             EngineId = Guid.NewGuid().ToString("N")[..8],
             Host = string.IsNullOrWhiteSpace(heartbeatOptions.AdvertisedHost) ? Dns.GetHostName() : heartbeatOptions.AdvertisedHost,
-            Port = heartbeatOptions.AdvertisedPort ?? 0,
-            Load = 0,
-            LastHeartbeat = DateTime.UtcNow,
-            Intents = NormalizeTags(heartbeatOptions.Intents)
+            Port = heartbeatOptions.AdvertisedPort ?? 0
         };
     }
 
@@ -71,9 +68,7 @@ internal class RedisRegistry : IEngineRegistry
     {
         try
         {
-            UpdateRoutingMetadata();
-            bool stored = await StoreEntryAsync(cancellationToken).ConfigureAwait(false);
-            _isRegistered = stored;
+            _isRegistered = await StoreEntryAsync(cancellationToken).ConfigureAwait(false);
             if (_isRegistered)
             {
                 EngineLog.EngineRegistered(_logger, _entry.EngineId, _entry.Host, _entry.Port);
@@ -104,10 +99,6 @@ internal class RedisRegistry : IEngineRegistry
 
         try
         {
-            _entry.LastHeartbeat = DateTime.UtcNow;
-            _entry.Load = _loadCollector.GetCurrentLoad();
-            UpdateRoutingMetadata();
-
             _isRegistered = await StoreEntryAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -144,6 +135,9 @@ internal class RedisRegistry : IEngineRegistry
 
     private async Task<bool> StoreEntryAsync(CancellationToken cancellationToken)
     {
+        _entry.Load = _loadCollector.GetCurrentLoad();
+        _entry.LastHeartbeat = DateTime.UtcNow;
+        _entry.Intents = NormalizeTags(_options.CurrentValue.Intents);
         string key = RegistryKey;
         string json = JsonSerializer.Serialize(_entry);
 
@@ -162,12 +156,6 @@ internal class RedisRegistry : IEngineRegistry
     {
         var ttlSeconds = Math.Max(_options.CurrentValue.RegistryTtlSeconds, 1);
         return TimeSpan.FromSeconds(ttlSeconds);
-    }
-
-    private void UpdateRoutingMetadata()
-    {
-        HeartbeatOptions options = _options.CurrentValue;
-        _entry.Intents = NormalizeTags(options.Intents);
     }
 
     private static string[] NormalizeTags(IEnumerable<string>? values) =>
