@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using OpenAgent.Engine.Abstractions;
 using StackExchange.Redis;
 
@@ -5,7 +6,7 @@ namespace OpenAgent.Engine.Tests;
 
 internal sealed class FakeRedisConnectionProvider : IRedisConnectionProvider
 {
-    private readonly Dictionary<string, string> _strings = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, string> _strings = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, HashSet<string>> _sets = new(StringComparer.OrdinalIgnoreCase);
 
     public bool IsAvailable { get; set; } = true;
@@ -25,7 +26,7 @@ internal sealed class FakeRedisConnectionProvider : IRedisConnectionProvider
         return Task.FromResult(true);
     }
 
-    public Task<bool> KeyDeleteAsync(RedisKey key, CommandFlags flags = CommandFlags.None) => Task.FromResult(_strings.Remove(key!));
+    public Task<bool> KeyDeleteAsync(RedisKey key, CommandFlags flags = CommandFlags.None) => Task.FromResult(_strings.TryRemove(key!, out _));
 
     public Task<RedisValue[]> SetMembersAsync(RedisKey key, CommandFlags flags = CommandFlags.None) =>
         Task.FromResult(

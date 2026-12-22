@@ -51,6 +51,16 @@ dotnet test <sln-path> --no-build
 
 容器级/发布产物级验证由 `scripts/` 下的冒烟脚本承担，不属于 `dotnet test` 范围。
 
+#### 3c. 场景回归（可选）
+
+涉及权限、模型、Skill、MCP、RAG、文件、会话或其组合的改动，按 `docs/operations/scenario-regression.md` 运行对应分类：
+
+```sh
+OPENAGENT_TEST_OPENCODE=/absolute/path/to/opencode sh scripts/test-scenarios.sh <all|permission|model|skill|mcp|rag|file|session|combined>
+```
+
+用例只连接进程内的本地脚本模型与测试服务，不读取模型凭据，也不调用付费模型。
+
 ### 步骤 4: 如有测试失败
 - 提取失败测试名称和错误信息
 - 不要自动修复，先报告给用户
