@@ -3,12 +3,29 @@ using OpenAgent.Contracts.Conversation;
 using OpenAgent.Contracts.Security;
 using OpenAgent.Application.Execution;
 using OpenAgent.Capabilities.Security;
+using Moq;
 using Xunit;
 
 namespace OpenAgent.Application.Tests.Runtime;
 
 public sealed class AgentRuntimeResolverTests
 {
+    [Fact]
+    public async Task Catalog_OnlyReturnsAuthorizedTenantChoicesWithoutSecrets()
+    {
+        Mock<ILlmConfigRepository> repository = new();
+        repository.Setup(r => r.ListAsync("tenant-1", It.IsAny<CancellationToken>()))
+            .ReturnsAsync([Profile(), new LlmProviderProfile { TenantId = "other", Id = "foreign" }]);
+        AgentUserContext user = new() { UserId = "user-1", IsAuthenticated = true, TenantId = "tenant-1" };
+        ModelCatalog catalog = new(new AgentAuthorizationGate(new AllowAllAgentAuthorizationService()), repository.Object);
+        ModelChoice choice = Assert.Single(await catalog.ListAsync("tenant-1", user, default));
+        Assert.Equal("profile-1", choice.Id);
+        Assert.DoesNotContain("test-key", System.Text.Json.JsonSerializer.Serialize(choice), StringComparison.Ordinal);
+        Assert.Empty(await catalog.ListAsync("other", user, default));
+        ModelCatalog denied = new(new AgentAuthorizationGate(Mock.Of<IAgentAuthorizationService>()), repository.Object);
+        Assert.Empty(await denied.ListAsync("tenant-1", user, default));
+    }
+
     [Fact]
     public async Task ResolveAsync_CombinesAgentWithSelectedTenantModel()
     {

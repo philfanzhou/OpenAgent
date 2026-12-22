@@ -118,6 +118,8 @@ public static class RouterEndpointExtensions
         app.MapGet("/api/v1/agent/me", ForwardAuthenticatedAsync)
             .WithName("RouterCurrentUser")
             .WithTags("Agent Catalog");
+        app.MapGet("/api/v1/agent/models", ForwardAuthenticatedAsync)
+            .WithName("RouterAvailableModels");
         app.MapGet("/api/v1/agent/runtimes", ForwardAuthenticatedAsync)
             .WithName("RouterAvailableAgentRuntimes");
         // File assets are owned by Engine, but clients use the Router as their
