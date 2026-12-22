@@ -24,6 +24,25 @@ public sealed class TurnAdmissionTests
     }
 
     [Fact]
+    public void Enter_SaturatedAccount_SkipsItsWaiterUntilAccountCapacityReturns()
+    {
+        using TurnAdmission admission = new(Options.Create(new AdmissionOptions
+        {
+            MaxConcurrentTurns = 2, MaxConcurrentPerTenant = 2, MaxConcurrentPerUser = 1
+        }));
+        using AdmissionTicket first = admission.Enter("a", default, "u");
+        using AdmissionTicket second = admission.Enter("a", default, "v");
+        using AdmissionTicket blocked = admission.Enter("a", default, "u");
+        using AdmissionTicket eligible = admission.Enter("a", default, "w");
+        Assert.True(eligible.WasQueued);
+        second.Dispose();
+        Assert.True(eligible.Ready.Task.IsCompletedSuccessfully);
+        Assert.False(blocked.Ready.Task.IsCompleted);
+        first.Dispose();
+        Assert.True(blocked.Ready.Task.IsCompletedSuccessfully);
+    }
+
+    [Fact]
     public async Task Enter_SaturatedTenant_DoesNotBlockEligibleTenantAndPreservesFifo()
     {
         TurnAdmission admission = Create(concurrent: 2, perTenant: 1);
