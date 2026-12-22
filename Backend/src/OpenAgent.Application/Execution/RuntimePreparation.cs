@@ -104,7 +104,6 @@ internal sealed class RuntimePreparation(
             {
                 TakeOwnership(feature);
                 tools.AddRange(feature.Tools);
-                tools.AddRange(feature.InlineTools);
                 skills.AddRange(feature.Skills);
                 mcpServers.AddRange(feature.McpServers);
                 foreach (IAgentContextProvider provider in feature.ContextProviders)

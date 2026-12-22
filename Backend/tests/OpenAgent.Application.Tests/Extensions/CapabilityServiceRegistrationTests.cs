@@ -10,6 +10,7 @@ using OpenAgent.Contracts.Files;
 using OpenAgent.Contracts.Security;
 using OpenAgent.Capabilities.Rag;
 using OpenAgent.Capabilities.UserProfile;
+using OpenAgent.Capabilities.Plan;
 using OpenAgent.Application.Conversation.Store;
 using OpenAgent.Application.Exten;
 using OpenAgent.Application.Tests.TestDoubles;
@@ -42,7 +43,8 @@ public class CapabilityServiceRegistrationTests
             .GetRequiredService<IEnumerable<ICapabilitySource>>();
 
         Assert.Contains(sources, source => source is RagCapabilitySource);
-        Assert.Contains(sources, source => source is UserProfileCapabilitySource);
+        Assert.Single(sources.OfType<UserProfileCapabilitySource>());
+        Assert.Single(sources.OfType<PlanCapabilitySource>());
         Assert.DoesNotContain(sources, source => source.GetType().Name.Contains("HttpSkill", StringComparison.Ordinal));
         IEnumerable<IAgentFeatureFactory> features = scope.ServiceProvider
             .GetRequiredService<IEnumerable<IAgentFeatureFactory>>();
