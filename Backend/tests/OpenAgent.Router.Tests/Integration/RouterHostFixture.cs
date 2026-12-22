@@ -112,6 +112,11 @@ public sealed class TestEngineHost(
         WebApplication application = builder.Build();
 
         application.MapGet("/ready", () => Results.Ok());
+        application.MapGet("/api/v1/agent/models", (HttpContext context) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            return Results.Json(new { models = new[] { new { id = "example", name = "Example", modelId = "model", contextTokens = 8192 } } });
+        });
         application.MapGet("/api/v1/agent/agents", (HttpContext context) =>
         {
             LastCatalogTenantId = context.Request.Headers["X-Tenant-Id"].FirstOrDefault();
@@ -177,7 +182,6 @@ public sealed class TestEngineHost(
                 retryAfterSeconds = 1,
             }, context.RequestAborted);
         });
-        application.MapGet("/api/v1/agent/models", () => Results.NoContent());
         application.MapGet("/api/v1/admin/llm", () => Results.NoContent());
         application.MapMethods("/api/v1/agent/conversations/{id}/approvals/{**path}",
             ["GET", "POST"], () => Results.NoContent());
