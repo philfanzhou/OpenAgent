@@ -12,7 +12,7 @@
 | `scripts/lt.py` | 管理压测栈、写入配置与造数、执行场景、资源采样、评分卡与前后对比 |
 | `scripts/summarize.py` | 汇总所有运行的总表 |
 
-工具不加入解决方案，也不参与 CI；模型桩和发生器只在构建压测镜像时编译。
+工具不加入解决方案，也不参与 CI。安装 .NET 10 SDK 和 Python 3 后，可在仓库根目录运行 `python3 tools/loadtest/scripts/test_load_driver.py`，用本地 HTTP 桩验证账号隔离、取消和配置脱敏，无需启动压测栈。
 
 ## 运行
 
@@ -47,10 +47,11 @@ python3 tools/loadtest/scripts/lt.py compare before after
 - `run --env KEY=VALUE` 传给发生器：
   - `MODEL`：`closed`（固定并发）、`open`（固定到达率）、`ramp`（逐级爬坡，`RAMP=1:40,2:40,4:60`）、`burst`（一次性齐发）。
   - `CONCURRENCY`、`RATE`、`DURATION_SEC`、`MAX_REQUESTS`、`BURST_SIZE`。
-  - `USERS=alice,bob` 按 worker 轮转已配置的隔离测试账号，共用测试 PASSWORD，取消沿用原身份。AUTH 优先。多账号不能共用 shared 会话。长稳可用 MODEL=closed、CONV_MODE=worker、DURATION_SEC=28800。
+  - `USERS=alice,bob` 按 worker 轮转已配置的隔离测试账号，共用测试 `PASSWORD`，取消沿用原身份。`AUTH` 优先，设置后按单账号运行。账号配置在发生器日志和结果摘要中只显示数量，`manifest.json` 省略账号和凭据。
+  - 多账号禁止使用 `CONV_MODE=shared`。长稳可用 `MODEL=closed`、`CONV_MODE=worker`、`DURATION_SEC=28800`。
   - `CONV_MODE`：`new` 每个请求新会话；`worker` 每个并发复用自己的会话（追问路径）；`shared` 全部使用同一会话。
   - `ABORT_AFTER_CONTENT=N` 在第 N 个内容分片后中止，`CANCEL_API=1` 时改为调用取消接口。
-  - `OP=get` 加 `GET_PATH` 压测只读接口；`--via router` 经 Router 而不是直连 Engine。
+  - `OP=get` 加 `GET_PATH` 压测只读接口。多账号可压测会话列表。若路径含 `{conv}` 且通过 `CONV_IDS` 指定已有会话，请按所属账号单独运行，避免跨账号抽取会话。使用 `--via router` 可经 Router 访问。
 - `--stub KEY=VALUE` 设置模型桩：`ttft_ms`、`tokens`、`interval_ms`、`error_rate`、`hang_rate`、`slow_rate`、`prompt_tokens`。每次运行都会下发完整参数，不会残留上一次的故障注入。
 
 ## 口径与结果

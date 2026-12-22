@@ -8,6 +8,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
+using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 
@@ -17,6 +18,13 @@ Directory.CreateDirectory(outDir);
 ThreadPool.SetMinThreads(Math.Max(Cfg.Int("CLIENT_MIN_THREADS", 512), Environment.ProcessorCount * 4), 512);
 
 RunOptions options = new();
+if (options.Validate() is { } error)
+{
+    Console.Error.WriteLine($"== invalid configuration: {error}");
+    Environment.ExitCode = 2;
+    return;
+}
+
 Console.WriteLine($"== OpenAgent load driver: scenario={options.Scenario} model={options.Model} target={options.BaseUrl}");
 Console.WriteLine("== options " + JsonSerializer.Serialize(options));
 
@@ -52,15 +60,12 @@ static async Task PreflightAsync(HttpClient client, RunOptions options, Cancella
         throw new InvalidOperationException("target is not ready");
     }
 
-    if (options.Op != "chat")
+    if (options.Op == "get")
     {
         return;
     }
 
-    if (options.ConvMode == "shared" && options.Accounts.Length > 1)
-        throw new InvalidOperationException("shared conversations require a single account");
-
-    for (int i = 0; i < options.Accounts.Length; i++)
+    for (int i = 0; i < options.AccountCount; i++)
     {
         using HttpRequestMessage agents = new(HttpMethod.Get, options.BaseUrl + "/api/v1/agent/agents");
         options.Authorize(agents, i);
@@ -96,12 +101,14 @@ internal sealed class RunOptions
 
     public string BaseUrl { get; init; } = Cfg.Str("TARGET", "http://engine:5208").TrimEnd('/');
 
-    public string[] Accounts { get; } = Cfg.Str("AUTH") is { Length: > 0 } auth ? [auth] :
+    private string[] Accounts { get; } = Cfg.Str("AUTH") is { Length: > 0 } auth ? [auth] :
         Cfg.Str("USERS", Cfg.Str("USER", "admin")).Split(',', StringSplitOptions.TrimEntries)
             .Select(user => "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes(user + ":" + Cfg.Str("PASSWORD", "admin")))).ToArray();
 
+    public int AccountCount => Accounts.Length;
+
     public void Authorize(HttpRequestMessage request, int worker) =>
-        request.Headers.Add("Authorization", Accounts[worker % Accounts.Length]);
+        request.Headers.Add("Authorization", Accounts[worker % AccountCount]);
 
     public string AgentId { get; init; } = Cfg.Str("AGENT_ID", "default");
 
@@ -112,12 +119,12 @@ internal sealed class RunOptions
     public string Message { get; init; } = Cfg.Str("MESSAGE", "你好，请用一句话介绍你自己。");
 
     /// <summary>new：每个请求新会话；worker：每个 worker 复用自己的会话；shared：全部使用同一会话。</summary>
-    public string ConvMode { get; init; } = Cfg.Str("CONV_MODE", "new");
+    public string ConvMode { get; init; } = Cfg.Str("CONV_MODE", "new").Trim().ToLowerInvariant();
 
     public string SharedConversationId { get; init; } = Cfg.Str("CONVERSATION_ID");
 
     /// <summary>chat：发一轮流式聊天；get：请求 GET_PATH（可含 {conv} 占位符）。</summary>
-    public string Op { get; init; } = Cfg.Str("OP", "chat");
+    public string Op { get; init; } = Cfg.Str("OP", "chat").Trim().ToLowerInvariant();
 
     public string GetPath { get; init; } = Cfg.Str("GET_PATH", "/api/v1/agent/conversations?skip=0&take=20");
 
@@ -163,6 +170,31 @@ internal sealed class RunOptions
 
     /// <summary>open / burst 模型下，调度结束后最多再等这么久；仍未完成的请求由客户端主动放弃（0 表示一直等）。</summary>
     public int DrainSec { get; init; } = Cfg.Int("DRAIN_SEC", 0);
+
+    public string? Validate()
+    {
+        if (Op is not ("chat" or "get"))
+        {
+            return "OP must be chat or get";
+        }
+
+        if (Accounts.Any(value => !AuthenticationHeaderValue.TryParse(value, out _)))
+        {
+            return "invalid Authorization header";
+        }
+
+        if (AccountCount > 1 && ConvMode == "shared")
+        {
+            return "shared conversations require a single account";
+        }
+
+        if (AccountCount > 1 && Op == "get" && ConversationIds.Length > 0 && GetPath.Contains("{conv}", StringComparison.Ordinal))
+        {
+            return "GET_PATH with {conv} and CONV_IDS requires a single account";
+        }
+
+        return null;
+    }
 
     private static (int Concurrency, int Seconds)[] ParseRamp(string text) =>
         text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
