@@ -1,4 +1,5 @@
 using OpenAgent.Router.Models;
+using OpenAgent.Router.Providers;
 
 namespace OpenAgent.Router.Routing;
 
@@ -37,10 +38,14 @@ internal sealed class ConversationProviderResolver(
         string providerId,
         CancellationToken cancellationToken)
     {
+        string partition = AffinityPartition(requestContext);
+        string? engineId = providers.TryGet(providerId, out IAgentProvider? provider)
+            && provider is OpenAgentEngineProvider engine
+            ? engine.Discovery?.SelectOverflowEngine(partition, conversationId) : null;
         return store.BindAsync(
-            AffinityPartition(requestContext),
+            partition,
             conversationId,
-            new ConversationProviderAffinity(providerId, ConversationAffinityState.Pending),
+            new ConversationProviderAffinity(providerId, ConversationAffinityState.Pending, engineId),
             cancellationToken);
     }
 
@@ -53,7 +58,7 @@ internal sealed class ConversationProviderResolver(
         string tenantId = AffinityPartition(requestContext);
         if (!providers.TryGet(affinity.ProviderId, out IAgentProvider? provider)
             || provider == null || (requestContext.UserContext.Claims.ContainsKey("oa.agent")
-                && provider is not OpenAgent.Router.Providers.OpenAgentEngineProvider))
+                && provider is not OpenAgentEngineProvider))
         {
             throw ProviderUnavailable();
         }
@@ -114,7 +119,7 @@ internal sealed class ConversationProviderResolver(
         foreach (IAgentProvider provider in providers.Providers)
         {
             if (requestContext.UserContext.Claims.ContainsKey("oa.agent")
-                && provider is not OpenAgent.Router.Providers.OpenAgentEngineProvider) continue;
+                && provider is not OpenAgentEngineProvider) continue;
             if (string.Equals(provider.Id, excludedProviderId, StringComparison.OrdinalIgnoreCase))
             {
                 continue;

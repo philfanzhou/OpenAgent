@@ -214,17 +214,23 @@ internal sealed class OpenAgentEngineProvider : IAgentProvider, IDisposable
         return ParseIntentResult(body?.Message);
     }
 
+    internal RedisServiceDiscoveryRouteTable? Discovery =>
+        _baseUrl == null ? (_routeTable as CompositeRouteTable)?.Discovery : null;
+
     public Task<AgentForwardingTarget?> ResolveForwardingAsync(
+        string? action, string? tenantId, string? conversationId, CancellationToken cancellationToken) =>
+        ResolveForwardingAsync(action, tenantId, conversationId, null, cancellationToken);
+
+    internal Task<AgentForwardingTarget?> ResolveForwardingAsync(
         string? action,
         string? tenantId,
         string? conversationId,
+        string? engineId,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        string? endpoint = _baseUrl ?? _routeTable.GetTargetEndpoint(
-            "chat",
-            tenantId,
-            conversationId);
+        string? endpoint = _baseUrl ?? Discovery?.BoundEndpoint(engineId, conversationId)
+            ?? _routeTable.GetTargetEndpoint("chat", tenantId, conversationId);
         if (string.IsNullOrWhiteSpace(endpoint))
         {
             return Task.FromResult<AgentForwardingTarget?>(null);

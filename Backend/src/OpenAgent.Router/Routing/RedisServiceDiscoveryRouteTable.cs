@@ -5,6 +5,7 @@ namespace OpenAgent.Router;
 
 internal sealed class RedisServiceDiscoveryRouteTable : IRouteTable
 {
+    private const int FullLoad = 100;
     private readonly EngineRegistrySnapshotCache _snapshotCache;
     private readonly ILogger<RedisServiceDiscoveryRouteTable> _logger;
     private readonly IConsistentHashRing _hashRing;
@@ -32,9 +33,7 @@ internal sealed class RedisServiceDiscoveryRouteTable : IRouteTable
     {
         try
         {
-            EngineRegistryEntry[] eligibleEngines = _snapshotCache.Snapshot
-                .Where(entry => SupportsIntent(entry.Intents, intent))
-                .Where(entry => _healthTracker.IsAvailable(BuildEndpoint(entry)))
+            EngineRegistryEntry[] eligibleEngines = Eligible(intent)
                 .OrderBy(entry => entry.Load)
                 .ThenBy(entry => entry.EngineId, StringComparer.Ordinal)
                 .ToArray();
@@ -47,10 +46,7 @@ internal sealed class RedisServiceDiscoveryRouteTable : IRouteTable
 
             EngineRegistryEntry? selectedEngine = SelectAffinityEngine(
                 eligibleEngines, tenantId, conversationId) ?? eligibleEngines[0];
-            string endpoint = BuildEndpoint(selectedEngine);
-            RouterLog.EngineSelected(_logger, selectedEngine.EngineId, endpoint, selectedEngine.Load);
-            RouterMeter.RecordDiscoverySelection(intent, "dynamic");
-            return endpoint;
+            return SelectedEndpoint(selectedEngine, intent, conversationId);
         }
         catch (Exception ex)
         {
@@ -58,6 +54,41 @@ internal sealed class RedisServiceDiscoveryRouteTable : IRouteTable
             RouterMeter.RecordDiscoverySelection(intent, "error");
             return null;
         }
+    }
+
+    private IEnumerable<EngineRegistryEntry> Eligible(string intent) =>
+        _snapshotCache.Snapshot
+            .Where(entry => SupportsIntent(entry.Intents, intent))
+            .Where(entry => _healthTracker.IsAvailable(BuildEndpoint(entry)));
+
+    // Only persist a deviation from the ordinary session hash on first binding.
+    internal string? SelectOverflowEngine(string tenantId, string conversationId)
+    {
+        EngineRegistryEntry[] engines = Eligible("chat").ToArray();
+        if (!engines.Any(e => e.Load >= FullLoad) || !engines.Any(e => e.Load < FullLoad)
+            || SelectAffinityEngine(engines, tenantId, conversationId) is not { Load: >= FullLoad })
+        {
+            return null;
+        }
+
+        return SelectAffinityEngine(engines.Where(e => e.Load < FullLoad).ToArray(), tenantId, conversationId)?.EngineId;
+    }
+
+    internal string? BoundEndpoint(string? engineId, string? conversationId) =>
+        engineId != null && Eligible("chat").FirstOrDefault(e => e.EngineId == engineId) is { } engine
+            ? SelectedEndpoint(engine, "chat", conversationId) : null;
+
+    private string SelectedEndpoint(EngineRegistryEntry engine, string intent, string? conversationId)
+    {
+        if (!string.IsNullOrWhiteSpace(conversationId))
+        {
+            RouterLog.SessionAffinityEngineSelected(_logger, engine.EngineId, conversationId);
+        }
+
+        string endpoint = BuildEndpoint(engine);
+        RouterLog.EngineSelected(_logger, engine.EngineId, endpoint, engine.Load);
+        RouterMeter.RecordDiscoverySelection(intent, "dynamic");
+        return endpoint;
     }
 
     private EngineRegistryEntry? SelectAffinityEngine(
@@ -79,15 +110,8 @@ internal sealed class RedisServiceDiscoveryRouteTable : IRouteTable
             _hashRing.UpdateNodes(eligibleEngines.Select(entry => entry.EngineId));
             targetEngineId = _hashRing.GetNode(hashKey);
         }
-        EngineRegistryEntry? selectedEngine = eligibleEngines.FirstOrDefault(
+        return eligibleEngines.FirstOrDefault(
             entry => string.Equals(entry.EngineId, targetEngineId, StringComparison.Ordinal));
-        if (selectedEngine != null)
-        {
-            RouterLog.SessionAffinityEngineSelected(
-                _logger, selectedEngine.EngineId, conversationId);
-        }
-
-        return selectedEngine;
     }
 
     private static bool SupportsIntent(IReadOnlyCollection<string> intents, string? requestedIntent) =>
