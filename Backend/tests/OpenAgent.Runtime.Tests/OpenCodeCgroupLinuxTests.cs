@@ -11,6 +11,36 @@ namespace OpenAgent.Runtime.Tests;
 /// </summary>
 public sealed class OpenCodeCgroupLinuxTests
 {
+    [OpenCodeCgroupFact(requireKill: true)]
+    public void Dispose_OnlyNestedGroupHasProcess_KillsItAndRemovesSubtree()
+    {
+        string unified = File.ReadLines("/proc/self/cgroup")
+            .First(line => line.StartsWith("0::/", StringComparison.Ordinal));
+        string root = OpenCodeCgroupFactAttribute.ResolveTestRoot(unified);
+        using Process sleeper = Process.Start("sleep", "60")
+            ?? throw new InvalidOperationException("sleep is required for the cgroup probe.");
+        try
+        {
+            var options = new OpenCodeOptions { CpuQuotaCores = 1, CgroupRoot = root };
+            var controller = OpenCodeCgroupController.TryCreate(options, sleeper.Id, null, NullLogger.Instance);
+            Assert.NotNull(controller);
+            using (controller)
+            {
+                string child = Directory.CreateDirectory(Path.Combine(controller.Directory, "tools")).FullName;
+                File.WriteAllText(Path.Combine(child, "cgroup.procs"), sleeper.Id.ToString());
+                Assert.Empty(File.ReadAllText(Path.Combine(controller.Directory, "cgroup.procs")).Trim());
+                Assert.False(sleeper.HasExited);
+            }
+
+            Assert.True(sleeper.WaitForExit(5000));
+            Assert.False(Directory.Exists(controller.Directory));
+        }
+        finally
+        {
+            if (!sleeper.HasExited) sleeper.Kill();
+        }
+    }
+
     [OpenCodeCgroupFact]
     public void RealCgroup_AttachesLimitsAndRecyclesAfterProcessExit()
     {

@@ -148,6 +148,8 @@ Runtime 在独立设置页保存 ID、名称、Provider 和单轮时限，存入
 - **内存限额**：`OpenCode__MemoryLimitMegabytes`（0=关）。写 `memory.max` 限制进程树总量；控制器每秒读 `memory.events`，发现 `oom_kill` 增量即终止整棵进程树并归因到当轮，错误码 `RuntimeMemoryLimitExceeded`（8204），用户文案"本次任务使用的内存超过上限，已停止"。轮次回执沿用 `state="failed"`，失败原因经 `MessageErrorMetadata.Code` 持久化（SSE error 事件与会话消息同文案）。
 - **整机内存压力准入**：`RuntimeAdmission__MemoryPressureHeadroomPercent`（默认 10）与 `MemoryPressureSamplingSeconds`（默认 2）。优先采样引擎自身 cgroup 的可见限额（与共享池回收同一口径），无限额时退回 `/proc/meminfo` 的 `MemAvailable`。可用余量低于阈值时新轮次进入排队等待（不 429、不终止在跑轮次），压力解除后自动放行；采样失败一律按无压力处理。
 
+**进程组回收**：工作进程退出后，控制器通过 `cgroup.events` 的 `populated` 判断本次创建的子组及其后代是否仍有进程。无法读取该字段时逐组检查 `cgroup.procs`。有残留时向该子组的 `cgroup.kill` 写入 `1`，随后从最深层开始删除空组。内核不支持终止操作、写入被拒绝或重试后仍无法删除时记录告警。
+
 **cgroup 可用性与降级**：写 cgroup 需要运维委托（systemd `Delegate=yes`，或容器 `--cgroupns=private` + 可写 `/sys/fs/cgroup`）。`OpenCode__CgroupRoot` 可显式指定委托根（绝对路径），未设置时按 `/proc/self/cgroup` 自动定位。委托根不存在或建组/写入被拒绝时，限额对当次进程启动降级关闭并记录一次 Warning（EventId 4506），不影响执行。非 Linux 平台一律关闭。部署要求见[部署指南](../operations/deployment.md#单任务-cpu内存资源隔离349)。
 
 **共享进程池与内存限额的互斥**：`memory.max` 是进程级约束，共享进程内多个会话共享同一限额，OOM 终止无法归因到单个任务且会连坐同进程的其他在跑轮次（其表现为既有"会话级隔离失败"路径：连接断开、可重试的 `DependencyUnavailable`，进程 drain 后回收）。因此 `MemoryLimitMegabytes > 0` 时同租户/用户/Agent 不再走共享池，改用独占进程——独占进程按会话归属创建，限额与轮次一一对应。若确需共享池，保持 `MemoryLimitMegabytes=0`，用 CPU 配额做防干扰保护并依赖 `MaxSessionsPerProcess` 控制会话/内存累积。
