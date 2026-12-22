@@ -49,7 +49,7 @@ TRX 与 `summary.md` 输出到 `Backend/tests/OpenAgent.Engine.Tests/bin/scenari
 
 ## CI
 
-- **backend 作业**（`ci.yml`）：`sh scripts/test-scenarios.sh unit --no-build --require`，Release 构建后按解决方案运行默认套件，上传各项目 TRX 与 `summary.md`，并以 `--require` 核对 unit 层场景。
+- **backend 作业**（`ci.yml`）：`sh scripts/test-scenarios.sh unit --no-build --require`，Release 构建后逐测试项目运行默认套件，上传各项目 TRX 与 `summary.md`，并以 `--require` 核对 unit 层场景。
 - **OpenCode 回归门禁**在 `opencode.yml` 中用 Buildx 构建 `runtime-test-runner`，再启动容器执行 `scripts/test-runtime.sh`，依次运行 `Runtime.Tests` 和 `sh scripts/test-scenarios.sh all --require`。任一套件失败都会使门禁失败，容器停止后仍收集两份 TRX 和场景汇总。本地 `docker build --target runtime-tests` 在构建时调用同一脚本。PR、dev/main 推送与发布共用同一门禁。
 - CI 不调用付费模型。
 

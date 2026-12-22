@@ -32,13 +32,10 @@ fi
 SUMMARY="$ROOT/scripts/scenario-summary.py"
 status=0
 
-run_tests() {
-    project="$1"
-    shift
+build() {
     if [ "$BUILD" = 1 ]; then
-        dotnet build "$project" --configuration "$CONFIGURATION" --nologo -v q
+        dotnet build "$1" --configuration "$CONFIGURATION" --nologo -v q
     fi
-    dotnet test "$project" --no-build --configuration "$CONFIGURATION" --nologo "$@" || status=$?
 }
 
 case "$TARGET" in
@@ -47,17 +44,17 @@ case "$TARGET" in
         ;;
     unit)
         unset OPENAGENT_REQUIRE_SCENARIOS OPENAGENT_TEST_OPENCODE OPENAGENT_TEST_PI_ACP
-        # 解决方案并行运行，各项目在自己的 TestResults 目录写入本次报告。
-        report="scenarios-$$.trx"
         mkdir -p "$RESULTS/unit"
-        rm -f "$RESULTS/unit/summary.md" "$ROOT"/Backend/tests/*/TestResults/"$report"
-        run_tests "$ROOT/Backend/OpenAgent.sln" --logger "trx;LogFileName=$report"
+        RESULTS=$(CDPATH= cd -- "$RESULTS" && pwd)
+        rm -f "$RESULTS/unit/summary.md"
+        build "$ROOT/Backend/OpenAgent.sln"
         set --
-        for path in "$ROOT"/Backend/tests/*/*.csproj; do
-            trx="$RESULTS/unit/$(basename "$path" .csproj).trx"
-            rm -f "$trx"
-            mv "$(dirname "$path")/TestResults/$report" "$trx" || status=1
-            set -- "$@" "$trx"
+        for project in "$ROOT"/Backend/tests/*/*.csproj; do
+            name=$(basename "$project" .csproj)
+            rm -f "$RESULTS/unit/$name.trx"
+            set -- "$@" "$RESULTS/unit/$name.trx"
+            dotnet test "$project" --no-build --configuration "$CONFIGURATION" --nologo \
+                --logger "trx;LogFileName=$name.trx" --results-directory "$RESULTS/unit" || status=$?
         done
         python3 "$SUMMARY" --layer unit $STRICT --markdown "$RESULTS/unit/summary.md" "$@"
         ;;
@@ -75,8 +72,10 @@ case "$TARGET" in
             set -- --category "$TARGET"
         fi
         rm -f "$RESULTS/$name.trx" "$RESULTS/$summary.md"
-        run_tests "$ENGINE_TESTS" --filter "$filter" --logger "trx;LogFileName=$name.trx" \
-            --results-directory "$RESULTS" --logger "console;verbosity=normal"
+        build "$ENGINE_TESTS"
+        dotnet test "$ENGINE_TESTS" --no-build --configuration "$CONFIGURATION" --nologo \
+            --filter "$filter" --logger "trx;LogFileName=$name.trx" \
+            --results-directory "$RESULTS" --logger "console;verbosity=normal" || status=$?
         python3 "$SUMMARY" --layer runtime $STRICT "$@" --markdown "$RESULTS/$summary.md" "$RESULTS/$name.trx"
         ;;
     *) echo "unknown target: $TARGET (all|permission|model|skill|mcp|rag|file|session|combined|unit|manifest)" >&2; exit 2 ;;
