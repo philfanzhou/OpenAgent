@@ -161,6 +161,7 @@ public sealed class EngineRegistrySnapshotCache : BackgroundService
                 .ConfigureAwait(false);
         }
 
+        // The ordered index and the matching payload IDs already guarantee EngineId order.
         return healthyEngines.ToArray();
     }
 

@@ -64,7 +64,14 @@ internal sealed class ApiKeyAuthenticationHandler(
         claims.AddRange(identity.Roles.Select(role => new Claim("roles", role)));
         claims.AddRange(identity.Groups.Select(group => new Claim("groups", group)));
         claims.AddRange(identity.Audience.Select(audience => new Claim("aud", audience)));
-        claims.AddRange(identity.Claims.Select(claim => new Claim(claim.Key, claim.Value)));
+        // Engine 的 /me 同时返回结构化字段和声明。只补充扩展声明，避免重复或覆盖主体。
+        var bound = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ClaimTypes.NameIdentifier, "sub", "tenant_id", "tid", "auth_mode", "preferred_username",
+            "email", "roles", "groups", "aud"
+        };
+        claims.AddRange(identity.Claims.Where(claim => !bound.Contains(claim.Key))
+            .Select(claim => new Claim(claim.Key, claim.Value)));
 
         var identityPrincipal = new ClaimsIdentity(claims, SchemeName);
         return AuthenticateResult.Success(new AuthenticationTicket(

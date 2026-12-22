@@ -12,9 +12,6 @@ namespace OpenAgent.Engine.Host.Endpoints.Admin.Mcp;
 
 internal static class McpConfigurationEndpoints
 {
-    private const string AgentConfigReadScope = "agent.config.read";
-    private const string AgentConfigWriteScope = "agent.config.write";
-    private const string CapabilityTestScope = "capability.test";
     private const string AdminMcpTag = "Admin MCP";
 
     internal static void MapMcpConfigurationEndpoints(this RouteGroupBuilder group)
@@ -54,8 +51,6 @@ internal static class McpConfigurationEndpoints
         HttpContext context,
         CancellationToken cancellationToken)
     {
-        if (!HasScope(context, AgentConfigReadScope))
-            return Forbidden(context, AgentConfigReadScope);
         AccessScope scope = await AgentAccess.ScopeAsync(context, ownership, roles, cancellationToken).ConfigureAwait(false);
         IReadOnlyList<McpServerConfig> servers = await ownership
             .ListMcpAsync(RequireTenant(context), scope, cancellationToken).ConfigureAwait(false);
@@ -69,8 +64,6 @@ internal static class McpConfigurationEndpoints
         HttpContext context,
         CancellationToken cancellationToken)
     {
-        if (!HasScope(context, AgentConfigReadScope))
-            return Forbidden(context, AgentConfigReadScope);
         AccessScope scope = await AgentAccess.ScopeAsync(context, ownership, roles, cancellationToken).ConfigureAwait(false);
         McpServerConfig? server = await ownership
             .GetMcpAsync(RequireTenant(context), id, scope, cancellationToken).ConfigureAwait(false);
@@ -87,8 +80,6 @@ internal static class McpConfigurationEndpoints
         HttpContext context,
         CancellationToken cancellationToken)
     {
-        if (!HasScope(context, AgentConfigWriteScope))
-            return Forbidden(context, AgentConfigWriteScope);
         if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(server.Name))
             return TypedResults.Problem(AgentProblemDetails.Invalid("MCP requires an id and name.", context));
         if (string.IsNullOrWhiteSpace(server.Url))
@@ -123,8 +114,6 @@ internal static class McpConfigurationEndpoints
         HttpContext context,
         CancellationToken cancellationToken)
     {
-        if (!HasScope(context, AgentConfigWriteScope))
-            return Forbidden(context, AgentConfigWriteScope);
         try
         {
             AccessScope scope = await AgentAccess.ScopeAsync(context, ownership, roles, cancellationToken).ConfigureAwait(false);
@@ -147,8 +136,6 @@ internal static class McpConfigurationEndpoints
         HttpContext context,
         CancellationToken cancellationToken)
     {
-        if (!HasScope(context, AgentConfigWriteScope))
-            return Forbidden(context, AgentConfigWriteScope);
         try
         {
             AccessScope scope = await AgentAccess.ScopeAsync(context, ownership, roles, cancellationToken).ConfigureAwait(false);
@@ -167,8 +154,6 @@ internal static class McpConfigurationEndpoints
         HttpContext context,
         CancellationToken cancellationToken)
     {
-        if (!HasScope(context, CapabilityTestScope))
-            return Forbidden(context, CapabilityTestScope);
         _ = RequireTenant(context);
         if (string.IsNullOrWhiteSpace(server.Url)
             || !Uri.TryCreate(server.Url, UriKind.Absolute, out Uri? endpoint)
@@ -205,13 +190,6 @@ internal static class McpConfigurationEndpoints
 
     private static ProblemHttpResult McpServerNotFound(HttpContext context, string id) =>
         TypedResults.Problem(AgentProblemDetails.NotFound($"MCP server '{id}' was not found.", context));
-
-    private static ProblemHttpResult Forbidden(HttpContext context, string requiredScope) =>
-        TypedResults.Problem(AgentProblemDetails.PermissionDenied(
-            $"Access denied due to insufficient permissions. Missing required scope: {requiredScope}.", context));
-
-    private static bool HasScope(HttpContext context, string requiredScope) =>
-        context.User.Identity?.IsAuthenticated == true;
 
     private static string RequireTenant(HttpContext context) =>
         AgentEndpointRequestMapper.RequireTenant(context);

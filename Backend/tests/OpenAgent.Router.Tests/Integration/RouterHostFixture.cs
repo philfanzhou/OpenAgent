@@ -62,7 +62,10 @@ internal sealed class RouterApplicationFactory(
     }
 }
 
-public sealed class TestEngineHost(string responseName, bool sendHeartbeats = false) : IAsyncDisposable
+public sealed class TestEngineHost(
+    string responseName,
+    bool sendHeartbeats = false,
+    Func<string, bool>? conversationExists = null) : IAsyncDisposable
 {
     private static readonly byte[] DownloadBytes = [0x00, 0x01, 0x7f, 0x80, 0xfe, 0xff];
     private readonly TaskCompletionSource<bool> _sseCanceled = new(
@@ -91,6 +94,8 @@ public sealed class TestEngineHost(string responseName, bool sendHeartbeats = fa
     public string? UploadedFileName { get; private set; }
 
     public string? UploadedContentType { get; private set; }
+
+    public string? CreatedConversationBody { get; private set; }
 
     public byte[]? UploadedBytes { get; private set; }
 
@@ -176,7 +181,27 @@ public sealed class TestEngineHost(string responseName, bool sendHeartbeats = fa
         application.MapGet("/api/v1/admin/llm", () => Results.NoContent());
         application.MapMethods("/api/v1/agent/conversations/{id}/approvals/{**path}",
             ["GET", "POST"], () => Results.NoContent());
+        application.MapGet("/api/v1/agent/provider/conversations/{id}", (string id) =>
+            conversationExists?.Invoke(id) == true ? Results.NoContent() : Results.NotFound());
+        application.MapPost("/api/v1/agent/conversations/{id}/cancel", () => Results.Text(responseName));
+        application.MapGet("/api/v1/agent/conversations/{id}/stream", () => Results.Text(responseName));
         application.MapGet("/api/v1/agent/conversations", () => Results.Json(Array.Empty<object>()));
+        application.MapPost("/api/v1/agent/conversations", async context =>
+        {
+            using StreamReader reader = new(context.Request.Body);
+            CreatedConversationBody = await reader.ReadToEndAsync(context.RequestAborted).ConfigureAwait(false);
+            context.Response.StatusCode = StatusCodes.Status201Created;
+            context.Response.ContentType = "application/json";
+            await context.Response.WriteAsJsonAsync(new
+            {
+                conversationId = "created-1",
+                tenantId = "tenant-1",
+                userId = "user-1",
+                agentId = "agent-1",
+                status = 0,
+                title = "from engine"
+            }, context.RequestAborted).ConfigureAwait(false);
+        });
         application.MapPost("/api/v1/agent/files", async context =>
         {
             IFormCollection form = await context.Request.ReadFormAsync(

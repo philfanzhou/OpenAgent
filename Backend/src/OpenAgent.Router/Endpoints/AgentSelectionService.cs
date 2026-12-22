@@ -60,20 +60,20 @@ internal sealed class AgentSelectionService(
                     "Agent does not belong to the Conversation Provider");
             }
 
-            await EnsureConversationBindingAsync(
+            affinity = await EnsureConversationBindingAsync(
                 requestContext,
                 conversationId,
                 affinity,
                 entry.ProviderId,
                 cancellationToken).ConfigureAwait(false);
-            AgentSelection selection = new(entry.Agent.AgentId, entry.ProviderId);
+            AgentSelection selection = new(entry.Agent.AgentId, entry.ProviderId, affinity?.EngineId);
             RouterMeter.RecordProviderSelection("explicit");
             return selection;
         }
 
         if (affinity != null)
         {
-            AgentSelection selection = new(null, affinity.ProviderId);
+            AgentSelection selection = new(null, affinity.ProviderId, affinity.EngineId);
             RouterMeter.RecordProviderSelection("conversation");
             return selection;
         }
@@ -88,10 +88,10 @@ internal sealed class AgentSelectionService(
             return null;
         }
 
-        await EnsureConversationBindingAsync(requestContext, conversationId, affinity,
+        affinity = await EnsureConversationBindingAsync(requestContext, conversationId, affinity,
             decision.Entry.ProviderId, cancellationToken).ConfigureAwait(false);
         RouterMeter.RecordProviderSelection(decision.Source);
-        return new AgentSelection(decision.Entry.Agent.AgentId, decision.Entry.ProviderId);
+        return new AgentSelection(decision.Entry.Agent.AgentId, decision.Entry.ProviderId, affinity?.EngineId);
     }
 
     private async Task<(AgentCatalogEntry? Entry, string Source)> SelectNewAsync(
@@ -133,7 +133,7 @@ internal sealed class AgentSelectionService(
         return (fallback, fallback == null ? "unavailable" : "fallback");
     }
 
-    private async Task EnsureConversationBindingAsync(
+    private async Task<ConversationProviderAffinity?> EnsureConversationBindingAsync(
         AgentProviderRequestContext requestContext,
         string? conversationId,
         ConversationProviderAffinity? affinity,
@@ -142,7 +142,7 @@ internal sealed class AgentSelectionService(
     {
         if (string.IsNullOrWhiteSpace(conversationId) || affinity != null)
         {
-            return;
+            return affinity;
         }
 
         ConversationProviderAffinity bound = await conversations.BindPendingAsync(
@@ -157,5 +157,6 @@ internal sealed class AgentSelectionService(
                 RouterErrorCodes.ConversationProviderMismatch,
                 "Conversation was concurrently bound to another Provider");
         }
+        return bound;
     }
 }

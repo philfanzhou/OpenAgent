@@ -7,7 +7,6 @@ using OpenAgent.Contracts.Requests;
 using OpenAgent.Contracts.Routing;
 using OpenAgent.Router.Models;
 using OpenAgent.Router.Observability;
-using OpenAgent.Engine.Hosting;
 
 namespace OpenAgent.Router.Providers;
 
@@ -36,23 +35,15 @@ internal sealed class OpenAgentEngineProvider : IAgentProvider, IDisposable
         bool allowInsecureTls = false)
     {
         Id = id;
-        _agentListPath = NormalizePath(settings["AgentListPath"], "/api/v1/agent/agents");
-        _chatPath = NormalizePath(settings["ChatPath"], "/api/v1/agent/chat");
-        _conversationPath = NormalizePath(
-            settings["ConversationPath"],
+        _agentListPath = ProviderHttpSettings.ReadPath(settings, "AgentListPath", "/api/v1/agent/agents");
+        _chatPath = ProviderHttpSettings.ReadPath(settings, "ChatPath", "/api/v1/agent/chat");
+        _conversationPath = ProviderHttpSettings.ReadPath(
+            settings, "ConversationPath",
             "/api/v1/agent/provider/conversations");
-        _baseUrl = string.IsNullOrWhiteSpace(settings["BaseUrl"])
-            ? null
-            : settings["BaseUrl"]!.TrimEnd('/');
-        _serviceHeaders = settings.GetSection("ServiceHeaders")
-            .GetChildren()
-            .Where(header => header.Value != null)
-            .ToDictionary(
-                header => header.Key,
-                header => header.Value!,
-                StringComparer.OrdinalIgnoreCase);
+        _baseUrl = ProviderHttpSettings.ReadBaseUrl(settings);
+        _serviceHeaders = ProviderHttpSettings.ReadServiceHeaders(settings);
         _routeTable = routeTable;
-        _httpClient = new HttpMessageInvoker(handler ?? CreateHandler(settings, allowInsecureTls));
+        _httpClient = new HttpMessageInvoker(handler ?? ProviderHttpSettings.CreateHandler(settings, allowInsecureTls));
         _logger = logger ?? NullLogger<OpenAgentEngineProvider>.Instance;
     }
 
@@ -82,6 +73,9 @@ internal sealed class OpenAgentEngineProvider : IAgentProvider, IDisposable
         using HttpResponseMessage response = await _httpClient.SendAsync(
             request,
             cancellationToken).ConfigureAwait(false);
+        if (requestContext.UserContext.Claims.ContainsKey("oa.agent")
+            && (!response.Headers.TryGetValues("X-OpenAgent-Contract", out var versions)
+                || !versions.SequenceEqual(["1"]))) return new AgentProviderCatalog([], false);
         RouterLog.ProviderHttpResponse(
             _logger,
             Id,
@@ -220,17 +214,23 @@ internal sealed class OpenAgentEngineProvider : IAgentProvider, IDisposable
         return ParseIntentResult(body?.Message);
     }
 
+    internal RedisServiceDiscoveryRouteTable? Discovery =>
+        _baseUrl == null ? (_routeTable as CompositeRouteTable)?.Discovery : null;
+
     public Task<AgentForwardingTarget?> ResolveForwardingAsync(
+        string? action, string? tenantId, string? conversationId, CancellationToken cancellationToken) =>
+        ResolveForwardingAsync(action, tenantId, conversationId, null, cancellationToken);
+
+    internal Task<AgentForwardingTarget?> ResolveForwardingAsync(
         string? action,
         string? tenantId,
         string? conversationId,
+        string? engineId,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        string? endpoint = _baseUrl ?? _routeTable.GetTargetEndpoint(
-            "chat",
-            tenantId,
-            conversationId);
+        string? endpoint = _baseUrl ?? Discovery?.BoundEndpoint(engineId, conversationId)
+            ?? _routeTable.GetTargetEndpoint("chat", tenantId, conversationId);
         if (string.IsNullOrWhiteSpace(endpoint))
         {
             return Task.FromResult<AgentForwardingTarget?>(null);
@@ -262,17 +262,10 @@ internal sealed class OpenAgentEngineProvider : IAgentProvider, IDisposable
 
     public void Dispose() => _httpClient.Dispose();
 
-    private static SocketsHttpHandler CreateHandler(
-        IConfiguration settings,
-        bool allowInsecureTls) => HttpClientSecurity.CreateSocketsHttpHandler(
-            settings,
-            TimeSpan.FromSeconds(15),
-            allowInsecureTls);
-
     private HttpRequestMessage CreateServiceRequest(
         HttpMethod method,
         string url,
-        AgentProviderRequestContext? requestContext = null)
+        AgentProviderRequestContext? requestContext)
     {
         HttpRequestMessage request = new(method, url);
         foreach ((string name, string value) in _serviceHeaders)
@@ -283,6 +276,7 @@ internal sealed class OpenAgentEngineProvider : IAgentProvider, IDisposable
         if (requestContext != null
             && !string.IsNullOrWhiteSpace(requestContext.AuthenticationToken))
         {
+            OpenAgent.Engine.Hosting.Security.AgentAccessPolicy.CopyBoundary(requestContext.UserContext, request);
             request.Headers.Remove("Authorization");
             request.Headers.TryAddWithoutValidation(
                 "Authorization",
@@ -294,12 +288,6 @@ internal sealed class OpenAgentEngineProvider : IAgentProvider, IDisposable
 
     private string? ResolveEndpoint() =>
         _baseUrl ?? _routeTable.GetTargetEndpoint("chat");
-
-    private static string NormalizePath(string? value, string fallback)
-    {
-        string path = string.IsNullOrWhiteSpace(value) ? fallback : value;
-        return path.StartsWith("/", StringComparison.Ordinal) ? path : $"/{path}";
-    }
 
     private static string BuildIntentPrompt(
         string message,

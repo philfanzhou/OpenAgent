@@ -40,11 +40,11 @@ public interface IRoleAccessStore
     Task<string?> GetInitialAdministratorAsync(string tenantId, CancellationToken cancellationToken) =>
         Task.FromResult<string?>(null);
 
-    /// <summary>Registers the SSO user and returns whether they are the tenant's role administrator.</summary>
-    Task<bool> RegisterSsoUserAsync(string tenantId, SsoIdentity identity, string username, string? email = null,
+    /// <summary>Registers a verified login and returns its current platform role in the same transaction.</summary>
+    Task<AccessRole?> RegisterUserAsync(string tenantId, SsoIdentity identity, string username, string? email = null,
         CancellationToken cancellationToken = default);
 
-    Task<bool> IsAdministratorAsync(string tenantId, SsoIdentity identity,
+    Task<AccessRole?> GetAssignedRoleAsync(string tenantId, SsoIdentity identity,
         CancellationToken cancellationToken = default);
 
     /// <summary>Lists signed-in users and pending pre-assignments together, ordered by username.</summary>

@@ -144,14 +144,16 @@ internal static class RouterMeter
         _ => "other"
     };
 
-    private static string NormalizeAction(string? value) => value?.Trim().ToLowerInvariant() switch
+    private static string NormalizeAction(string? value)
     {
-        null or "" => "chat",
-        "chat" => "chat",
-        "stream" => "stream",
-        "sse" => "sse",
-        _ => "other"
-    };
+        string? action = value?.Trim();
+        if (string.IsNullOrEmpty(action) || action.Equals("chat", StringComparison.OrdinalIgnoreCase))
+        {
+            return "chat";
+        }
+
+        return ChatAction.StreamingName(action) ?? "other";
+    }
 
     private static string NormalizeIntent(string? value) => value?.Trim().ToLowerInvariant() switch
     {

@@ -277,6 +277,8 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
                     yield return item;
                 }
             }
+            // SSE 只能追加；同一推理步骤已交付的正文不能与 provider 重试的新回答拼接。
+            bool streamedContent = false;
             bool closed = false;
             Exception? completionFailure = null;
             while (true)
@@ -322,14 +324,22 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
                     firstUpdateAt = clock.ElapsedMilliseconds;
                 }
                 SessionUpdate update = updates.Current.Update;
-                if (update is InfoUpdate info && OpenCodeErrorClassifier.ClassifyRetry(info) is { } retryFailure)
+                if (update is InfoUpdate info && OpenCodeErrorClassifier.ClassifyRetry(info, streamedContent) is { } retryFailure)
                 {
-                    logger.LogWarning("OpenCode provider certificate validation failed. TraceId={TraceId}", invocation.Turn.TraceId);
+                    logger.LogWarning("OpenCode provider retry stopped. TraceId={TraceId}, Reason={Reason}", invocation.Turn.TraceId, retryFailure.Details);
                     throw retryFailure;
                 }
                 (long Used, long Size)? before = mapper.LastUsage;
                 foreach (AgentStreamEvent item in mapper.Map(update))
                 {
+                    if (item.Type == AgentStreamEventType.ToolResult)
+                    {
+                        streamedContent = false;
+                    }
+                    else if (item.Type == AgentStreamEventType.Content && !string.IsNullOrEmpty(item.Content))
+                    {
+                        streamedContent = true;
+                    }
                     if (firstTokenAt < 0 && item.Type is AgentStreamEventType.Content or AgentStreamEventType.Reasoning)
                     {
                         firstTokenAt = clock.ElapsedMilliseconds;

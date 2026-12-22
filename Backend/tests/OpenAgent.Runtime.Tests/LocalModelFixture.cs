@@ -120,7 +120,7 @@ internal class OpenCodeFactAttribute : FactAttribute
     }
 }
 
-internal sealed class OpenCodeTheoryAttribute : TheoryAttribute
+internal class OpenCodeTheoryAttribute : TheoryAttribute
 {
     public OpenCodeTheoryAttribute()
     {

@@ -3,6 +3,7 @@ using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using OpenAgent.Application.Execution;
+using OpenAgent.Application.Execution.Admission;
 using OpenAgent.Contracts.Conversation;
 using OpenAgent.Contracts.Files;
 using OpenAgent.Contracts.Requests;
@@ -33,6 +34,7 @@ public class AgentExecutorAttachmentAuditTests
     {
         public Dictionary<string, FileAsset> Assets { get; } = [];
         public Dictionary<string, byte[]> Data { get; } = [];
+        public int ReadCount { get; private set; }
         public HashSet<string> FailRead { get; } = [];
 
         public Task<FileAsset?> GetAsync(string fileId, FileAssetScope scope, CancellationToken ct)
@@ -43,6 +45,7 @@ public class AgentExecutorAttachmentAuditTests
 
         public Task<FileAssetContent> ReadAsync(string fileId, FileAssetScope scope, CancellationToken ct, long? maxBytes = null)
         {
+            ReadCount++;
             if (FailRead.Contains(fileId))
             {
                 return Task.FromException<FileAssetContent>(new IOException("store down"));
@@ -115,6 +118,85 @@ public class AgentExecutorAttachmentAuditTests
         }
 
         public void Dispose() => _listener.Dispose();
+    }
+
+    [Theory]
+    [InlineData(ActivitySamplingResult.None, false)]
+    [InlineData(ActivitySamplingResult.PropagationData, false)]
+    [InlineData(ActivitySamplingResult.AllData, true)]
+    public async Task ExecuteAsync_SkipsAuditReadsWithoutSampleOrAdmission(ActivitySamplingResult sample, bool reject)
+    {
+        using ActivitySource source = new($"audit-test-{Guid.NewGuid():N}");
+        using ActivityListener listener = new()
+        {
+            ShouldListenTo = candidate => candidate == source,
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => sample
+        };
+        ActivitySource.AddActivityListener(listener);
+        Activity.Current = null;
+        using Activity? activity = source.StartActivity("request");
+
+        FakeFileService files = new();
+        files.Assets["image"] = Asset("image", "a.png", "image/png", 4);
+        files.Data["image"] = [1, 2, 3, 4];
+        ScriptedRuntimeDriver driver = RespondDriver();
+        await using AgentExecutorUsageTests.TestRuntime runtime = AgentExecutorUsageTests.CreateRuntime(driver, configure: services =>
+        {
+            services.AddSingleton<IFileAssetService>(files);
+            services.Configure<AdmissionOptions>(limits =>
+            {
+                limits.MaxConcurrentTurns = limits.MaxConcurrentPerTenant = 1;
+                limits.MaxQueuedTurns = limits.MaxQueuedPerTenant = 0;
+            });
+        });
+        await using AsyncServiceScope scope = runtime.CreateScope();
+        if (reject)
+        {
+            using AdmissionTicket occupied = scope.ServiceProvider.GetRequiredService<TurnAdmission>().Enter(User.TenantId!, default);
+            Assert.Equal(new TurnAdmissionLoad(1, 0, 1), scope.ServiceProvider.GetRequiredService<ITurnAdmissionLoadSource>().GetLoad());
+            RuntimeAdmissionException error = await Assert.ThrowsAsync<RuntimeAdmissionException>(
+                () => runtime.Executor.ExecuteAsync(RequestWithFiles("image"), User, default));
+            Assert.Equal(AgentErrorCode.RuntimeQueueFull, error.ErrorCode);
+            Assert.Empty(driver.Invocations);
+            Assert.Equal("看看这个附件", activity!.GetTagItem("langfuse.observation.input"));
+            Assert.Equal("trace-attachments", activity.GetTagItem(AuditAttributeNames.TraceId));
+        }
+        else
+        {
+            AgentResponse response = await runtime.Executor.ExecuteAsync(RequestWithFiles("image"), User, default);
+            Assert.True(response.Success);
+        }
+        Assert.Equal(0, files.ReadCount);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_AgentBoundRequest_RecordsIdentityWithoutReadingOrPublishingContent()
+    {
+        AgentUserContext bound = new()
+        {
+            TenantId = User.TenantId,
+            UserId = User.UserId,
+            Claims = new Dictionary<string, string> { ["oa.agent"] = "test-agent" }
+        };
+        FakeFileService files = new();
+        files.Assets["image"] = Asset("image", "a.png", "image/png", 4);
+        files.Data["image"] = [1, 2, 3, 4];
+        await using var runtime = AgentExecutorUsageTests.CreateRuntime(RespondDriver(),
+            configure: services => services.AddSingleton<IFileAssetService>(files));
+        using TurnActivityListener listener = new("trace-attachments");
+        using ActivitySource source = new("OpenAgent.Engine");
+        using Activity? activity = source.StartActivity("POST /api/v1/agent/chat");
+        Assert.NotNull(activity);
+        Assert.True(activity.IsAllDataRequested);
+
+        AgentResponse response = await runtime.Executor.ExecuteAsync(RequestWithFiles("image"), bound, default);
+
+        Assert.True(response.Success);
+        Assert.Equal("trace-attachments", activity.GetTagItem(AuditAttributeNames.TraceId));
+        Assert.Null(activity.GetTagItem("langfuse.observation.input"));
+        Assert.Null(activity.GetTagItem("langfuse.observation.output"));
+        Assert.Equal(0, files.ReadCount);
+        Assert.Null(activity.GetTagItem("openagent.attachment.0"));
     }
 
     [Fact]
