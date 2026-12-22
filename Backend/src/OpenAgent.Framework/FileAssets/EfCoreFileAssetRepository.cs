@@ -60,9 +60,10 @@ internal sealed class EfCoreFileAssetRepository(IDbContextFactory<OpenAgentDbCon
         string conversationId, string tenantId, string userId, int limit, CancellationToken cancellationToken)
     {
         await using OpenAgentDbContext context = await contexts.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        string? partition = OwnerPartition.Read(userId);
         var assets = from reference in context.ConversationFileReferences.AsNoTracking()
             join asset in context.FileAssets.AsNoTracking() on reference.FileId equals asset.FileId
-            where reference.ConversationId == conversationId && asset.TenantId == tenantId && asset.OwnerUserId == userId
+            where reference.ConversationId == conversationId && asset.TenantId == tenantId && asset.OwnerUserId == userId && asset.PartitionId == partition
                 && asset.State == (int)FileAssetState.Ready && asset.RuntimeOutputPath != null
             select asset;
         var recent = await assets.OrderByDescending(asset => asset.CreatedAt).ThenByDescending(asset => asset.FileId)

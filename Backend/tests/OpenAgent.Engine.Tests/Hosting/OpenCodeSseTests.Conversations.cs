@@ -1,6 +1,8 @@
 using System.Net;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using OpenAgent.Runtime.OpenCode;
 using OpenAgent.Contracts.Conversation;
 using Xunit;
 using static OpenAgent.Engine.Tests.Hosting.ScenarioFactAttribute;
@@ -145,10 +147,13 @@ public sealed partial class OpenCodeSseTests
             // 关闭保活：每轮结束即回收 OpenCode 进程；保活：进程留到宿主退出，供追问复用。
             int afterFirst = await host.WaitForOpenCodeProcessesAsync(noKeepAlive ? 0 : 1, TimeSpan.FromSeconds(15));
             Assert.Equal(noKeepAlive ? 0 : 1, afterFirst);
-            // 追问同一会话：保活时复用原进程（数量不变），关闭保活时每轮都回收。
+            OpenCodeProcessKeeper keeper = host.Services.GetRequiredService<OpenCodeProcessKeeper>();
+            Assert.Equal(0, keeper.ReusedCount);
+            // 数量相同也可能是重建的进程，必须由 keeper 确认复用。
             AssertCompleted(await host.StreamAsync(member, "conv-recycle", "CONV-07 again"), host);
             int afterSecond = await host.WaitForOpenCodeProcessesAsync(afterFirst, TimeSpan.FromSeconds(15));
             Assert.Equal(afterFirst, afterSecond);
+            Assert.Equal(noKeepAlive ? 0 : 1, keeper.ReusedCount);
         }
     }
 

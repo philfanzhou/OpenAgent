@@ -286,6 +286,11 @@ public sealed class SseToolStreamingTests
                 : new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
             builder.Services.AddSingleton<IConfiguration>(configuration);
             builder.Services.AddSingleton<ICurrentUserContext>(new FixedCurrentUserContext());
+            var access = new Moq.Mock<IRoleAccessStore>();
+            access.Setup(store => store.FindDeniedAgentsAsync(Moq.It.IsAny<string>(), Moq.It.IsAny<SsoIdentity?>(),
+                Moq.It.IsAny<string[]>(), Moq.It.IsAny<CancellationToken>()))
+                .Returns(Task.FromResult<IReadOnlyList<string>>([]));
+            builder.Services.AddSingleton(access.Object);
             builder.Services.AddAgentApplication(configuration);
             // 生产默认执行器（RuntimeAgentExecutor）；驱动由测试注入，未注入时
             // 由 configure 提供（如 OpenCodeSseTests 的 AddOpenCodeRuntime）。

@@ -22,7 +22,7 @@ namespace OpenAgent.Application.Capabilities.Skill;
 internal sealed class AgentSkillsProviderFactory(
     IFileObjectStore objectStore,
     ISkillCatalog catalog,
-    AgentAuthorizationGate authorization,
+    IAgentAuthorizationService authorization,
     SkillPackageCache? cache = null,
     IAgentConfigRepository? agents = null) : IAgentFeatureFactory
 {

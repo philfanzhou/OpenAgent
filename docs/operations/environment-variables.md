@@ -132,8 +132,8 @@ Redis 行为细节见 [Redis 集成](../overview/DataOwnership.md#redis-键与�
 
 | 变量 | 默认 | 作用 / 缺失影响 |
 |---|---|---|
-| `OPENAGENT_INITIAL_ADMIN_USERNAME` | Engine 专用，默认留空 | 可指定初始管理员登录名，非空即关闭首登自动授权。详见[管理员初始化](../modules/security.md#sso-用户角色与-agent-可见性) |
-| `Authorization__Mode` | 代码 `AllowAll`；Engine.Host 生产 json `Claims`、Development json `AllowAll` | `Claims`：拒绝未认证、`Admin` 角色全通、按 scope/permissions 匹配；`AllowAll`：全放行。见 [权限文档](../modules/security.md) |
+| `OPENAGENT_INITIAL_ADMIN_USERNAME` | Engine 专用，默认留空 | 可指定初始管理员登录名，非空即关闭首登自动授权。详见[管理员初始化](../modules/security.md#平台用户角色与-agent-可见性) |
+| `Authorization__Mode` | 已移除 | Engine 统一执行平台授权。旧值 `Claims`、`Platform` 和 `AllowAll` 均不再切换策略，可以删除该环境变量。见 [权限文档](../modules/security.md) |
 
 已认证用户访问 `/api/v1/agent`、`/api/v1/admin` 必须携带 `tenant_id`（或 `tid`）claim，缺失即 403；与 `X-Tenant-Id` 头冲突也 403。
 
@@ -223,10 +223,9 @@ Redis 行为细节见 [Redis 集成](../overview/DataOwnership.md#redis-键与�
 
 | 变量 | 默认 | 作用 |
 |---|---|---|
-| `Llm__NetworkTimeoutSeconds` | `900`（0=不限） | 模型 SDK 网络超时（适配推理模型长停顿） |
-| `ConversationStore__DefaultModelContextTokens` / `__TitleTruncateLength` / `__EnableAutoCompaction` | `1000` / `50` / `false` | 上下文窗口回退值、标题截取、自动压缩 |
+| `ConversationStore__TitleTruncateLength` | `50` | 从首轮用户消息截取初始标题的最大字符数 |
 | `AgentExecution__ToolCallTimeoutSeconds` | `300` | 工具调用超时 |
-| `AgentExecution__ReadToolResultCharBudget` / `__ExecutionToolResultCharBudget` / `__DefaultToolResultCharBudget` | `80000` / `40000` / `60000` | 工具结果字符预算 |
+| `AgentExecution__ReadToolResultCharBudget` / `__DefaultToolResultCharBudget` | `80000` / `60000` | 工具结果字符预算 |
 
 模型 Endpoint / ApiKey 本身存数据库（`LlmConfig`），**不是环境变量**；录入界面见管理端点。
 
@@ -319,3 +318,7 @@ Redis 行为细节见 [Redis 集成](../overview/DataOwnership.md#redis-键与�
 - [Keycloak 本地认证集成](../integrations/keycloak.md)：Realm 导入、用户与租户创建、验证命令
 - [认证模块文档](../modules/security.md)：认证方案行为矩阵与源码索引
 - [文件资产](../integrations/file-assets.md)、[OpenCode 运行时](../integrations/opencode-runtime.md)、[可观测性](../overview/Observability.md)
+
+## 委托访问
+
+[实例配置和灰度步骤](../integrations/delegated-access.md)说明 AgentAccess 的可选键。环境变量使用双下划线，例如 `AgentAccess__Delegates__0__Actor`。未启用的实例无需配置任何业务地址。

@@ -2,6 +2,9 @@ using System.Net;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
+using OpenAgent.Runtime.OpenCode;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Conversation;
 using OpenAgent.Contracts.Requests;
@@ -87,13 +90,14 @@ public sealed partial class OpenCodeSseTests
             await call.TextAsync("runtime-recovered");
         }
         await using ScenarioModel model = await ScenarioModel.StartAsync(Respond);
-        await using ScenarioHost host = await ScenarioHost.StartAsync(new ScenarioOptions { TurnTimeoutSeconds = 3, NoKeepAlive = true });
+        await using ScenarioHost host = await ScenarioHost.StartAsync(new ScenarioOptions { TurnTimeoutSeconds = 10, NoKeepAlive = true });
         host.World.AddModel(model.Profile(ScenarioWorld.TenantA, "default-model"));
         host.World.SeedAgent(ScenarioWorld.TenantA, "default", config => config.OpenCode.DefaultLlmProfileId = "default-model");
         ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
 
         SseResult timeout = await host.StreamAsync(member, "model-timeout", "HANG-MARKER forever");
-        SseResult recovered = await host.StreamAsync(member, "model-after-timeout", "MODEL-12");
+        // 先确认故障轮到达模型，排除冷启动本身超时的假通过。
+        Assert.Contains(model.Requests, request => request.Body.GetRawText().Contains("HANG-MARKER", StringComparison.Ordinal));
 
         JsonElement error = Assert.Single(timeout.Frames, frame => frame.Event == "error").Data;
         Assert.EndsWith("/runtimecputimelimitexceeded", error.GetProperty("type").GetString(), StringComparison.OrdinalIgnoreCase);
@@ -101,6 +105,9 @@ public sealed partial class OpenCodeSseTests
         Assert.Equal(ConversationStatus.Failed, failed.Status);
         Assert.Equal("RuntimeCpuTimeLimitExceeded", failed.Messages.Last(message => message.Role == "assistant").Metadata?.Error?.Code);
         // 超时轮次释放了运行时闸门与进程：下一轮照常完成。
+        // 仅此测试宿主持有该 options，恢复轮使用正常时限，保留同一运行时与准入闸门。
+        host.Services.GetRequiredService<IOptions<OpenCodeOptions>>().Value.TurnTimeoutSeconds = 120;
+        SseResult recovered = await host.StreamAsync(member, "model-after-timeout", "MODEL-12");
         AssertCompleted(recovered, host);
         Assert.Equal("runtime-recovered", recovered.Text);
     }

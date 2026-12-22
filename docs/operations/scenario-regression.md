@@ -13,7 +13,7 @@ OpenAgent 的自动化场景回归：以**真实 OpenCode / Pi 运行时 + 本�
 | gated（已有） | 既有的环境门控用例（需要 OpenCode、S3 等） | 随 runtime 目标或本地显式开启 | 只映射，不单独强制 |
 | gap | 当前无法在自动化中覆盖，矩阵中写明原因 | — | — |
 
-运行时宿主 `ScenarioHost`（`Backend/tests/OpenAgent.Engine.Tests/Hosting/Scenarios/`）按 `Program.cs` 的装配与中间件顺序启动：Bearer API Key 认证 → 用户上下文 → 错误处理 → 主站端口的工具桥 → OpenCode/Pi → Agent 端点。PostgreSQL/Redis/S3 换成进程内存储；配置读取、授权、能力发现与执行链路均为生产实现。
+运行时宿主 `ScenarioHost`（`Backend/tests/OpenAgent.Engine.Tests/Hosting/Scenarios/`）与生产宿主共用 `EnginePipelineExtensions`，包括 Application、运行时、流式会话注册，以及认证、错误处理、访问边界、工具桥、用户上下文、准入和 Agent 端点。PostgreSQL/Redis/S3 换成进程内存储；配置读取、授权、能力发现与执行链路均为生产实现。
 
 外部依赖均为进程内真实服务：
 
@@ -28,14 +28,14 @@ OpenAgent 的自动化场景回归：以**真实 OpenCode / Pi 运行时 + 本�
 # 真实运行时全量（原有 OpenCodeSseTests 用例 + 全部新增场景）
 export OPENAGENT_TEST_OPENCODE=/absolute/path/to/opencode     # 版本见 Backend/opencode.version
 export OPENAGENT_TEST_PI_ACP=/absolute/path/to/pi-acp         # Pi 切换用例需要
-sh scripts/test-scenarios.sh all
+sh scripts/test-scenarios.sh all --require
 
 # 只跑一类
-sh scripts/test-scenarios.sh permission
-sh scripts/test-scenarios.sh combined
+sh scripts/test-scenarios.sh permission --require
+sh scripts/test-scenarios.sh combined --require
 
 # 进程内层（默认套件，不需要 OpenCode）
-sh scripts/test-scenarios.sh unit
+sh scripts/test-scenarios.sh unit --require
 
 # 校验本文档与场景清单一致
 sh scripts/test-scenarios.sh manifest
@@ -46,12 +46,12 @@ OPENAGENT_REQUIRE_SCENARIOS=1 sh scripts/test-scenarios.sh all --require
 
 TRX 与 `summary.md` 输出到 `Backend/tests/OpenAgent.Engine.Tests/bin/scenario-results`（`--results DIR` 可改）。必测模式下由 `scripts/scenario-summary.py --require` 判定：带场景编号的用例必须全部通过，每个映射的类或方法都必须有结果且全部通过。运行时的参数化用例还须满足 `RUNTIME_CASES` 中的最少行数。TRX 不包含场景编号，按类名和方法名核对。
 
-本地未设置 `OPENAGENT_TEST_OPENCODE` 时，运行时用例显式 Skip（默认 `dotnet test Backend/OpenAgent.sln` 行为不变）。
+未配置 OpenCode 时，直接执行 `dotnet test Backend/OpenAgent.sln` 仍会跳过运行时用例。分类脚本在运行时层零通过时始终返回非零。建议使用 `--require` 同时检查缺失和部分跳过。
 
 ## CI
 
 - **backend 作业**（`ci.yml`）：`sh scripts/test-scenarios.sh unit --no-build --require`，Release 构建后逐测试项目运行默认套件，上传各项目 TRX 与 `summary.md`，并以 `--require` 核对 unit 层场景。
-- **OpenCode 回归门禁**（`opencode.yml` → Dockerfile `runtime-tests` 目标）：固定版本的 OpenCode 与 Pi 镜像内运行 `Runtime.Tests` 与 `sh scripts/test-scenarios.sh all --require`，导出 TRX 与汇总到构件并写入作业摘要。PR、dev/main 推送与发布共用同一门禁。
+- **OpenCode 回归门禁**在 `opencode.yml` 中用 Buildx 构建 `runtime-test-runner`，再启动容器执行 `scripts/test-runtime.sh`，依次运行 `Runtime.Tests` 和 `sh scripts/test-scenarios.sh all --require`。任一套件失败都会使门禁失败，容器停止后仍收集两份 TRX 和场景汇总。本地 `docker build --target runtime-tests` 在构建时调用同一脚本。PR、dev/main 推送与发布共用同一门禁。
 - CI 不调用付费模型。
 
 ## 真实模型 Smoke（可选）
@@ -67,7 +67,7 @@ TRX 与 `summary.md` 输出到 `Backend/tests/OpenAgent.Engine.Tests/bin/scenari
 | 编号 | 场景 | 覆盖 | 用例 |
 |---|---|---|---|
 | PERM-01 | scope/scp/permissions 声明授予 Agent、模型与工具 | 新增 | `Scenario_Permission_ScopeClaimGrantsAgentModelAndTools` |
-| PERM-02 | 授权门对未授权请求抛 PermissionDenied | 已有 | `AgentAuthorizationGateTests` |
+| PERM-02 | 授权门对未授权请求抛 PermissionDenied | 已有 | `AgentAuthorizationExtensionsTests.EnsureAgentAuthorizedAsync_Deny_ThrowsAgentException` |
 | PERM-03 | Bearer API Key 建立可信身份与声明 | 已有 | `ApiKeyAuthenticationHandlerTests` |
 | PERM-04 | Admin 角色无需 scope | 新增 | `Scenario_Permission_AdminRoleNeedsNoScopes` |
 | PERM-05 | 缺少 scope / 仅有普通角色被拒绝且无副作用 | 新增 | `Scenario_Permission_MissingScopeIsDeniedWithoutSideEffects` |
@@ -82,10 +82,10 @@ TRX 与 `summary.md` 输出到 `Backend/tests/OpenAgent.Engine.Tests/bin/scenari
 | PERM-14 | 两租户使用同一会话 ID 不共享记录与运行时上下文 | 新增 | `Scenario_Permission_SameConversationIdInTwoTenants_NeverSharesRecordOrRuntimeContext` |
 | PERM-15 | 缺少 mcp.use：外部 MCP server 不下发给运行时 | 新增 | `Scenario_Permission_WithoutMcpUseScope_ExternalServersAreNotPassedToTheRuntime` |
 | PERM-16 | 缺少 skill.use：Skill 与其读取工具不可用 | 新增 | `Scenario_Permission_WithoutSkillUseScope_SkillsAndTheirReaderToolAreUnavailable` |
-| PERM-17 | AllowAll 模式忽略缺失的 scope | 新增 | `Scenario_Permission_AllowAllMode_IgnoresMissingScopes` |
+| PERM-17 | 直连请求伪造内部契约头被拒绝且无副作用 | 新增 | `Scenario_Permission_DirectRequestCannotForgeInternalContract` |
 | PERM-18 | 角色策略限制的 Agent 在加载配置前被拒 | 已有 | `AgentRuntimeResolverTests` |
 | PERM-19 | 管理端点缺少管理员角色返回 403 | 已有 | `RoleAccessEndpointsTests` |
-| PERM-20 | 系统设置按角色过滤与保护写入 | 已有 | `ConfigurationEndpointTests.Visibility` |
+| PERM-20 | 非管理员不能读取或修改系统配置 | 已有 | `ConfigurationEndpointTests.Settings_NonAdminCannotReadOrWriteConfiguration` |
 
 ### 模型（16）
 
@@ -193,7 +193,7 @@ TRX 与 `summary.md` 输出到 `Backend/tests/OpenAgent.Engine.Tests/bin/scenari
 | 编号 | 场景 | 覆盖 | 用例 |
 |---|---|---|---|
 | CONV-01 | 多轮续聊保留历史并写入运行时标题 | 新增 | `Scenario_Conversation_MultiTurnChatKeepsHistoryAndRuntimeTitle` |
-| CONV-02 | 引擎重启后历史仍在且可续聊 | 新增 | `Scenario_Conversation_HistorySurvivesAnEngineRestart` |
+| CONV-02 | 重建 HTTP 宿主，复用会话存储与磁盘状态后可续聊 | 新增 | `Scenario_Conversation_HistorySurvivesAnEngineRestart` |
 | CONV-03 | 详情/列表/搜索与重连端点读取已持久化会话 | 新增 | `Scenario_Conversation_DetailAndReconnectEndpointsServeThePersistedConversation` |
 | CONV-04 | 订阅者取消不影响生产者与其他订阅者 | 已有 | `ConversationRunRegistryTests` |
 | CONV-05 | 客户端停止生成：无 error 帧与错误日志，会话 Cancelled | 已有 | `SseToolStreamingTests` |
@@ -219,7 +219,7 @@ TRX 与 `summary.md` 输出到 `Backend/tests/OpenAgent.Engine.Tests/bin/scenari
 | COMBO-05 | 文件 + 模型切换：换模型后文件仍可读 | 新增 | `Scenario_Combined_UploadedFileStaysReadableAfterSwitchingTheModel` |
 | COMBO-06 | 权限变更：收回 scope 只移除受影响的能力 | 新增 | `Scenario_Combined_RevokingScopesMidWayRemovesOnlyTheAffectedCapabilities` |
 | COMBO-07 | 异常：依赖故障不产出报表，下一轮恢复 | 新增 | `Scenario_Combined_DependencyFailureProducesNoReportAndTheNextTurnRecovers` |
-| COMBO-08 | 文件 → 知识库写入 → 报表 | 新增 | `Scenario_Combined_UploadedPolicyFeedsTheKnowledgeBaseAndThenTheReport` |
+| COMBO-08 | 从会话读取已上传的原文入库，7% 佣金合计 420，缺少比例不产出报表 | 新增 | `Scenario_Combined_UploadedPolicyFeedsTheKnowledgeBaseAndThenTheReport` |
 | COMBO-09 | 并发：两租户同时得到各自的订单、政策与报表 | 新增 | `Scenario_Combined_ConcurrentTenantsGetTheirOwnOrdersPoliciesAndReports` |
 | COMBO-10 | 工具失败隔离 | 已有 | `ToolFailureIsolationTests` |
 | COMBO-11 | 工具并发规则 | 已有 | `ToolConcurrencyTests` |

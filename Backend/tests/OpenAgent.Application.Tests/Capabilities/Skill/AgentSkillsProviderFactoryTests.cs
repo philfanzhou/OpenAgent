@@ -194,7 +194,7 @@ public class AgentSkillsProviderFactoryTests
             Factory = new AgentSkillsProviderFactory(
                 Objects,
                 Catalog,
-                new AgentAuthorizationGate(auth.Object), agents: agents);
+                auth.Object, agents: agents);
         }
 
         internal Task<AgentSkillsRuntime> CreateRuntimeAsync(bool nestedIndex = false) =>

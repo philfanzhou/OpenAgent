@@ -91,6 +91,22 @@ public sealed class ApprovalEndpointsTests : IAsyncDisposable
         Assert.Equal(ToolApprovalState.Approved, deniedRecord!.State);
     }
 
+    [Theory]
+    [InlineData("approve/", ToolApprovalState.Approved)]
+    [InlineData("deny/", ToolApprovalState.Denied)]
+    [InlineData("deny", ToolApprovalState.Denied)]
+    public async Task Decide_ByOwner_UsesMatchedAction(string action, ToolApprovalState expected)
+    {
+        ToolApprovalRecord approval = await CreateApprovalAsync();
+
+        using HttpResponseMessage response = await _client.PostAsync(
+            $"/api/v1/agent/conversations/conversation-1/approvals/{approval.ApprovalId}/{action}", null);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        ToolApprovalRecord? result = await response.Content.ReadFromJsonAsync<ToolApprovalRecord>();
+        Assert.Equal(expected, result!.State);
+    }
+
     [Fact]
     public async Task Decide_ByNonOwnerOrUnknownOrCrossConversation_Rejected()
     {

@@ -14,7 +14,6 @@ namespace OpenAgent.Engine.Host.Endpoints.Admin.Agents;
 internal static class AgentConfigurationEndpoints
 {
     private const string AdminAgentsTag = "Admin Agents";
-    private const string AgentConfigWriteScope = "agent.config.write";
 
     internal static void MapAgentConfigurationEndpoints(this RouteGroupBuilder group)
     {
@@ -42,11 +41,7 @@ internal static class AgentConfigurationEndpoints
         IReadOnlyList<AgentSummary> agents = await configuration
             .ListAgentsAsync(tenantId, cancellationToken)
             .ConfigureAwait(false);
-        IReadOnlyList<string> denied = await roles.FindDeniedAgentsAsync(
-            tenantId, context.GetAgentRequest().User.SsoIdentity, agents.Select(agent => agent.AgentId).ToArray(),
-            cancellationToken).ConfigureAwait(false);
-        HashSet<string> deniedIds = [.. denied];
-        return TypedResults.Ok<IReadOnlyList<AgentSummary>>(agents.Where(agent => !deniedIds.Contains(agent.AgentId)).ToArray());
+        return TypedResults.Ok(await AgentAccess.FilterAsync(context, roles, agents, cancellationToken).ConfigureAwait(false));
     }
 
     private static async Task<Results<Ok<AgentConfigEntity>, ProblemHttpResult>> GetAgentAsync(
@@ -84,7 +79,7 @@ internal static class AgentConfigurationEndpoints
             return AgentNotFound(context, agentId);
         if (!string.IsNullOrWhiteSpace(entity.TenantId)
             && !string.Equals(entity.TenantId, tenantId, StringComparison.Ordinal))
-            return Forbidden(context, AgentConfigWriteScope);
+            return AgentAccess.Forbidden(context);
         if (entity.Config.Mcp.Servers.Any(item => item.Token != null || item.TokenHeader != null))
             return TypedResults.Problem(AgentProblemDetails.Invalid("请在 MCP 配置中管理 Token。", context));
         entity.TenantId = tenantId;
@@ -103,7 +98,7 @@ internal static class AgentConfigurationEndpoints
         {
             if (!string.IsNullOrWhiteSpace(skill.TenantId)
                 && !string.Equals(skill.TenantId, tenantId, StringComparison.Ordinal))
-                return Forbidden(context, AgentConfigWriteScope);
+                return AgentAccess.Forbidden(context);
             skill.TenantId = tenantId;
         }
         foreach (string skillId in entity.Config.Skills.EnabledSkills)
@@ -165,15 +160,11 @@ internal static class AgentConfigurationEndpoints
         string agentId,
         CancellationToken cancellationToken) =>
         (await roles.FindDeniedAgentsAsync(
-            tenantId, context.GetAgentRequest().User.SsoIdentity, [agentId], cancellationToken).ConfigureAwait(false))
+            tenantId, context.GetAgentRequest().User.PlatformIdentity, [agentId], cancellationToken).ConfigureAwait(false))
         .Count > 0;
 
     private static ProblemHttpResult AgentNotFound(HttpContext context, string agentId) =>
         TypedResults.Problem(AgentProblemDetails.NotFound($"Agent '{agentId}' was not found.", context));
-
-    private static ProblemHttpResult Forbidden(HttpContext context, string requiredScope) =>
-        TypedResults.Problem(AgentProblemDetails.PermissionDenied(
-            $"Access denied due to insufficient permissions. Missing required scope: {requiredScope}.", context));
 
     private static string RequireTenant(HttpContext context) =>
         AgentEndpointRequestMapper.RequireTenant(context);

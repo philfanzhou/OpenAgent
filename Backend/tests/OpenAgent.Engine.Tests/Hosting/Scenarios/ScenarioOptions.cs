@@ -18,9 +18,6 @@ internal sealed class ScenarioOptions
     /// <summary>关闭进程保活：每轮结束即回收 OpenCode 进程。</summary>
     internal bool NoKeepAlive { get; init; }
 
-    /// <summary>平台授权模式（Authorization:Mode）：默认 Claims。</summary>
-    internal string AuthorizationMode { get; init; } = nameof(OpenAgent.Capabilities.Security.AgentAuthorizationMode.Claims);
-
     /// <summary>追加或覆盖任意配置项。</summary>
     internal Dictionary<string, string?> Settings { get; init; } = new(StringComparer.OrdinalIgnoreCase);
 }

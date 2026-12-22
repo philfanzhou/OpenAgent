@@ -17,7 +17,7 @@ namespace OpenAgent.Application.Capabilities.Mcp;
 /// 内联 Servers 仅为存量 Agent 配置保留。
 /// </summary>
 internal sealed class McpFeatureFactory(
-    AgentAuthorizationGate authorization,
+    IAgentAuthorizationService authorization,
     IMcpConfigRepository? repository = null,
     IAgentConfigRepository? agents = null,
     IAgentSecretResolver? secrets = null) : IAgentFeatureFactory
@@ -84,7 +84,7 @@ internal sealed class McpFeatureFactory(
     {
         foreach (McpServerConfig server in candidates)
         {
-            // 空 TenantId 的存量 profile 视为全局可用，与 AgentAuthorizationGate 对 LLM profile 的约定一致。
+            // 空 TenantId 的存量 profile 视为全局可用。
             if (!string.IsNullOrEmpty(server.TenantId)
                 && !string.Equals(server.TenantId, tenantId, StringComparison.Ordinal))
             {

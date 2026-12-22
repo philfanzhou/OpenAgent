@@ -4,8 +4,6 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
-using Microsoft.AspNetCore.Hosting.Server;
-using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -13,8 +11,8 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
 using OpenAgent.Application.Conversation.Store;
-using OpenAgent.Application.Exten;
 using OpenAgent.Capabilities.Tests.TestDoubles;
 using OpenAgent.Contracts.Capabilities;
 using OpenAgent.Contracts.Configuration;
@@ -25,12 +23,8 @@ using OpenAgent.Contracts.Security;
 using OpenAgent.Engine.Config;
 using OpenAgent.Engine.Hosting;
 using OpenAgent.Engine.Tests.TestDoubles;
-using OpenAgent.Engine.Host;
 using OpenAgent.Engine.Host.Extensions;
-using OpenAgent.Engine.Host.Middleware;
-using OpenAgent.Engine.Host.Streaming;
 using OpenAgent.Engine.Runtime;
-using OpenAgent.Runtime;
 using Xunit;
 
 namespace OpenAgent.Engine.Tests.Hosting;
@@ -155,14 +149,11 @@ internal sealed class ScenarioHost : IAsyncDisposable
             Skills = new ScenarioSkillStore(),
             FileAssets = new RecordingFileAssetRepository(),
             Secrets = new ScenarioSecrets(),
-            Roles = new ScenarioRoleStore(),
             Objects = new ScenarioObjectStore(Path.Combine(root, "objects")),
             Rag = new OpenAgent.Capabilities.Rag.RagRegistry()
         };
         Dictionary<string, string?> settings = new(StringComparer.OrdinalIgnoreCase)
         {
-            // 生产默认为 AllowAll；场景显式切换到按 Claims 授权。
-            ["Authorization:Mode"] = options.AuthorizationMode,
             ["Authentication:Mode"] = "Basic",
             ["Authentication:EnableApiKey"] = "true",
             ["OpenCode:Executable"] = Environment.GetEnvironmentVariable("OPENAGENT_TEST_OPENCODE"),
@@ -213,8 +204,7 @@ internal sealed class ScenarioHost : IAsyncDisposable
         builder.Services.AddSingleton<IThirdPartyApiKeyIdentityResolver>(identities);
         builder.Services.RemoveAll<IAgentSecretResolver>();
         builder.Services.AddSingleton<IAgentSecretResolver>(world.Secrets);
-        builder.Services.AddAgentApplication(configuration);
-        builder.Services.AddOpenCodeRuntime(configuration);
+        builder.Services.AddEngineExecution(configuration);
 
         // 与 AddAgentEngine 相同的真实配置服务，仅仓储与缓存后端换成进程内实现。
         ConfigurationService configs = new(world.Agents, world.Models, new FakeRedisConnectionProvider(),
@@ -226,7 +216,10 @@ internal sealed class ScenarioHost : IAsyncDisposable
         builder.Services.AddSingleton<ILlmConfigRepository>(world.Models);
         builder.Services.AddSingleton(world.Mcp);
         builder.Services.AddSingleton<IMcpConfigRepository>(world.Mcp);
-        builder.Services.AddSingleton<IRoleAccessStore>(world.Roles);
+        Mock<IRoleAccessStore> roles = new(MockBehavior.Strict);
+        roles.Setup(store => store.FindDeniedAgentsAsync(It.IsAny<string>(), It.IsAny<SsoIdentity?>(),
+            It.IsAny<string[]>(), It.IsAny<CancellationToken>())).ReturnsAsync(Array.Empty<string>());
+        builder.Services.AddSingleton(roles.Object);
         builder.Services.RemoveAll<IRagRegistry>();
         builder.Services.AddSingleton<IRagRegistry>(world.Rag);
         builder.Services.RemoveAll<ISkillCatalog>();
@@ -240,21 +233,13 @@ internal sealed class ScenarioHost : IAsyncDisposable
         ScenarioConversationStore store = prior?.Store ?? new ScenarioConversationStore();
         builder.Services.AddSingleton(store);
         builder.Services.AddSingleton<IConversationStore>(store);
-        builder.Services.AddSingleton<ConversationRunRegistry>();
-        builder.Services.AddHostedService(services => services.GetRequiredService<ConversationRunRegistry>());
         builder.Services.AddSingleton<ShutdownService>();
-        builder.Services.AddEngineErrorHandling();
+        builder.Services.AddEngineStreaming();
 
         WebApplication application = builder.Build();
         application.Urls.Clear();
         application.Urls.Add("http://127.0.0.1:0");
-        // 中间件顺序与 Program.cs 一致。
-        application.UseAgentHost(configuration);
-        application.UseAgentErrorHandling();
-        application.MapRuntimeToolBridge();
-        application.UseMiddleware<AgentUserContextMiddleware>();
-        application.UseMiddleware<EngineAdmissionMiddleware>();
-        application.MapAgentEndpoints();
+        application.UseEnginePipeline(configuration);
         if (prior is null)
         {
             world.SeedAgent(ScenarioWorld.TenantA, "default", _ => { });

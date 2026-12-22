@@ -92,6 +92,8 @@ public sealed class TestEngineHost(string responseName, bool sendHeartbeats = fa
 
     public string? UploadedContentType { get; private set; }
 
+    public string? CreatedConversationBody { get; private set; }
+
     public byte[]? UploadedBytes { get; private set; }
 
     public static ReadOnlyMemory<byte> ExpectedDownloadBytes => DownloadBytes;
@@ -177,6 +179,22 @@ public sealed class TestEngineHost(string responseName, bool sendHeartbeats = fa
         application.MapMethods("/api/v1/agent/conversations/{id}/approvals/{**path}",
             ["GET", "POST"], () => Results.NoContent());
         application.MapGet("/api/v1/agent/conversations", () => Results.Json(Array.Empty<object>()));
+        application.MapPost("/api/v1/agent/conversations", async context =>
+        {
+            using StreamReader reader = new(context.Request.Body);
+            CreatedConversationBody = await reader.ReadToEndAsync(context.RequestAborted).ConfigureAwait(false);
+            context.Response.StatusCode = StatusCodes.Status201Created;
+            context.Response.ContentType = "application/json";
+            await context.Response.WriteAsJsonAsync(new
+            {
+                conversationId = "created-1",
+                tenantId = "tenant-1",
+                userId = "user-1",
+                agentId = "agent-1",
+                status = 0,
+                title = "from engine"
+            }, context.RequestAborted).ConfigureAwait(false);
+        });
         application.MapPost("/api/v1/agent/files", async context =>
         {
             IFormCollection form = await context.Request.ReadFormAsync(

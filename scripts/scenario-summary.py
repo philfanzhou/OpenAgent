@@ -28,7 +28,7 @@ RUNTIME_PREFIX = "OpenCodeSseTests.Scenario_"
 MANIFEST = {
     "permission": [
         ("PERM-01", "runtime", "scope/scp/permissions 声明授予 Agent、模型与工具", ["Scenario_Permission_ScopeClaimGrantsAgentModelAndTools"]),
-        ("PERM-02", "unit", "授权门对未授权请求抛 PermissionDenied", ["AgentAuthorizationGateTests"]),
+        ("PERM-02", "unit", "授权门对未授权请求抛 PermissionDenied", ["AgentAuthorizationExtensionsTests.EnsureAgentAuthorizedAsync_Deny_ThrowsAgentException"]),
         ("PERM-03", "unit", "Bearer API Key 建立可信身份与声明", ["ApiKeyAuthenticationHandlerTests.AuthenticateAsync_ValidApiKey_EstablishesTrustedIdentity"]),
         ("PERM-04", "runtime", "Admin 角色无需 scope", ["Scenario_Permission_AdminRoleNeedsNoScopes"]),
         ("PERM-05", "runtime", "缺少 scope / 仅有普通角色被拒绝且无副作用", ["Scenario_Permission_MissingScopeIsDeniedWithoutSideEffects"]),
@@ -43,10 +43,10 @@ MANIFEST = {
         ("PERM-14", "runtime", "两租户使用同一会话 ID 不共享记录与运行时上下文", ["Scenario_Permission_SameConversationIdInTwoTenants_NeverSharesRecordOrRuntimeContext"]),
         ("PERM-15", "runtime", "缺少 mcp.use：外部 MCP server 不下发给运行时", ["Scenario_Permission_WithoutMcpUseScope_ExternalServersAreNotPassedToTheRuntime"]),
         ("PERM-16", "runtime", "缺少 skill.use：Skill 与其读取工具不可用", ["Scenario_Permission_WithoutSkillUseScope_SkillsAndTheirReaderToolAreUnavailable"]),
-        ("PERM-17", "runtime", "AllowAll 模式忽略缺失的 scope", ["Scenario_Permission_AllowAllMode_IgnoresMissingScopes"]),
+        ("PERM-17", "runtime", "直连请求伪造内部契约头被拒绝且无副作用", ["Scenario_Permission_DirectRequestCannotForgeInternalContract"]),
         ("PERM-18", "unit", "角色策略限制的 Agent 在加载配置前被拒", ["AgentRuntimeResolverTests.ResolveAsync_RestrictedAgent_ThrowsBeforeLoadingConfiguration"]),
         ("PERM-19", "unit", "管理端点缺少管理员角色返回 403", ["RoleAccessEndpointsTests.Routes_WithoutAdministratorRole_Return403AndKeepTheStoreUntouched"]),
-        ("PERM-20", "unit", "系统设置按角色过滤与保护写入", ["ConfigurationEndpointTests.Settings_FilterListsAndDirectReferences_AndProtectWrites"]),
+        ("PERM-20", "unit", "非管理员不能读取或修改系统配置", ["ConfigurationEndpointTests.Settings_NonAdminCannotReadOrWriteConfiguration"]),
     ],
     "model": [
         ("MODEL-01", "runtime", "请求未指定时使用 Agent 默认模型连接", ["Scenario_Model_AgentDefaultProfileIsUsedWhenRequestSelectsNothing"]),
@@ -136,7 +136,7 @@ MANIFEST = {
     ],
     "session": [
         ("CONV-01", "runtime", "多轮续聊保留历史并写入运行时标题", ["Scenario_Conversation_MultiTurnChatKeepsHistoryAndRuntimeTitle"]),
-        ("CONV-02", "runtime", "引擎重启后历史仍在且可续聊", ["Scenario_Conversation_HistorySurvivesAnEngineRestart"]),
+        ("CONV-02", "runtime", "重建 HTTP 宿主，复用会话存储与磁盘状态后可续聊", ["Scenario_Conversation_HistorySurvivesAnEngineRestart"]),
         ("CONV-03", "runtime", "详情/列表/搜索与重连端点读取已持久化会话", ["Scenario_Conversation_DetailAndReconnectEndpointsServeThePersistedConversation"]),
         ("CONV-04", "unit", "订阅者取消不影响生产者与其他订阅者", ["ConversationRunRegistryTests.SubscriberCancellation_DoesNotCancelProducerOrOtherSubscribers"]),
         ("CONV-05", "unit", "客户端停止生成：无 error 帧与错误日志，会话 Cancelled", ["SseToolStreamingTests.Stream_ClientStopsGeneration_NoErrorFrameNoErrorLog_ConversationCancelled"]),
@@ -159,7 +159,7 @@ MANIFEST = {
         ("COMBO-05", "runtime", "文件 + 模型切换：换模型后文件仍可读", ["Scenario_Combined_UploadedFileStaysReadableAfterSwitchingTheModel"]),
         ("COMBO-06", "runtime", "权限变更：收回 scope 只移除受影响的能力", ["Scenario_Combined_RevokingScopesMidWayRemovesOnlyTheAffectedCapabilities"]),
         ("COMBO-07", "runtime", "异常：依赖故障不产出报表，下一轮恢复", ["Scenario_Combined_DependencyFailureProducesNoReportAndTheNextTurnRecovers"]),
-        ("COMBO-08", "runtime", "文件 → 知识库写入 → 报表", ["Scenario_Combined_UploadedPolicyFeedsTheKnowledgeBaseAndThenTheReport"]),
+        ("COMBO-08", "runtime", "从会话读取已上传的原文入库，7% 佣金合计 420，缺少比例不产出报表", ["Scenario_Combined_UploadedPolicyFeedsTheKnowledgeBaseAndThenTheReport"]),
         ("COMBO-09", "runtime", "并发：两租户同时得到各自的订单、政策与报表", ["Scenario_Combined_ConcurrentTenantsGetTheirOwnOrdersPoliciesAndReports"]),
         ("COMBO-10", "unit", "工具失败隔离", ["ToolFailureIsolationTests"]),
         ("COMBO-11", "unit", "工具并发规则", ["ToolConcurrencyTests"]),
@@ -183,7 +183,7 @@ CATEGORY_NAMES = {
 
 # xUnit 的 InlineData 各自产生一条 TRX 结果。不能让同一方法的一个参数替代其余参数。
 RUNTIME_CASES = {
-    "PERM-01": 3, "PERM-05": 3, "PERM-06": 2, "PERM-07": 2, "PERM-13": 2,
+    "COMBO-08": 2, "PERM-01": 3, "PERM-05": 3, "PERM-06": 2, "PERM-07": 2, "PERM-13": 2,
     "MODEL-02": 2, "MODEL-04": 2, "MODEL-09": 3,
     "MCP-02": 2, "MCP-04": 2, "CONV-07": 2, "FILE-08": 5,
     "RAG-01": 2, "RAG-03": 2, "RAG-04": 2, "RAG-09": 2,
@@ -233,7 +233,8 @@ def main():
     outcomes, files = read_trx([path for path in args.paths if path not in missing_paths])
     passed = sorted(name for name, outcome in outcomes.items() if outcome == "Passed")
     problems = [f"没有生成结果文件: {path}" for path in missing_paths]
-    if args.require and not passed:
+    empty_runtime = args.layer == "runtime" and not passed
+    if (args.require and not passed) or empty_runtime:
         problems.append("未执行任何通过的测试")
     if args.layer == "runtime":
         problems.extend(f"{name}: {state}" for name, state in outcomes.items() if state != "Passed")
@@ -299,7 +300,7 @@ def main():
             if problems:
                 handle.write("\n**未通过项**\n\n" + "\n".join("- " + item for item in problems) + "\n")
 
-    if problems and (args.require or args.check_doc):
+    if problems and (args.require or args.check_doc or empty_runtime):
         print("未通过项:", file=sys.stderr)
         for item in problems:
             print(" - " + item, file=sys.stderr)

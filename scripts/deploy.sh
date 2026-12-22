@@ -42,7 +42,15 @@ compose() {
   local stack="$1" project=openagent-app
   shift
   [[ "$stack" != nginx ]] || project=openagent-nginx
-  docker compose --project-name "$project" --env-file "deploy/$stack/.env" --file "deploy/$stack/docker-compose.yml" "$@"
+  local -a files=(--file "deploy/$stack/docker-compose.yml")
+  local port="${OPENAGENT_CHAT_UPSTREAM_PORT:-8080}"
+  if [[ -f deploy/openagent/chat/.env ]]; then
+    port=8080
+    if [[ "$stack" == openagent ]]; then
+      files+=(--file deploy/openagent/chat-server.compose.yml)
+    fi
+  fi
+  OPENAGENT_CHAT_UPSTREAM_PORT="$port" docker compose --project-name "$project" --env-file "deploy/$stack/.env" "${files[@]}" "$@"
 }
 for stack in "${stacks[@]}"; do compose "$stack" config --quiet; done
 if owner="$(docker network inspect openagent --format '{{index .Labels "com.docker.compose.project"}}/{{index .Labels "com.docker.compose.network"}}' 2>/dev/null)"; then

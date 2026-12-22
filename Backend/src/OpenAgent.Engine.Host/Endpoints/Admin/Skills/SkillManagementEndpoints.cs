@@ -14,9 +14,6 @@ namespace OpenAgent.Engine.Host.Endpoints.Admin.Skills;
 
 internal static class SkillManagementEndpoints
 {
-    private const string AgentConfigReadScope = "agent.config.read";
-    private const string AgentConfigWriteScope = "agent.config.write";
-    private const string SkillConfigWriteScope = "skill.config.write";
     private const string GenericMediaType = "application/octet-stream";
     private const string AdminSkillsTag = "Admin Skills";
 
@@ -74,8 +71,6 @@ internal static class SkillManagementEndpoints
         HttpContext context,
         CancellationToken cancellationToken)
     {
-        if (!HasScope(context, AgentConfigReadScope))
-            return Forbidden(context, AgentConfigReadScope);
         AccessScope scope = await AgentAccess.ScopeAsync(context, ownership, roles, cancellationToken).ConfigureAwait(false);
         return TypedResults.Ok(await ownership.ListSkillsAsync(RequireTenant(context), scope, cancellationToken)
             .ConfigureAwait(false));
@@ -89,8 +84,6 @@ internal static class SkillManagementEndpoints
         HttpContext context,
         CancellationToken cancellationToken)
     {
-        if (!HasScope(context, SkillConfigWriteScope))
-            return Forbidden(context, SkillConfigWriteScope);
         try
         {
             AccessScope scope = await AgentAccess.ScopeAsync(context, ownership, roles, cancellationToken).ConfigureAwait(false);
@@ -112,8 +105,6 @@ internal static class SkillManagementEndpoints
         string skillId,
         CancellationToken cancellationToken)
     {
-        if (!HasScope(context, AgentConfigReadScope))
-            return Forbidden(context, AgentConfigReadScope);
         if (await FindVisibleSkillAsync(ownership, roles, context, skillId, cancellationToken).ConfigureAwait(false) == null)
             return SkillNotFound(context, skillId);
         string? markdown = await packages.ReadMarkdownAsync(
@@ -134,8 +125,6 @@ internal static class SkillManagementEndpoints
         string skillId,
         CancellationToken cancellationToken)
     {
-        if (!HasScope(context, AgentConfigWriteScope))
-            return Forbidden(context, AgentConfigWriteScope);
         AccessScope scope = await AgentAccess.ScopeAsync(context, ownership, roles, cancellationToken).ConfigureAwait(false);
         try
         {
@@ -170,8 +159,6 @@ internal static class SkillManagementEndpoints
         string skillId,
         CancellationToken cancellationToken)
     {
-        if (!HasScope(context, AgentConfigReadScope))
-            return Forbidden(context, AgentConfigReadScope);
         SkillInstanceConfig? skill = await FindVisibleSkillAsync(ownership, roles, context, skillId, cancellationToken)
             .ConfigureAwait(false);
         return skill == null ? SkillNotFound(context, skillId) : TypedResults.Ok(skill);
@@ -185,8 +172,6 @@ internal static class SkillManagementEndpoints
         HttpContext context,
         CancellationToken cancellationToken)
     {
-        if (!HasScope(context, AgentConfigWriteScope))
-            return Forbidden(context, AgentConfigWriteScope);
         if (!context.Request.HasFormContentType)
             return TypedResults.Problem(AgentProblemDetails.Invalid(
                 "A multipart .zip or .md Skill file is required.", context));
@@ -244,8 +229,6 @@ internal static class SkillManagementEndpoints
         string skillId,
         CancellationToken cancellationToken)
     {
-        if (!HasScope(context, SkillConfigWriteScope))
-            return Forbidden(context, SkillConfigWriteScope);
         string tenantId = RequireTenant(context);
         try
         {
@@ -275,8 +258,6 @@ internal static class SkillManagementEndpoints
         string agentId,
         CancellationToken cancellationToken)
     {
-        if (!HasScope(context, SkillConfigWriteScope))
-            return Forbidden(context, SkillConfigWriteScope);
         if (!context.Request.HasFormContentType)
             return TypedResults.Problem(AgentProblemDetails.Invalid(
                 "A multipart .zip or .md Skill file is required.", context));
@@ -343,8 +324,6 @@ internal static class SkillManagementEndpoints
         string skillId,
         CancellationToken cancellationToken)
     {
-        if (!HasScope(context, SkillConfigWriteScope))
-            return Forbidden(context, SkillConfigWriteScope);
         string tenantId = RequireTenant(context);
         try
         {
@@ -379,7 +358,7 @@ internal static class SkillManagementEndpoints
             SkillPackageDeleteResult.Deleted => TypedResults.NoContent(),
             SkillPackageDeleteResult.Conflict => TypedResults.Problem(AgentProblemDetails.Conflict(
                 "The agent configuration changed concurrently. Retry with a fresh If-Match version.", context)),
-            SkillPackageDeleteResult.TenantMismatch => Forbidden(context, SkillConfigWriteScope),
+            SkillPackageDeleteResult.TenantMismatch => AgentAccess.Forbidden(context),
             _ => TypedResults.Problem(AgentProblemDetails.NotFound(
                 $"Skill '{skillId}' was not found on agent '{agentId}'.", context))
         };
@@ -403,15 +382,6 @@ internal static class SkillManagementEndpoints
 
     private static ProblemHttpResult SkillNotFound(HttpContext context, string skillId) =>
         TypedResults.Problem(AgentProblemDetails.NotFound($"Skill '{skillId}' was not found.", context));
-
-    private static ProblemHttpResult Forbidden(HttpContext context, string requiredScope) =>
-        TypedResults.Problem(AgentProblemDetails.PermissionDenied(
-            $"Access denied due to insufficient permissions. Missing required scope: {requiredScope}.", context));
-
-    private static bool HasScope(HttpContext context, string requiredScope)
-    {
-        return context.User.Identity?.IsAuthenticated == true;
-    }
 
     private static string RequireTenant(HttpContext context) =>
         AgentEndpointRequestMapper.RequireTenant(context);

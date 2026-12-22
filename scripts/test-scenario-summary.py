@@ -8,7 +8,7 @@ import xml.etree.ElementTree as ET
 
 
 class SummaryTests(unittest.TestCase):
-    def gate(self, results, layer="unit", category="combined", missing_report=False):
+    def gate(self, results, layer="unit", category="combined", missing_report=False, require=True):
         with tempfile.TemporaryDirectory() as folder:
             report = Path(folder) / "cases.trx"
             root = ET.Element("TestRun", xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010")
@@ -17,7 +17,9 @@ class SummaryTests(unittest.TestCase):
                 ET.SubElement(rows, "UnitTestResult", testName="Tests." + name, outcome=outcome)
             ET.ElementTree(root).write(report)
             command = [sys.executable, str(Path(__file__).with_name("scenario-summary.py")),
-                       "--layer", layer, "--category", category, "--require", str(report)]
+                       "--layer", layer, "--category", category, str(report)]
+            if require:
+                command.append("--require")
             if missing_report:
                 command.append(str(report.with_name("absent.trx")))
             return subprocess.run(command, capture_output=True, text=True, check=False)
@@ -35,6 +37,14 @@ class SummaryTests(unittest.TestCase):
                 self.assertIn("COMBO-16", self.gate(invalid).stderr)
         self.assertNotEqual(self.gate([]).returncode, 0)
         self.assertNotEqual(self.gate(cases, missing_report=True).returncode, 0)
+
+    def test_runtime_cannot_pass_without_any_executed_case_even_in_local_mode(self):
+        skipped = [("OpenCodeSseTests.Scenario_File_UploadRequiresExactlyOneFile", "NotExecuted")]
+        for rows in [[], skipped]:
+            with self.subTest(rows=rows):
+                result = self.gate(rows, "runtime", "file", require=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("未执行任何通过的测试", result.stderr)
 
     def test_missing_parameter_and_unregistered_method(self):
         method = "OpenCodeSseTests.Scenario_File_UploadRequiresExactlyOneFile"

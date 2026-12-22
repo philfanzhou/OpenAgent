@@ -47,27 +47,21 @@ RUN case "${TARGETARCH}" in \
         --output /app/publish
 
 # 显式目标：真实 Linux OpenCode/Pi + 本地模型/工具链路，不使用外部模型账户。
-FROM build AS runtime-tests
+FROM build AS runtime-test-runner
 COPY --from=opencode /opencode /usr/local/bin/opencode
 COPY --from=opencode /usr/local/bin/node /usr/local/bin/node
 COPY --from=pi /opt/pi /opt/pi
-COPY scripts/scenario-summary.py scripts/test-scenarios.sh scripts/
+COPY scripts/scenario-summary.py scripts/test-scenarios.sh scripts/test-runtime.sh scripts/
 RUN chown -R ${APP_UID}:${APP_UID} /src /home/app
 ENV HOME=/home/app
 USER $APP_UID
-RUN OPENAGENT_TEST_OPENCODE=/usr/local/bin/opencode dotnet test Backend/tests/OpenAgent.Runtime.Tests --no-restore --nologo
-# 场景回归（原有 OpenCodeSseTests 用例 + 全部编号场景）：必测模式，TRX 与汇总写到 /tmp/sse-results；
-# 任何必测场景失败、被跳过或零通过都会使构建失败。OpenCode 版本由 Backend/opencode.version 锁定，
-# Pi ACP 由上方 pi 阶段锁定（@openma/pi-acp 0.1.8）。
-RUN OPENAGENT_TEST_OPENCODE=/usr/local/bin/opencode \
-    OPENAGENT_TEST_PI_ACP=/opt/pi/node_modules/.bin/openma-pi-acp \
-    OPENAGENT_TEST_PYTHON=python3 \
-    OPENAGENT_REQUIRE_SCENARIOS=1 \
-    dotnet build Backend/tests/OpenAgent.Engine.Tests --no-restore --nologo \
-    && OPENAGENT_TEST_OPENCODE=/usr/local/bin/opencode \
-       OPENAGENT_TEST_PI_ACP=/opt/pi/node_modules/.bin/openma-pi-acp \
-       OPENAGENT_TEST_PYTHON=python3 \
-       sh scripts/test-scenarios.sh all --no-build --require --results /tmp/sse-results
+RUN dotnet build Backend/tests/OpenAgent.Engine.Tests --no-restore --nologo \
+    && dotnet build Backend/tests/OpenAgent.Runtime.Tests --no-restore --nologo
+CMD ["sh", "scripts/test-runtime.sh"]
+
+# 保留本地 docker build --target runtime-tests 的门禁语义。CI 在容器内运行同一脚本，失败时仍可导出报告。
+FROM runtime-test-runner AS runtime-tests
+RUN sh scripts/test-runtime.sh
 
 # 显式选择才构建的容量测试目标：生产镜像不安装 ps，也不运行负载测试。
 FROM runtime-tests AS capacity-tests

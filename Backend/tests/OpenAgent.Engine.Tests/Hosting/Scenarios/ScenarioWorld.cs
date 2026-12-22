@@ -22,8 +22,6 @@ internal sealed class ScenarioWorld
 
     internal required ScenarioSecrets Secrets { get; init; }
 
-    internal required ScenarioRoleStore Roles { get; init; }
-
     internal required ScenarioObjectStore Objects { get; init; }
 
     internal required IRagRegistry Rag { get; init; }

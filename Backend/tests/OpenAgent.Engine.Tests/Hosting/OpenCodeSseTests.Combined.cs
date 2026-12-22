@@ -154,24 +154,35 @@ public sealed partial class OpenCodeSseTests
             await response.Content.ReadAsStringAsync());
     }
 
-    [ScenarioFact]
+    [ScenarioTheory]
     [Trait(CategoryTrait, Combined)]
     [Trait(IdTrait, "COMBO-08")]
-    public async Task Scenario_Combined_UploadedPolicyFeedsTheKnowledgeBaseAndThenTheReport()
+    [InlineData("Sales commission policy for tenant-a: the commission rate is 7% this quarter.", "TOTAL,,0.07,420.00")]
+    [InlineData("No commission rate has been set.", null)]
+    public async Task Scenario_Combined_UploadedPolicyFeedsTheKnowledgeBaseAndThenTheReport(string policy, string? expectedTotal)
     {
         await using ScenarioMcpServer orders = await ScenarioMcpServer.StartAsync();
         await using ScenarioVectorStore store = await ScenarioVectorStore.StartAsync();
         string python = Environment.GetEnvironmentVariable("OPENAGENT_TEST_PYTHON") ?? "python3";
-        await using ScenarioModel model = await ScenarioModel.StartAsync(call => RunReportSkillAsync(call, python));
+        await using ScenarioModel model = await ScenarioModel.StartAsync(call =>
+            call.LastUserText.Contains("ATTACH-POLICY", StringComparison.Ordinal)
+                ? call.TextAsync("attached")
+                : RunReportSkillAsync(call, python));
         await using ScenarioHost host = await StartReportHostAsync(model, orders, store);
         ScenarioIdentity alice = Grant(host, "alice", ScenarioIdentity.FullScopes);
-        const string policy = "Sales commission policy for tenant-a: the commission rate is 5% this quarter.";
         JsonElement uploaded = await host.UploadAsync(alice, "policy.txt", "text/plain", System.Text.Encoding.UTF8.GetBytes(policy));
 
         // 知识库起初是空的：先经真实 RagService 把上传文件的内容写入，再让报表流程使用它。
-        AsyncServiceScope scope = host.Services.CreateAsyncScope();
+        string source = uploaded.GetProperty("fileId").GetString()!;
+        AssertCompleted(await host.StreamAsync(alice, "policy-source", "ATTACH-POLICY", fileIds: [source]), host);
+        using HttpResponseMessage download = await host.SendAsync(alice, HttpMethod.Get,
+            $"/api/v1/agent/files/{source}/content?conversationId=policy-source");
+        download.EnsureSuccessStatusCode();
+        string content = await download.Content.ReadAsStringAsync();
+        Assert.Equal(policy, content);
+        await using AsyncServiceScope scope = host.Services.CreateAsyncScope();
         IRagService rag = scope.ServiceProvider.GetRequiredService<IRagService>();
-        await rag.IndexDocumentAsync(policy, new Dictionary<string, object> { ["source"] = uploaded.GetProperty("fileId").GetString()! },
+        await rag.IndexDocumentAsync(content, new Dictionary<string, object> { ["source"] = source },
             null, new OpenAgent.Contracts.Configuration.RagConfig
             {
                 Enabled = true, Instances = [QdrantInstance(store)]
@@ -180,11 +191,21 @@ public sealed partial class OpenCodeSseTests
         SseResult report = await host.StreamAsync(alice, "combo-policy-file", "生成佣金报表");
 
         AssertCompleted(report, host);
-        string fileId = Assert.Single(host.RecordAsync(ScenarioWorld.TenantA, "combo-policy-file")!.Messages
-            .Last(message => message.Role == "assistant").FileIds);
-        (_, _, string csv) = await DownloadReportAsync(host, alice, fileId, "combo-policy-file");
-        Assert.Equal("TOTAL,,0.05,300.00", ParseReport(csv)["TOTAL"]);
         Assert.Equal(PolicyCollection + ":1", Assert.Single(store.Writes));
+        Assert.Single(store.Searches);
+        var outputs = host.RecordAsync(ScenarioWorld.TenantA, "combo-policy-file")!.Messages
+            .Last(message => message.Role == "assistant").FileIds;
+        if (expectedTotal is null)
+        {
+            Assert.Contains(model.Requests, request => request.Body.GetRawText()
+                .Contains("commission rate or orders are missing", StringComparison.Ordinal));
+            Assert.Empty(outputs);
+            Assert.Single(host.World.FileAssets.Assets);
+            return;
+        }
+        var csv = await DownloadReportAsync(host, alice, Assert.Single(outputs), "combo-policy-file");
+        Assert.Equal(HttpStatusCode.OK, csv.Status);
+        Assert.Equal(expectedTotal, ParseReport(csv.Content)["TOTAL"]);
     }
 
     [ScenarioFact]

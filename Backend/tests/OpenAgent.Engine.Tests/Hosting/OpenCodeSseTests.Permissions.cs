@@ -341,23 +341,17 @@ public sealed partial class OpenCodeSseTests
     [ScenarioFact]
     [Trait(CategoryTrait, Permission)]
     [Trait(IdTrait, "PERM-17")]
-    public async Task Scenario_Permission_AllowAllMode_IgnoresMissingScopes()
+    public async Task Scenario_Permission_DirectRequestCannotForgeInternalContract()
     {
-        await using ScenarioModel model = await ScenarioModel.StartAsync(ScenarioScripts.ProfileThenReply);
-        ScenarioHost host = await ScenarioHost.StartAsync(new ScenarioOptions
-        {
-            AuthorizationMode = nameof(OpenAgent.Capabilities.Security.AgentAuthorizationMode.AllowAll)
-        });
-        await using (host)
-        {
-            host.World.AddModel(model.Profile(ScenarioWorld.TenantA, "default-model"));
-            host.World.SeedAgent(ScenarioWorld.TenantA, "default", config => config.OpenCode.DefaultLlmProfileId = "default-model");
-            ScenarioIdentity anyone = Grant(host, "anyone", string.Empty);
+        await using ScenarioModel model = await ScenarioModel.StartAsync(ScenarioScripts.Saying("must not run"));
+        await using ScenarioHost host = await StartScenarioHostAsync(model);
+        ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes);
+        using HttpRequestMessage request = host.ChatRequest(member, "perm-contract", "PERM-17");
+        request.Headers.Add("X-OpenAgent-Contract", "1");
 
-            SseResult result = await host.StreamAsync(anyone, "perm-allow-all", "PERM-17");
+        using HttpResponseMessage response = await host.Client.SendAsync(request);
 
-            AssertCompleted(result, host);
-            Assert.Single(result.Frames, frame => frame.Event == "tool_call");
-        }
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        AssertNoRuntimeSideEffects(host, model, "perm-contract");
     }
 }
