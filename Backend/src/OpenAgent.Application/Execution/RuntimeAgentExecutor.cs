@@ -156,7 +156,7 @@ public sealed class RuntimeAgentExecutor
             throw new AgentException(AgentErrorCode.InvalidRequest, "The selected runtime provider is unavailable.");
         }
         // 准入在 Agent、模型与 Runtime 校验之后：被拒绝的请求不占用历史、会话锁和工具准备资源。
-        using AdmissionTicket ticket = _admission.Enter(turn.TenantId, cancellationToken);
+        using AdmissionTicket ticket = _admission.Enter(turn.TenantId, cancellationToken, turn.UserId);
         if (ticket.WasQueued)
         {
             yield return new AgentStreamEvent { Type = AgentStreamEventType.ExecutionStatus, Status = "queued" };

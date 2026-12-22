@@ -179,13 +179,15 @@ Redis 行为细节见 [Redis 集成](../overview/DataOwnership.md#redis-键与�
 | `RuntimeAdmission__MaxQueuedTurns` | `16`（0..4096） | 整个进程的等待队列上限，超出立即返回 429；0 表示不排队 |
 | `RuntimeAdmission__MaxConcurrentPerTenant` | `8`（1..进程上限） | 单个租户同时执行的轮次上限；多租户部署可调低以保证公平 |
 | `RuntimeAdmission__MaxQueuedPerTenant` | `16`（0..进程队列上限） | 单个租户的等待队列上限 |
+| `RuntimeAdmission__MaxConcurrentPerUser` | `2`（≥1） | 同租户内单账号同时执行的轮次上限 |
+| `RuntimeAdmission__MaxQueuedPerUser` | `4`（≥0） | 同租户内单账号等待上限，0 表示不排队 |
 | `RuntimeAdmission__QueueTimeoutSeconds` | `120`（1..3600） | 排队最长等待时间，超时按错误收尾 |
 | `RuntimeAdmission__ExecutionTimeoutSeconds` | `1800`（1..86400） | 从获准执行到持久化结束的时限，与所选 Runtime 的时限取较小值 |
 | `RuntimeAdmission__RetryAfterSeconds` | `1`（1..3600） | 429 与排队超时提示的重试间隔（秒）；不自动重试 |
 | `RuntimeAdmission__MemoryPressureHeadroomPercent` | `10`（1..50） | #349 整机内存压力阈值（可用余量百分比）：低于时新轮次排队等待（不 429、不终止在跑），压力解除自动放行；优先采样引擎 cgroup，兜底 /proc/meminfo |
 | `RuntimeAdmission__MemoryPressureSamplingSeconds` | `2`（1..60） | #349 内存压力采样的缓存秒数 |
 
-两级上限需成组调整：租户限额不能高于进程限额，否则启动校验失败。
+租户限额高于进程限额会导致启动校验失败。账号限额与前两级共同生效，各 Engine 进程独立计数。
 
 
 ### 5.7 文件资产 / 对象存储（Engine）

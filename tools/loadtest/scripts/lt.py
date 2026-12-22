@@ -116,8 +116,10 @@ def compose_env():
     return env
 
 
-def compose(*args, check=True, timeout=None):
-    return run(["docker", "compose", "-f", COMPOSE, "-p", PROJECT, *args], env=compose_env(), check=check, timeout=timeout)
+def compose(*args, check=True, timeout=None, overrides=None):
+    env = compose_env()
+    env.update(overrides or {})
+    return run(["docker", "compose", "-f", COMPOSE, "-p", PROJECT, *args], env=env, check=check, timeout=timeout)
 
 
 def container(name):
@@ -294,7 +296,7 @@ def cmd_apply(args):
     wait_ready(ROUTER_URL + "/health/ready", "router")
     for name in engines():
         text = run(["docker", "inspect", "--format", "{{json .Config.Env}}", container(name)]).stdout
-        effective = sorted(item for item in json.loads(text) if item.startswith(("OpenCode__", "Serilog__")))
+        effective = sorted(item for item in json.loads(text) if item.startswith(("OpenCode__", "RuntimeAdmission__", "Serilog__")))
         print(f"{name} effective runtime env:")
         for item in effective:
             print("  ", item)
@@ -768,7 +770,7 @@ def cmd_run(args):
         "images": [line for line in images.splitlines()
                    if line.startswith(("openagent-engine:", "openagent-router:", "openagent-loadtest-"))],
         "engineEnv": sorted(item for item in json.loads(engine_env)
-                            if item.startswith(("OpenCode__", "Serilog__", "ASPNETCORE_ENVIRONMENT", "ConversationCache__"))),
+                            if item.startswith(("OpenCode__", "RuntimeAdmission__", "Serilog__", "ASPNETCORE_ENVIRONMENT", "ConversationCache__"))),
         "routerEnv": sorted(item for item in json.loads(router_env)
                             if item.startswith(("RouterSettings__", "Serilog__", "ASPNETCORE_ENVIRONMENT"))),
     }
@@ -837,10 +839,22 @@ def scenario_metrics(out):
     }
 
 
-def apply_engine(values, settle=2):
-    args = argparse.Namespace(engine=values, router=[], multi=False, settle=settle)
-    with contextlib.redirect_stdout(io.StringIO()):
-        cmd_apply(args)
+@contextlib.contextmanager
+def benchmark_engine():
+    """Apply single-account benchmark limits without changing the saved stack configuration."""
+    def start(overrides=None):
+        compose("up", "-d", "--wait", "engine", overrides=overrides, timeout=600)
+        wait_ready(ENGINE_URL + "/health/ready", "engine")
+
+    def configure(keepalive, max_kept=8):
+        start({"LT_MAX_TURNS": "8", "LT_ADM_USER_TURNS": "8", "LT_ADM_USER_QUEUE": "16",
+               "LT_KEEPALIVE": str(keepalive), "LT_MAX_KEPT": str(max_kept)})
+        time.sleep(2)
+
+    try:
+        yield configure
+    finally:
+        start()
 
 
 def opencode_ticks():
@@ -893,9 +907,12 @@ def session_dir_stats(entries):
     return sizes, junk
 
 
-def measure_idle(label):
+def measure_idle(label, configure):
     """一次并发 8 轮制造 8 个保活进程，轮次结束后采样它们的 CPU；随后重建 Engine 让进程正常回收，再量目录体积。"""
     out = run_scenario(f"sc-{label}-idle8", ["MODEL=burst", "BURST_SIZE=8", "CONV_MODE=new"])
+    metrics = scenario_metrics(out)
+    if metrics["ok"] != 8:
+        raise SystemExit(f"idle8 requires 8 successful requests, got {metrics['ok']}. See {out}")
     entries = newest_sessions(8)
     samples = {}
     started = time.time()
@@ -904,9 +921,8 @@ def measure_idle(label):
         if remaining > 0:
             time.sleep(remaining)
         samples[f"cpu_pct_at_{target}s"], samples[f"processes_at_{target}s"] = sample_opencode_cpu()
-    apply_engine(["LT_KEEPALIVE=0"], settle=2)
+    configure(keepalive=0)
     sizes, junk = session_dir_stats(entries)
-    metrics = scenario_metrics(out)
     metrics.update(samples)
     metrics["sessions_measured"] = len(sizes)
     metrics["session_mb_mean"] = round(statistics.fmean(sizes), 1) if sizes else None
@@ -918,8 +934,9 @@ def measure_idle(label):
 def cmd_idle(args):
     """只跑空闲场景：一次 8 轮齐发制造 8 个保活进程，采样空闲 CPU，并在进程回收后量目录体积。"""
     SCORECARD.mkdir(parents=True, exist_ok=True)
-    apply_engine(["LT_KEEPALIVE=300", "LT_MAX_KEPT=8"])
-    metrics = measure_idle(args.label)
+    with benchmark_engine() as configure:
+        configure(keepalive=300)
+        metrics = measure_idle(args.label, configure)
     (SCORECARD / f"{args.label}-idle.json").write_text(
         json.dumps({"label": args.label, "scenarios": {"idle8": metrics}, "engineImage": container_image("engine")},
                    ensure_ascii=False, indent=2), encoding="utf-8")
@@ -944,23 +961,24 @@ def cmd_scorecard(args):
     SCORECARD.mkdir(parents=True, exist_ok=True)
     report = {"label": args.label, "startedUtc": now_iso(), "scenarios": {}, "stub": stub}
 
-    apply_engine(["LT_KEEPALIVE=0", "LT_MAX_KEPT=16", "LT_MAX_TURNS=8"])
-    report["scenarios"]["cold1"] = scenario_metrics(run_scenario(
-        f"sc-{args.label}-cold1", closed + ["CONV_MODE=new", "CONCURRENCY=1", "MAX_REQUESTS=40"], stub))
-    report["engineImage"] = container_image("engine")
+    with benchmark_engine() as configure:
+        configure(keepalive=0, max_kept=16)
+        report["scenarios"]["cold1"] = scenario_metrics(run_scenario(
+            f"sc-{args.label}-cold1", closed + ["CONV_MODE=new", "CONCURRENCY=1", "MAX_REQUESTS=40"], stub))
+        report["engineImage"] = container_image("engine")
 
-    apply_engine(["LT_KEEPALIVE=300", "LT_MAX_KEPT=8"])
-    report["scenarios"]["warm1"] = scenario_metrics(run_scenario(
-        f"sc-{args.label}-warm1", closed + ["CONV_MODE=worker", "CONCURRENCY=1", "MAX_REQUESTS=40"], stub))
-    report["scenarios"]["warm_c4"] = scenario_metrics(run_scenario(
-        f"sc-{args.label}-warm-c4", ["MODEL=closed", "DURATION_SEC=60", "CONV_MODE=worker", "CONCURRENCY=4"], stub))
-    if not args.skip_idle:
-        report["scenarios"]["idle8"] = measure_idle(args.label)
-    else:
-        apply_engine(["LT_KEEPALIVE=0"])
+        configure(keepalive=300)
+        report["scenarios"]["warm1"] = scenario_metrics(run_scenario(
+            f"sc-{args.label}-warm1", closed + ["CONV_MODE=worker", "CONCURRENCY=1", "MAX_REQUESTS=40"], stub))
+        report["scenarios"]["warm_c4"] = scenario_metrics(run_scenario(
+            f"sc-{args.label}-warm-c4", ["MODEL=closed", "DURATION_SEC=60", "CONV_MODE=worker", "CONCURRENCY=4"], stub))
+        if not args.skip_idle:
+            report["scenarios"]["idle8"] = measure_idle(args.label, configure)
+        else:
+            configure(keepalive=0)
 
-    report["scenarios"]["cold_c8"] = scenario_metrics(run_scenario(
-        f"sc-{args.label}-cold-c8", ["MODEL=closed", "DURATION_SEC=60", "CONV_MODE=new", "CONCURRENCY=8"], stub))
+        report["scenarios"]["cold_c8"] = scenario_metrics(run_scenario(
+            f"sc-{args.label}-cold-c8", ["MODEL=closed", "DURATION_SEC=60", "CONV_MODE=new", "CONCURRENCY=8"], stub))
     report["endedUtc"] = now_iso()
     (SCORECARD / f"{args.label}.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     print_scorecard(report)

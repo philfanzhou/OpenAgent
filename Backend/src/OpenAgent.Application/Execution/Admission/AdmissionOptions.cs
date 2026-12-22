@@ -10,7 +10,7 @@ public sealed class AdmissionOptions
 
     /// <summary>
     /// 整个进程同时执行的轮次上限，包含准备、执行与终态持久化。默认与运行时的
-    /// <c>OpenCode:MaxConcurrentTurns</c> 相同（8）：准入不再额外压低现有吞吐，只负责排队上限与过载信号。
+    /// <c>OpenCode:MaxConcurrentTurns</c> 相同（8）。各账号还受所在租户和账号配额限制。
     /// </summary>
     public int MaxConcurrentTurns { get; set; } = 8;
 
@@ -25,6 +25,12 @@ public sealed class AdmissionOptions
     /// 多租户部署可调低，避免一个租户占满队列。
     /// </summary>
     public int MaxQueuedPerTenant { get; set; } = 16;
+
+    /// <summary>同租户内每个账号同时执行的轮次上限。</summary>
+    public int MaxConcurrentPerUser { get; set; } = 2;
+
+    /// <summary>同租户内每个账号的排队上限，0 表示不排队。</summary>
+    public int MaxQueuedPerUser { get; set; } = 4;
 
     /// <summary>
     /// 排队的最长等待时间，超时按错误收尾；已获准执行的轮次不受它限制。

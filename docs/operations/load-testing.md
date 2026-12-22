@@ -42,8 +42,8 @@ python3 tools/loadtest/scripts/lt.py compare before after
 ## 参数
 
 - 环境变量 `LT_PROJECT` 是 compose 项目名，默认 `openagent-loadtest`。Engine 容器内存上限默认 7 GB（`LT_ENGINE_MEM_LIMIT`），超限时 OOM 只发生在容器内，用来保护同机的其他服务。
-- `apply --engine KEY=VALUE` 持久设置 Engine 的环境变量，之后每次启动都带上：`LT_MAX_TURNS`、`LT_KEEPALIVE`、`LT_MAX_KEPT`、`LT_REQ_TIMEOUT`、`LT_RETENTION_DAYS`、`LT_LOG_USAGE` 分别对应 `OpenCode:MaxConcurrentTurns` 等运行时参数；`LT_ADM_MAX_TURNS`、`LT_ADM_QUEUE`、`LT_ADM_TENANT_TURNS`、`LT_ADM_TENANT_QUEUE`、`LT_ADM_QUEUE_TIMEOUT`、`LT_ADM_RETRY_AFTER` 对应 `RuntimeAdmission` 的准入参数（默认值同样与 `appsettings.json` 一致）；`apply --router KEY=VALUE` 同理设置 Router，例如 `LT_ROUTER_IMAGE=openagent-router:标签`。
-- 镜像没变时 `apply` 不会重建容器。要观察只在启动时发生的行为（例如会话状态的首轮回收），需要显式重启容器，或等下一个周期。
+- `apply --engine KEY=VALUE` 持久设置 Engine 的环境变量，之后每次启动都带上：`LT_MAX_TURNS`、`LT_KEEPALIVE`、`LT_MAX_KEPT`、`LT_REQ_TIMEOUT`、`LT_RETENTION_DAYS`、`LT_LOG_USAGE` 分别对应 `OpenCode:MaxConcurrentTurns` 等运行时参数；`LT_ADM_MAX_TURNS`、`LT_ADM_QUEUE`、`LT_ADM_TENANT_TURNS`、`LT_ADM_TENANT_QUEUE`、`LT_ADM_USER_TURNS`、`LT_ADM_USER_QUEUE`、`LT_ADM_QUEUE_TIMEOUT`、`LT_ADM_RETRY_AFTER` 对应 `RuntimeAdmission` 的准入参数（默认值同样与 `appsettings.json` 一致）；`apply --router KEY=VALUE` 同理设置 Router，例如 `LT_ROUTER_IMAGE=openagent-router:标签`。
+- 镜像或环境变量变化时，Compose 会重建对应容器。配置不变时，若要观察只在启动时发生的行为，需要显式重启容器。
 - `run --env KEY=VALUE` 传给发生器：
   - `MODEL`：`closed`（固定并发）、`open`（固定到达率）、`ramp`（逐级爬坡，`RAMP=1:40,2:40,4:60`）、`burst`（一次性齐发）。
   - `CONCURRENCY`、`RATE`、`DURATION_SEC`、`MAX_REQUESTS`、`BURST_SIZE`。
@@ -55,6 +55,10 @@ python3 tools/loadtest/scripts/lt.py compare before after
 - `--stub KEY=VALUE` 设置模型桩：`ttft_ms`、`tokens`、`interval_ms`、`error_rate`、`hang_rate`、`slow_rate`、`prompt_tokens`。每次运行都会下发完整参数，不会残留上一次的故障注入。
 
 ## 口径与结果
+
+- 普通 `run` 沿用压测栈的[准入配置](../integrations/opencode-runtime.md#n03并发准入排队与取消)。`LT_ADM_USER_TURNS` 和 `LT_ADM_USER_QUEUE` 分别控制单账号的并发与排队上限。
+- `scorecard` 和 `idle` 用单账号测容量，临时将 OpenCode 并发设为 8，账号并发设为 8、排队上限设为 16。进程和租户准入限额仍生效，测 8 并发时两者都应至少为 8。实际参数记录在 `manifest.json` 的 `engineEnv` 中。
+- 两个命令均不改写持久配置，完成或异常退出时重新应用原配置。空闲场景要求 8 个请求全部成功，否则停止并提示检查该次结果目录。
 
 - 成功指收到 `done` 且没有 `error` 事件；时延只统计成功请求；首 token 指第一个 `content` 事件。
 - 每次运行一个结果目录（已被 gitignore）：逐请求的 `requests-*.csv`、资源与指标采样 `resources.ndjson` 和 `metrics.ndjson`、Engine 与 Router 日志，以及记录被测镜像和运行参数的 `manifest.json`。

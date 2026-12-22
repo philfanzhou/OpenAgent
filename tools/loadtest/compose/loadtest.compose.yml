@@ -40,6 +40,8 @@ x-engine-environment: &engine-environment
   RuntimeAdmission__MaxQueuedTurns: "${LT_ADM_QUEUE:-16}"
   RuntimeAdmission__MaxConcurrentPerTenant: "${LT_ADM_TENANT_TURNS:-8}"
   RuntimeAdmission__MaxQueuedPerTenant: "${LT_ADM_TENANT_QUEUE:-16}"
+  RuntimeAdmission__MaxConcurrentPerUser: "${LT_ADM_USER_TURNS:-2}"
+  RuntimeAdmission__MaxQueuedPerUser: "${LT_ADM_USER_QUEUE:-4}"
   RuntimeAdmission__QueueTimeoutSeconds: "${LT_ADM_QUEUE_TIMEOUT:-120}"
   RuntimeAdmission__RetryAfterSeconds: "${LT_ADM_RETRY_AFTER:-1}"
 
