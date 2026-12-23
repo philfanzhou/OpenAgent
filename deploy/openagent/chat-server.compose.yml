@@ -1,6 +1,6 @@
 services:
   chat:
-    image: ${OPENAGENT_CHAT_SERVER_IMAGE:-${OPENAGENT_CHAT_SERVER_PIN:?Run scripts/deploy.sh or set OPENAGENT_CHAT_SERVER_IMAGE}}
+    image: ${OPENAGENT_CHAT_SERVER_IMAGE:-openagent-chat:latest}
     env_file:
       - ./chat/.env
     environment: !override

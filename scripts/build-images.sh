@@ -26,12 +26,8 @@ done
 chat_image=ghcr.io/philfanzhou/openagent.chat:latest
 docker pull "$chat_image"
 docker tag "$chat_image" openagent-chat:latest
-# Include the verified Chat overlay build alongside the stable default.
-server_chat_image="$(tr -d '[:space:]' < deploy/openagent/chat-server-image)"
-docker pull "$server_chat_image"
-docker tag "$server_chat_image" openagent-chat-server:latest
 if [[ -n "$output_directory" ]]; then
   mkdir -p "$output_directory"
   docker save --output "$output_directory/openagent-images.tar" \
-    openagent-engine:latest openagent-router:latest openagent-chat:latest openagent-chat-server:latest
+    openagent-engine:latest openagent-router:latest openagent-chat:latest
 fi

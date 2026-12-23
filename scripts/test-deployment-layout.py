@@ -56,9 +56,12 @@ class DeploymentLayoutTests(DeploymentFixture):
         app = self.tmp / 'openagent'
         (app / 'chat/.env').write_text('OPENAGENT_CHAT_PUBLIC_ORIGIN=https://chat.example\n'
                                       'OPENAGENT_CHAT_OIDC_CLIENT_SECRET=dedicated-secret\n')
-        services = json.loads(subprocess.check_output([
-            REAL_DOCKER, 'compose', '--env-file', str(app / '.env'), '-f', str(app / 'docker-compose.yml'),
-            '-f', str(app / 'chat-server.compose.yml'), 'config', '--format', 'json'],
+        command = [REAL_DOCKER, 'compose', '--env-file', str(app / '.env'), '-f', str(app / 'docker-compose.yml'),
+                   '-f', str(app / 'chat-server.compose.yml'), 'config', '--format', 'json']
+        default = json.loads(subprocess.check_output(command, env=clean_environment(), text=True))['services']
+        self.assertEqual(default['chat']['image'], self.config('openagent')['services']['chat']['image'])
+        self.assertEqual(default['chat']['pull_policy'], 'never')
+        services = json.loads(subprocess.check_output(command,
             env={**clean_environment(), 'OPENAGENT_CHAT_SERVER_IMAGE': 'custom-chat:test'}, text=True))['services']
         self.assertEqual(services['chat']['image'], 'custom-chat:test')
         chat = services['chat']['environment']
@@ -67,25 +70,6 @@ class DeploymentLayoutTests(DeploymentFixture):
         for name in ('engine', 'router'):
             self.assertNotIn('dedicated-secret', services[name]['environment'].values())
         self.assertEqual(self.config('nginx')['services']['nginx']['environment']['OPENAGENT_CHAT_UPSTREAM_PORT'], '8080')
-
-    def test_chat_overlay_image_precedence(self):
-        app = self.tmp / 'openagent'
-        (app / 'chat/.env').write_text('OPENAGENT_CHAT_PUBLIC_ORIGIN=https://chat.example\n')
-        pin = (app / 'chat-server-image').read_text().strip()
-        self.assertRegex(pin, r'^ghcr\.io/philfanzhou/openagent\.chat@sha256:[0-9a-f]{64}$')
-        env = {**clean_environment(), 'OPENAGENT_CHAT_SERVER_PIN': pin}
-
-        def images():
-            return subprocess.check_output([
-                REAL_DOCKER, 'compose', '--env-file', str(app / '.env'), '-f', str(app / 'docker-compose.yml'),
-                '-f', str(app / 'chat-server.compose.yml'), 'config', '--images'], env=env, text=True).splitlines()
-
-        self.assertIn(pin, images())
-        with (app / '.env').open('a') as stream:
-            stream.write('\nOPENAGENT_CHAT_SERVER_IMAGE=openagent-chat-server:latest\n')
-        self.assertIn('openagent-chat-server:latest', images())
-        env['OPENAGENT_CHAT_SERVER_IMAGE'] = 'custom/chat:sha-abcdef0'
-        self.assertIn('custom/chat:sha-abcdef0', images())
 
     def test_shared_configuration_and_secret_scoping(self):
         services = self.config('openagent')['services']
