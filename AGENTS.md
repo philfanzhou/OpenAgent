@@ -41,6 +41,8 @@ Backend/src/
 
 ## 开发指南
 
+- **默认异步交付**：完成与改动相关的本地验证后即可汇报。任务包含推送或创建 PR 时，附提交和对应的 PR / Checks 链接，查询一次当前提交的 CI 状态即可，不轮询或等待远端检查。分别说明本地结果和远端状态，未出结果时标明待验证。
+- 用户明确要求跟进 CI、修复到通过、合并或发布时，按任务需要跟进并核验必要门禁。异步汇报不代表 CI 通过，也不授权合并或发布。
 - 当前待办与分派：[任务清单](docs/planning/TODO.md)；历史方案不作为当前任务状态。
 - 模块入口、任务分派、代码审查与验证：[开发指南](docs/overview/DevelopmentGuide.md)。
 - Application 按功能域组织；新增能力通过 Tooling 的 ICapabilitySource / IAgentFeatureFactory 接入，Execution 不引用具体能力实现（仅 Files 请求 DTO 与 Security 授权类型可直接来自 Capabilities，与 Architecture.Tests 白名单一致）。
