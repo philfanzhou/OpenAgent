@@ -21,6 +21,9 @@ internal static class AgentAuthenticationExtensions
         AgentAuthenticationOptions options = configuration
             .GetSection("Authentication")
             .Get<AgentAuthenticationOptions>() ?? new AgentAuthenticationOptions();
+        var boundary = configuration.GetSection("AgentAccess").Get<AgentAccessPolicy>() ?? new();
+        services.AddSingleton(boundary);
+        services.AddSingleton<OpenAgent.Contracts.Security.IAgentAccessBoundary>(boundary);
         services.AddOptions<AgentAuthenticationOptions>()
             .Validate(
                 value => value.Mode != AgentAuthenticationMode.JwtBearer
@@ -66,13 +69,44 @@ internal static class AgentAuthenticationExtensions
                     jwt.BackchannelHttpHandler = HttpClientSecurity.CreateHttpClientHandler(configuration);
                     jwt.MapInboundClaims = false;
                     jwt.SaveToken = false;
+                    jwt.Events.OnTokenValidated = context =>
+                    {
+                        // Keep identity and profile fields. Business grants come only from OpenAgent.
+                        if (context.Principal?.Identity is System.Security.Claims.ClaimsIdentity identity)
+                        {
+                            // Only user tokens may enter workspace registration (including first-admin setup).
+                            if (identity.Claims.Any(c => c.Type switch
+                            {
+                                "gty" or "grant_type" => c.Value is "client_credentials" or "client-credentials",
+                                "idtyp" => c.Value == "app",
+                                _ => false
+                            }))
+                            {
+                                context.Fail("Application credentials must use the platform API key scheme.");
+                                return Task.CompletedTask;
+                            }
+
+                            // 独立委托受众的角色和范围由 AgentAccessMiddleware 验证并重建。
+                            if (boundary.IsDelegated(context.Principal)) return Task.CompletedTask;
+
+                            foreach (var claim in identity.Claims.Where(c => c.Type is
+                                "role" or "roles" or "group" or "groups" or "permissions" or "scope" or "scp"
+                                or System.Security.Claims.ClaimTypes.Role).ToArray())
+                                identity.RemoveClaim(claim);
+                        }
+                        return Task.CompletedTask;
+                    };
                     jwt.TokenValidationParameters = new TokenValidationParameters
                     {
                         AuthenticationType = JwtBearerDefaults.AuthenticationScheme,
                         NameClaimType = "name",
-                        RoleClaimType = "roles",
+
                         ValidateIssuer = true,
                         ValidateAudience = true,
+                        IgnoreTrailingSlashWhenValidatingAudience = !boundary.Enabled,
+                        ValidAudiences = boundary.Enabled
+                            ? [options.Audience!, boundary.Audience]
+                            : null,
                         ValidateLifetime = true,
                         ValidateIssuerSigningKey = true,
                         ClockSkew = TimeSpan.FromSeconds(options.ClockSkewSeconds)
@@ -80,7 +114,6 @@ internal static class AgentAuthenticationExtensions
                 });
         }
 
-        var authenticationSchemes = new List<string> { primaryScheme };
         if (options.EnableApiKey)
         {
             authentication
@@ -103,30 +136,14 @@ internal static class AgentAuthenticationExtensions
                     return primaryScheme;
                 };
             });
-            authenticationSchemes.Add(ApiKeyAuthenticationHandler.SchemeName);
         }
 
-        // Authentication only establishes an identity for now. Resource and
-        // capability authorization will be implemented separately.
         services.AddAuthorization(authorization =>
         {
-            AuthorizationPolicy defaultPolicy = new AuthorizationPolicyBuilder(authenticationSchemes.ToArray())
+            AuthorizationPolicy defaultPolicy = new AuthorizationPolicyBuilder(defaultScheme)
                 .RequireAuthenticatedUser()
                 .Build();
             authorization.DefaultPolicy = defaultPolicy;
-
-            foreach (string policyName in new[]
-            {
-                "agent.read", "agent.config.read", "agent.config.write", "mcp.config.write",
-                "skill.config.write", "capability.test", "conversation.read", "conversation.delete"
-            })
-            {
-                authorization.AddPolicy(policyName, policy =>
-                {
-                    policy.AddAuthenticationSchemes(authenticationSchemes.ToArray());
-                    policy.RequireAuthenticatedUser();
-                });
-            }
         });
 
         return services;

@@ -10,7 +10,7 @@ RuntimeAgentExecutor 提供同步 ExecuteAsync 和流式 ExecuteStreamingAsync�
 
 1. Engine.Host 通过 Engine/Hosting 认证/错误管道、AgentUserContextMiddleware 与 EngineAdmissionMiddleware 建立身份并执行入口治理。
 2. ConversationAgentResolver 仅从会话路由元数据选择 Agent（不读取完整消息），IAgentRuntimeResolver 获取授权后的 Agent 配置和模型，创建 TurnContext。
-3. 授权后进入 Host 单例 TurnAdmission 的有界准入；等待期间不持有会话锁、不加载消息历史、不解析附件或准备工具。获准后，带附件时先确保会话，再通过 FileAssetRequestResolver 校验和解析文件。
+3. 授权后进入 Host 单例 TurnAdmission 的有界准入；等待期间不持有会话锁、不加载消息历史、不解析附件或准备工具。内存压力解除后，新请求与定时清扫均先调度已有的合资格等待者。准入前记录身份。绑定 Agent 的服务和委托请求（含 `oa.agent`）不向审计追踪写入问答，也不为审计读取附件正文。其他请求在准入前记录输入，获准后仅在追踪活动采集详情时读取审计附件，受轮次超时约束。日常文件处理仍先确保会话，再通过 FileAssetRequestResolver 校验和解析文件。
 4. RuntimePreparation 准备平台历史、能力、MCP 与 Skill；RuntimeAgentExecutor 调用 IAgentRuntimeDriver。生产驱动通过 SDK 启动 OpenCode ACP，不调用 AIAgent.RunAsync。
 5. AcpEventMapper 转换正文、reasoning、工具调用/结果与计划事件；平台保存会话成功后发出终态。ACP 未提供本轮计费 token 时保留 null，不作估算。作用域释放持有的资源。
 

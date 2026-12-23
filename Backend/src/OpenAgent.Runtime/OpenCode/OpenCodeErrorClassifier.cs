@@ -76,18 +76,26 @@ internal static class OpenCodeErrorClassifier
         RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     // OpenCode 2 retries transport failures, including certificate errors that require a configuration change.
-    internal static AgentException? ClassifyRetry(InfoUpdate update)
+    internal static AgentException? ClassifyRetry(InfoUpdate update, bool streamedContent)
     {
         if (update.Meta is not { ValueKind: JsonValueKind.Object } meta
             || !meta.TryGetProperty("opencode/retry", out JsonElement retry) || retry.ValueKind != JsonValueKind.Object
             || !retry.TryGetProperty("error", out JsonElement error) || error.ValueKind != JsonValueKind.Object
             || !error.TryGetProperty("type", out JsonElement type) || type.ValueKind != JsonValueKind.String
-            || !type.ValueEquals("provider.transport")
-            || !error.TryGetProperty("message", out JsonElement message) || message.ValueKind != JsonValueKind.String)
+            || !type.ValueEquals("provider.transport"))
         {
             return null;
         }
 
+        if (streamedContent)
+        {
+            return new AgentException(AgentErrorCode.LlmConnectionFailed,
+                "模型响应中断，已收到的内容不完整，请重新发送请求。", "provider-stream-interrupted");
+        }
+        if (!error.TryGetProperty("message", out JsonElement message) || message.ValueKind != JsonValueKind.String)
+        {
+            return null;
+        }
         string reason = message.GetString()!;
         int separator = reason.IndexOf(':');
         string code = separator < 0 ? reason : reason[..separator];

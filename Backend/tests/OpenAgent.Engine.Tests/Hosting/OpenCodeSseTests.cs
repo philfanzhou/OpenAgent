@@ -12,7 +12,12 @@ using static OpenAgent.Engine.Tests.Hosting.SseToolStreamingTests;
 
 namespace OpenAgent.Engine.Tests.Hosting;
 
-public sealed class OpenCodeSseTests
+/// <summary>
+/// 真实 OpenCode/Pi + 本地脚本模型的 SSE 回归。场景用例按领域拆在同名分部文件中
+/// （Permissions / Models / Skills / Mcp / Rag / Files / Conversations / Combined），覆盖矩阵见
+/// docs/operations/scenario-regression.md。
+/// </summary>
+public sealed partial class OpenCodeSseTests
 {
     [OpenCodeAndPiFact]
     public async Task HttpSse_CanSwitchAnExistingOpenCodeConversationToPi()

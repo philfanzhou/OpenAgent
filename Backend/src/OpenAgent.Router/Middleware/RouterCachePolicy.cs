@@ -9,8 +9,7 @@ internal static class RouterCachePolicy
         string? action = request.HttpContext.Request.Path.Value?
             .Split('/', StringSplitOptions.RemoveEmptyEntries)
             .LastOrDefault();
-        return string.Equals(action, "stream", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(action, "sse", StringComparison.OrdinalIgnoreCase)
+        return ChatAction.StreamingName(action) != null
             || request.Headers.Accept.Any(value =>
                 value?.Contains("text/event-stream", StringComparison.OrdinalIgnoreCase) == true);
     }

@@ -111,16 +111,6 @@ internal sealed class SkillPackageManagementService(
         SkillUploadScope? scope = null) =>
         UploadCoreAsync(tenantId, userId, fileName, mediaType, package, cancellationToken, publishCatalog: true, scope);
 
-    internal Task<SkillPackageUploadResult> UploadAsync(
-        string tenantId,
-        string userId,
-        string fileName,
-        string mediaType,
-        Stream package,
-        CancellationToken cancellationToken,
-        bool publishCatalog) =>
-        UploadCoreAsync(tenantId, userId, fileName, mediaType, package, cancellationToken, publishCatalog);
-
     private async Task<SkillPackageUploadResult> UploadCoreAsync(
         string tenantId,
         string userId,
@@ -317,8 +307,8 @@ internal sealed class SkillPackageManagementService(
         FileObjectTenantScope.EnsureTenantSharedSkillKey(skill.ObjectKey, tenantId);
 
         byte[] markdownBytes = System.Text.Encoding.UTF8.GetBytes(markdown);
-        AgentSkillPackageMetadata markdownMetadata = AgentSkillPackageArchive.InspectFiles(
-            [new SkillPackageFile(SkillMarkdownFileName, markdownBytes)], cancellationToken);
+        AgentSkillPackageMetadata markdownMetadata = AgentSkillPackageArchive.InspectMarkdown(
+            markdownBytes, cancellationToken);
         if (!string.Equals(markdownMetadata.Name, skill.Id, StringComparison.OrdinalIgnoreCase)
             && !string.Equals(markdownMetadata.Name, skill.Name, StringComparison.OrdinalIgnoreCase))
         {
@@ -330,9 +320,6 @@ internal sealed class SkillPackageManagementService(
         IReadOnlyList<SkillPackageFile> files = string.Equals(skill.PackageFormat, DirectoryPackageFormat, StringComparison.OrdinalIgnoreCase)
             ? await ReadStoredFilesAsync(tenantId, indexContent, cancellationToken).ConfigureAwait(false)
             : AgentSkillPackageArchive.ReadZipFiles(indexContent, cancellationToken);
-        // Directory-format records stored before layout normalization may still carry
-        // the zip's wrapper directory; normalize so an online edit also repairs it.
-        files = AgentSkillPackageArchive.NormalizeLayout(files);
         if (files.All(file => !string.Equals(Path.GetFileName(file.RelativePath), SkillMarkdownFileName, StringComparison.OrdinalIgnoreCase)))
             throw new InvalidOperationException($"Skill package '{skillId}' has no SKILL.md to replace.");
 
@@ -571,7 +558,8 @@ internal sealed class SkillPackageManagementService(
                 throw new InvalidOperationException($"Skill file '{file.RelativePath}' failed its SHA-256 integrity check.");
             files.Add(new SkillPackageFile(file.RelativePath, content));
         }
-        return files;
+        // Older directory indexes can still contain the archive wrapper. ZIP reads already strip it.
+        return AgentSkillPackageArchive.NormalizeLayout(files);
     }
 
     private static void EnsureTenantIndex(SkillPackageStorageIndex index, string tenantId)

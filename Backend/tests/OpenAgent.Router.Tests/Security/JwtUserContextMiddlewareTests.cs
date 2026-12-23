@@ -65,7 +65,7 @@ public class JwtUserContextMiddlewareTests
 
         await middleware.InvokeAsync(context);
 
-        AgentUserContext user = Assert.IsType<AgentUserContext>(context.Items["AgentUserContext"]);
+        AgentUserContext user = Assert.IsType<AgentUserContext>(context.Features.Get<IAgentUserContext>());
         Assert.Equal("keycloak-user-id", user.UserId);
         Assert.Equal("alice", user.Username);
         Assert.Equal("alice@example.com", user.Email);
