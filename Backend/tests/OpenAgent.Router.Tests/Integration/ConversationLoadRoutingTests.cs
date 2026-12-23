@@ -79,7 +79,12 @@ public sealed class ConversationLoadRoutingTests
         firstLoad = 0;
         await cache.RefreshAsync();
         await AssertChatAsync(ids[1], "second");
+        string stop = $"/api/v1/agent/tasks/turn-1/stop?conversationId={ids[1]}";
+        using var queryOnly = await client.PostAsync(stop, null);
+        Assert.Equal("second", await queryOnly.Content.ReadAsStringAsync());
         client.DefaultRequestHeaders.Add("X-Conversation-Id", ids[0]);
+        using var staleHeader = await client.PostAsync(stop, null);
+        Assert.Equal("second", await staleHeader.Content.ReadAsStringAsync());
         string path = $"/api/v1/agent/conversations/{ids[1]}";
         Assert.Equal("second", await client.GetStringAsync($"{path}/stream"));
         using var cancel = await client.PostAsync($"{path}/cancel", null);

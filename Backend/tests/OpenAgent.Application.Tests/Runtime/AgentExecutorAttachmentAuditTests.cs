@@ -30,6 +30,11 @@ public class AgentExecutorAttachmentAuditTests
         IsAuthenticated = true
     };
 
+    private sealed class NoMemoryPressure : IMemoryLoadSource
+    {
+        public bool IsUnderPressure() => false;
+    }
+
     private sealed class FakeFileService : IFileAssetService
     {
         public Dictionary<string, FileAsset> Assets { get; } = [];
@@ -143,6 +148,7 @@ public class AgentExecutorAttachmentAuditTests
         await using AgentExecutorUsageTests.TestRuntime runtime = AgentExecutorUsageTests.CreateRuntime(driver, configure: services =>
         {
             services.AddSingleton<IFileAssetService>(files);
+            services.AddSingleton<IMemoryLoadSource>(new NoMemoryPressure());
             services.Configure<AdmissionOptions>(limits =>
             {
                 limits.MaxConcurrentTurns = limits.MaxConcurrentPerTenant = 1;

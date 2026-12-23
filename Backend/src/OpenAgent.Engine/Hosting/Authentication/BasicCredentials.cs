@@ -18,6 +18,8 @@ internal static class BasicCredentials
             ["test"] = "test",
         };
 
+    internal static bool IsKnownAccount(string username) => Accounts.ContainsKey(username);
+
     /// <summary>
     /// 校验用户名是否为内置账号、密码是否匹配；admin 优先使用单独配置的密码。
     /// </summary>

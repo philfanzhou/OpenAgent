@@ -29,8 +29,11 @@ internal static class GatewayProxyHandler
 
         string? tenantId = userContext.IsAuthenticated ? userContext.TenantId : null;
         string? headerId = context.Request.Headers["X-Conversation-Id"].FirstOrDefault();
+        // StopTask binds conversationId from the query. Route to the same run even with a stale UI header.
+        string? taskConversation = context.Request.RouteValues.ContainsKey("turnId")
+            ? context.Request.Query["conversationId"].FirstOrDefault() : null;
         string? conversationId = userContext.IsAuthenticated
-            ? context.Request.RouteValues["conversationId"]?.ToString() ?? headerId : null;
+            ? context.Request.RouteValues["conversationId"]?.ToString() ?? taskConversation ?? headerId : null;
         string? targetEndpoint = null;
         if (routeTable is CompositeRouteTable { Discovery: { } discovery }
             && !string.IsNullOrWhiteSpace(tenantId) && !string.IsNullOrWhiteSpace(conversationId)

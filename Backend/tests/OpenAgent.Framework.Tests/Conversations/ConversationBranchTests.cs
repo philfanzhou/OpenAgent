@@ -96,6 +96,7 @@ public sealed class ConversationBranchTests
         Assert.True(created.Created);
         var replay = await Branches().CreateAsync("tenant", "source", request);
         Assert.False(replay.Created);
+        Assert.Equal(created.FileIds, replay.FileIds);
         Assert.Equal(created.ConversationId, replay.ConversationId);
 
         var copy = await Store(new()).GetRecordAsync("tenant", created.ConversationId!);
@@ -140,8 +141,11 @@ public sealed class ConversationBranchTests
         Assert.Single(db.Conversations);
     }
 
-    [Fact]
-    public async Task VerifiedFilesAreLinkedToBothConversationsWithoutCopyingStorage()
+    [Theory]
+    [InlineData("branch", "m5")]
+    [InlineData("edit", "m4")]
+    [InlineData("regenerate", "m5")]
+    public async Task VerifiedFilesAreLinkedAndReplayedWithoutCopyingStorage(string operation, string messageId)
     {
         await Seed();
         await using var db = factory.CreateDbContext();
@@ -155,13 +159,21 @@ public sealed class ConversationBranchTests
             { ConversationId = "source", FileId = "attached" });
         db.MessageFileReferences.Add(new MessageFileReferenceEntity { MessageId = "m4", FileId = "attached" });
         await db.SaveChangesAsync();
-        var result = await Branches().CreateAsync("tenant", "source", new("m5", "branch", Guid.NewGuid()));
+        var request = new BranchRequest(messageId, operation, Guid.NewGuid());
+        var result = await Branches().CreateAsync("tenant", "source", request);
         Assert.True(result.Created);
+        var replay = await Branches().CreateAsync("tenant", "source", request);
+        Assert.False(replay.Created);
+        Assert.Equal(result.ConversationId, replay.ConversationId);
+        Assert.Equal(result.FileIds, replay.FileIds);
         Assert.Equal(2, await db.ConversationFileReferences.CountAsync());
-        Assert.Equal(2, await db.MessageFileReferences.CountAsync());
+        Assert.Equal(operation == "branch" ? 2 : 1, await db.MessageFileReferences.CountAsync());
         Assert.Single(db.FileAssets);
         var copy = await Store(new()).GetRecordAsync("tenant", result.ConversationId!);
-        Assert.Equal("attached", Assert.Single(copy!.Messages[2].FileIds));
+        if (operation == "branch")
+            Assert.Equal("attached", Assert.Single(copy!.Messages[2].FileIds));
+        else
+            Assert.Equal("attached", Assert.Single(replay.FileIds!));
     }
 
     [Fact]
