@@ -35,7 +35,8 @@ public sealed class OpenCodeCapacityTests
             Assert.InRange(minutes, 1, 1440);
         }
         var duration = TimeSpan.FromMinutes(minutes);
-        var interval = duration / Math.Max(quickRounds, (minutes + 1) / 2);
+        int rounds = Math.Max(quickRounds, (minutes + 1) / 2);
+        var interval = duration / rounds;
         string output = Environment.GetEnvironmentVariable("OPENAGENT_SOAK_OUTPUT") ?? Path.GetTempFileName();
         string root = Directory.CreateTempSubdirectory().FullName;
         try
@@ -66,7 +67,7 @@ public sealed class OpenCodeCapacityTests
                 services.AddSingleton<ICurrentUserContext>(new HttpCurrentUserContext(accessor)).AddOpenCodeRuntime(config),
                 model: new LlmConfig { ModelId = "fixture", Endpoint = model.Endpoint, ApiKey = "local-test", ContextTokens = 100000 });
             var clock = Stopwatch.StartNew();
-            for (int round = 0; minutes > 0 || round < quickRounds; round++)
+            for (int round = 0; round < rounds; round++)
             {
                 var wait = interval * round - clock.Elapsed;
                 if (wait > TimeSpan.Zero) await Task.Delay(wait);
