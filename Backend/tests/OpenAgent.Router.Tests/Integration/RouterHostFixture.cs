@@ -187,6 +187,7 @@ public sealed class TestEngineHost(
             ["GET", "POST"], () => Results.NoContent());
         application.MapGet("/api/v1/agent/provider/conversations/{id}", (string id) =>
             conversationExists?.Invoke(id) == true ? Results.NoContent() : Results.NotFound());
+        application.MapPost("/api/v1/agent/tasks/{turnId}/stop", (string conversationId) => Results.Text(responseName));
         application.MapPost("/api/v1/agent/conversations/{id}/cancel", () => Results.Text(responseName));
         application.MapGet("/api/v1/agent/conversations/{id}/stream", () => Results.Text(responseName));
         application.MapGet("/api/v1/agent/conversations", () => Results.Json(Array.Empty<object>()));

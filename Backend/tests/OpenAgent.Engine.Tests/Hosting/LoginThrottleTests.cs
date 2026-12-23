@@ -93,6 +93,18 @@ public class LoginThrottleTests
         Assert.False(throttle.IsLockedOut("admin", out _));
     }
 
+    [Theory]
+    [InlineData("unknown")]
+    [InlineData(" admin ")]
+    [InlineData("ADMIN")]
+    public void UnknownCredentialsCannotCreateOrLockAnAccount(string username)
+    {
+        var (throttle, _) = CreateThrottle(maxFailures: 1);
+        throttle.RecordFailure(username);
+        Assert.False(throttle.IsLockedOut(username, out _));
+        Assert.False(throttle.IsLockedOut("admin", out _));
+    }
+
     [Fact]
     public void RecordSuccess_ClearsFailureCount()
     {
