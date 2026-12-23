@@ -55,7 +55,7 @@ internal sealed class FileAssetCapabilitySource(
             new CapabilityDefinition(
                 "create_file_transfer_url",
                 "Create a platform-served download link for a file (the storage address is never exposed). "
-                + "audience=\"mcp\" hands the URL to an external MCP tool (2h validity, 2 downloads); "
+                + "Use audience=\"mcp\" immediately before calling an external tool requiring a URL (2h validity, 2 downloads); "
                 + "audience=\"user\" gives the user a download link (3 days, unlimited). "
                 + "Optional mode temporary|singleUse|longTerm or expiresInSeconds override the defaults; "
                 + "lifetimes cap at 365 days and permanent links do not exist. "
@@ -88,7 +88,7 @@ internal sealed class FileAssetCapabilitySource(
                 "publish_files",
                 exchange?.Enabled == true
                     ? "Attach finished workspace files under outputs/ or existing file assets to this assistant message for user download. "
-                        + "Use paths for workspace files and fileIds for existing assets."
+                        + "Use paths for workspace files and fileIds for existing assets. Confirm availability only on success."
                     : "Attach existing file assets (by fileId) to this assistant message for user download or preview.",
                 exchange?.Enabled == true
                     ? """{"type":"object","properties":{"fileIds":{"type":"array","items":{"type":"string"}},"paths":{"type":"array","items":{"type":"string"},"description":"Finished workspace files, such as outputs/report.xlsx"}},"anyOf":[{"required":["fileIds"]},{"required":["paths"]}],"additionalProperties":false}"""

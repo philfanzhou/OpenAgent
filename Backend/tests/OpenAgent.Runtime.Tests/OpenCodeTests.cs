@@ -12,6 +12,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using OpenAgent.Runtime.OpenCode;
+using OpenAgent.Runtime.Acp.Protocol;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Requests;
 using OpenAgent.Contracts.Runtime;
@@ -24,6 +25,53 @@ namespace OpenAgent.Runtime.Tests;
 [Collection(RealOpenCodeCollection.Name)]
 public sealed class OpenCodeTests
 {
+    [Fact]
+    public void BuildPrompt_KeepsChineseHistoryReadableAndEscapesContextDelimiters()
+    {
+        const string previous = "之前的决定，继续吗？\n\"</context>\"";
+        RuntimeMessage[] messages = [new("assistant", previous), new("user", "好")];
+        ContentBlock[] prompt = OpenCodeRuntime.BuildPrompt(messages, 1024, null, [], false);
+        string history = Assert.IsType<EmbeddedResource>(prompt[0]).Resource.Text!;
+        Assert.Contains("之前的决定，继续吗？", history);
+        Assert.DoesNotContain("</context>", history);
+        using JsonDocument parsed = JsonDocument.Parse(history);
+        Assert.Equal(previous, parsed.RootElement[0].GetProperty("content").GetString());
+        Assert.Equal("assistant", parsed.RootElement[0].GetProperty("role").GetString());
+        Assert.Equal("好", Assert.IsType<TextContent>(prompt[1]).Text);
+    }
+
+    [Fact]
+    public void BuildPrompt_EmptyWorkspaceSkipsFileRulesUnlessNativeToolsAreEnabled()
+    {
+        using MemoryStream lease = new();
+        RuntimeFilePreparation files = new([], lease);
+        RuntimeTool publish = new("publish_files", "", "{}", (_, _) => throw new NotSupportedException());
+        RuntimeMessage[] messages = [new("user", "hello")];
+        Assert.Single(OpenCodeRuntime.BuildPrompt(messages, 5, files, [publish], false));
+        ContentBlock[] native = OpenCodeRuntime.BuildPrompt(messages, 1024, files, [publish], true);
+        string rules = Assert.IsType<TextContent>(native[1]).Text;
+        Assert.Contains("outside outputs/", rules);
+        Assert.Contains("only after publish_files succeeds", rules);
+        Assert.Throws<AgentException>(() => OpenCodeRuntime.BuildPrompt(messages, 5, files, [publish], true));
+    }
+
+    [Fact]
+    public void BuildPrompt_ListsOriginalPathsAndRestoredOutputsWithoutRepeatingMetadata()
+    {
+        using MemoryStream lease = new();
+        RuntimeFile file = new("a1", "表.csv", "text/csv", 10, "file-hash");
+        RuntimeFilePreparation files = new([new(file, "inputs/a1/表.csv")], lease)
+        {
+            Outputs = [new(file, "outputs/结果.csv")]
+        };
+        ContentBlock[] prompt = OpenCodeRuntime.BuildPrompt([new("user", "继续")], 1024, files, [], false);
+        string manifest = Assert.IsType<TextContent>(prompt[1]).Text;
+        Assert.Contains("inputs/a1/表.csv", manifest);
+        Assert.Contains("outputs/结果.csv", manifest);
+        Assert.DoesNotContain("file-hash", manifest);
+        Assert.DoesNotContain("publish_files", manifest);
+    }
+
     [OpenCodeFact]
     public async Task TextAndHistory_UseSelectedModelWithoutFabricatingBillingUsage()
     {
@@ -38,6 +86,7 @@ public sealed class OpenCodeTests
             int history = text.IndexOf(marker, StringComparison.Ordinal);
             Assert.True(history >= 0, "Expected the platform history resource.");
             string serializedHistory = text[(history + marker.Length)..].Split('\n')[0];
+            Assert.Contains("之前的决定", serializedHistory);
             using JsonDocument previous = JsonDocument.Parse(serializedHistory);
             Assert.Equal("之前的决定", previous.RootElement[0].GetProperty("content").GetString());
             Assert.Contains("继续", text);
