@@ -220,8 +220,7 @@ public class SkillPackageManagementServiceTests
             "customer.zip",
             "application/zip",
             new MemoryStream(content),
-            default,
-            publishCatalog: false);
+            default);
 
         Assert.Equal(1, result.Skill.ResourceCount);
     }
@@ -301,8 +300,7 @@ public class SkillPackageManagementServiceTests
             "customer.zip",
             "application/zip",
             new MemoryStream(content),
-            default,
-            publishCatalog: false);
+            default);
 
         SkillPackageStorageIndex storage = store.ReadIndex(result.Skill.ObjectKey!);
         Assert.Equal(

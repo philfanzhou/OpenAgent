@@ -8,6 +8,8 @@ internal sealed class InMemoryLlmConfigRepository : ILlmConfigRepository
 {
     private readonly Dictionary<(string TenantId, string Id), LlmProviderProfile> _profiles = [];
 
+    internal void Seed(LlmProviderProfile profile) => _profiles[(profile.TenantId, profile.Id)] = profile;
+
     internal void Seed(string tenantId, string id) => _profiles[(tenantId, id)] = new()
     {
         TenantId = tenantId,

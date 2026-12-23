@@ -4,7 +4,7 @@ using OpenAgent.Contracts.Security;
 
 namespace OpenAgent.Application.Execution;
 
-internal sealed class ModelCatalog(AgentAuthorizationGate authorization, ILlmConfigRepository? profiles = null) : IModelCatalog
+internal sealed class ModelCatalog(IAgentAuthorizationService authorization, ILlmConfigRepository? profiles = null) : IModelCatalog
 {
     public async Task<IReadOnlyList<ModelChoice>> ListAsync(
         string tenantId, IAgentUserContext user, CancellationToken cancellationToken)
@@ -15,7 +15,7 @@ internal sealed class ModelCatalog(AgentAuthorizationGate authorization, ILlmCon
         foreach (var profile in await profiles.ListAsync(tenantId, cancellationToken).ConfigureAwait(false))
         {
             if (profile.TenantId != tenantId || !await authorization.IsAuthorizedAsync(
-                string.Empty, AgentResourceType.Model, $"{profile.Id}/{profile.ModelId}", "invoke", user,
+                new(string.Empty, AgentResourceType.Model, $"{profile.Id}/{profile.ModelId}", "invoke"), user,
                 cancellationToken).ConfigureAwait(false)) continue;
             result.Add(new(profile.Id, profile.Name, profile.ModelId, profile.ContextTokens));
         }

@@ -10,3 +10,11 @@
 
 
 N02 canary 对照与隔离反例位于 `OpenCodeIsolationTests`，仅创建临时技能/配置/文件；不会使用真实用户凭据。`OPENCODE_TEST_HOME` 仅在单个测试子进程中模拟忽略 HOME 的系统 profile，生产驱动不设置此开关。支持模式、Linux/Windows 验证差异及最终多租户 OS 隔离要求见 [运行时边界](../../docs/integrations/opencode-runtime.md#n02宿主继承缓解与受支持模式)。Unix 权限/符号链接测试在 Windows 明确 Skip；Windows 原生账户、ACL/junction 与进程回收仍需专门验收。
+
+## 场景回归
+
+`OpenCodeSseTests` 的分部文件（Permissions / Models / Skills / Mcp / Rag / Files / Conversations / Combined）是编号场景的真实运行时用例：`ScenarioHost` 按 `Program.cs` 的装配启动真实 Kestrel、Bearer API Key 认证与 OpenCode/Pi，外部依赖（MCP server、向量库、脚本模型）均为进程内真实服务。用例以 `TestCategory`（分类）与 `Scenario`（编号）特征标注，覆盖矩阵见 [场景回归测试](../../docs/operations/scenario-regression.md)。
+
+- 分类运行与 TRX 汇总：`sh scripts/test-scenarios.sh [all|permission|model|skill|mcp|rag|file|session|combined|unit|manifest]`。
+- `OPENAGENT_REQUIRE_SCENARIOS=1` 为必测模式：缺少前置条件不再跳过而是失败，必测场景零通过即失败（Docker `runtime-tests` 目标使用）。
+- 不读取模型凭据，不调用付费模型。

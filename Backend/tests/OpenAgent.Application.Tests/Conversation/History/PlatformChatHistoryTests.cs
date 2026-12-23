@@ -569,7 +569,7 @@ public sealed class PlatformChatHistoryTests
         await history.LoadAsync(CancellationToken.None);
 
         history.StageTitle("  Credential refresh tokens  ");
-        await history.PersistAsync([new(ChatRole.Assistant, "ok")], CancellationToken.None);
+        history.StageCompletion([new(ChatRole.Assistant, "ok")]);
         await history.CompleteAsync(null, "model-a", CancellationToken.None);
 
         ConversationRecord? record = await store.GetRecordAsync("tenant-a", "conversation-title");
@@ -605,7 +605,7 @@ public sealed class PlatformChatHistoryTests
         await history.LoadAsync(CancellationToken.None);
 
         history.StageTitle("Credential refresh tokens");
-        await history.PersistAsync([new(ChatRole.Assistant, "ok")], CancellationToken.None);
+        history.StageCompletion([new(ChatRole.Assistant, "ok")]);
         await history.CompleteAsync(null, "model-a", CancellationToken.None);
 
         ConversationRecord? record = await inner.GetRecordAsync("tenant-a", "conversation-title");
@@ -623,7 +623,7 @@ public sealed class PlatformChatHistoryTests
         await history.LoadAsync(CancellationToken.None);
 
         history.StageTitle("Production 500 errors");
-        await history.PersistFailureAsync(new InvalidOperationException("Runtime failed."), CancellationToken.None);
+        await history.PersistFailureAsync(new InvalidOperationException("Runtime failed."));
 
         ConversationRecord? record = await store.GetRecordAsync("tenant-a", "conversation-title");
         Assert.NotNull(record);

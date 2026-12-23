@@ -6,7 +6,7 @@ namespace OpenAgent.Router.Endpoints;
 
 internal static class ForwardingErrorHandler
 {
-    internal static async Task<IResult> HandleChatAsync(
+    internal static Task<IResult> HandleChatAsync(
         HttpContext context,
         string? action,
         ForwarderError error,
@@ -23,7 +23,7 @@ internal static class ForwardingErrorHandler
             logger, exception, error, $"/api/v1/agent/chat/{action}", targetEndpoint,
             targetUrl, userContext.UserId, tenantId, traceId);
         RouterMeter.RecordForwardingFailure(action ?? "chat", error.ToString());
-        return await StreamingForwardingError.HandleAsync(
+        return StreamingForwardingError.HandleAsync(
             context, action, error, traceId, cancellationToken);
     }
 }

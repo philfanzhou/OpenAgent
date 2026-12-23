@@ -24,12 +24,14 @@ public sealed class ConversationOwnershipEndpointTests
     [InlineData("TENANT-1", "user-1", false, ConversationType.User, HttpStatusCode.Forbidden)]
     [InlineData("tenant-1", "user-1", true, ConversationType.User, HttpStatusCode.NotFound)]
     [InlineData("tenant-1", "user-1", false, ConversationType.Internal, HttpStatusCode.NotFound)]
+    [InlineData("tenant-1", "user-1", false, ConversationType.User, HttpStatusCode.NotFound, true)]
     public async Task ConversationRoutes_AllExecutionStatuses_EnforceOwnership(
-        string tenantId, string userId, bool deleted, ConversationType type, HttpStatusCode expectedGet)
+        string tenantId, string userId, bool deleted, ConversationType type, HttpStatusCode expectedGet, bool scopedOwner = false)
     {
         ConversationRecord record = new()
         {
-            ConversationId = "conversation-1", TenantId = "tenant-1", UserId = "user-1",
+            ConversationId = "conversation-1", TenantId = "tenant-1",
+            UserId = scopedOwner ? "oa1_" + new string('a', 64) : "user-1",
             IsDeletedByUser = deleted, Type = type,
             Messages = [new() { MessageId = "private-message", Sequence = 1, Role = "user", Content = "owner-only-content" }]
         };

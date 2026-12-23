@@ -43,8 +43,7 @@ public class CapabilityToolFactoryTests
         ICapabilitySource source,
         IAgentAuthorizationService? auth = null)
     {
-        var gate = new AgentAuthorizationGate(
-            auth ?? new AllowAllAgentAuthorizationService());
+        var gate = auth ?? new AllowAllAgentAuthorizationService();
         return new CapabilityToolFactory(
             new[] { source },
             gate,

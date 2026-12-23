@@ -231,6 +231,32 @@ public sealed class ConversationMessageMetadataPersistenceTests
     }
 
     [Fact]
+    public async Task ScopedOwner_CannotReadOrDeleteLegacyRowWithSameUserId()
+    {
+        ContextFactory factory = new($"partition-{Guid.NewGuid():N}");
+        FakeUserContext owner = new() { UserId = "oa1_" + new string('a', 64) };
+        EfCoreConversationStore store = new(factory, owner, NullLogger<EfCoreConversationStore>.Instance);
+        Assert.True(await store.CreateAsync(new ConversationRecord
+        {
+            TenantId = "tenant-1", ConversationId = "conversation-1", UserId = owner.UserId, Version = 1
+        }));
+        Assert.True((await store.AppendMessagesAsync("tenant-1", "conversation-1", 1,
+            [CreateMessage(CreateFullMetadata())])).Success);
+        Assert.NotNull(await store.GetHeaderAsync("tenant-1", "conversation-1"));
+
+        await using var db = await factory.CreateDbContextAsync();
+        var row = await db.Conversations.SingleAsync();
+        db.Entry(row).Property(c => c.PartitionId).CurrentValue = null;
+        await db.SaveChangesAsync();
+
+        Assert.Null(await store.GetHeaderAsync("tenant-1", "conversation-1"));
+        Assert.Null(await store.GetRecordAsync("tenant-1", "conversation-1"));
+        Assert.Empty(await store.GetMessagesPagedAsync("tenant-1", "conversation-1", 0, 1));
+        Assert.False(await store.UpdateStatusAsync("tenant-1", "conversation-1", ConversationStatus.Completed, 2));
+        Assert.False(await store.SoftDeleteAsync("tenant-1", "conversation-1"));
+    }
+
+    [Fact]
     public async Task EfCoreStore_OwnerMutations_PreserveVersionChecksAndDeletionFiltering()
     {
         ContextFactory factory = new($"ownership-{Guid.NewGuid():N}");

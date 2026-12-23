@@ -12,6 +12,8 @@ internal sealed class EfCoreConversationStore(
     ICurrentUserContext currentUser,
     ILogger<EfCoreConversationStore> logger) : IConversationStore
 {
+    private string? CurrentPartition => OwnerPartition.Read(currentUser.UserId);
+
     public async Task<IReadOnlyList<ConversationMessage>> GetMessagesAsync(
         string tenantId,
         string conversationId,
@@ -313,7 +315,7 @@ internal sealed class EfCoreConversationStore(
         await using OpenAgentDbContext context = await contexts.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         List<ConversationEntity> conversations = await context.Conversations.AsNoTracking()
             .Where(item => item.TenantId == tenantId && !item.IsDeletedByUser)
-            .Where(item => item.UserId == currentUser.UserId)
+            .Where(item => item.UserId == currentUser.UserId && item.PartitionId == CurrentPartition)
             .Where(item => item.Type == (int)ConversationType.User)
             .OrderByDescending(item => item.LastMessageAt)
             .Skip(Math.Max(skip, 0))
@@ -337,7 +339,7 @@ internal sealed class EfCoreConversationStore(
         await using OpenAgentDbContext context = await contexts.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         List<ConversationEntity> conversations = await context.Conversations.AsNoTracking()
             .Where(conversation => conversation.TenantId == tenantId && !conversation.IsDeletedByUser)
-            .Where(conversation => conversation.UserId == currentUser.UserId)
+            .Where(conversation => conversation.UserId == currentUser.UserId && conversation.PartitionId == CurrentPartition)
             .Where(conversation => conversation.Type == (int)ConversationType.User)
             .Where(conversation => context.ConversationMessages.Any(message =>
                 message.ConversationId == conversation.ConversationId
@@ -419,7 +421,7 @@ internal sealed class EfCoreConversationStore(
     private IQueryable<ConversationEntity> OwnedConversation(
         OpenAgentDbContext context, string tenantId, string conversationId) =>
         context.Conversations.Where(item => item.ConversationId == conversationId && item.TenantId == tenantId
-            && item.UserId == currentUser.UserId && !item.IsDeletedByUser);
+            && item.UserId == currentUser.UserId && item.PartitionId == CurrentPartition && !item.IsDeletedByUser);
 
     private Task<ConversationEntity?> FindTrackedConversationAsync(
         OpenAgentDbContext context, string tenantId, string conversationId, CancellationToken cancellationToken) =>

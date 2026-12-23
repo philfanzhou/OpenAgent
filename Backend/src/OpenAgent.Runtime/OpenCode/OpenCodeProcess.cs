@@ -207,20 +207,26 @@ internal static class OpenCodeProcess
         return string.Join(';', kept);
     }
 
-    internal static async Task<(AcpProcess Process, AcpClient Client, InitializeResponse Initialized)> StartAsync(
-        AcpProcessOptions start, AcpConnectionOptions options, ILogger logger, CancellationToken ct)
+    internal static async Task<(AcpProcess Process, AcpClient Client, InitializeResponse Initialized, OpenCodeCgroupController? Group)> StartAsync(
+        AcpProcessOptions start, AcpConnectionOptions options, OpenCodeOptions limits, ILogger logger, CancellationToken ct)
     {
         AcpProcess process = AcpProcess.Start(start);
         AcpClient? client = null;
+        OpenCodeCgroupController? group = null;
         try
         {
+            // Attach before ACP initialization so tools launched by the handshake inherit the worker quota.
+            group = OpenCodeCgroupController.TryCreate(limits, process.Id, process.Kill, logger);
             client = new AcpClient(process.Transport, options: options);
             InitializeResponse initialized = await client.InitializeAsync(new("OpenAgent", "1"), ct).ConfigureAwait(false);
-            return (process, client, initialized);
+            return (process, client, initialized, group);
         }
         catch
         {
             await StopAsync(client, process, logger).ConfigureAwait(false);
+            bool oomKilled = group?.OomKilled == true;
+            group?.Dispose();
+            if (oomKilled) throw OpenCodeErrorClassifier.MemoryLimitExceeded();
             throw;
         }
     }

@@ -9,6 +9,26 @@ namespace OpenAgent.Router.Tests.Middleware;
 
 public class QueryCacheMiddlewareTests
 {
+    [Theory]
+    [InlineData("{\"message\":\"hello\",\"query\":{\"term\":\"search\"}}")]
+    [InlineData("{\"message\":[\"invalid\"]}")]
+    public async Task InvokeAsync_StructuredFields_LeavesValidationToDownstream(string body)
+    {
+        DefaultHttpContext context = CacheMiddlewareTestHelper.CreateContext(body);
+        string? received = null;
+        QueryCacheMiddleware middleware = CreateMiddleware(async current =>
+        {
+            using StreamReader reader = new(current.Request.Body, leaveOpen: true);
+            received = await reader.ReadToEndAsync();
+            current.Response.StatusCode = StatusCodes.Status400BadRequest;
+        });
+
+        await middleware.InvokeAsync(context, CacheMiddlewareTestHelper.CreateUser(), new RouterQueryCache());
+
+        Assert.Equal(body, received);
+        Assert.Equal(StatusCodes.Status400BadRequest, context.Response.StatusCode);
+    }
+
     [Fact]
     public async Task InvokeAsync_PublicSuccessfulResponse_ReplaysCachedResponse()
     {
