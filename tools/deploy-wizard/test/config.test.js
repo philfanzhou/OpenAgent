@@ -39,7 +39,7 @@ test('default deployment matches all active dev example keys and scopes secrets'
 test('Chat origin follows the public port or an explicit HTTPS origin', () => {
   const form = complete({ serverName: 'chat.example.com alt.example.com', chatPort: '9443', clientId: 'chat-site' });
   assert.deepEqual(outputMap(form).chat, {
-    OPENAGENT_CHAT_PUBLIC_ORIGIN: 'https://chat.example.com:9443', OPENAGENT_CHAT_OIDC_AUTO_LOGIN: 'true',
+    OPENAGENT_CHAT_PUBLIC_ORIGIN: 'https://chat.example.com:9443',
   });
   assert.equal(outputMap({ ...form, chatOrigin: 'https://proxy.example.com/' }).chat.OPENAGENT_CHAT_PUBLIC_ORIGIN, 'https://proxy.example.com');
   assert.equal(outputMap(form).shared.Authentication__ClientId, 'chat-site');
@@ -63,7 +63,7 @@ test('Basic mode switches fields and requires password without exporting JWT set
   form.basicPassword = ' secret ';
   const map = outputMap(form).shared;
   assert.equal(map.Authentication__Mode, 'Basic');
-  assert.equal(outputMap(form).chat.OPENAGENT_CHAT_OIDC_AUTO_LOGIN, undefined);
+  assert.deepEqual(Object.keys(outputMap(form).chat), ['OPENAGENT_CHAT_PUBLIC_ORIGIN']);
   assert.equal(map.Authentication__EnableKeycloak, 'false');
   assert.equal(map.Authentication__Authority, undefined);
   assert.equal(map.Authentication__MetadataAddress, undefined);

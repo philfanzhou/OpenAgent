@@ -82,7 +82,8 @@ class DeploymentLayoutTests(DeploymentFixture):
         self.assertEqual(chat['OPENAGENT_CHAT_OIDC_ISSUER'], 'https://sso.example/realms/openagent')
         self.assertEqual(chat['OPENAGENT_CHAT_OIDC_CLIENT_ID'], 'custom')
         self.assertEqual(chat['OPENAGENT_CHAT_OIDC_CLIENT_SECRET'], 'private')
-        self.assertEqual(chat['OPENAGENT_CHAT_OIDC_AUTO_LOGIN'], 'false')
+        # An obsolete toggle in an existing Chat env file must not disable the deployment default.
+        self.assertEqual(chat['OPENAGENT_CHAT_OIDC_AUTO_LOGIN'], 'true')
         for name in ('engine', 'router'):
             env = app['services'][name]['environment']
             self.assertEqual(env['Authentication__ClientId'], chat['OPENAGENT_CHAT_OIDC_CLIENT_ID'])

@@ -51,6 +51,7 @@ services:
       OPENAGENT_CHAT_AUTH_MODE: ${Authentication__Mode:-Basic}
       OPENAGENT_CHAT_OIDC_ISSUER: ${Authentication__Authority:-}
       OPENAGENT_CHAT_OIDC_CLIENT_ID: ${Authentication__ClientId:-}
+      OPENAGENT_CHAT_OIDC_AUTO_LOGIN: "true"
     depends_on:
       router:
         condition: service_healthy

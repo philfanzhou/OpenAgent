@@ -52,7 +52,7 @@ Nginx 镜像摘要由 [Compose](../../deploy/nginx/docker-compose.yml) 锁定。
 | [openagent/.env.example](../../deploy/openagent/.env.example) | Engine / Router 共用环境、Redis、认证、遥测 |
 | [openagent/engine/.env.example](../../deploy/openagent/engine/.env.example) | 数据库、对象存储、心跳、Node/OpenCode TLS |
 | [openagent/router/.env.example](../../deploy/openagent/router/.env.example) | Engine 地址、意图识别超时和 Intern-Decision 密钥 |
-| [openagent/chat/.env.example](../../deploy/openagent/chat/.env.example) | Chat 公开地址、可选密钥与登录选项 |
+| [openagent/chat/.env.example](../../deploy/openagent/chat/.env.example) | Chat 公开地址 |
 | [nginx/.env.example](../../deploy/nginx/.env.example) | 入口主机、端口、模板变量、证书目录与维护模式目录 |
 
 文件位置固定；Engine/Router 先读共享文件，再读专用文件，同名项以后者为准。
@@ -92,13 +92,13 @@ Engine 的 OpenCode 版本从 `Backend/opencode.version` 读取并经 `OPENCODE_
 
 1. 在 `deploy/openagent/chat/.env` 填写 `OPENAGENT_CHAT_PUBLIC_ORIGIN`，例如 `https://chat.example.com:8081`。包含对外非默认端口，不含路径。修改入口后同步更新此值。
 2. Basic 模式无需 OIDC 配置。JwtBearer 模式下，浏览器和 Chat 容器均需能访问并信任共享配置中的公开 Issuer。在共享文件的 `Authentication__ClientId` 填写已注册的客户端 ID，按公开源登记回调路径 `/auth/callback` 和退出路径 `/`。机密客户端的密钥只放在 Chat 文件中。
-3. 从旧版本升级时，将旧 `OPENAGENT_CHAT_OIDC_CLIENT_ID` 的值迁到共享 `Authentication__ClientId`，确认三个服务使用同一客户端 ID。若共享文件含 `OPENAGENT_CHAT_*`，将公开源、密钥和登录选项移至 `chat/.env` 并从共享文件中删除，避免向 Engine 和 Router 传入 Chat 密钥。同步更新 Nginx 与应用，入口须指向 `chat:8080`。验证 Chat 的 `/health/live` 和实际登录。回滚需恢复配套的旧部署包和镜像。
+3. 从旧版本升级时，将旧 `OPENAGENT_CHAT_OIDC_CLIENT_ID` 的值迁到共享 `Authentication__ClientId`，确认三个服务使用同一客户端 ID。若共享文件含 `OPENAGENT_CHAT_*`，将公开源和仍需使用的专用密钥、权限范围移至 `chat/.env` 并从共享文件中删除，避免向 Engine 和 Router 传入 Chat 密钥。同步更新 Nginx 与应用，入口须指向 `chat:8080`。验证 Chat 的 `/health/live` 和实际登录。回滚需恢复配套的旧部署包和镜像。
 
 Keycloak 使用在线会话即可。若提供方要求显式申请刷新权限，按其客户端设置配置 OPENAGENT_CHAT_OIDC_SCOPES。Chat 不会添加离线权限。会话存于单个 Chat 进程，重启后需要重新建立会话。
 
-新部署的 Chat 模板、部署向导和预览默认开启 OIDC 静默登录。首次打开且没有 Chat 会话时，浏览器向企业 SSO 发起一次 `prompt=none` 请求。企业会话有效且无需交互时直接进入工作台。若需要输入密码、验证码或授权，返回 Chat 登录页，用户点击企业登录后再跳转。主动退出后暂停自动登录。Basic 模式不受影响。
+主 Compose 和预览固定开启 OIDC 静默登录，标准部署的 `chat/.env` 只需填写公开地址。首次打开且没有 Chat 会话时，浏览器向企业 SSO 发起一次 `prompt=none` 请求。企业会话有效且无需交互时直接进入工作台。若需要输入密码、验证码或授权，返回 Chat 登录页，用户点击企业登录后再跳转。主动退出后暂停自动登录。Basic 模式不受影响。
 
-已有部署的 `chat/.env` 不会被初始化命令覆盖。需要启用时在该文件设置 `OPENAGENT_CHAT_OIDC_AUTO_LOGIN=true` 并更新 Chat 容器。设置为 `false` 可关闭。
+升级后，旧 `chat/.env` 中的自动登录开关不再生效，可删除。
 
 指定版本的离线镜像须先拉取/导入并 retag 为上述固定本地名称；入口镜像也需提前准备。版本规则与发版步骤见[版本与发布](releases.md)。
 

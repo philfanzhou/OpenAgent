@@ -153,7 +153,6 @@ export function buildEnvs(values = {}) {
         url.search || url.hash || url.hostname.includes('*') || url.hostname === '_') throw new Error();
     if (!invalidKeys.has('chatOrigin')) append('chat', 'OPENAGENT_CHAT_PUBLIC_ORIGIN', url.origin);
   } catch { error('chatOrigin', '请填写无路径的 Chat 公开 HTTPS 地址'); }
-  if (form.authMode === 'JwtBearer') append('chat', 'OPENAGENT_CHAT_OIDC_AUTO_LOGIN', true);
   append('shared', 'Authentication__EnableKeycloak', form.authMode === 'JwtBearer' && form.enableKeycloak);
   for (const f of FIELDS) {
     if (!f.env || f.key === 'enableKeycloak' || !active(f, form) || invalidKeys.has(f.key)) continue;

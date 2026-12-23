@@ -275,7 +275,7 @@ Redis 行为细节见 [Redis 集成](../integrations/redis-engine.md)。
 | `deploy/openagent/.env` | Production、Redis、JWT/Keycloak、Issuer/discovery、Audience/ClientId；可选 Basic、API Key、CORS、OTLP 与服务版本 |
 | `deploy/openagent/engine/.env` | 完整数据库连接串、迁移开关、S3 地址与凭据、文件资产、心跳；可选 bucket/region、分享基地址、Node TLS |
 | `deploy/openagent/router/.env` | Engine 内部地址、意图识别超时；可选 Intern-Decision 密钥 |
-| `deploy/openagent/chat/.env` | Chat 公开源、可选 OIDC 密钥和登录选项 |
+| `deploy/openagent/chat/.env` | Chat 公开源 |
 | `deploy/nginx/.env` | server name、入口端口、请求体上限、证书目录、维护模式目录 |
 
 只有 Nginx 文件由脚本做证书预检时 source；应用文件仅由 Compose 解析，连接串的分号不经过 shell 执行。
@@ -288,8 +288,8 @@ Redis 行为细节见 [Redis 集成](../integrations/redis-engine.md)。
 
 Chat 服务端从主 Compose 接收固定的 `OPENAGENT_CHAT_ROUTER_URL`，以及来自共享配置的认证模式、公开 Issuer 和客户端 ID。
 `OPENAGENT_CHAT_PUBLIC_ORIGIN` 用于校验浏览器来源。JwtBearer 模式的 `OPENAGENT_CHAT_OIDC_CLIENT_ID` 由 Compose 从 `Authentication__ClientId` 注入。
-Chat 专用文件中的 `OPENAGENT_CHAT_OIDC_AUTO_LOGIN` 在新部署模板中为 `true`。旧配置缺少该项时，当前锁定的镜像默认关闭自动登录。
-`OPENAGENT_CHAT_OIDC_CLIENT_SECRET` 和 `OPENAGENT_CHAT_OIDC_SCOPES` 按身份提供方要求设置。
+主 Compose 与预览统一启用静默登录，标准部署无需填写 `OPENAGENT_CHAT_OIDC_*`。
+仅当身份提供方要求机密客户端或额外权限范围时，在 `chat/.env` 补充 `OPENAGENT_CHAT_OIDC_CLIENT_SECRET` 或 `OPENAGENT_CHAT_OIDC_SCOPES`。
 配置与升级步骤见[服务端 Chat](deployment.md#服务端-chat)。
 
 ## 8. 必填与缺失影响总览
