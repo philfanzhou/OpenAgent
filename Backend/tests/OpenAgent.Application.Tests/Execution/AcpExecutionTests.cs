@@ -59,6 +59,23 @@ public sealed class AcpExecutionTests
         Assert.DoesNotContain(final.Messages, message => message.TokenUsage is not null);
     }
 
+    [Fact]
+    public async Task AccountMemory_ClearInvalidatesCommittedNativeSession()
+    {
+        var memory = new Mock<IAccountMemory>();
+        memory.SetupSequence(m => m.ReadAsync(User.TenantId!, User.UserId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync("brief").ReturnsAsync((string?)null);
+        RecordingDriver driver = new(commit: true);
+        await using var runtime = AgentExecutorUsageTests.CreateRuntime(driver, configure: services => services.AddSingleton(memory.Object));
+        await runtime.Executor.ExecuteAsync(Request, User, default);
+        await runtime.Executor.ExecuteAsync(Request, User, default);
+
+        Assert.Contains("brief", driver.Requests[0].Messages[^1].Content);
+        Assert.DoesNotContain(driver.Requests[1].Messages, message => message.Content.Contains("brief"));
+        Assert.NotNull(driver.Requests[1].HistoryCheckpoint);
+        Assert.NotEqual(driver.Committed[0], driver.Requests[1].HistoryCheckpoint);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

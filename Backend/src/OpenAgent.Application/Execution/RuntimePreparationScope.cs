@@ -39,7 +39,7 @@ internal sealed class RuntimePreparationScope(
     internal async Task<string?> CommitAsync(CancellationToken ct)
     {
         await CompleteAsync(ct).ConfigureAwait(false);
-        return history.Checkpoint;
+        return InvocationRequest.HistoryCheckpoint is null ? null : history.Checkpoint;
     }
 
     internal AgentStreamEvent Observe(AgentStreamEvent item)
