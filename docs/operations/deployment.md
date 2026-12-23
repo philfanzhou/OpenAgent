@@ -5,39 +5,45 @@
 
 ## 配置与启动
 
-```bash
-scripts/deploy.sh init
-# 填写 deploy/openagent/ 的共享/专用 .env，以及 deploy/nginx/.env。
-scripts/build-images.sh
-scripts/deploy.sh check
-scripts/deploy.sh
-```
+### 直接使用 Docker Compose
 
-`init` 只将缺失的 `.env.example` 复制为 `.env`（0600），不覆盖已有文件。
-数据库连接串、S3 API 地址和凭据直接填入 Engine 文件；入口主机和端口直接填入 Nginx 文件。
-在 `deploy/openagent/chat/.env` 设置浏览器实际访问的 HTTPS 源，登录配置见[服务端 Chat](#服务端-chat)。
-可选项全部注释并说明用途。默认采用 Production + JwtBearer / Keycloak；
-共享文件中的公开 Issuer、内部 HTTPS discovery、Audience 和 ClientId 必须匹配现有 IdP。
-应用 appsettings 自身默认 Basic，与部署选择不同；如改用 Basic，须同时设置共享文件中的模式和密码。
+先准备基础设施、证书及下表中的环境文件。首次部署将各目录的 `.env.example` 复制为同目录的 `.env`，限制为仅当前用户可读写。保留已有环境文件。
 
-先准备已有基础设施和有效证书，再运行部署。脚本只使用本地镜像，不自动 build / pull。
-默认先部署 Nginx 并由其创建网络，再启动业务并等待健康检查，也可分开执行：
+- 在 `deploy/openagent/.env` 统一填写 Redis 和认证配置。Engine、Router 和 Chat 共用认证模式、公开 Issuer 和客户端 ID。
+- 在 `engine/.env` 填写数据库及对象存储凭据，在 `chat/.env` 填写浏览器使用的 HTTPS 源。详见[服务端 Chat](#服务端-chat)。
+- 在 `deploy/nginx/.env` 核对主机、端口和证书目录。首次部署先启动 Nginx，让它创建 `openagent` 网络。
 
 ```bash
-scripts/deploy.sh nginx  # 不要求数据库/S3凭据或业务镜像，可先启动入口
-scripts/deploy.sh app    # 业务就绪后加入 Nginx 网络
+docker compose -f deploy/nginx/docker-compose.yml up -d --wait
 ```
 
-`check` 校验环境文件格式/路径、证书存在、Compose 结构及网络归属，不启动服务。
-数据库、S3 和 IdP 的连接与凭据还需通过实际读写和登录验证。
-Nginx 失败时不启动业务；业务失败时保留入口。脚本不会操作 infrastructure。
-业务升级期间可启用下文的前端维护页。
+### 更新正式版
+
+OpenAgent 和 OpenAgent.Chat 分别发布正式版。确认三个 GHCR 镜像均有兼容的 `latest` 标签后，在仓库或部署包根目录运行以下命令。首次启动应用和后续升级使用同一条命令。
+
+```bash
+docker compose -f deploy/openagent/docker-compose.yml up -d --pull always --wait
+```
+
+这条命令拉取 Engine、Router 和 Chat 的正式镜像并更新业务容器，保留已有环境文件、网络、数据卷和独立 Nginx。发布标签本身不会重启服务器上的容器。升级前核对版本兼容性并备份数据库，默认启动时执行迁移。若版本要求修改配置或入口，先按对应发布说明处理。预览版不会更新 `latest`。
+
+### 离线部署或指定配套版本
+
+保留已有离线流程。准备好入口镜像和业务镜像后，部署脚本固定使用本地名称并禁止拉取。此路径也适用于没有正式标签的环境。需要从源码构建时见[镜像构建与 OpenCode](#镜像构建与-opencode)。
+
+```bash
+scripts/deploy.sh init   # 只补齐缺失的 .env，权限 0600
+scripts/deploy.sh check  # 检查结构、证书和网络归属
+scripts/deploy.sh all    # 先入口后应用，也可分别执行 nginx 或 app
+```
+
+`check` 不启动服务，数据库、S3 和 IdP 的连接与凭据还需通过实际读写和登录验证。业务升级期间可启用下文的前端维护页。使用在线正式镜像的环境应继续用上面的 Compose 命令，避免切回本地镜像。
 
 ## 固定名称与环境文件
 
 项目固定为 `openagent-nginx` / `openagent-app`；Nginx 管理 `openagent` 网络，应用以 external 方式加入。
-Engine/Router 另加入既有 `openagent-infrastructure` 网络。项目、网络和镜像名称不接受环境变量覆盖。
-本地业务镜像固定为 `openagent-engine:latest`、`openagent-router:latest`、`openagent-chat-server:latest`。
+Engine/Router 另加入既有 `openagent-infrastructure` 网络。项目和网络名称固定。
+离线流程使用的本地业务镜像为 `openagent-engine:latest`、`openagent-router:latest`、`openagent-chat-server:latest`。
 Nginx 镜像摘要由 [Compose](../../deploy/nginx/docker-compose.yml) 锁定。准备好环境文件后，在联网主机执行
 `docker compose -f deploy/nginx/docker-compose.yml pull nginx`。离线部署前，用 `docker image inspect` 确认目标主机可解析完整镜像引用。
 
@@ -46,16 +52,16 @@ Nginx 镜像摘要由 [Compose](../../deploy/nginx/docker-compose.yml) 锁定。
 | [openagent/.env.example](../../deploy/openagent/.env.example) | Engine / Router 共用环境、Redis、认证、遥测 |
 | [openagent/engine/.env.example](../../deploy/openagent/engine/.env.example) | 数据库、对象存储、心跳、Node/OpenCode TLS |
 | [openagent/router/.env.example](../../deploy/openagent/router/.env.example) | Engine 地址、意图识别超时和 Intern-Decision 密钥 |
-| [openagent/chat/.env.example](../../deploy/openagent/chat/.env.example) | Chat 公开地址、OIDC 客户端及可选密钥 |
+| [openagent/chat/.env.example](../../deploy/openagent/chat/.env.example) | Chat 公开地址、可选密钥与登录选项 |
 | [nginx/.env.example](../../deploy/nginx/.env.example) | 入口主机、端口、模板变量、证书目录与维护模式目录 |
 
 文件位置固定；Engine/Router 先读共享文件，再读专用文件，同名项以后者为准。
 共享、Engine 和 Router 文件直接填写 .NET 原生 `__` 配置，由 Compose `env_file` 加载；不再有顶层 `deploy/.env` 或 S3/数据库别名转译。
-应用 Compose 显式使用 `deploy/openagent/.env` 作为 CLI 环境文件，避免隐式读取工作目录中的其他 `.env`。
-Nginx 的 `.env` 同时供其 Compose `--env-file`（端口、挂载）与容器 `env_file`（模板）使用，部署脚本仅读它做证书预检。
+直接运行 Compose 时，避免在工作目录或 Shell 中设置同名变量。若根目录另有 `.env`，可进入 `deploy/openagent` 运行 `docker compose up -d --pull always --wait`。
+Nginx 的 `.env` 同时供 Compose 配置端口、挂载和容器模板使用。
 端口变量只控制宿主机发布端口；Nginx 容器内固定监听 Chat `8081`、Router `8082`、Engine `8083`，修改外部端口无需改模板。
 原生服务值可包含连接串分号；含 `$`、`#` 的值用单引号包裹，不要用 shell source 应用文件。
-修改运行配置后重新部署即可生效。数据库与 S3 密钥只注入 Engine。Chat 从共享文件只接收认证模式和公开签发方。
+修改运行配置后重新部署即可生效。数据库与 S3 密钥只注入 Engine。Chat 从共享文件只接收认证模式、公开签发方和客户端 ID。请勿在 Engine 或 Router 专用文件中覆盖这三项。
 
 ### 监听地址与容器地址
 
@@ -82,16 +88,15 @@ Engine 的 OpenCode 版本从 `Backend/opencode.version` 读取并经 `OPENCODE_
 
 ### 服务端 Chat
 
-主 Compose 直接启动 [OpenAgent.Chat](https://github.com/philfanzhou/OpenAgent.Chat)。正式部署与预览共用 `deploy/openagent/chat-image` 锁定的 Linux amd64 镜像，ARM 主机需要 amd64 模拟支持。Nginx 固定转发至 `chat:8080`，Chat 通过 `http://router:5001` 访问 Router。浏览器只访问 Chat，凭据由服务端会话持有。
+主 Compose 直接启动 [OpenAgent.Chat](https://github.com/philfanzhou/OpenAgent.Chat)。在线部署使用 `ghcr.io/philfanzhou/openagent.chat:latest`。离线构建与预览共用 `deploy/openagent/chat-image` 锁定的 Linux amd64 镜像，ARM 主机需要 amd64 模拟支持。Nginx 固定转发至 `chat:8080`，Chat 通过 `http://router:5001` 访问 Router。浏览器只访问 Chat，凭据由服务端会话持有。
 
 1. 在 `deploy/openagent/chat/.env` 填写 `OPENAGENT_CHAT_PUBLIC_ORIGIN`，例如 `https://chat.example.com:8081`。包含对外非默认端口，不含路径。修改入口后同步更新此值。
-2. Basic 模式无需 OIDC 配置。JwtBearer 模式下，浏览器和 Chat 容器均需能访问并信任共享配置中的公开 Issuer。设置已注册的 `OPENAGENT_CHAT_OIDC_CLIENT_ID`，按公开源登记回调路径 `/auth/callback` 和退出路径 `/`。机密客户端的密钥只放在 Chat 文件中。
-3. 从旧版升级时重新运行 `scripts/deploy.sh init` 补齐缺失文件，核对已有配置。按上文准备服务端镜像，运行 `scripts/deploy.sh check` 和 `scripts/deploy.sh all` 同步更新入口与应用。验证 Chat 的 `/health/live` 和实际登录。回滚需恢复配套的旧部署包和镜像。
+2. Basic 模式无需 OIDC 配置。JwtBearer 模式下，浏览器和 Chat 容器均需能访问并信任共享配置中的公开 Issuer。在共享文件的 `Authentication__ClientId` 填写已注册的客户端 ID，按公开源登记回调路径 `/auth/callback` 和退出路径 `/`。机密客户端的密钥只放在 Chat 文件中。
+3. 从旧版本升级时，将旧 `OPENAGENT_CHAT_OIDC_CLIENT_ID` 的值迁到共享 `Authentication__ClientId`，确认三个服务使用同一客户端 ID。若共享文件含 `OPENAGENT_CHAT_*`，将公开源、密钥和登录选项移至 `chat/.env` 并从共享文件中删除，避免向 Engine 和 Router 传入 Chat 密钥。同步更新 Nginx 与应用，入口须指向 `chat:8080`。验证 Chat 的 `/health/live` 和实际登录。回滚需恢复配套的旧部署包和镜像。
 
 Keycloak 使用在线会话即可。若提供方要求显式申请刷新权限，按其客户端设置配置 OPENAGENT_CHAT_OIDC_SCOPES。Chat 不会添加离线权限。自动登录默认关闭。会话存于单个 Chat 进程，重启后需要重新建立会话。
 
-Windows 在 WSL 中执行同一套 Bash 脚本，不再维护重复 PowerShell 实现或跨宿主 Docker 模式分支。
-发布仓库中的镜像须先拉取/导入并 retag 为上述固定本地名称；入口镜像也需提前准备。版本规则与发版步骤见[版本与发布](releases.md)。
+指定版本的离线镜像须先拉取/导入并 retag 为上述固定本地名称；入口镜像也需提前准备。版本规则与发版步骤见[版本与发布](releases.md)。
 
 ### 启用 OpenCode 文件交换
 

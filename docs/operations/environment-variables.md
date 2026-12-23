@@ -18,7 +18,7 @@
 |---|---|
 | 本地裸机开发（`dotnet run`） | **零配置**。Development 配置默认 Basic 匿名登录、连接本机 PostgreSQL（`localhost:5432`，账号 openagent/openagent）。前置条件：本机可用的 PostgreSQL 与 `opencode` 可执行；否则见第 5.2 / 5.6 节覆盖 |
 | 本地 Docker 全栈 | 运行 `scripts/deploy.sh init`，填写 Engine 连接/凭据及共享运行配置；当前 dev 部署选择 Production + JWT/Keycloak |
-| 内网/生产部署 | 填写应用共享与各服务 `.env`；端口和运行参数可配置，项目/网络/镜像名称固定，见第 6 节 |
+| 内网/生产部署 | 填写应用共享与各服务 `.env`；端口和运行参数可配置，项目和网络名称固定，见第 6 节 |
 | 启用代码执行 | 平台无独立沙箱：经 `OpenCode__AllowedNativeTools__0..n` 放行 OpenCode 原生工具（如 `read`/`edit`/`write`/`bash`），见第 5.6 节与 [OpenCode 运行时](../integrations/opencode-runtime.md) |
 | 外接 S3/MinIO | `deploy/openagent/engine/.env` 中的 `FileAssets__ObjectStorage__ServiceUrl`、`BucketName`、`AccessKey`、`SecretKey` |
 | 接入日志中心 | `.env` 设置 `OPENAGENT_OTLP_ENDPOINT`（OTLP gRPC/HTTP 地址）；规则见 [可观测性](../overview/Observability.md) |
@@ -268,14 +268,14 @@ Redis 行为细节见 [Redis 集成](../integrations/redis-engine.md)。
 
 应用的共享 `.env` 位于 `deploy/openagent/`；Engine / Router / Chat 专用配置在其子目录，Nginx 配置在 `deploy/nginx/`。
 不再使用顶层 `.env` 或数据库/S3的 `OPENAGENT_*` 别名，各文件直接填写原生变量。
-项目/网络/镜像名称固定，可选项均注释；加载过程见 [部署指南](deployment.md)。
+项目和网络名称固定，可选项均注释；加载过程见 [部署指南](deployment.md)。
 
 | 位置 | 主要配置 |
 |---|---|
 | `deploy/openagent/.env` | Production、Redis、JWT/Keycloak、Issuer/discovery、Audience/ClientId；可选 Basic、API Key、CORS、OTLP 与服务版本 |
 | `deploy/openagent/engine/.env` | 完整数据库连接串、迁移开关、S3 地址与凭据、文件资产、心跳；可选 bucket/region、分享基地址、Node TLS |
 | `deploy/openagent/router/.env` | Engine 内部地址、意图识别超时；可选 Intern-Decision 密钥 |
-| `deploy/openagent/chat/.env` | Chat 公开源、OIDC 客户端 ID 和可选密钥 |
+| `deploy/openagent/chat/.env` | Chat 公开源、可选 OIDC 密钥和登录选项 |
 | `deploy/nginx/.env` | server name、入口端口、请求体上限、证书目录、维护模式目录 |
 
 只有 Nginx 文件由脚本做证书预检时 source；应用文件仅由 Compose 解析，连接串的分号不经过 shell 执行。
@@ -286,8 +286,8 @@ Redis 行为细节见 [Redis 集成](../integrations/redis-engine.md)。
 
 ## 7. 前端连接
 
-Chat 服务端从主 Compose 接收固定的 `OPENAGENT_CHAT_ROUTER_URL`，以及来自共享配置的认证模式和公开 Issuer。
-`OPENAGENT_CHAT_PUBLIC_ORIGIN` 用于校验浏览器来源。JwtBearer 模式还需提供 `OPENAGENT_CHAT_OIDC_CLIENT_ID`。
+Chat 服务端从主 Compose 接收固定的 `OPENAGENT_CHAT_ROUTER_URL`，以及来自共享配置的认证模式、公开 Issuer 和客户端 ID。
+`OPENAGENT_CHAT_PUBLIC_ORIGIN` 用于校验浏览器来源。JwtBearer 模式的 `OPENAGENT_CHAT_OIDC_CLIENT_ID` 由 Compose 从 `Authentication__ClientId` 注入。
 `OPENAGENT_CHAT_OIDC_CLIENT_SECRET`、`OPENAGENT_CHAT_OIDC_SCOPES` 和 `OPENAGENT_CHAT_OIDC_AUTO_LOGIN` 按需在 Chat 专用文件中设置。
 配置与升级步骤见[服务端 Chat](deployment.md#服务端-chat)。
 

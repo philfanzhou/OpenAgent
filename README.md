@@ -122,13 +122,10 @@ pnpm dev
 
 ### 本地部署
 
-使用 Docker Compose 启动基础设施（PostgreSQL、Redis、MinIO、Keycloak）与平台服务（Engine、Router、Chat、Nginx）：
+按[部署指南](docs/operations/deployment.md)准备基础设施、Nginx 和各服务配置后，在仓库根目录使用 Docker Compose 启动或更新正式版。三个镜像均需已发布 `latest`。
 
 ```bash
-scripts/deploy.sh init  # 填写 deploy/openagent/ 与 deploy/nginx/ 的配置
-# 按 docs/operations/deployment.md 单独准备基础设施
-scripts/build-images.sh
-scripts/deploy.sh
+docker compose -f deploy/openagent/docker-compose.yml up -d --pull always --wait
 ```
 
 启动步骤、认证配置、环境变量、数据卷与镜像更新见 [部署指南](docs/operations/deployment.md)；本地预览脚本见 [本地预览](docs/operations/local-preview.md)。

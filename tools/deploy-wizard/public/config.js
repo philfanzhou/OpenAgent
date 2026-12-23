@@ -1,9 +1,9 @@
 // Native environment names and file ownership follow deploy/*/.env.example.
 export const FILES = [
-  { id: 'shared', path: 'deploy/openagent/.env', label: '共享配置', description: 'Engine / Router 共用 · Redis、认证与遥测' },
+  { id: 'shared', path: 'deploy/openagent/.env', label: '共享配置', description: '共用认证 · Engine / Router 的 Redis 与遥测' },
   { id: 'engine', path: 'deploy/openagent/engine/.env', label: 'Engine', description: '数据库、文件存储与服务发现' },
   { id: 'router', path: 'deploy/openagent/router/.env', label: 'Router', description: 'Engine 路由与意图识别' },
-  { id: 'chat', path: 'deploy/openagent/chat/.env', label: 'Chat', description: '服务端会话 · 公开地址与登录客户端' },
+  { id: 'chat', path: 'deploy/openagent/chat/.env', label: 'Chat', description: '服务端会话 · 公开地址' },
   { id: 'nginx', path: 'deploy/nginx/.env', label: 'Nginx', description: '入口端口、证书与维护页目录' },
 ];
 export const GROUP_DEFS = [
@@ -62,7 +62,7 @@ export const FIELDS = [
   field('advanced', 'heartbeatHost', '心跳内部主机', { env: 'Heartbeat__AdvertisedHost', file: 'engine', default: 'engine', required: true }),
   field('advanced', 'heartbeatPort', '心跳内部端口', { env: 'Heartbeat__AdvertisedPort', file: 'engine', type: 'port', default: 5208, required: true }),
   field('advanced', 'engineEndpoint', 'Router → Engine 地址', { env: 'RouterSettings__Routing__EngineEndpoint', file: 'router', default: 'http://engine:5208', required: true, wide: true }),
-  field('advanced', 'intentTimeout', '意图识别超时（ms）', { env: 'RouterSettings__IntentRecognition__TimeoutMs', file: 'router', type: 'number', min: 1, default: 5000, required: true }),
+  field('advanced', 'intentTimeout', '意图识别超时（ms）', { env: 'RouterSettings__IntentRecognition__TimeoutMs', file: 'router', type: 'number', min: 1, default: 5000, omitDefault: true, required: true }),
   field('advanced', 'intentKey', 'Intern-Decision API Key', { env: 'OPENAGENT_INTERN_DECISION_API_KEY', file: 'router', type: 'password' }),
   field('advanced', 'otlpEndpoint', 'OTLP 通用出口', { env: 'OTEL_EXPORTER_OTLP_ENDPOINT', file: 'shared' }),
   field('advanced', 'otlpHeaders', 'OTLP Headers', { env: 'OTEL_EXPORTER_OTLP_HEADERS', file: 'shared', type: 'password' }),
@@ -153,7 +153,6 @@ export function buildEnvs(values = {}) {
         url.search || url.hash || url.hostname.includes('*') || url.hostname === '_') throw new Error();
     if (!invalidKeys.has('chatOrigin')) append('chat', 'OPENAGENT_CHAT_PUBLIC_ORIGIN', url.origin);
   } catch { error('chatOrigin', '请填写无路径的 Chat 公开 HTTPS 地址'); }
-  if (form.authMode === 'JwtBearer' && !invalidKeys.has('clientId')) append('chat', 'OPENAGENT_CHAT_OIDC_CLIENT_ID', form.clientId);
   append('shared', 'Authentication__EnableKeycloak', form.authMode === 'JwtBearer' && form.enableKeycloak);
   for (const f of FIELDS) {
     if (!f.env || f.key === 'enableKeycloak' || !active(f, form) || invalidKeys.has(f.key)) continue;

@@ -30,10 +30,20 @@ class DeploymentLayoutTests(DeploymentFixture):
         self.assertEqual(nginx['networks']['openagent']['name'], 'openagent')
         self.assertEqual(app['networks']['infrastructure']['name'], 'openagent-infrastructure')
         for name in ('engine', 'router'):
-            self.assertEqual(app['services'][name]['image'], 'openagent-' + name + ':latest')
-        self.assertEqual(app['services']['chat']['image'], 'openagent-chat-server:latest')
+            self.assertEqual(app['services'][name]['image'], 'ghcr.io/philfanzhou/openagent-' + name + ':latest')
+        self.assertEqual(app['services']['chat']['image'], 'ghcr.io/philfanzhou/openagent.chat:latest')
         runtime = nginx['services']['nginx']['image']
         self.assertRegex(runtime, r'^nginx:1\.31\.10-alpine3\.24@sha256:[0-9a-f]{64}$')
+
+    def test_offline_image_selection_does_not_change_runtime_configuration(self):
+        local = {'engine': 'openagent-engine:latest', 'router': 'openagent-router:latest',
+                 'chat': 'openagent-chat-server:latest'}
+        offline = self.config('openagent', {'OPENAGENT_OFFLINE_' + key.upper(): value for key, value in local.items()})
+        online = self.config('openagent')
+        for name, image in local.items():
+            self.assertEqual(offline['services'][name]['image'], image)
+            online['services'][name]['image'] = image
+        self.assertEqual(offline, online)
 
     def test_shared_configuration_and_secret_scoping(self):
         services = self.config('openagent')['services']
@@ -55,17 +65,17 @@ class DeploymentLayoutTests(DeploymentFixture):
             'OPENAGENT_CHAT_ROUTER_URL': 'http://router:5001',
             'OPENAGENT_CHAT_AUTH_MODE': 'JwtBearer',
             'OPENAGENT_CHAT_OIDC_ISSUER': router['Authentication__Authority'],
-            'OPENAGENT_CHAT_OIDC_CLIENT_ID': 'openagent-chat',
+            'OPENAGENT_CHAT_OIDC_CLIENT_ID': router['Authentication__ClientId'],
         })
         self.assertFalse(any('SECRET' in key or 'PASSWORD' in key for key in self.config('nginx')['services']['nginx']['environment']))
 
     def test_runtime_overrides_remain_supported(self):
         with (self.tmp / 'openagent/.env').open('a') as stream:
-            stream.write('\nOpenTelemetry__OtlpEndpoint=http://collector:4317\nCors__AllowedOrigins__0=https://review.example\nAuthentication__Authority=https://sso.example/realms/openagent\n')
+            stream.write('\nOpenTelemetry__OtlpEndpoint=http://collector:4317\nCors__AllowedOrigins__0=https://review.example\nAuthentication__Authority=https://sso.example/realms/openagent\nAuthentication__ClientId=custom\nOPENAGENT_CHAT_OIDC_CLIENT_SECRET=legacy-secret\n')
         with (self.tmp / 'openagent/engine/.env').open('a') as stream:
             stream.write('\nOpenTelemetry__ServiceName=custom-engine\n')
         with (self.tmp / 'openagent/chat/.env').open('a') as stream:
-            stream.write('\nOPENAGENT_CHAT_OIDC_CLIENT_ID=custom\nOPENAGENT_CHAT_OIDC_CLIENT_SECRET=private\n')
+            stream.write('\nOPENAGENT_CHAT_OIDC_CLIENT_SECRET=private\n')
         app = self.config('openagent')
         chat = app['services']['chat']['environment']
         self.assertEqual(chat['OPENAGENT_CHAT_OIDC_ISSUER'], 'https://sso.example/realms/openagent')
@@ -73,7 +83,8 @@ class DeploymentLayoutTests(DeploymentFixture):
         self.assertEqual(chat['OPENAGENT_CHAT_OIDC_CLIENT_SECRET'], 'private')
         for name in ('engine', 'router'):
             env = app['services'][name]['environment']
-            self.assertNotIn('OPENAGENT_CHAT_OIDC_CLIENT_SECRET', env)
+            self.assertEqual(env['Authentication__ClientId'], chat['OPENAGENT_CHAT_OIDC_CLIENT_ID'])
+            self.assertEqual(env.get('OPENAGENT_CHAT_OIDC_CLIENT_SECRET', ''), '')
             self.assertEqual(env['Cors__AllowedOrigins__0'], 'https://review.example')
             self.assertEqual(env['Authentication__Authority'], 'https://sso.example/realms/openagent')
             self.assertEqual(env['OpenTelemetry__OtlpEndpoint'], 'http://collector:4317')

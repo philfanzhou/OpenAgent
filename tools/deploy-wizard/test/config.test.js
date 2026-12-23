@@ -39,10 +39,11 @@ test('default deployment matches all active dev example keys and scopes secrets'
 test('Chat origin follows the public port or an explicit HTTPS origin', () => {
   const form = complete({ serverName: 'chat.example.com alt.example.com', chatPort: '9443', clientId: 'chat-site' });
   assert.deepEqual(outputMap(form).chat, {
-    OPENAGENT_CHAT_PUBLIC_ORIGIN: 'https://chat.example.com:9443', OPENAGENT_CHAT_OIDC_CLIENT_ID: 'chat-site',
+    OPENAGENT_CHAT_PUBLIC_ORIGIN: 'https://chat.example.com:9443',
   });
   assert.equal(outputMap({ ...form, chatOrigin: 'https://proxy.example.com/' }).chat.OPENAGENT_CHAT_PUBLIC_ORIGIN, 'https://proxy.example.com');
-  assert.equal(outputMap({ ...form, authMode: 'Basic' }).chat.OPENAGENT_CHAT_OIDC_CLIENT_ID, undefined);
+  assert.equal(outputMap(form).shared.Authentication__ClientId, 'chat-site');
+  assert.equal(outputMap({ ...form, intentTimeout: '7000' }).router.RouterSettings__IntentRecognition__TimeoutMs, '7000');
 });
 
 test('PostgreSQL components preserve delimiters, quotes and password whitespace', () => {
@@ -100,7 +101,7 @@ test('real Compose parses generated files, preserves literal credentials and kee
       cpSync(join(root, 'deploy', name, 'docker-compose.yml'), join(dir, 'deploy', name, 'docker-compose.yml'));
     }
     const secret = `  p;$literal#'"\\tail  `;
-    const form = complete({ pgPassword: secret, redisPassword: `p=$literal#'"\\tail`, s3SecretKey: secret, certDir: './certs with spaces', otlpHeaders: 'Authorization=Bearer $token#literal', tracesHeaders: 'Authorization=Bearer $trace#literal', intentKey: secret });
+    const form = complete({ clientId: 'site-client', pgPassword: secret, redisPassword: `p=$literal#'"\\tail`, s3SecretKey: secret, certDir: './certs with spaces', otlpHeaders: 'Authorization=Bearer $token#literal', tracesHeaders: 'Authorization=Bearer $trace#literal', intentKey: secret });
     const generated = buildEnvs(form);
     assert.deepEqual(generated.errors, []);
     for (const file of generated.files) {

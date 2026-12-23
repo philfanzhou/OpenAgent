@@ -1,13 +1,18 @@
 name: openagent-app
+
+x-backend: &backend
+  networks: [openagent, infrastructure]
+  environment:
+    # Older preview bundles stored this Chat-only credential in the shared env_file.
+    OPENAGENT_CHAT_OIDC_CLIENT_SECRET: ""
+
 services:
   engine:
-    image: openagent-engine:latest
+    <<: *backend
+    image: ${OPENAGENT_OFFLINE_ENGINE:-ghcr.io/philfanzhou/openagent-engine:latest}
     env_file:
       - ./.env
       - ./engine/.env
-    networks:
-      - openagent
-      - infrastructure
     volumes:
       - engine-data-protection:/home/app/.aspnet/DataProtection-Keys
       - engine-sessions:/home/app/openagent-sessions
@@ -18,7 +23,8 @@ services:
       retries: 30
 
   router:
-    image: openagent-router:latest
+    <<: *backend
+    image: ${OPENAGENT_OFFLINE_ROUTER:-ghcr.io/philfanzhou/openagent-router:latest}
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
@@ -29,9 +35,6 @@ services:
     depends_on:
       engine:
         condition: service_healthy
-    networks:
-      - openagent
-      - infrastructure
     healthcheck:
       test: ["CMD-SHELL", "curl --fail --silent http://localhost:5001/health >/dev/null"]
       interval: 5s
@@ -39,7 +42,7 @@ services:
       retries: 30
 
   chat:
-    image: openagent-chat-server:latest
+    image: ${OPENAGENT_OFFLINE_CHAT:-ghcr.io/philfanzhou/openagent.chat:latest}
     platform: linux/amd64
     env_file:
       - ./chat/.env
@@ -47,6 +50,7 @@ services:
       OPENAGENT_CHAT_ROUTER_URL: http://router:5001
       OPENAGENT_CHAT_AUTH_MODE: ${Authentication__Mode:-Basic}
       OPENAGENT_CHAT_OIDC_ISSUER: ${Authentication__Authority:-}
+      OPENAGENT_CHAT_OIDC_CLIENT_ID: ${Authentication__ClientId:-}
     depends_on:
       router:
         condition: service_healthy

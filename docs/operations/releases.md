@@ -52,6 +52,8 @@ git push origin v0.1.0-rc.1
 | `ghcr.io/philfanzhou/openagent-router:<版本号>` | 有 | 有 |
 | Engine 和 Router 的 `latest` | 更新 | 不更新 |
 
+Chat 的 `latest` 由 OpenAgent.Chat 仓库的正式发布更新。使用三个独立的正式镜像时，按[更新正式版](deployment.md#更新正式版)执行 Docker Compose。需要复现某次发布的精确组合时使用部署包中的版本和摘要。
+
 ## 部署指定版本
 
 部署包里的 `RELEASE.md` 列出了后端版本标签和与之配套的 Chat 镜像，Chat 版本取自 `deploy/openagent/chat-image`。把三个发布镜像拉取或导入后 retag 为固定本地名称

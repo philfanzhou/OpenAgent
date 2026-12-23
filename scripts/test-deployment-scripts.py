@@ -79,6 +79,11 @@ if args[:2] == ['network', 'inspect']:
     if os.environ.get('MISSING_NETWORK'): sys.exit(1)
     print(os.environ.get('NETWORK_OWNER', 'openagent-nginx/openagent'))
 if args[0] == 'compose':
+    if 'openagent-app' in args:
+        for suffix, image in [('ENGINE', 'openagent-engine'), ('ROUTER', 'openagent-router'), ('CHAT', 'openagent-chat-server')]:
+            assert os.environ['OPENAGENT_OFFLINE_' + suffix] == image + ':latest'
+        if 'up' in args:
+            assert args[args.index('--pull') + 1] == 'never'
     if 'config' in args and os.environ.get('INVALID_CONFIG'): sys.exit(1)
     if 'up' in args and args[args.index('--project-name') + 1] == os.environ.get('FAILED_PROJECT'): sys.exit(1)
 ''')
