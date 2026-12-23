@@ -288,7 +288,8 @@ Redis 行为细节见 [Redis 集成](../integrations/redis-engine.md)。
 
 Chat 服务端从主 Compose 接收固定的 `OPENAGENT_CHAT_ROUTER_URL`，以及来自共享配置的认证模式、公开 Issuer 和客户端 ID。
 `OPENAGENT_CHAT_PUBLIC_ORIGIN` 用于校验浏览器来源。JwtBearer 模式的 `OPENAGENT_CHAT_OIDC_CLIENT_ID` 由 Compose 从 `Authentication__ClientId` 注入。
-`OPENAGENT_CHAT_OIDC_CLIENT_SECRET`、`OPENAGENT_CHAT_OIDC_SCOPES` 和 `OPENAGENT_CHAT_OIDC_AUTO_LOGIN` 按需在 Chat 专用文件中设置。
+Chat 专用文件中的 `OPENAGENT_CHAT_OIDC_AUTO_LOGIN` 在新部署模板中为 `true`。旧配置缺少该项时，当前锁定的镜像默认关闭自动登录。
+`OPENAGENT_CHAT_OIDC_CLIENT_SECRET` 和 `OPENAGENT_CHAT_OIDC_SCOPES` 按身份提供方要求设置。
 配置与升级步骤见[服务端 Chat](deployment.md#服务端-chat)。
 
 ## 8. 必填与缺失影响总览

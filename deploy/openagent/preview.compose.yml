@@ -103,6 +103,7 @@ services:
       OPENAGENT_CHAT_AUTH_MODE: *preview-mode
       OPENAGENT_CHAT_OIDC_ISSUER: *preview-issuer
       OPENAGENT_CHAT_OIDC_CLIENT_ID: *preview-client
+      OPENAGENT_CHAT_OIDC_AUTO_LOGIN: "true"
     # WSL 空闲关机后，下次启动 Docker 时自动拉回预览。
     restart: unless-stopped
     depends_on:

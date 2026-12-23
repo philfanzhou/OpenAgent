@@ -64,6 +64,7 @@ class DeploymentLayoutTests(DeploymentFixture):
             'OPENAGENT_CHAT_PUBLIC_ORIGIN': 'https://localhost:8081',
             'OPENAGENT_CHAT_ROUTER_URL': 'http://router:5001',
             'OPENAGENT_CHAT_AUTH_MODE': 'JwtBearer',
+            'OPENAGENT_CHAT_OIDC_AUTO_LOGIN': 'true',
             'OPENAGENT_CHAT_OIDC_ISSUER': router['Authentication__Authority'],
             'OPENAGENT_CHAT_OIDC_CLIENT_ID': router['Authentication__ClientId'],
         })
@@ -75,16 +76,18 @@ class DeploymentLayoutTests(DeploymentFixture):
         with (self.tmp / 'openagent/engine/.env').open('a') as stream:
             stream.write('\nOpenTelemetry__ServiceName=custom-engine\n')
         with (self.tmp / 'openagent/chat/.env').open('a') as stream:
-            stream.write('\nOPENAGENT_CHAT_OIDC_CLIENT_SECRET=private\n')
+            stream.write('\nOPENAGENT_CHAT_OIDC_CLIENT_SECRET=private\nOPENAGENT_CHAT_OIDC_AUTO_LOGIN=false\n')
         app = self.config('openagent')
         chat = app['services']['chat']['environment']
         self.assertEqual(chat['OPENAGENT_CHAT_OIDC_ISSUER'], 'https://sso.example/realms/openagent')
         self.assertEqual(chat['OPENAGENT_CHAT_OIDC_CLIENT_ID'], 'custom')
         self.assertEqual(chat['OPENAGENT_CHAT_OIDC_CLIENT_SECRET'], 'private')
+        self.assertEqual(chat['OPENAGENT_CHAT_OIDC_AUTO_LOGIN'], 'false')
         for name in ('engine', 'router'):
             env = app['services'][name]['environment']
             self.assertEqual(env['Authentication__ClientId'], chat['OPENAGENT_CHAT_OIDC_CLIENT_ID'])
             self.assertEqual(env.get('OPENAGENT_CHAT_OIDC_CLIENT_SECRET', ''), '')
+            self.assertNotIn('OPENAGENT_CHAT_OIDC_AUTO_LOGIN', env)
             self.assertEqual(env['Cors__AllowedOrigins__0'], 'https://review.example')
             self.assertEqual(env['Authentication__Authority'], 'https://sso.example/realms/openagent')
             self.assertEqual(env['OpenTelemetry__OtlpEndpoint'], 'http://collector:4317')

@@ -39,7 +39,7 @@ test('default deployment matches all active dev example keys and scopes secrets'
 test('Chat origin follows the public port or an explicit HTTPS origin', () => {
   const form = complete({ serverName: 'chat.example.com alt.example.com', chatPort: '9443', clientId: 'chat-site' });
   assert.deepEqual(outputMap(form).chat, {
-    OPENAGENT_CHAT_PUBLIC_ORIGIN: 'https://chat.example.com:9443',
+    OPENAGENT_CHAT_PUBLIC_ORIGIN: 'https://chat.example.com:9443', OPENAGENT_CHAT_OIDC_AUTO_LOGIN: 'true',
   });
   assert.equal(outputMap({ ...form, chatOrigin: 'https://proxy.example.com/' }).chat.OPENAGENT_CHAT_PUBLIC_ORIGIN, 'https://proxy.example.com');
   assert.equal(outputMap(form).shared.Authentication__ClientId, 'chat-site');
@@ -63,6 +63,7 @@ test('Basic mode switches fields and requires password without exporting JWT set
   form.basicPassword = ' secret ';
   const map = outputMap(form).shared;
   assert.equal(map.Authentication__Mode, 'Basic');
+  assert.equal(outputMap(form).chat.OPENAGENT_CHAT_OIDC_AUTO_LOGIN, undefined);
   assert.equal(map.Authentication__EnableKeycloak, 'false');
   assert.equal(map.Authentication__Authority, undefined);
   assert.equal(map.Authentication__MetadataAddress, undefined);
@@ -130,7 +131,7 @@ test('real Compose parses generated files, preserves literal credentials and kee
     assert.deepEqual(services.chat.environment, {
       OPENAGENT_CHAT_ROUTER_URL: 'http://router:5001', OPENAGENT_CHAT_PUBLIC_ORIGIN: 'https://localhost:8081',
       OPENAGENT_CHAT_AUTH_MODE: form.authMode, OPENAGENT_CHAT_OIDC_ISSUER: form.authority,
-      OPENAGENT_CHAT_OIDC_CLIENT_ID: form.clientId,
+      OPENAGENT_CHAT_OIDC_CLIENT_ID: form.clientId, OPENAGENT_CHAT_OIDC_AUTO_LOGIN: 'true',
     });
     const nginx = config('nginx').services.nginx;
     assert.equal(nginx.volumes.find(v => v.target === '/etc/nginx/tls').source, join(dir, 'deploy/nginx/certs with spaces'));
