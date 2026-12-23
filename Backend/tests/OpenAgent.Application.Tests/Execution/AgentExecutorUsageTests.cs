@@ -95,32 +95,16 @@ public class AgentExecutorUsageTests
     {
         var driver = new ScriptedRuntimeDriver([Content("ok")]);
         var memory = new Mock<IAccountMemory>();
-        string? note = "brief";
-        memory.Setup(m => m.ReadAsync(User.TenantId!, User.UserId, It.IsAny<CancellationToken>())).ReturnsAsync(() => note);
+        memory.Setup(m => m.ReadAsync(User.TenantId!, User.UserId, It.IsAny<CancellationToken>())).ReturnsAsync("brief");
         await using TestRuntime runtime = CreateRuntime(driver, configure: services => services.AddSingleton(memory.Object));
-        async Task<string> RunAsync(string id)
+        foreach (string id in new[] { "first", "second" })
         {
             await using var scope = runtime.CreateScope();
             await scope.ServiceProvider.GetRequiredService<RuntimeAgentExecutor>().ExecuteAsync(CreateRequest(id), User, default);
             RuntimeInvocation invocation = driver.Invocations.Last();
-            if (note != null)
-            {
-                Assert.Contains(note, invocation.Messages.Last().Content);
-                Assert.DoesNotContain(note, invocation.Instructions);
-                Assert.DoesNotContain(note, invocation.HistoryCheckpoint);
-            }
-            Assert.NotNull(invocation.HistoryCheckpoint);
-            return invocation.HistoryCheckpoint;
+            Assert.Contains("brief", invocation.Messages.Last().Content);
+            Assert.DoesNotContain("brief", invocation.Instructions);
         }
-        string first = await RunAsync("first");
-        Assert.Equal(first, await RunAsync("second"));
-        note = "detailed";
-        string changed = await RunAsync("third");
-        Assert.NotEqual(first, changed);
-        note = null;
-        string cleared = await RunAsync("fourth");
-        Assert.Equal(2, cleared.Split(':').Length);
-        Assert.NotEqual(changed, cleared);
     }
 
     [Fact]

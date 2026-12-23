@@ -60,20 +60,29 @@ public sealed class AcpExecutionTests
     }
 
     [Fact]
-    public async Task AccountMemory_ClearInvalidatesCommittedNativeSession()
+    public async Task AccountMemory_OnlyResumesWithMatchingPreferences()
     {
         var memory = new Mock<IAccountMemory>();
         memory.SetupSequence(m => m.ReadAsync(User.TenantId!, User.UserId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync("brief").ReturnsAsync((string?)null);
+            .ReturnsAsync("brief").ReturnsAsync("brief").ReturnsAsync("detailed")
+            .ReturnsAsync((string?)null).ReturnsAsync((string?)null);
         RecordingDriver driver = new(commit: true);
         await using var runtime = AgentExecutorUsageTests.CreateRuntime(driver, configure: services => services.AddSingleton(memory.Object));
-        await runtime.Executor.ExecuteAsync(Request, User, default);
-        await runtime.Executor.ExecuteAsync(Request, User, default);
+        for (int turn = 0; turn < 5; turn++)
+            await runtime.Executor.ExecuteAsync(Request, User, default);
 
-        Assert.Contains("brief", driver.Requests[0].Messages[^1].Content);
-        Assert.DoesNotContain(driver.Requests[1].Messages, message => message.Content.Contains("brief"));
-        Assert.NotNull(driver.Requests[1].HistoryCheckpoint);
-        Assert.NotEqual(driver.Committed[0], driver.Requests[1].HistoryCheckpoint);
+        Assert.All(driver.Committed, checkpoint =>
+        {
+            Assert.NotNull(checkpoint);
+            Assert.DoesNotContain("brief", checkpoint);
+            Assert.DoesNotContain("detailed", checkpoint);
+        });
+        Assert.Equal(driver.Committed[0], driver.Requests[1].HistoryCheckpoint);
+        Assert.NotEqual(driver.Committed[1], driver.Requests[2].HistoryCheckpoint);
+        Assert.NotEqual(driver.Committed[2], driver.Requests[3].HistoryCheckpoint);
+        Assert.Equal(driver.Committed[3], driver.Requests[4].HistoryCheckpoint);
+        Assert.DoesNotContain(driver.Requests[3].Messages, message =>
+            message.Content.Contains("brief") || message.Content.Contains("detailed"));
     }
 
     [Theory]

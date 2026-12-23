@@ -23,7 +23,7 @@ public sealed partial class OpenCodeSseTests
     [ScenarioTheory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task AccountMemory_ClearingPreferencesRemovesThemFromTheNextModelRequest(bool sameRoot)
+    public async Task AccountMemory_ResumesUntilPreferencesChangeOrAreCleared(bool sameRoot)
     {
         const string path = "/api/v1/agent/me/memory";
         List<string> prompts = [];
@@ -44,10 +44,21 @@ public sealed partial class OpenCodeSseTests
         AssertCompleted(await host.StreamAsync(member, "memory", "FIRST question"), host);
         Assert.Contains("pref-original", prompts[^1]);
 
+        AssertCompleted(await host.StreamAsync(member, "memory", "SECOND question"), host);
+        Assert.Contains("answer-first", prompts[^1]);
+        Assert.DoesNotContain("openagent://conversation/history", prompts[^1]);
+
+        await SaveAsync("pref-updated");
+        AssertCompleted(await host.StreamAsync(member, "memory", "THIRD question"), host);
+        Assert.Contains("pref-updated", prompts[^1]);
+        Assert.DoesNotContain("pref-original", prompts[^1]);
+        Assert.Contains("answer-second", prompts[^1]);
+
         using var deleted = await host.SendAsync(member, HttpMethod.Delete, path);
         Assert.Equal(HttpStatusCode.NoContent, deleted.StatusCode);
         AssertCompleted(await host.StreamAsync(member, "memory", "after deletion"), host);
         Assert.DoesNotContain("pref-original", prompts[^1]);
+        Assert.DoesNotContain("pref-updated", prompts[^1]);
         Assert.Contains("FIRST question", prompts[^1]);
     }
 
