@@ -28,28 +28,28 @@ public class DeploymentTopologyTests
         string compose = File.ReadAllText(ComposePath);
         string shared = File.ReadAllText(SharedEnvExamplePath);
 
-        // Both services load the same runtime env_file. Optional audit values
-        // live there once rather than being duplicated in Compose environment.
-        Assert.Equal(2, Regex.Matches(compose, @"(?m)^      - \./\.env$").Count);
-        Assert.Equal(1, CountOccurrences(shared, "OTEL_EXPORTER_OTLP_ENDPOINT="));
-        Assert.Equal(1, CountOccurrences(shared, "OTEL_EXPORTER_OTLP_HEADERS="));
-        Assert.Equal(1, CountOccurrences(shared, "OTEL_EXPORTER_OTLP_PROTOCOL="));
+        string[] backendKeys = File.ReadAllLines(Path.Combine(RepoRoot, "deploy", "openagent", "backend.keys"));
+
+        // Both services import the shared audit settings through the backend allowlist.
+        Assert.Equal(2, Regex.Matches(compose, @"(?m)^      - \./backend\.keys\r?$").Count);
+        string[] auditKeys =
+        [
+            "OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_HEADERS", "OTEL_EXPORTER_OTLP_PROTOCOL",
+            "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_HEADERS", "OpenTelemetry__OtlpEndpoint"
+        ];
+        foreach (string key in auditKeys)
+        {
+            Assert.Single(backendKeys, entry => entry == key);
+            Assert.Equal(1, CountOccurrences(shared, key + "="));
+        }
         Assert.DoesNotContain("OTEL_TRACES_EXPORTER=", shared, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void SharedEnv_KeepsTheSharedEndpointAsAFallback()
-    {
-        string shared = File.ReadAllText(SharedEnvExamplePath);
-
-        Assert.Contains("OpenTelemetry__OtlpEndpoint=", shared, StringComparison.Ordinal);
-        Assert.Contains("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=", shared, StringComparison.Ordinal);
     }
 
     [Theory]
     [InlineData("openagent")]
     [InlineData("openagent/engine")]
     [InlineData("openagent/router")]
+    [InlineData("openagent/chat")]
     [InlineData("nginx")]
     public void ServiceEnvExamples_UseLiteralValues(string directory)
     {

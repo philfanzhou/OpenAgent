@@ -128,16 +128,23 @@ class DeploymentLayoutTests(DeploymentFixture):
         self.assertNotIn('OPENAGENT_S3_SERVICE_URL', app['services']['engine']['environment'])
 
     def test_audit_and_intent_credentials_remain_scoped(self):
+        audit = {
+            'OTEL_EXPORTER_OTLP_ENDPOINT': 'https://collector.example',
+            'OTEL_EXPORTER_OTLP_HEADERS': 'Authorization=Bearer-collector-token',
+            'OTEL_EXPORTER_OTLP_PROTOCOL': 'http/protobuf',
+            'OTEL_EXPORTER_OTLP_TRACES_ENDPOINT': 'https://audit.example',
+            'OTEL_EXPORTER_OTLP_TRACES_HEADERS': 'Authorization=Bearer-test-token',
+            'OpenTelemetry__OtlpEndpoint': 'http://collector:4317',
+        }
         with (self.tmp / 'openagent/.env').open('a') as stream:
-            stream.write('\nOTEL_EXPORTER_OTLP_TRACES_ENDPOINT=https://audit.example\n'
-                         'OTEL_EXPORTER_OTLP_TRACES_HEADERS=Authorization=Bearer-test-token\n'
-                         'OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf\n')
+            stream.write('\n' + ''.join(f'{key}={value}\n' for key, value in audit.items()))
         with (self.tmp / 'openagent/router/.env').open('a') as stream:
             stream.write('\nOPENAGENT_INTERN_DECISION_API_KEY=intent-test-token\n')
         app = self.config('openagent')['services']
-        for name in ('engine', 'router'):
-            self.assertEqual(app[name]['environment']['OTEL_EXPORTER_OTLP_TRACES_ENDPOINT'], 'https://audit.example')
-            self.assertEqual(app[name]['environment']['OTEL_EXPORTER_OTLP_PROTOCOL'], 'http/protobuf')
+        for key, value in audit.items():
+            for name in ('engine', 'router'):
+                self.assertEqual(app[name]['environment'][key], value)
+            self.assertNotIn(key, app['chat']['environment'])
         self.assertNotIn('OPENAGENT_INTERN_DECISION_API_KEY', app['engine']['environment'])
         self.assertEqual(app['router']['environment']['OPENAGENT_INTERN_DECISION_API_KEY'], 'intent-test-token')
 
