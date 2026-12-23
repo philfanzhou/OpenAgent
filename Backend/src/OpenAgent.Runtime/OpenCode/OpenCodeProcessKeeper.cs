@@ -87,6 +87,7 @@ internal sealed class OpenCodeProcessKeeper : IAsyncDisposable
 
         string home = Path.Combine(parent, restored?.Home ?? "p-" + Guid.NewGuid().ToString("N"));
         string generation = Guid.NewGuid().ToString("N");
+        OpenCodeCgroupController? group = null;
         AcpProcess? process = null;
         AcpClient? client = null;
         try
@@ -102,22 +103,22 @@ internal sealed class OpenCodeProcessKeeper : IAsyncDisposable
             FileInfo ownership = new(Path.Combine(home, OpenCodeWorkspace.ProcessOwnershipFile));
             if (ownership.Exists || ownership.LinkTarget is not null) OpenCodeWorkspace.RejectLink(ownership);
             File.WriteAllText(ownership.FullName, generation);
-            (process, client, InitializeResponse initialized) = await OpenCodeProcess.StartAsync(start, new()
+            (process, client, InitializeResponse initialized, group) = await OpenCodeProcess.StartAsync(start, new()
             {
                 RequestTimeout = TimeSpan.FromSeconds(_options.RequestTimeoutSeconds)
-            }, _logger, ct).ConfigureAwait(false);
+            }, _options, _logger, ct).ConfigureAwait(false);
             return new OpenCodeAgentProcess(process, client, initialized, key, home, restored)
             {
                 Modality = invocation.Profile.Model.Modality,
                 OwnerLease = OpenCodeOwnerLease.Pin(parent),
                 Generation = generation,
-                Cgroup = OpenCodeCgroupController.TryCreate(_options, process.Id, process.Kill, _logger)
+                Cgroup = group
             };
         }
         catch
         {
             // 恢复路径的 home 承载已提交的原生会话状态：启动失败时保留，防止误删检查点。
-            await DestroyAsync(client, process, home, restored is not null).ConfigureAwait(false);
+            await DestroyAsync(client, process, home, restored is not null, cgroup: group).ConfigureAwait(false);
             throw;
         }
     }

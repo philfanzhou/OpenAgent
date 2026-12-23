@@ -103,7 +103,10 @@ internal sealed class OpenCodeCgroupController : IDisposable
     internal string Directory => _directory;
 
     /// <summary>该进程组是否已因内存上限被 OOM 终止（错误分类前置检查）。</summary>
-    internal bool OomKilled => Volatile.Read(ref _oomKilled);
+    internal bool OomKilled => Volatile.Read(ref _oomKilled) || HasNewOomKill();
+
+    private bool HasNewOomKill() =>
+        ParseOomKills(_fs.TryRead(Path.Combine(_directory, "memory.events"))) > _baselineOomKills;
 
     private OpenCodeCgroupController(
         IOpenCodeCgroupFs fs, Action? kill, ILogger logger, string directory, long baselineOomKills)
@@ -163,13 +166,13 @@ internal sealed class OpenCodeCgroupController : IDisposable
             OpenCodeLog.CgroupUnavailable(logger, root, "MemoryMaxDenied");
             return null;
         }
+        long baseline = ParseOomKills(fileSystem.TryRead(Path.Combine(directory, "memory.events")));
         if (!fileSystem.TryWrite(Path.Combine(directory, "cgroup.procs"), pid.ToString(CultureInfo.InvariantCulture)))
         {
             fileSystem.TryDeleteDirectory(directory);
             OpenCodeLog.CgroupUnavailable(logger, root, "AttachDenied");
             return null;
         }
-        long baseline = ParseOomKills(fileSystem.TryRead(Path.Combine(directory, "memory.events")));
         logger.LogInformation(
             "OpenCode cgroup limits attached. Directory={Directory}, CpuQuotaCores={CpuQuotaCores}, MemoryLimitMegabytes={MemoryLimitMegabytes}",
             directory, cpuConfigured ? options.CpuQuotaCores : null, memoryConfigured ? options.MemoryLimitMegabytes : null);
@@ -244,8 +247,7 @@ internal sealed class OpenCodeCgroupController : IDisposable
         {
             return;
         }
-        long kills = ParseOomKills(_fs.TryRead(Path.Combine(_directory, "memory.events")));
-        if (kills > _baselineOomKills)
+        if (HasNewOomKill())
         {
             Volatile.Write(ref _oomKilled, true);
             OpenCodeLog.CgroupOomTermination(_logger, _directory);
