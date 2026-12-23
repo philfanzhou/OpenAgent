@@ -67,6 +67,8 @@ test('Basic mode switches fields and requires password without exporting JWT set
   assert.equal(map.Authentication__EnableKeycloak, 'false');
   assert.equal(map.Authentication__Authority, undefined);
   assert.equal(map.Authentication__MetadataAddress, undefined);
+  assert.deepEqual(Object.keys(map).filter(key => key.startsWith('Authentication__Basic')).sort(),
+    ['Authentication__BasicPassword', 'Authentication__BasicTenantId']);
   assert.equal(map.Authentication__BasicPassword, "' secret '");
   assert.deepEqual(buildEnvs(form).errors, []);
 });
@@ -101,6 +103,8 @@ test('real Compose parses generated files, preserves literal credentials and kee
       mkdirSync(join(dir, 'deploy', name), { recursive: true });
       cpSync(join(root, 'deploy', name, 'docker-compose.yml'), join(dir, 'deploy', name, 'docker-compose.yml'));
     }
+    const backend = 'deploy/openagent/backend.keys';
+    cpSync(join(root, backend), join(dir, backend));
     const secret = `  p;$literal#'"\\tail  `;
     const form = complete({ clientId: 'site-client', pgPassword: secret, redisPassword: `p=$literal#'"\\tail`, s3SecretKey: secret, certDir: './certs with spaces', otlpHeaders: 'Authorization=Bearer $token#literal', tracesHeaders: 'Authorization=Bearer $trace#literal', intentKey: secret });
     const generated = buildEnvs(form);

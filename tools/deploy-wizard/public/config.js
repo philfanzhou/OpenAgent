@@ -35,7 +35,6 @@ export const FIELDS = [
   field('auth', 'audience', 'Audience', { env: 'Authentication__Audience', file: 'shared', default: 'openagent-api', cond: 'jwt', required: true }),
   field('auth', 'clientId', 'Client ID', { env: 'Authentication__ClientId', file: 'shared', default: 'openagent-chat', cond: 'jwt', required: true }),
   field('auth', 'enableKeycloak', '启用 Keycloak 登录', { env: 'Authentication__EnableKeycloak', file: 'shared', type: 'switch', default: true, cond: 'jwt' }),
-  field('auth', 'basicUsername', 'Basic 用户名', { env: 'Authentication__BasicUsername', file: 'shared', default: 'admin', cond: 'basic', required: true }),
   field('auth', 'basicTenantId', 'Basic 租户 ID', { env: 'Authentication__BasicTenantId', file: 'shared', default: 'development', cond: 'basic', required: true }),
   field('auth', 'basicPassword', 'Basic 密码', { env: 'Authentication__BasicPassword', file: 'shared', type: 'password', gen: true, cond: 'basic', required: true }),
   field('storage', 'fileAssetsEnabled', '启用文件资产', { env: 'FileAssets__Enabled', file: 'engine', type: 'switch', default: true }),
@@ -130,7 +129,6 @@ export function buildEnvs(values = {}) {
   }
   if (!/^[a-zA-Z0-9_.*:[\] -]+$/.test(form.serverName)) error('serverName', 'Server name 需为域名、IP 或空格分隔的名称');
   if (!/^\d+[kmg]?$/i.test(form.maxBodySize)) error('maxBodySize', '请求体上限需为数字及可选 k / m / g 单位');
-  if (form.authMode === 'Basic' && form.basicUsername.includes(':')) error('basicUsername', 'Basic 用户名不能含冒号');
   if (form.allowDevAnonymous && form.environment !== 'Development') error('allowDevAnonymous', '匿名访问仅适用于 Development');
   for (const key of ['authority', 'metadataAddress', 's3ServiceUrl', 'shareBaseUrl', 'engineEndpoint', 'otlpEndpoint', 'tracesEndpoint', 's3ProbeUrl', 'keycloakProbeUrl', 'allowedOrigin']) {
     const f = FIELDS.find(f => f.key === key);

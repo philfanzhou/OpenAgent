@@ -1,17 +1,11 @@
 name: openagent-app
 
-x-backend: &backend
-  networks: [openagent, infrastructure]
-  environment:
-    # Older preview bundles stored this Chat-only credential in the shared env_file.
-    OPENAGENT_CHAT_OIDC_CLIENT_SECRET: ""
-
 services:
   engine:
-    <<: *backend
+    networks: [openagent, infrastructure]
     image: ${OPENAGENT_OFFLINE_ENGINE:-ghcr.io/philfanzhou/openagent-engine:latest}
     env_file:
-      - ./.env
+      - ./backend.keys
       - ./engine/.env
     volumes:
       - engine-data-protection:/home/app/.aspnet/DataProtection-Keys
@@ -23,14 +17,14 @@ services:
       retries: 30
 
   router:
-    <<: *backend
+    networks: [openagent, infrastructure]
     image: ${OPENAGENT_OFFLINE_ROUTER:-ghcr.io/philfanzhou/openagent-router:latest}
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     tmpfs: [/tmp]
     env_file:
-      - ./.env
+      - ./backend.keys
       - ./router/.env
     depends_on:
       engine:

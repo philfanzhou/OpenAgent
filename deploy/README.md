@@ -5,6 +5,7 @@
 | 入口 | 内容 |
 |---|---|
 | [openagent/.env.example](openagent/.env.example) | 共享认证与 Engine / Router 共用运行配置 |
+| [openagent/backend.keys](openagent/backend.keys) | Engine / Router 共享变量名清单，无需填写 |
 | [openagent/engine/.env.example](openagent/engine/.env.example) | Engine 专用配置 |
 | [openagent/router/.env.example](openagent/router/.env.example) | Router 专用配置 |
 | [openagent/chat/.env.example](openagent/chat/.env.example) | Chat 公开地址 |

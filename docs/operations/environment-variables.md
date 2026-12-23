@@ -266,7 +266,7 @@ Redis 行为细节见 [Redis 集成](../integrations/redis-engine.md)。
 
 ## 6. Compose 部署配置
 
-应用的共享 `.env` 位于 `deploy/openagent/`；Engine / Router / Chat 专用配置在其子目录，Nginx 配置在 `deploy/nginx/`。
+应用的共享 `.env` 位于 `deploy/openagent/`，Engine 和 Router 只接收 [backend.keys](../../deploy/openagent/backend.keys) 列出的共享变量。Engine / Router / Chat 专用配置在其子目录，Nginx 配置在 `deploy/nginx/`。
 不再使用顶层 `.env` 或数据库/S3的 `OPENAGENT_*` 别名，各文件直接填写原生变量。
 项目和网络名称固定，可选项均注释；加载过程见 [部署指南](deployment.md)。
 
@@ -289,7 +289,6 @@ Redis 行为细节见 [Redis 集成](../integrations/redis-engine.md)。
 Chat 服务端从主 Compose 接收固定的 `OPENAGENT_CHAT_ROUTER_URL`，以及来自共享配置的认证模式、公开 Issuer 和客户端 ID。
 `OPENAGENT_CHAT_PUBLIC_ORIGIN` 用于校验浏览器来源。JwtBearer 模式的 `OPENAGENT_CHAT_OIDC_CLIENT_ID` 由 Compose 从 `Authentication__ClientId` 注入。
 主 Compose 与预览统一启用静默登录，标准部署无需填写 `OPENAGENT_CHAT_OIDC_*`。
-仅当身份提供方要求机密客户端或额外权限范围时，在 `chat/.env` 补充 `OPENAGENT_CHAT_OIDC_CLIENT_SECRET` 或 `OPENAGENT_CHAT_OIDC_SCOPES`。
 配置与升级步骤见[服务端 Chat](deployment.md#服务端-chat)。
 
 ## 8. 必填与缺失影响总览

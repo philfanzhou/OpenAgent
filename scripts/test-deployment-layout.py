@@ -1,6 +1,7 @@
 """Compose layout checks; OPENAGENT_TEST_NGINX=1 additionally runs isolated Docker checks."""
 import os
 from pathlib import Path
+import re
 import runpy
 import socket
 import ssl
@@ -45,6 +46,13 @@ class DeploymentLayoutTests(DeploymentFixture):
             online['services'][name]['image'] = image
         self.assertEqual(offline, online)
 
+    def test_backend_keys_match_shared_template_including_optional_entries(self):
+        shared = self.tmp / 'openagent'
+        keys = [line for line in (shared / 'backend.keys').read_text().splitlines()
+                if line and not line.startswith('#')]
+        example = re.findall(r'^(?:# )?([A-Za-z0-9_]+)=', (shared / '.env.example').read_text(), re.MULTILINE)
+        self.assertCountEqual(keys, example)
+
     def test_shared_configuration_and_secret_scoping(self):
         services = self.config('openagent')['services']
         engine, router = [services[name]['environment'] for name in ('engine', 'router')]
@@ -72,23 +80,22 @@ class DeploymentLayoutTests(DeploymentFixture):
 
     def test_runtime_overrides_remain_supported(self):
         with (self.tmp / 'openagent/.env').open('a') as stream:
-            stream.write('\nOpenTelemetry__OtlpEndpoint=http://collector:4317\nCors__AllowedOrigins__0=https://review.example\nAuthentication__Authority=https://sso.example/realms/openagent\nAuthentication__ClientId=custom\nOPENAGENT_CHAT_OIDC_CLIENT_SECRET=legacy-secret\n')
+            stream.write('\nOpenTelemetry__OtlpEndpoint=http://collector:4317\nCors__AllowedOrigins__0=https://review.example\nAuthentication__Authority=https://sso.example/realms/openagent\nAuthentication__ClientId=custom\nOPENAGENT_CHAT_LEGACY_TOKEN=legacy-secret\n')
         with (self.tmp / 'openagent/engine/.env').open('a') as stream:
             stream.write('\nOpenTelemetry__ServiceName=custom-engine\n')
         with (self.tmp / 'openagent/chat/.env').open('a') as stream:
-            stream.write('\nOPENAGENT_CHAT_OIDC_CLIENT_SECRET=private\nOPENAGENT_CHAT_OIDC_AUTO_LOGIN=false\n')
+            stream.write('\nOPENAGENT_CHAT_OIDC_AUTO_LOGIN=false\n')
         app = self.config('openagent')
         chat = app['services']['chat']['environment']
         self.assertEqual(chat['OPENAGENT_CHAT_OIDC_ISSUER'], 'https://sso.example/realms/openagent')
         self.assertEqual(chat['OPENAGENT_CHAT_OIDC_CLIENT_ID'], 'custom')
-        self.assertEqual(chat['OPENAGENT_CHAT_OIDC_CLIENT_SECRET'], 'private')
+        self.assertNotIn('OPENAGENT_CHAT_LEGACY_TOKEN', chat)
         # An obsolete toggle in an existing Chat env file must not disable the deployment default.
         self.assertEqual(chat['OPENAGENT_CHAT_OIDC_AUTO_LOGIN'], 'true')
         for name in ('engine', 'router'):
             env = app['services'][name]['environment']
             self.assertEqual(env['Authentication__ClientId'], chat['OPENAGENT_CHAT_OIDC_CLIENT_ID'])
-            self.assertEqual(env.get('OPENAGENT_CHAT_OIDC_CLIENT_SECRET', ''), '')
-            self.assertNotIn('OPENAGENT_CHAT_OIDC_AUTO_LOGIN', env)
+            self.assertFalse(any(key.startswith('OPENAGENT_CHAT_') for key in env))
             self.assertEqual(env['Cors__AllowedOrigins__0'], 'https://review.example')
             self.assertEqual(env['Authentication__Authority'], 'https://sso.example/realms/openagent')
             self.assertEqual(env['OpenTelemetry__OtlpEndpoint'], 'http://collector:4317')
