@@ -92,7 +92,7 @@ internal sealed class PiRuntime(PiOptions options, RuntimeToolBridge bridge, ILo
 
             RuntimeFilePreparation? files = await WorkspaceFiles.PrepareAsync(workspace, invocation, ct).ConfigureAwait(false);
             await using IAsyncDisposable? fileLease = files?.Lease;
-            ContentBlock[] prompt = AcpPrompt.Build(invocation.Messages, invocation.Tools, files, 2 * 1024 * 1024);
+            ContentBlock[] prompt = AcpPrompt.Build(invocation.Messages, invocation.Tools, files, 2 * 1024 * 1024, options.AllowedNativeTools.Length > 0);
 
             await using AcpPromptTurn turn = await session.StartPromptAsync(prompt, ct).ConfigureAwait(false);
             await using IAsyncEnumerator<SessionNotification> updates = session.ReadUpdatesAsync(ct).GetAsyncEnumerator();

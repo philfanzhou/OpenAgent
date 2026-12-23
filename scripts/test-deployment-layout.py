@@ -56,9 +56,12 @@ class DeploymentLayoutTests(DeploymentFixture):
         app = self.tmp / 'openagent'
         (app / 'chat/.env').write_text('OPENAGENT_CHAT_PUBLIC_ORIGIN=https://chat.example\n'
                                       'OPENAGENT_CHAT_OIDC_CLIENT_SECRET=dedicated-secret\n')
-        services = json.loads(subprocess.check_output([
-            REAL_DOCKER, 'compose', '--env-file', str(app / '.env'), '-f', str(app / 'docker-compose.yml'),
-            '-f', str(app / 'chat-server.compose.yml'), 'config', '--format', 'json'],
+        command = [REAL_DOCKER, 'compose', '--env-file', str(app / '.env'), '-f', str(app / 'docker-compose.yml'),
+                   '-f', str(app / 'chat-server.compose.yml'), 'config', '--format', 'json']
+        default = json.loads(subprocess.check_output(command, env=clean_environment(), text=True))['services']
+        self.assertEqual(default['chat']['image'], self.config('openagent')['services']['chat']['image'])
+        self.assertEqual(default['chat']['pull_policy'], 'never')
+        services = json.loads(subprocess.check_output(command,
             env={**clean_environment(), 'OPENAGENT_CHAT_SERVER_IMAGE': 'custom-chat:test'}, text=True))['services']
         self.assertEqual(services['chat']['image'], 'custom-chat:test')
         chat = services['chat']['environment']

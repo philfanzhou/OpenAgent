@@ -1,6 +1,6 @@
 services:
   chat:
-    image: ${OPENAGENT_CHAT_SERVER_IMAGE:?Set a preloaded server Chat image in deploy/openagent/.env}
+    image: ${OPENAGENT_CHAT_SERVER_IMAGE:-openagent-chat:latest}
     env_file:
       - ./chat/.env
     environment: !override
