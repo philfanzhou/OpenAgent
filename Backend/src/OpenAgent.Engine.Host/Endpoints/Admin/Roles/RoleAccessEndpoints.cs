@@ -164,6 +164,8 @@ internal static class RoleAccessEndpoints
             "The user or Agent was not found in this tenant.", context)),
         RoleAccessWriteResult.InvalidRole => TypedResults.Problem(AgentProblemDetails.Invalid(
             "Select a role belonging to this tenant.", context)),
+        RoleAccessWriteResult.LastAdministrator => TypedResults.Problem(statusCode: StatusCodes.Status409Conflict,
+            title: "LastAdministrator", detail: "每个租户至少保留一名管理员，请先为其他用户分配 Admin。"),
         _ => TypedResults.Problem(AgentProblemDetails.Conflict(
             "Role access changed concurrently. Refresh before saving again.", context))
     };

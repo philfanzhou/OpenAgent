@@ -292,7 +292,13 @@ public sealed partial class OpenCodeSseTests
         string? bearer = first.Server.Headers!.Single(header => header.Name == "Authorization").Value;
         string? otherBearer = second.Server.Headers!.Single(header => header.Name == "Authorization").Value;
         using HttpResponseMessage anonymous = await CallBridgeAsync(host.Client, first.Server.Url!, null);
-        using HttpResponseMessage wrongTurn = await CallBridgeAsync(host.Client, first.Server.Url!, second.Server.Headers![0].Value);
+        using HttpResponseMessage wrongTurn = await CallBridgeAsync(host.Client, first.Server.Url!, otherBearer);
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+        // Both leases share the endpoint. The second bearer has an empty tool catalog.
+        Assert.Equal(HttpStatusCode.OK, wrongTurn.StatusCode);
+        string denied = await wrongTurn.Content.ReadAsStringAsync();
+        Assert.Contains("Tool not found.", denied, StringComparison.Ordinal);
+        Assert.DoesNotContain("BRIDGE-OK", denied, StringComparison.Ordinal);
         using (HttpResponseMessage ok = await CallBridgeAsync(host.Client, first.Server.Url!, bearer))
         {
             Assert.Equal(HttpStatusCode.OK, ok.StatusCode);

@@ -7,14 +7,36 @@ internal static class ConfigurationRedactor
 {
     internal static AgentConfigEntity Redact(AgentConfigEntity entity)
     {
-        entity.Config.Mcp = RedactMcp(entity.Config.Mcp);
-        entity.Config.Rag.Instances = entity.Config.Rag.Instances
-            .Where(item => item.IsAvailableTo(entity.AgentId, entity.AgentId))
+        // Redacting the response must never modify the repository's configuration.
+        var config = entity.Config;
+        var visible = config.Rag.Instances.Where(item => item.IsAvailableTo(entity.AgentId, entity.AgentId))
             .Select(RedactRag).ToList();
-        foreach (var item in entity.Config.Rag.Instances.Where(item => item.AgentIds is { Count: > 0 }))
+        foreach (var item in visible.Where(item => item.AgentIds is { Count: > 0 }))
             item.AgentIds = [entity.AgentId];
-        entity.Config.OpenCode = RedactOpenCode(entity.Config.OpenCode);
-        return entity;
+        return new AgentConfigEntity
+        {
+            AgentId = entity.AgentId,
+            TenantId = entity.TenantId,
+            Name = entity.Name,
+            Description = entity.Description,
+            Status = entity.Status,
+            CurrentVersion = entity.CurrentVersion,
+            Config = new AgentConfig
+            {
+                TenantId = config.TenantId,
+                Instructions = config.Instructions,
+                ContextPolicy = config.ContextPolicy,
+                Skills = config.Skills,
+                Mcp = RedactMcp(config.Mcp),
+                OpenCode = RedactOpenCode(config.OpenCode),
+                Rag = new RagConfig
+                {
+                    Enabled = config.Rag.Enabled,
+                    EnabledRagInstanceIds = config.Rag.EnabledRagInstanceIds,
+                    Instances = visible
+                }
+            }
+        };
     }
 
     internal static OpenCodeConfig RedactOpenCode(OpenCodeConfig config)
@@ -50,6 +72,7 @@ internal static class ConfigurationRedactor
         Url = server.Url,
         Type = server.Type,
         TokenHeader = server.TokenHeader,
+        DisabledTools = [.. server.DisabledTools],
         ProtocolVersion = server.ProtocolVersion,
         AgentIds = server.AgentIds == null ? null : [.. server.AgentIds],
         IsClassified = server.IsClassified

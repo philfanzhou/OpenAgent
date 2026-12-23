@@ -10,8 +10,13 @@ public sealed class LegacyBindings
 {
     public static async Task<LegacyBindings> LoadAsync(IAgentConfigRepository agents, string tenantId, CancellationToken cancellationToken)
     {
+        return FromAgents(await agents.ListAsync(tenantId, cancellationToken).ConfigureAwait(false));
+    }
+
+    public static LegacyBindings FromAgents(IEnumerable<AgentConfigEntity> sources)
+    {
         LegacyBindings bindings = new();
-        foreach (AgentConfigEntity entity in await agents.ListAsync(tenantId, cancellationToken).ConfigureAwait(false))
+        foreach (AgentConfigEntity entity in sources)
         {
             if (string.IsNullOrWhiteSpace(entity.AgentId))
             {

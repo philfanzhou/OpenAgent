@@ -42,7 +42,7 @@ harness（OpenCode）原生连接外部 MCP server
 - 合并规则：最终归属 =（请求 ∩ 有权限的 Agent）∪（已有 ∩ 无权限的 Agent）。用户只能增删自己有权限的 Agent；请求里出现不存在或无权限的 Agent 时返回 400，不会静默丢弃。若仍有无权管理的绑定，设为通用返回 403 并保留原绑定。
 - 写入即归类：任一归属写入把 `isClassified` 置为 `true`，之后解除归属不会再回落到 Agent 的旧 `EnabledServerIds` 列表。
 - 可见性：归属的 Agent 全部无权限时，server 不出现在列表里，按 ID 读取、保存、改归属和删除都返回 404。有权限 Agent 集合的计算与生效环境见[权限评估](../modules/security.md#管理端按-agent-权限过滤)。
-- Skill 目录使用同一套规则：`GET /api/v1/admin/skills`、`PUT /skills/{skillId}/agents`、`DELETE /skills/{skillId}`。`POST /skills/packages` 可带表单字段 `agentId`，上传的 Skill 追加归属该 Agent；不带时新 Skill 为通用，重新上传沿用原有归属。`POST /skills/{agentId}/packages` 与 `DELETE /skills/{agentId}/{skillId}` 现在等价于“上传到目录并归属该 Agent”与“解除该 Agent 的归属”，不再写 Agent 配置里的内联实例。
+- Skill 目录使用同一套规则：`GET /api/v1/admin/skills`、`PUT /skills/{skillId}/agents`、`DELETE /skills/{skillId}`。`POST /skills/packages` 可带表单字段 `agentId`，上传的 Skill 追加归属该 Agent；不带时新 Skill 为通用，重新上传沿用原有归属。`POST /skills/{agentId}/packages` 上传到目录并归属该 Agent。`DELETE /skills/{agentId}/{skillId}` 可删除存量内嵌实例，或移除目录 Skill 的一项归属。移除最后一个可见归属会返回 409，需通过 `PUT /skills/{skillId}/agents` 显式恢复通用。
 - 工具管理端点（`/mcp/{id}/tools`）沿用同一套可见性与归属规则：server 不可见返回 404，受影响的 Agent 与试用资格按归属计算，见 [MCP 工具管理](#mcp-工具管理)。
 
 ## 名称规则

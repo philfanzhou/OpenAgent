@@ -98,6 +98,7 @@ public sealed class AgentRuntimeResolverTests
         AgentRuntimeProfile result = await resolver.ResolveAsync(
             "agent-1", string.Empty, User(), CancellationToken.None);
 
+        Assert.Equal("profile-1", result.LlmProfileId);
         Assert.Equal("profile-1", result.Model.Provider);
         Assert.Equal("model-1", result.Model.ModelId);
         Assert.Equal("test-key", result.Model.ApiKey);

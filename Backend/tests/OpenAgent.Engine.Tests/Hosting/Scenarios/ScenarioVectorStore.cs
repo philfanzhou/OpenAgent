@@ -94,7 +94,7 @@ internal sealed class ScenarioVectorStore : IAsyncDisposable
                             score = 1d / (index + 2),
                             payload = new { content = item.Content, tenant_id = item.TenantId }
                         })
-                        .Take(limit)
+                        .Take(limit).ToArray()
                 });
             }
         });
@@ -133,7 +133,7 @@ internal sealed class ScenarioVectorStore : IAsyncDisposable
                     {
                         chunks = store._flow.Where(item => item.Dataset == dataset)
                             .Select(item => new { id = Guid.NewGuid().ToString("N"), content = item.Content, similarity = 0.97 })
-                            .Take(topK)
+                            .Take(topK).ToArray()
                     }
                 });
             }

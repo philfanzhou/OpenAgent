@@ -71,6 +71,32 @@ public partial class ConfigurationEndpointTests
     }
 
     [Fact]
+    public async Task InlineMcp_RoundTripPreservesSecretsAndDisabledToolsWithoutRedirectingThem()
+    {
+        await using OwnershipHost host = await OwnershipHost.StartAsync();
+        host.Agents.Seed("tenant-a", "alpha", config => config.Mcp.Servers.Add(new()
+        {
+            Name = "srv", Url = "https://example.test/mcp", TokenHeader = "Authorization",
+            Token = "v1.fake", DisabledTools = ["hidden"]
+        }));
+        const string url = "/api/v1/admin/agents/alpha";
+        var entity = await host.Client.GetFromJsonAsync<AgentConfigEntity>(url);
+        var server = Assert.Single(entity!.Config.Mcp.Servers);
+        Assert.Null(server.Token);
+        Assert.Equal("Authorization", server.TokenHeader);
+        Assert.Equal(new[] { "hidden" }, server.DisabledTools);
+        server.DisabledTools = [];
+        using var saved = await host.Client.PutAsJsonAsync(url + "/config", entity);
+        saved.EnsureSuccessStatusCode();
+        var stored = Assert.Single((await host.Agents.GetAsync("tenant-a", "alpha"))!.Config.Mcp.Servers);
+        Assert.Equal("v1.fake", stored.Token);
+        Assert.Equal(new[] { "hidden" }, stored.DisabledTools);
+        server.Url = "https://different.test/mcp";
+        using var rejected = await host.Client.PutAsJsonAsync(url + "/config", entity);
+        Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+    }
+
+    [Fact]
     public async Task AgentRoutes_PersistDefaultModelAndHideRestrictedAgents()
     {
         await using OwnershipHost host = await OwnershipHost.StartAsync();
@@ -140,6 +166,11 @@ public partial class ConfigurationEndpointTests
         using HttpResponseMessage generic = await host.UploadSkillAsync("generic.zip");
         generic.EnsureSuccessStatusCode();
         Assert.Equal([], (await generic.Content.ReadFromJsonAsync<SkillUploadResponse>())!.Skill!.AgentIds);
+
+        using var detach = await host.Client.DeleteAsync("/api/v1/admin/skills/agent-a/lookup");
+        Assert.Equal(HttpStatusCode.Conflict, detach.StatusCode);
+        var unchanged = await host.Client.GetFromJsonAsync<SkillInstanceConfig[]>("/api/v1/admin/skills");
+        Assert.Equal(["agent-a"], unchanged!.Single(item => item.Id == "lookup").AgentIds);
 
         using HttpResponseMessage unassigned = await host.Client.PutAsJsonAsync("/api/v1/admin/skills/lookup/agents",
             new { agentIds = (string[]?)null });

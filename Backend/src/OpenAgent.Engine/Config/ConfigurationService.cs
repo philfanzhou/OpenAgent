@@ -60,6 +60,7 @@ public sealed class ConfigurationService : IAgentConfigProvider, ILlmConfigProvi
         // 使用当前目录重新计算授权，不能从目标 Agent 的缓存复用已撤销的外部授权。
         var sources = await _agents.ListAsync(tenantId, cancellationToken).ConfigureAwait(false);
         entity.Config.Rag = BuildRagView(agentId, entity.Config.Rag, sources);
+        entity.Config.TurnBindings = LegacyBindings.FromAgents(sources);
         await ResolveAgentSecretsAsync(entity, cancellationToken).ConfigureAwait(false);
         return entity.Config;
     }

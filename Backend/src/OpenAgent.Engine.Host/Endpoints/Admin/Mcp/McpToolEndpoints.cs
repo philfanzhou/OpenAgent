@@ -155,9 +155,18 @@ internal static class McpToolEndpoints
         if (next == ToolApprovalState.Denied) return Results.NoContent();
 
         var invocation = new McpConnectionDiagnostic.ToolInvocation(server, trial.Name, trial.Arguments);
-        var result = await McpConnectionDiagnostic.TestAsync(new(server.Url), server.Type, server.ProtocolVersion, ct, invocation,
-            await CredentialAsync(context, server, ct).ConfigureAwait(false))
-            .ConfigureAwait(false);
+        McpConnectionTestResult result;
+        try
+        {
+            result = await McpConnectionDiagnostic.TestAsync(new(server.Url), server.Type, server.ProtocolVersion, ct,
+                invocation, await CredentialAsync(context, server, ct).ConfigureAwait(false)).ConfigureAwait(false);
+        }
+        catch
+        {
+            await approvals.MarkExecutionAsync(tenant, record.ApprovalId, ToolApprovalExecutionState.Failed,
+                "MCP trial interrupted.", CancellationToken.None).ConfigureAwait(false);
+            throw;
+        }
         await approvals.MarkExecutionAsync(tenant, record.ApprovalId, result.Success
             ? ToolApprovalExecutionState.Executed : ToolApprovalExecutionState.Failed, result.Error, CancellationToken.None).ConfigureAwait(false);
         // No untrusted output or upstream exception text crosses the endpoint.

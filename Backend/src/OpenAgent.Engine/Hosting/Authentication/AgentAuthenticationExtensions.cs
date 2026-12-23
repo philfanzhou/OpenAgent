@@ -31,6 +31,10 @@ internal static class AgentAuthenticationExtensions
                         && !string.IsNullOrWhiteSpace(value.Audience)),
                 "JWT Bearer authentication requires Authority and Audience.")
             .Validate(
+                value => value.Mode != AgentAuthenticationMode.JwtBearer || string.IsNullOrWhiteSpace(boundary.DirectTenant)
+                    || !string.IsNullOrWhiteSpace(value.ClientId),
+                "JWT direct tenant access requires Authentication:ClientId.")
+            .Validate(
                 value => value.ClockSkewSeconds is >= 0 and <= 300,
                 "Authentication ClockSkewSeconds must be between 0 and 300.")
             .Validate(

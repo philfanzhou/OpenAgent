@@ -21,6 +21,19 @@ internal sealed class InMemoryMcpConfigRepository : IMcpConfigRepository
             .OrderBy(server => server.Name, StringComparer.Ordinal)
             .ToArray());
 
+    public Task<bool> SetToolAsync(string tenantId, McpServerConfig expected, string name, bool enabled, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!_servers.TryGetValue((tenantId, expected.Name), out var server) || server.Url != expected.Url
+            || server.Type != expected.Type || server.ProtocolVersion != expected.ProtocolVersion)
+            return Task.FromResult(false);
+        HashSet<string> disabled = new(server.DisabledTools, StringComparer.Ordinal);
+        if (enabled) disabled.Remove(name);
+        else disabled.Add(name);
+        server.DisabledTools = disabled.Order(StringComparer.Ordinal).ToArray();
+        return Task.FromResult(true);
+    }
+
     public Task SaveAsync(string tenantId, McpServerConfig server, CancellationToken cancellationToken = default)
     {
         server.TenantId = tenantId;

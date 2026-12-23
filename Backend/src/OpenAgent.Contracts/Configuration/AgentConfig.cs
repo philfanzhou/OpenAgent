@@ -17,6 +17,10 @@ public class AgentConfig
     public SkillsConfig Skills { get; set; } = new();
     public ContextPolicy? ContextPolicy { get; set; }
 
+    // Reuse the current tenant directory only within this execution. Never persist an authorization snapshot.
+    [JsonIgnore]
+    public LegacyBindings? TurnBindings { get; set; }
+
     /// <summary>
     /// OpenCode 运行时的 Agent 级配置。Model 内嵌连接信息（endpoint/key/modelId），
     /// API 响应必须脱敏 ApiKey；为空时模型仍按请求的 llmProfileId 解析。
@@ -117,7 +121,7 @@ public class McpServerConfig
         IAgentSecretResolver? secrets, string tenant, CancellationToken ct)
     {
         if (TokenHeader == null) return null;
-        if (secrets == null || Token == null || !Token.StartsWith("v1.", StringComparison.Ordinal))
+        if (string.IsNullOrWhiteSpace(tenant) || secrets == null || Token == null || !Token.StartsWith("v1.", StringComparison.Ordinal))
             throw new InvalidOperationException("MCP Token 不可用，请重新配置。");
         string? value = await secrets.ResolveAsync(tenant, Token, ct).ConfigureAwait(false);
         return new McpCredential(TokenHeader, value ?? throw new InvalidOperationException("MCP Token 无法读取，请重新配置。"));

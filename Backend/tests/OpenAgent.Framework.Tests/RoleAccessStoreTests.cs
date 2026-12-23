@@ -30,7 +30,7 @@ public sealed class RoleAccessStoreTests
         Assert.Equal(admin, await database.Store.GetAssignedRoleAsync(tenant, owner));
         Assert.Null(await database.Store.GetAssignedRoleAsync(tenant, first));
         Assert.Null(await database.Store.GetAssignedRoleAsync(database.NewTenant(), owner));
-        Assert.Equal(RoleAccessWriteResult.Conflict,
+        Assert.Equal(RoleAccessWriteResult.LastAdministrator,
             await database.Store.SetUserRoleAsync(tenant, original.Id, null, original.Revision));
         Assert.Equal(RoleAccessWriteResult.Saved,
             await database.Store.SetUserRoleAsync(tenant, next.Id, admin.Id, next.Revision));

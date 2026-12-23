@@ -64,6 +64,7 @@ internal sealed class RuntimePreparation(
         files.Set(turn);
         PlatformChatHistory history = conversations.Create(turn, profile.Model.ModelId, input, attachments, profile.Model.Modality == ModelModality.Multimodal, writer?.TurnId);
         history.ModelReference = reference;
+        history.LlmProfileId = profile.LlmProfileId;
         RuntimePreparationScope scope = new(history, logger) { TurnWriter = writer };
         // 历史加载、平台工具发现与各 feature 工厂互不依赖（EF 仓储均按调用创建独立
         // DbContext），并行执行消除串行等待；结果仍按注册顺序合并，保持顺序与串行一致。

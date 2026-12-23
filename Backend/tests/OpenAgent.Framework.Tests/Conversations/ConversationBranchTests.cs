@@ -177,6 +177,34 @@ public sealed class ConversationBranchTests
     }
 
     [Fact]
+    public async Task RetryingDeletedBranchReportsConflict()
+    {
+        await Seed();
+        var request = new BranchRequest("m5", "branch", Guid.NewGuid());
+        var branch = await Branches().CreateAsync("tenant", "source", request);
+        await using var db = factory.CreateDbContext();
+        var row = await db.Conversations.SingleAsync(c => c.ConversationId == branch.ConversationId);
+        row.IsDeletedByUser = true;
+        await db.SaveChangesAsync();
+        Assert.Equal("request_conflict", (await Branches().CreateAsync("tenant", "source", request)).Error);
+    }
+
+    [Theory]
+    [InlineData(ConversationStatus.Completed)]
+    [InlineData(ConversationStatus.Failed)]
+    [InlineData(ConversationStatus.Cancelled)]
+    public async Task SettledAnchorSurvivesStoppedTurnButNotUnknownEffects(ConversationStatus status)
+    {
+        await Seed(status);
+        var branch = Branches(receipts: new Receipts("interrupted", "completed"));
+        var request = new BranchRequest("m4", "edit", Guid.NewGuid());
+        Assert.True((await branch.CreateAsync("tenant", "source", request)).Created);
+        var uncertain = Branches(receipts: new Receipts("interrupted", "unknown"));
+        Assert.Equal("unconfirmed", (await uncertain.CreateAsync("tenant", "source",
+            new("m4", "edit", Guid.NewGuid()))).Error);
+    }
+
+    [Fact]
     public async Task RunningConversationCannotBranch()
     {
         await Seed(ConversationStatus.Running);

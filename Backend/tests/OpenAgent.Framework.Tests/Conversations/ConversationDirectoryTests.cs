@@ -35,6 +35,24 @@ public sealed class ConversationDirectoryTests
     };
 
     [Fact]
+    public async Task Directory_RecoversStaleRunningRowsAndHidesWrongPartitions()
+    {
+        await using var db = factory.CreateDbContext();
+        var stale = Row("old");
+        stale.Status = (int)ConversationStatus.Running;
+        stale.UpdatedAt = DateTimeOffset.UtcNow.AddHours(-27);
+        var foreign = Row("foreign");
+        db.Conversations.AddRange(stale, foreign);
+        db.Entry(foreign).Property(item => item.PartitionId).CurrentValue = "different";
+        await db.SaveChangesAsync();
+        await Directory.ChangeAsync("tenant", "old", new(["old"], Favorite: true), default);
+        var page = await Directory.PageAsync("tenant", null, false, false, null, 10, default);
+        var result = Assert.Single(page.Items);
+        Assert.True(result.Favorite);
+        Assert.Equal(ConversationStatus.Failed, result.Status);
+    }
+
+    [Fact]
     public async Task Directory_PagesTiesAndFindsOldMessagesWithoutDuplicates()
     {
         await using var db = factory.CreateDbContext();

@@ -314,7 +314,7 @@ internal static class SkillManagementEndpoints
         }
     }
 
-    // 解除 Agent 对目录 Skill 的归属（最后一个归属时变为未归类）；存量内嵌实例仍走原有删除路径。
+    // 解除 Agent 对目录 Skill 的归属（最后一个归属需通过归属接口显式恢复通用）；存量内嵌实例仍走原有删除路径。
     private static async Task<Results<NoContent, ProblemHttpResult>> DeleteAgentSkillAsync(
         [FromServices] ISkillPackageManagementService packages,
         [FromServices] ResourceOwnership ownership,
@@ -334,9 +334,14 @@ internal static class SkillManagementEndpoints
                 .ConfigureAwait(false);
             if (skill != null)
             {
-                List<string> remaining = skill.AgentIds?.Where(id => id != agentId).ToList() ?? [];
+                if (skill.AgentIds == null || !skill.AgentIds.Contains(agentId))
+                    return SkillNotFound(context, skillId);
+                List<string> remaining = skill.AgentIds.Where(id => id != agentId).ToList();
+                if (remaining.Count == 0)
+                    return TypedResults.Problem(AgentProblemDetails.Conflict(
+                        "删除最后一个归属会将 Skill 设为通用。请在归属设置中明确调整可用范围。", context));
                 SkillInstanceConfig? updated = await ownership.SetSkillAgentsAsync(
-                    tenantId, skillId, remaining.Count == 0 ? null : remaining, scope, cancellationToken).ConfigureAwait(false);
+                    tenantId, skillId, remaining, scope, cancellationToken).ConfigureAwait(false);
                 return updated == null
                     ? SkillNotFound(context, skillId)
                     : TypedResults.NoContent();

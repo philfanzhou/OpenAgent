@@ -32,7 +32,8 @@ public enum RoleAccessWriteResult
     Saved,
     InvalidRole,
     NotFound,
-    Conflict
+    Conflict,
+    LastAdministrator
 }
 
 public interface IRoleAccessStore

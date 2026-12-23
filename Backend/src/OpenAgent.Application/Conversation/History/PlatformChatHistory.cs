@@ -178,7 +178,7 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
         {
             return null;
         }
-        _title = title.Trim();
+        _title = _store.TruncateTitle(title.Trim());
         return _title;
     }
 
@@ -195,7 +195,9 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
         }
         try
         {
-            await _store.UpdateTitleAsync(_conversation, _lockHandle, title, CancellationToken.None).ConfigureAwait(false);
+            if (!await _store.UpdateTitleAsync(_conversation, _lockHandle, title, CancellationToken.None).ConfigureAwait(false))
+                _logger.LogWarning("Conversation title update skipped for '{ConversationId}'. TraceId={TraceId}",
+                    _conversation.ConversationId, _conversation.TraceId);
         }
         catch (Exception error)
         {
@@ -344,6 +346,7 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
                 Reasoning = reasoning.Length > 0 ? reasoning : null,
                 Error = error,
                 LlmProfileId = LlmProfileId,
+                ContextWindow = ContextWindow,
                 Extensions = RuntimeMetadata
             },
             modelId: _modelId);

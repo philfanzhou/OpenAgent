@@ -56,7 +56,7 @@ internal sealed class AgentSkillsProviderFactory(
         IReadOnlyList<SkillInstanceConfig> instances = await ResolveInstancesAsync(
             agentId,
             config.Skills,
-            catalog, agents,
+            catalog, agents, config.TenantId == user.TenantId ? config.TurnBindings : null,
             user.TenantId,
             cancellationToken).ConfigureAwait(false);
         foreach (SkillInstanceConfig instance in instances.Where(IsEnabledObjectPackage))
@@ -166,7 +166,7 @@ internal sealed class AgentSkillsProviderFactory(
     private static async Task<IReadOnlyList<SkillInstanceConfig>> ResolveInstancesAsync(
         string agentId,
         SkillsConfig config,
-        ISkillCatalog catalog, IAgentConfigRepository? agents,
+        ISkillCatalog catalog, IAgentConfigRepository? agents, LegacyBindings? legacy,
         string? tenantId,
         CancellationToken cancellationToken)
     {
@@ -178,8 +178,8 @@ internal sealed class AgentSkillsProviderFactory(
         var resolved = new List<SkillInstanceConfig>();
         HashSet<string> seen = new(StringComparer.OrdinalIgnoreCase);
         var entries = await catalog.ListAsync(tenantId, cancellationToken).ConfigureAwait(false);
-        LegacyBindings? legacy = agents != null && entries.Any(s => s.AgentIds == null && s.IsClassified != true)
-            ? await LegacyBindings.LoadAsync(agents, tenantId, cancellationToken).ConfigureAwait(false) : null;
+        if (legacy == null && agents != null && entries.Any(s => s.AgentIds == null && s.IsClassified != true))
+            legacy = await LegacyBindings.LoadAsync(agents, tenantId, cancellationToken).ConfigureAwait(false);
         foreach (SkillInstanceConfig skill in entries)
         {
             if (!string.Equals(skill.TenantId, tenantId, StringComparison.Ordinal)

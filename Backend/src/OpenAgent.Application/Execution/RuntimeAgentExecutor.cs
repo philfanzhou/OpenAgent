@@ -157,7 +157,7 @@ public sealed class RuntimeAgentExecutor
         using AdmissionTicket ticket = _admission.Enter(turn.TenantId, cancellationToken, turn.UserId);
         if (ticket.WasQueued)
         {
-            yield return new AgentStreamEvent { Type = AgentStreamEventType.ExecutionStatus, Status = "queued" };
+            yield return new AgentStreamEvent { Type = AgentStreamEventType.ExecutionStatus, Status = "queued", ResolvedAgentId = agentId };
         }
         await ticket.Ready.Task.ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
@@ -167,7 +167,7 @@ public sealed class RuntimeAgentExecutor
         using IConversationTurnWriter? writer = await _preparation.BeginTurnAsync(turn, request.TurnId, request.Query, deadline.Token).ConfigureAwait(false);
         yield return new AgentStreamEvent
         {
-            Type = AgentStreamEventType.ExecutionStatus, Status = "started",
+            Type = AgentStreamEventType.ExecutionStatus, Status = "started", ResolvedAgentId = agentId,
             QueueMilliseconds = RecordQueueTime(ticket, writer)
         };
         Exception Normalize(Exception error) => error is OperationCanceledException && deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested
@@ -193,15 +193,26 @@ public sealed class RuntimeAgentExecutor
             AgentStreamEvent item = admitted.Current;
             TurnStep? step = item.Type is AgentStreamEventType.ToolCall or AgentStreamEventType.ToolResult
                 or AgentStreamEventType.ApprovalRequested or AgentStreamEventType.ApprovalResolved or AgentStreamEventType.PlanUpdated
-                ? writer?.Observe(item) : null;
+                ? ObserveProgress(writer, item) : null;
             yield return step == null ? item : item with { Step = step };
         }
     }
 
-    private static long RecordQueueTime(AdmissionTicket ticket, IConversationTurnWriter? writer)
+    // Progress is advisory. Operation reservations and completions still require durable writes.
+    private TurnStep? ObserveProgress(IConversationTurnWriter? writer, AgentStreamEvent item)
+    {
+        try { return writer?.Observe(item); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        {
+            _auditWarning.ReportProgressFailure(error.GetType().Name);
+            return null;
+        }
+    }
+
+    private long RecordQueueTime(AdmissionTicket ticket, IConversationTurnWriter? writer)
     {
         long elapsed = (long)Stopwatch.GetElapsedTime(ticket.EnqueuedAt, ticket.StartedAt).TotalMilliseconds;
-        writer?.Observe(new() { Type = AgentStreamEventType.ExecutionStatus, QueueMilliseconds = elapsed });
+        ObserveProgress(writer, new() { Type = AgentStreamEventType.ExecutionStatus, QueueMilliseconds = elapsed });
         return elapsed;
     }
 
@@ -237,7 +248,7 @@ public sealed class RuntimeAgentExecutor
         await using RuntimePreparationScope scope = await _preparation.CreateAsync(
             profile, turn, user, request.Query, attachments.Files, normalizeFailure, writer, cancellationToken,
             request.ScopeId == null ? null : request.ExternalContext).ConfigureAwait(false);
-        scope.LlmProfileId = request.LlmProfileId ?? string.Empty;
+        scope.LlmProfileId = profile.LlmProfileId ?? request.LlmProfileId ?? string.Empty;
         // 驱动事件与平台侧审批事件（scope.TurnEvents）合并：工具挂起等待审批时
         // 驱动流暂停，approval_request/resolved 仍需及时进入 SSE 流。
         IAsyncEnumerator<AgentStreamEvent> events = TurnEventMerge.MergeAsync(

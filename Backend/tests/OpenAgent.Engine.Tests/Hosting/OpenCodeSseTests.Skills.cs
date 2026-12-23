@@ -70,7 +70,8 @@ public sealed partial class OpenCodeSseTests
         AssertCompleted(result, host);
         Assert.Equal(ScenarioSkills.ReportSkill, published.Name);
         Assert.Equal("directory", published.PackageFormat);
-        Assert.Equal(3, published.ResourceCount is 0 ? 3 : published.ResourceCount);
+        // Scripts and templates are not files under resources/.
+        Assert.Equal(0, published.ResourceCount);
         Assert.Contains(ScenarioSkills.ReportSkill, raw, StringComparison.Ordinal);
         Assert.Contains("read_skill_file", raw, StringComparison.Ordinal);
         // 原生 skill 工具读到的是物化进工作区的 SKILL.md；平台工具读到的附属脚本与上传字节完全一致。

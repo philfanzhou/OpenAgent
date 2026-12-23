@@ -229,7 +229,7 @@ internal sealed class ConversationSessionStore
     /// 写入运行时生成的会话标题。与 SaveAsync 不同，它不推进乐观锁版本：
     /// 标题不是模型历史，递增 Version 会让本轮刚产出的历史检查点失效。
     /// </summary>
-    internal async Task UpdateTitleAsync(
+    internal async Task<bool> UpdateTitleAsync(
         ConversationContext context,
         IConversationLockHandle? lockHandle,
         string title,
@@ -237,10 +237,10 @@ internal sealed class ConversationSessionStore
     {
         if (!context.IsValid)
         {
-            return;
+            return false;
         }
         EnsureLockHeld(context, lockHandle);
-        await _store.UpdateTitleAsync(
+        return await _store.UpdateTitleAsync(
             context.TenantId!,
             context.ConversationId!,
             title,
@@ -291,12 +291,20 @@ internal sealed class ConversationSessionStore
         ModelId = modelId
     };
 
+    internal string? TruncateTitle(string? title)
+    {
+        if (string.IsNullOrEmpty(title)) return null;
+        int limit = Math.Clamp(_options.TitleTruncateLength, 1, 512);
+        if (title.Length <= limit) return title;
+        if (char.IsHighSurrogate(title[limit - 1])) limit--;
+        return limit == 0 ? null : title[..limit];
+    }
+
     private ConversationRecord CreateRecord(
         ConversationContext context,
         string resolvedAgentId,
         string input)
     {
-        int titleLength = _options.TitleTruncateLength;
         return new ConversationRecord
         {
             ConversationId = context.ConversationId!,
@@ -308,9 +316,7 @@ internal sealed class ConversationSessionStore
             Status = ConversationStatus.Running,
             Version = 1,
             MessageCount = 0,
-            Title = string.IsNullOrEmpty(input)
-                ? null
-                : input.Length <= titleLength ? input : input[..titleLength],
+            Title = TruncateTitle(input),
             Messages = []
         };
     }

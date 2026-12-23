@@ -80,8 +80,19 @@ internal static class AgentConfigurationEndpoints
         if (!string.IsNullOrWhiteSpace(entity.TenantId)
             && !string.Equals(entity.TenantId, tenantId, StringComparison.Ordinal))
             return AgentAccess.Forbidden(context);
-        if (entity.Config.Mcp.Servers.Any(item => item.Token != null || item.TokenHeader != null))
-            return TypedResults.Problem(AgentProblemDetails.Invalid("请在 MCP 配置中管理 Token。", context));
+        // Inline credentials must never be introduced or redirected by an Agent edit.
+        foreach (var server in entity.Config.Mcp.Servers)
+        {
+            var stored = existing?.Config.Mcp.Servers.FirstOrDefault(item => item.Name == server.Name);
+            if (server.Token != null || server.TokenHeader != stored?.TokenHeader
+                || ((stored?.Token != null || server.TokenHeader != null) && (stored?.Url != server.Url || stored?.Type != server.Type)))
+                return TypedResults.Problem(AgentProblemDetails.Invalid("请在 MCP 配置中管理 Token。", context));
+            if (stored != null)
+            {
+                server.Token = stored.Token;
+                server.DisabledTools = stored.DisabledTools;
+            }
+        }
         entity.TenantId = tenantId;
         entity.Config.TenantId = tenantId;
         // OpenCode 内嵌模型的密钥在响应中已脱敏：保存时空值/掩码不覆盖已存密钥。
