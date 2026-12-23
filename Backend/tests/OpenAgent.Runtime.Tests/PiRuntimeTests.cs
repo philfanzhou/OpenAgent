@@ -65,6 +65,8 @@ public sealed class PiRuntimeTests
                 message => message.GetProperty("role").GetString() == "system").GetProperty("content").GetString()!;
             Assert.Contains("running inside pi", system);
             Assert.Contains("Platform agent instructions", system);
+            Assert.DoesNotContain("<docs>", system);
+            Assert.Contains("tool_search", system);
             string[] tools = ToolNames(request);
             Assert.Contains("tool_search", tools);
             Assert.DoesNotContain(tools, name => name is "read" or "bash" or "edit" or "write");
@@ -131,6 +133,8 @@ public sealed class PiRuntimeTests
             string system = Assert.Single(request.GetProperty("messages").EnumerateArray(),
                 message => message.GetProperty("role").GetString() == "system").GetProperty("content").GetString()!;
             Assert.DoesNotContain("tool_search", system);
+            Assert.DoesNotContain("<docs>", system);
+            Assert.Contains("Platform agent instructions", system);
             started.TrySetResult();
             try { await Task.Delay(Timeout.InfiniteTimeSpan, context.RequestAborted); }
             finally { stopped.TrySetResult(); }
