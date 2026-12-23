@@ -3,6 +3,7 @@ export const FILES = [
   { id: 'shared', path: 'deploy/openagent/.env', label: '共享配置', description: 'Engine / Router 共用 · Redis、认证与遥测' },
   { id: 'engine', path: 'deploy/openagent/engine/.env', label: 'Engine', description: '数据库、文件存储与服务发现' },
   { id: 'router', path: 'deploy/openagent/router/.env', label: 'Router', description: 'Engine 路由与意图识别' },
+  { id: 'chat', path: 'deploy/openagent/chat/.env', label: 'Chat', description: '服务端会话 · 公开地址与登录客户端' },
   { id: 'nginx', path: 'deploy/nginx/.env', label: 'Nginx', description: '入口端口、证书与维护页目录' },
 ];
 export const GROUP_DEFS = [
@@ -25,7 +26,7 @@ export const FIELDS = [
   field('redis', 'redisHost', '主机', { default: 'redis', required: true }),
   field('redis', 'redisPort', '端口', { type: 'port', default: 6379, required: true }),
   field('redis', 'redisUser', 'ACL 用户名', { help: '可选；无 ACL 认证时留空。' }),
-  field('redis', 'redisPassword', '密码', { type: 'password', help: '内建 Redis 无密码，留空即可。' }),
+  field('redis', 'redisPassword', '密码', { type: 'password', help: '内建 Redis 需填写部署时设置的密码。' }),
   field('redis', 'redisDatabase', '数据库编号', { type: 'number', min: 0, default: 0 }),
   field('redis', 'redisTls', '启用 TLS', { type: 'switch' }),
   field('auth', 'authMode', '认证模式', { env: 'Authentication__Mode', file: 'shared', type: 'select', options: ['JwtBearer', 'Basic'], default: 'JwtBearer', required: true }),
@@ -47,6 +48,7 @@ export const FIELDS = [
   field('storage', 'shareBaseUrl', '分享链接公开地址', { env: 'FileAssets__Share__PublicBaseUrl', file: 'engine', cond: 'storage', wide: true }),
   field('nginx', 'serverName', 'Server name', { env: 'OPENAGENT_NGINX_SERVER_NAME', file: 'nginx', default: 'localhost', required: true }),
   field('nginx', 'chatPort', 'Chat 端口', { env: 'OPENAGENT_CHAT_PORT', file: 'nginx', type: 'port', default: 8081, required: true }),
+  field('nginx', 'chatOrigin', 'Chat 公开地址', { help: '留空时使用首个域名和 Chat 端口。外层代理或通配域名请填写完整 HTTPS 源。', wide: true }),
   field('nginx', 'routerPort', 'Router 端口', { env: 'OPENAGENT_ROUTER_PORT', file: 'nginx', type: 'port', default: 8082, required: true }),
   field('nginx', 'enginePort', 'Engine 端口', { env: 'OPENAGENT_ENGINE_PORT', file: 'nginx', type: 'port', default: 8083, required: true }),
   field('nginx', 'maxBodySize', '请求体上限', { env: 'OPENAGENT_NGINX_CLIENT_MAX_BODY_SIZE', file: 'nginx', default: '1100m', required: true }),
@@ -60,7 +62,7 @@ export const FIELDS = [
   field('advanced', 'heartbeatHost', '心跳内部主机', { env: 'Heartbeat__AdvertisedHost', file: 'engine', default: 'engine', required: true }),
   field('advanced', 'heartbeatPort', '心跳内部端口', { env: 'Heartbeat__AdvertisedPort', file: 'engine', type: 'port', default: 5208, required: true }),
   field('advanced', 'engineEndpoint', 'Router → Engine 地址', { env: 'RouterSettings__Routing__EngineEndpoint', file: 'router', default: 'http://engine:5208', required: true, wide: true }),
-  field('advanced', 'intentTimeout', '意图识别超时（ms）', { env: 'RouterSettings__IntentRecognition__TimeoutMs', file: 'router', type: 'number', min: 1, default: 30000, required: true }),
+  field('advanced', 'intentTimeout', '意图识别超时（ms）', { env: 'RouterSettings__IntentRecognition__TimeoutMs', file: 'router', type: 'number', min: 1, default: 5000, required: true }),
   field('advanced', 'intentKey', 'Intern-Decision API Key', { env: 'OPENAGENT_INTERN_DECISION_API_KEY', file: 'router', type: 'password' }),
   field('advanced', 'otlpEndpoint', 'OTLP 通用出口', { env: 'OTEL_EXPORTER_OTLP_ENDPOINT', file: 'shared' }),
   field('advanced', 'otlpHeaders', 'OTLP Headers', { env: 'OTEL_EXPORTER_OTLP_HEADERS', file: 'shared', type: 'password' }),
@@ -144,6 +146,14 @@ export function buildEnvs(values = {}) {
   const append = (id, env, value) => files.find(f => f.id === id).lines.push(`${env}=${quoteEnv(value)}`);
   if (!['pgHost', 'pgPort', 'pgDatabase', 'pgUser', 'pgPassword', 'pgSslMode'].some(k => invalidKeys.has(k))) append('engine', 'ConnectionStrings__OpenAgentDatabase', postgresConnection(form));
   if (!['redisHost', 'redisPort', 'redisUser', 'redisPassword', 'redisDatabase'].some(k => invalidKeys.has(k))) append('shared', 'ConnectionStrings__Redis', redisConnection(form));
+  try {
+    const host = form.serverName.trim().split(/\s+/)[0];
+    const url = new URL(form.chatOrigin || `https://${host}:${form.chatPort}`);
+    if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' ||
+        url.search || url.hash || url.hostname.includes('*') || url.hostname === '_') throw new Error();
+    if (!invalidKeys.has('chatOrigin')) append('chat', 'OPENAGENT_CHAT_PUBLIC_ORIGIN', url.origin);
+  } catch { error('chatOrigin', '请填写无路径的 Chat 公开 HTTPS 地址'); }
+  if (form.authMode === 'JwtBearer' && !invalidKeys.has('clientId')) append('chat', 'OPENAGENT_CHAT_OIDC_CLIENT_ID', form.clientId);
   append('shared', 'Authentication__EnableKeycloak', form.authMode === 'JwtBearer' && form.enableKeycloak);
   for (const f of FIELDS) {
     if (!f.env || f.key === 'enableKeycloak' || !active(f, form) || invalidKeys.has(f.key)) continue;

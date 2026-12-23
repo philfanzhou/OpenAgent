@@ -266,7 +266,7 @@ Redis 行为细节见 [Redis 集成](../integrations/redis-engine.md)。
 
 ## 6. Compose 部署配置
 
-应用的共享 `.env` 位于 `deploy/openagent/`；Engine / Router 专用配置在其子目录，Nginx 配置在 `deploy/nginx/`。
+应用的共享 `.env` 位于 `deploy/openagent/`；Engine / Router / Chat 专用配置在其子目录，Nginx 配置在 `deploy/nginx/`。
 不再使用顶层 `.env` 或数据库/S3的 `OPENAGENT_*` 别名，各文件直接填写原生变量。
 项目/网络/镜像名称固定，可选项均注释；加载过程见 [部署指南](deployment.md)。
 
@@ -275,6 +275,7 @@ Redis 行为细节见 [Redis 集成](../integrations/redis-engine.md)。
 | `deploy/openagent/.env` | Production、Redis、JWT/Keycloak、Issuer/discovery、Audience/ClientId；可选 Basic、API Key、CORS、OTLP 与服务版本 |
 | `deploy/openagent/engine/.env` | 完整数据库连接串、迁移开关、S3 地址与凭据、文件资产、心跳；可选 bucket/region、分享基地址、Node TLS |
 | `deploy/openagent/router/.env` | Engine 内部地址、意图识别超时；可选 Intern-Decision 密钥 |
+| `deploy/openagent/chat/.env` | Chat 公开源、OIDC 客户端 ID 和可选密钥 |
 | `deploy/nginx/.env` | server name、入口端口、请求体上限、证书目录、维护模式目录 |
 
 只有 Nginx 文件由脚本做证书预检时 source；应用文件仅由 Compose 解析，连接串的分号不经过 shell 执行。
@@ -285,15 +286,10 @@ Redis 行为细节见 [Redis 集成](../integrations/redis-engine.md)。
 
 ## 7. 前端连接
 
-Chat 只使用浏览器中保存的连接，不读取前端环境变量或部署配置文件。首次打开页面选择 Router 或直连 Engine，
-填写当前模式的一个完整 HTTP(S) 后台地址；支持路径前缀，不允许账号、密码、查询参数或片段。
-默认连接模式为 Router，地址为空时直接显示连接页，不请求后台 API，也不猜测 localhost 端口。
-地址和连接模式保存在 localStorage，认证凭据保存在当前标签页的 sessionStorage。
-租户显示默认值为 development，登录后以服务端认证身份中的租户为准。
-
-旧版 `VITE_OPENAGENT_*` 前端构建变量及 `OPENAGENT_TENANT_ID` 不再读取。
-认证参数（authority、clientId、scopes、模式）由目标后台 `GET /api/v1/auth/config` 下发。
-独立前端部署见[部署指南](deployment.md#前端连接)。
+Chat 服务端从主 Compose 接收固定的 `OPENAGENT_CHAT_ROUTER_URL`，以及来自共享配置的认证模式和公开 Issuer。
+`OPENAGENT_CHAT_PUBLIC_ORIGIN` 用于校验浏览器来源。JwtBearer 模式还需提供 `OPENAGENT_CHAT_OIDC_CLIENT_ID`。
+`OPENAGENT_CHAT_OIDC_CLIENT_SECRET`、`OPENAGENT_CHAT_OIDC_SCOPES` 和 `OPENAGENT_CHAT_OIDC_AUTO_LOGIN` 按需在 Chat 专用文件中设置。
+配置与升级步骤见[服务端 Chat](deployment.md#服务端-chat)。
 
 ## 8. 必填与缺失影响总览
 

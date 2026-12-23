@@ -130,7 +130,7 @@ jobs:
             --label "org.opencontainers.image.version=${GITHUB_REF_NAME#v}"
             --label "org.opencontainers.image.revision=$GITHUB_SHA"
           )
-          # Engine 内嵌钉住版本的 OpenCode；Chat 的后台连接在浏览器中配置。
+          # Engine 内嵌钉住版本的 OpenCode。
           if [[ "${{ matrix.name }}" == "engine" ]]; then
             build_args+=(--build-arg "OPENCODE_VERSION=$OPENCODE_VERSION")
             labels+=(--label "io.openagent.opencode-version=$OPENCODE_VERSION")
@@ -169,8 +169,7 @@ jobs:
           platform_version="${GITHUB_REF_NAME#v}"
           owner="$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')"
           mkdir -p bundle/deploy bundle/scripts
-          cp -r deploy/openagent deploy/nginx deploy/infrastructure bundle/deploy/
-          cp scripts/deploy.sh bundle/scripts/
+          git archive HEAD deploy/openagent deploy/nginx deploy/infrastructure scripts/deploy.sh | tar -x -C bundle
           cat > bundle/RELEASE.md <<EOF
           # OpenAgent ${platform_version} 部署包
 
@@ -182,10 +181,10 @@ jobs:
             - $(cat deploy/openagent/chat-image)
 
           使用方式见 docs/operations/deployment.md。将上面的三个发布镜像分别 retag 为固定本地名称
-          openagent-engine:latest、openagent-router:latest、openagent-chat:latest。
+          openagent-engine:latest、openagent-router:latest、openagent-chat-server:latest。
           Preload the exact Nginx image and digest from deploy/nginx/docker-compose.yml before offline deployment.
           先运行 scripts/deploy.sh init，填写各服务的 .env 与共享认证配置，再运行 scripts/deploy.sh。
-          Nginx 优先创建网络，业务随后加入；Chat 的 Router/Engine 连接在浏览器中配置。
+          请在 deploy/openagent/chat/.env 设置 Chat 的公开 HTTPS 地址。Chat 经内部网络连接 Router。
           升级 OpenCode 时先修改 Backend/opencode.version，并以
           docker build --target runtime-tests 通过真实进程回归后再打标签发布。
           EOF
@@ -195,6 +194,7 @@ jobs:
         with:
           name: openagent-compose-bundle-${{ github.ref_name }}
           path: bundle
+          include-hidden-files: true
 
   release:
     name: Publish GitHub Release
@@ -216,6 +216,7 @@ jobs:
           VERSION: ${{ needs.validate-version.outputs.number }}
         run: |
           archive="openagent-compose-bundle-v$VERSION.tar.gz"
+          chmod +x bundle/scripts/deploy.sh
           tar --create --gzip --file "$archive" --directory bundle .
           sha256sum "$archive" > "$archive.sha256"
           ls -lh "$archive" "$archive.sha256"

@@ -1,6 +1,6 @@
 # 部署指南
 
-本指南基于 `dev`：Engine（.NET 10 + OpenCode ACP）、Router、Chat；没有独立 Runner。
+应用栈由 Engine（.NET 10 + OpenCode ACP）、Router 和服务端 Chat 组成。
 基础设施配置与 Realm 保持不变。以下命令在 Linux、macOS 或 WSL 的仓库根目录执行，要求 Docker Compose >= 2.20。
 
 ## 配置与启动
@@ -15,7 +15,8 @@ scripts/deploy.sh
 
 `init` 只将缺失的 `.env.example` 复制为 `.env`（0600），不覆盖已有文件。
 数据库连接串、S3 API 地址和凭据直接填入 Engine 文件；入口主机和端口直接填入 Nginx 文件。
-可选项全部注释并说明用途。默认保留当前 dev Compose 的 Production + JwtBearer / Keycloak 选择；
+在 `deploy/openagent/chat/.env` 设置浏览器实际访问的 HTTPS 源，登录配置见[服务端 Chat](#服务端-chat)。
+可选项全部注释并说明用途。默认采用 Production + JwtBearer / Keycloak；
 共享文件中的公开 Issuer、内部 HTTPS discovery、Audience 和 ClientId 必须匹配现有 IdP。
 应用 appsettings 自身默认 Basic，与部署选择不同；如改用 Basic，须同时设置共享文件中的模式和密码。
 
@@ -28,37 +29,33 @@ scripts/deploy.sh app    # 业务就绪后加入 Nginx 网络
 ```
 
 `check` 校验环境文件格式/路径、证书存在、Compose 结构及网络归属，不启动服务。
-它不验证数据库、S3 或 IdP 的真实连接与凭据；这些由服务启动和健康检查验证。
+数据库、S3 和 IdP 的连接与凭据还需通过实际读写和登录验证。
 Nginx 失败时不启动业务；业务失败时保留入口。脚本不会操作 infrastructure。
-维护页与维护开关尚未实现，本次提供独立入口生命周期。
+业务升级期间可启用下文的前端维护页。
 
 ## 固定名称与环境文件
 
 项目固定为 `openagent-nginx` / `openagent-app`；Nginx 管理 `openagent` 网络，应用以 external 方式加入。
 Engine/Router 另加入既有 `openagent-infrastructure` 网络。项目、网络和镜像名称不接受环境变量覆盖。
-The application images are `openagent-engine:latest`, `openagent-router:latest` and `openagent-chat:latest`.
-Nginx uses the 1.31.10 Alpine 3.24 index pinned in [Compose](../../deploy/nginx/docker-compose.yml).
-After configuring the environment, preload it with `docker compose -f deploy/nginx/docker-compose.yml pull nginx` on a connected host.
-For offline deployment, verify that `docker image inspect` resolves the complete pinned reference on the target before running the deployment script with its offline pull policy.
-
-For a standalone gateway serving static Chat files, use [Dockerfile.static-chat](../../deploy/nginx/Dockerfile.static-chat) with a separate build directory containing only `html/` copied from the approved static Chat bundle. Run `docker build -f deploy/nginx/Dockerfile.static-chat -t "$NEW_IMAGE" "$BUILD_DIR"` from the repository root. Keep the existing site configuration and TLS material mounted at runtime. The standard proxy stack and .NET Chat image do not need this packaging step.
-
-Check the asset hashes, `nginx -v`, `nginx -t`, TLS endpoints and protected routes before and after switching. Update the standalone deployment generator and its rendered Compose image together. To roll back, restore both references and recreate only the gateway using the retained image.
+本地业务镜像固定为 `openagent-engine:latest`、`openagent-router:latest`、`openagent-chat-server:latest`。
+Nginx 镜像摘要由 [Compose](../../deploy/nginx/docker-compose.yml) 锁定。准备好环境文件后，在联网主机执行
+`docker compose -f deploy/nginx/docker-compose.yml pull nginx`。离线部署前，用 `docker image inspect` 确认目标主机可解析完整镜像引用。
 
 | 示例文件（以 deploy/ 为根） | 对应 .env 的用途 |
 |---|---|
 | [openagent/.env.example](../../deploy/openagent/.env.example) | Engine / Router 共用环境、Redis、认证、遥测 |
 | [openagent/engine/.env.example](../../deploy/openagent/engine/.env.example) | 数据库、对象存储、心跳、Node/OpenCode TLS |
 | [openagent/router/.env.example](../../deploy/openagent/router/.env.example) | Engine 地址、意图识别超时和 Intern-Decision 密钥 |
+| [openagent/chat/.env.example](../../deploy/openagent/chat/.env.example) | Chat 公开地址、OIDC 客户端及可选密钥 |
 | [nginx/.env.example](../../deploy/nginx/.env.example) | 入口主机、端口、模板变量、证书目录与维护模式目录 |
 
 文件位置固定；Engine/Router 先读共享文件，再读专用文件，同名项以后者为准。
-应用的三个文件直接填写 .NET 原生 `__` 配置，由 Compose `env_file` 加载；不再有顶层 `deploy/.env` 或 S3/数据库别名转译。
+共享、Engine 和 Router 文件直接填写 .NET 原生 `__` 配置，由 Compose `env_file` 加载；不再有顶层 `deploy/.env` 或 S3/数据库别名转译。
 应用 Compose 显式使用 `deploy/openagent/.env` 作为 CLI 环境文件，避免隐式读取工作目录中的其他 `.env`。
 Nginx 的 `.env` 同时供其 Compose `--env-file`（端口、挂载）与容器 `env_file`（模板）使用，部署脚本仅读它做证书预检。
 端口变量只控制宿主机发布端口；Nginx 容器内固定监听 Chat `8081`、Router `8082`、Engine `8083`，修改外部端口无需改模板。
 原生服务值可包含连接串分号；含 `$`、`#` 的值用单引号包裹，不要用 shell source 应用文件。
-修改运行配置后重新部署即可生效。共享认证与遥测字段仅注入 Engine/Router，数据库与 S3 密钥只注入 Engine。
+修改运行配置后重新部署即可生效。数据库与 S3 密钥只注入 Engine。Chat 从共享文件只接收认证模式和公开签发方。
 
 ### 监听地址与容器地址
 
@@ -82,15 +79,14 @@ scripts/build-images.sh ./dist/images # 额外导出一个 openagent-images.tar
 Engine 的 OpenCode 版本从 `Backend/opencode.version` 读取并经 `OPENCODE_VERSION` 构建参数传入，
 保留平台版本 label。升级版本先修改锁文件，并运行 Engine Dockerfile 的 `runtime-tests` 真实进程门禁。
 从 1.x 升到 2.x 前，在停写后备份 `OpenCode:SessionStateRoot`。使用同一状态卷的 Engine 应统一 OpenCode 大版本。2.x 可迁移旧版原生数据库，回退时使用升级前备份的原生状态。运行时检测到检查点由更高的大版本写入、平台检查点已推进或原生恢复被拒绝时，会回放平台历史重建会话。
-Chat 源码位于 [OpenAgent.Chat](https://github.com/philfanzhou/OpenAgent.Chat)。`deploy/openagent/chat-image` 锁定经过验证的镜像摘要，镜像不携带部署地址：在登录页连接设置中填写实际 Router/Engine 地址。
 
-### 可选的服务端 Chat
+### 服务端 Chat
 
-默认部署和 preview 继续使用原来的静态镜像。独立部署可按以下步骤启用服务端会话。
+主 Compose 直接启动 [OpenAgent.Chat](https://github.com/philfanzhou/OpenAgent.Chat)。正式部署与预览共用 `deploy/openagent/chat-image` 锁定的 Linux amd64 镜像，ARM 主机需要 amd64 模拟支持。Nginx 固定转发至 `chat:8080`，Chat 通过 `http://router:5001` 访问 Router。浏览器只访问 Chat，凭据由服务端会话持有。
 
-1. 服务端 Chat 的已验证镜像钉在 deploy/openagent/chat-server-image，scripts/build-images.sh 会一并预载（并随离线包导出）。未设置 OPENAGENT_CHAT_SERVER_IMAGE 时部署脚本直接使用该钉住值；需要跟踪其它 Chat 构建时，在 deploy/openagent/.env 设置 OPENAGENT_CHAT_SERVER_IMAGE 覆盖。部署脚本本身不拉取镜像。
-2. 复制 deploy/openagent/chat/.env.example 为同目录 .env，填写浏览器使用的 HTTPS 根地址。Chat 只接收专用配置和 Router 的认证模式、签发方。Basic 无需 OIDC 设置。JwtBearer 还需在提供方登记 /auth/callback 和退出返回地址 /，填写客户端 ID。机密客户端的密钥仅保存在 Chat 专用文件中。
-3. 运行 scripts/deploy.sh check 和 scripts/deploy.sh all。脚本检测到专用文件时加载 chat-server.compose.yml，并将 Nginx 内部上游从 80 切到 8080。对外端口不变。检查 /health/live 和工作台登录。回滚时移走专用文件并重新执行 all。
+1. 在 `deploy/openagent/chat/.env` 填写 `OPENAGENT_CHAT_PUBLIC_ORIGIN`，例如 `https://chat.example.com:8081`。包含对外非默认端口，不含路径。修改入口后同步更新此值。
+2. Basic 模式无需 OIDC 配置。JwtBearer 模式下，浏览器和 Chat 容器均需能访问并信任共享配置中的公开 Issuer。设置已注册的 `OPENAGENT_CHAT_OIDC_CLIENT_ID`，按公开源登记回调路径 `/auth/callback` 和退出路径 `/`。机密客户端的密钥只放在 Chat 文件中。
+3. 从旧版升级时重新运行 `scripts/deploy.sh init` 补齐缺失文件，核对已有配置。按上文准备服务端镜像，运行 `scripts/deploy.sh check` 和 `scripts/deploy.sh all` 同步更新入口与应用。验证 Chat 的 `/health/live` 和实际登录。回滚需恢复配套的旧部署包和镜像。
 
 Keycloak 使用在线会话即可。若提供方要求显式申请刷新权限，按其客户端设置配置 OPENAGENT_CHAT_OIDC_SCOPES。Chat 不会添加离线权限。自动登录默认关闭。会话存于单个 Chat 进程，重启后需要重新建立会话。
 

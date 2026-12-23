@@ -29,12 +29,11 @@ class DeploymentLayoutTests(DeploymentFixture):
         self.assertEqual(app['networks']['openagent']['name'], 'openagent')
         self.assertEqual(nginx['networks']['openagent']['name'], 'openagent')
         self.assertEqual(app['networks']['infrastructure']['name'], 'openagent-infrastructure')
-        for name in ('engine', 'router', 'chat'):
+        for name in ('engine', 'router'):
             self.assertEqual(app['services'][name]['image'], 'openagent-' + name + ':latest')
+        self.assertEqual(app['services']['chat']['image'], 'openagent-chat-server:latest')
         runtime = nginx['services']['nginx']['image']
         self.assertRegex(runtime, r'^nginx:1\.31\.10-alpine3\.24@sha256:[0-9a-f]{64}$')
-        static = (self.tmp / 'nginx/Dockerfile.static-chat').read_text().splitlines()
-        self.assertEqual([line for line in static if line.startswith('FROM ')], ['FROM ' + runtime])
 
     def test_shared_configuration_and_secret_scoping(self):
         services = self.config('openagent')['services']
@@ -51,7 +50,13 @@ class DeploymentLayoutTests(DeploymentFixture):
         self.assertNotIn('Cors__AllowedOrigins__0', engine)
         self.assertNotIn('ConnectionStrings__OpenAgentDatabase', router)
         self.assertNotIn('FileAssets__ObjectStorage__SecretKey', router)
-        self.assertFalse(services['chat'].get('environment'))
+        self.assertEqual(services['chat']['environment'], {
+            'OPENAGENT_CHAT_PUBLIC_ORIGIN': 'https://localhost:8081',
+            'OPENAGENT_CHAT_ROUTER_URL': 'http://router:5001',
+            'OPENAGENT_CHAT_AUTH_MODE': 'JwtBearer',
+            'OPENAGENT_CHAT_OIDC_ISSUER': router['Authentication__Authority'],
+            'OPENAGENT_CHAT_OIDC_CLIENT_ID': 'openagent-chat',
+        })
         self.assertFalse(any('SECRET' in key or 'PASSWORD' in key for key in self.config('nginx')['services']['nginx']['environment']))
 
     def test_runtime_overrides_remain_supported(self):
@@ -59,9 +64,16 @@ class DeploymentLayoutTests(DeploymentFixture):
             stream.write('\nOpenTelemetry__OtlpEndpoint=http://collector:4317\nCors__AllowedOrigins__0=https://review.example\nAuthentication__Authority=https://sso.example/realms/openagent\n')
         with (self.tmp / 'openagent/engine/.env').open('a') as stream:
             stream.write('\nOpenTelemetry__ServiceName=custom-engine\n')
+        with (self.tmp / 'openagent/chat/.env').open('a') as stream:
+            stream.write('\nOPENAGENT_CHAT_OIDC_CLIENT_ID=custom\nOPENAGENT_CHAT_OIDC_CLIENT_SECRET=private\n')
         app = self.config('openagent')
+        chat = app['services']['chat']['environment']
+        self.assertEqual(chat['OPENAGENT_CHAT_OIDC_ISSUER'], 'https://sso.example/realms/openagent')
+        self.assertEqual(chat['OPENAGENT_CHAT_OIDC_CLIENT_ID'], 'custom')
+        self.assertEqual(chat['OPENAGENT_CHAT_OIDC_CLIENT_SECRET'], 'private')
         for name in ('engine', 'router'):
             env = app['services'][name]['environment']
+            self.assertNotIn('OPENAGENT_CHAT_OIDC_CLIENT_SECRET', env)
             self.assertEqual(env['Cors__AllowedOrigins__0'], 'https://review.example')
             self.assertEqual(env['Authentication__Authority'], 'https://sso.example/realms/openagent')
             self.assertEqual(env['OpenTelemetry__OtlpEndpoint'], 'http://collector:4317')
@@ -111,11 +123,14 @@ class DeploymentLayoutTests(DeploymentFixture):
         with (self.tmp / 'openagent/.env').open('a') as stream:
             stream.write('\nAuthentication__Mode=Basic\nAuthentication__EnableKeycloak=false\n'
                          'Authentication__BasicPassword=test-basic-password\n')
-        for service in self.config('openagent')['services'].values():
-            env = service.get('environment', {})
-            if env:
-                self.assertEqual(env['Authentication__Mode'], 'Basic')
-                self.assertEqual(env['Authentication__BasicPassword'], 'test-basic-password')
+        services = self.config('openagent')['services']
+        for name in ('engine', 'router'):
+            env = services[name]['environment']
+            self.assertEqual(env['Authentication__Mode'], 'Basic')
+            self.assertEqual(env['Authentication__BasicPassword'], 'test-basic-password')
+        chat = services['chat']['environment']
+        self.assertEqual(chat['OPENAGENT_CHAT_AUTH_MODE'], 'Basic')
+        self.assertNotIn('Authentication__BasicPassword', chat)
 
 
 BACKEND = '''import http.server, os, threading, time
@@ -132,7 +147,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         else:
             self.wfile.write(os.environ['RESPONSE'].encode())
     def log_message(self, *args): pass
-for port in (80, 5001, 5208):
+for port in (8080, 5001, 5208):
     threading.Thread(target=http.server.ThreadingHTTPServer(('0.0.0.0', port), Handler).serve_forever, daemon=True).start()
 threading.Event().wait()
 '''

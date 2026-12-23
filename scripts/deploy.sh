@@ -9,7 +9,7 @@ action="${1:-all}"
 case "$action" in
   init)
     umask 077
-    for directory in deploy/openagent deploy/openagent/{engine,router} deploy/nginx; do
+    for directory in deploy/openagent deploy/openagent/{engine,router,chat} deploy/nginx; do
       file="$directory/.env"
       if [[ ! -e "$file" && ! -L "$file" ]]; then
         (set -o noclobber; cat "$file.example" > "$file")
@@ -42,18 +42,8 @@ compose() {
   local stack="$1" project=openagent-app
   shift
   [[ "$stack" != nginx ]] || project=openagent-nginx
-  local -a files=(--file "deploy/$stack/docker-compose.yml")
-  local port=80
-  if [[ -f deploy/openagent/chat/.env ]]; then
-    port=8080
-    if [[ "$stack" == openagent ]]; then
-      files+=(--file deploy/openagent/chat-server.compose.yml)
-      # Unset means "use the verified pairing pinned next to the static image";
-      # an explicit value still wins for sites that track another Chat build.
-      export OPENAGENT_CHAT_SERVER_IMAGE="${OPENAGENT_CHAT_SERVER_IMAGE:-$(cat deploy/openagent/chat-server-image)}"
-    fi
-  fi
-  OPENAGENT_CHAT_UPSTREAM_PORT="$port" docker compose --project-name "$project" --env-file "deploy/$stack/.env" "${files[@]}" "$@"
+  docker compose --project-name "$project" --env-file "deploy/$stack/.env" \
+    --file "deploy/$stack/docker-compose.yml" "$@"
 }
 for stack in "${stacks[@]}"; do compose "$stack" config --quiet; done
 if owner="$(docker network inspect openagent --format '{{index .Labels "com.docker.compose.project"}}/{{index .Labels "com.docker.compose.network"}}' 2>/dev/null)"; then

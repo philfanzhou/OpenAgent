@@ -39,11 +39,9 @@ services:
       Authentication__Mode: ${OPENAGENT_AUTH_MODE:-Basic}
       Authentication__EnableKeycloak: "${OPENAGENT_AUTH_ENABLE_KEYCLOAK:-false}"
       Authentication__EnableApiKey: "${OPENAGENT_AUTH_ENABLE_API_KEY:-false}"
-      Authentication__Authority: http://localhost:${OPENAGENT_KEYCLOAK_PORT:-58081}/realms/openagent
-      Authentication__MetadataAddress: http://host.docker.internal:${OPENAGENT_KEYCLOAK_PORT:-58081}/realms/openagent/.well-known/openid-configuration
+      Authentication__Authority: &preview-issuer ${OPENAGENT_KEYCLOAK_PUBLIC_URL:-https://localhost:${OPENAGENT_KEYCLOAK_PORT:-58081}}/realms/openagent
       Authentication__Audience: openagent-api
       Authentication__ClientId: openagent-chat
-      Authentication__RequireHttpsMetadata: "false"
       Authentication__ClockSkewSeconds: "60"
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -86,11 +84,9 @@ services:
       Authentication__Mode: ${OPENAGENT_AUTH_MODE:-Basic}
       Authentication__EnableKeycloak: "${OPENAGENT_AUTH_ENABLE_KEYCLOAK:-false}"
       Authentication__EnableApiKey: "${OPENAGENT_AUTH_ENABLE_API_KEY:-false}"
-      Authentication__Authority: http://localhost:${OPENAGENT_KEYCLOAK_PORT:-58081}/realms/openagent
-      Authentication__MetadataAddress: http://host.docker.internal:${OPENAGENT_KEYCLOAK_PORT:-58081}/realms/openagent/.well-known/openid-configuration
+      Authentication__Authority: *preview-issuer
       Authentication__Audience: openagent-api
       Authentication__ClientId: openagent-chat
-      Authentication__RequireHttpsMetadata: "false"
       Authentication__ClockSkewSeconds: "60"
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -108,13 +104,20 @@ services:
 
   chat:
     image: ${OPENAGENT_CHAT_REF:?Use scripts/preview.sh or set OPENAGENT_CHAT_REF from deploy/openagent/chat-image}
+    platform: linux/amd64
+    environment:
+      OPENAGENT_CHAT_PUBLIC_ORIGIN: http://localhost:${PREVIEW_CHAT_PORT:-8090}
+      OPENAGENT_CHAT_ROUTER_URL: http://router:5001
+      OPENAGENT_CHAT_AUTH_MODE: ${OPENAGENT_AUTH_MODE:-Basic}
+      OPENAGENT_CHAT_OIDC_ISSUER: *preview-issuer
+      OPENAGENT_CHAT_OIDC_CLIENT_ID: openagent-chat
     # WSL 空闲关机后，下次启动 Docker 时自动拉回预览。
     restart: unless-stopped
     depends_on:
       router:
         condition: service_healthy
     ports:
-      - "${PREVIEW_CHAT_PORT:-8090}:80"
+      - "127.0.0.1:${PREVIEW_CHAT_PORT:-8090}:8080"
 
 networks:
   preview-redis:

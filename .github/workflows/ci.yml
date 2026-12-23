@@ -55,6 +55,9 @@ jobs:
           export OPENAGENT_CHAT_REF="$(cat deploy/openagent/chat-image)"
           [[ "$OPENAGENT_CHAT_REF" =~ ^ghcr\.io/philfanzhou/openagent\.chat@sha256:[[:xdigit:]]{64}$ ]]
           docker compose -f deploy/openagent/preview.compose.yml config --images | grep -Fx "$OPENAGENT_CHAT_REF"
-          docker run --detach --name chat --health-interval=1s --publish 127.0.0.1:8090:80 "$OPENAGENT_CHAT_REF"
+          docker network create --internal openagent-preview-redis
+          docker compose -f deploy/openagent/preview.compose.yml run --detach --no-deps --service-ports --name chat chat
           timeout 40 bash -c 'until [[ $(docker inspect -f "{{.State.Health.Status}}" chat) == healthy ]]; do sleep 1; done'
+          curl -fsS http://127.0.0.1:8090/health/live | grep -Fx OK
+          curl -fsS -H 'X-OpenAgent-Request: 1' http://127.0.0.1:8090/auth/session | jq -e '.mode == "Basic" and .authenticated == false'
           curl -fsS http://127.0.0.1:8090/ | grep -F 'id="app"'

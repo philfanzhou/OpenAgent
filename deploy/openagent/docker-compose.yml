@@ -39,7 +39,14 @@ services:
       retries: 30
 
   chat:
-    image: openagent-chat:latest
+    image: openagent-chat-server:latest
+    platform: linux/amd64
+    env_file:
+      - ./chat/.env
+    environment:
+      OPENAGENT_CHAT_ROUTER_URL: http://router:5001
+      OPENAGENT_CHAT_AUTH_MODE: ${Authentication__Mode:-Basic}
+      OPENAGENT_CHAT_OIDC_ISSUER: ${Authentication__Authority:-}
     depends_on:
       router:
         condition: service_healthy

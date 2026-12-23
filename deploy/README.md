@@ -7,7 +7,8 @@
 | [openagent/.env.example](openagent/.env.example) | Engine / Router 共用运行配置 |
 | [openagent/engine/.env.example](openagent/engine/.env.example) | Engine 专用配置 |
 | [openagent/router/.env.example](openagent/router/.env.example) | Router 专用配置 |
-| [openagent/docker-compose.yml](openagent/docker-compose.yml) | dev 业务栈：Engine、Router、Chat |
+| [openagent/chat/.env.example](openagent/chat/.env.example) | Chat 公开地址与 OIDC 客户端 |
+| [openagent/docker-compose.yml](openagent/docker-compose.yml) | 业务栈：Engine、Router、服务端 Chat |
 | [nginx/](nginx/) | 优先部署的独立 Nginx 与网络定义；`certs/` 证书同时供 Keycloak 使用 |
 | [infrastructure/docker-compose.yml](infrastructure/docker-compose.yml) | 原基础设施配置，保持不变 |
 | [infrastructure/keycloak/realm/](infrastructure/keycloak/realm/) | 原 Realm 配置 |
