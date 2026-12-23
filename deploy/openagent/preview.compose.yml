@@ -95,7 +95,7 @@ services:
       retries: 30
 
   chat:
-    image: ${OPENAGENT_CHAT_REF:?Use scripts/preview.sh or set OPENAGENT_CHAT_REF from deploy/openagent/chat-image}
+    image: ghcr.io/philfanzhou/openagent.chat:latest
     platform: linux/amd64
     environment:
       OPENAGENT_CHAT_PUBLIC_ORIGIN: http://localhost:${PREVIEW_CHAT_PORT:-8090}

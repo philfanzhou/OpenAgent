@@ -3,9 +3,9 @@ name: openagent-app
 services:
   engine:
     networks: [openagent, infrastructure]
-    image: ${OPENAGENT_OFFLINE_ENGINE:-ghcr.io/philfanzhou/openagent-engine:latest}
+    image: ghcr.io/philfanzhou/openagent-engine:latest
     env_file:
-      - ./backend.keys
+      - ./.env
       - ./engine/.env
     volumes:
       - engine-data-protection:/home/app/.aspnet/DataProtection-Keys
@@ -18,13 +18,13 @@ services:
 
   router:
     networks: [openagent, infrastructure]
-    image: ${OPENAGENT_OFFLINE_ROUTER:-ghcr.io/philfanzhou/openagent-router:latest}
+    image: ghcr.io/philfanzhou/openagent-router:latest
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     tmpfs: [/tmp]
     env_file:
-      - ./backend.keys
+      - ./.env
       - ./router/.env
     depends_on:
       engine:
@@ -36,7 +36,7 @@ services:
       retries: 30
 
   chat:
-    image: ${OPENAGENT_OFFLINE_CHAT:-ghcr.io/philfanzhou/openagent.chat:latest}
+    image: ghcr.io/philfanzhou/openagent.chat:latest
     platform: linux/amd64
     env_file:
       - ./chat/.env

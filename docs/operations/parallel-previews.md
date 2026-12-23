@@ -37,7 +37,7 @@ wsl -e bash -lc 'cd /mnt/d/Code/Agent.Matrix && bash scripts/preview.sh cleanup'
 
 ## 注意
 
-- 每个预览都从当前 worktree 构建 Engine 和 Router，Chat 使用 `deploy/openagent/chat-image` 锁定的独立镜像。Chat 仅发布在本机回环地址，使用脚本输出的 `http://localhost:<端口>` 访问，服务端自动连接本实例的 Router。并行登录时请用独立浏览器配置文件，避免同域名下不同端口共用会话 Cookie。
+- 每个预览都从当前 worktree 构建 Engine 和 Router，Chat 使用与主 Compose 相同的 `ghcr.io/philfanzhou/openagent.chat:latest`。本地没有该镜像时才拉取。首次正式发布前，先将选定的 Chat 预览镜像在本地标记为上述名称。Chat 仅发布在本机回环地址，使用脚本输出的 `http://localhost:<端口>` 访问，服务端自动连接本实例的 Router。并行登录时请用独立浏览器配置文件，避免同域名下不同端口共用会话 Cookie。
 - 预览默认使用 Basic。联调 JwtBearer 时，将 `OPENAGENT_KEYCLOAK_PUBLIC_URL` 设为浏览器和容器均可访问的 HTTPS 地址，并为对应预览源登记回调与退出地址。
 - 并行建议不超过 2~3 个（每个含 3 个容器）。
 - 共享同一个 postgres 库：若某 worktree 改动 EF 模型/迁移，会影响共享 schema，需谨慎。

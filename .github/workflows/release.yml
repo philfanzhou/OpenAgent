@@ -178,10 +178,10 @@ jobs:
           - 镜像标签：
             - ghcr.io/${owner}/openagent-engine:${platform_version}-oc${OPENCODE_VERSION}
             - ghcr.io/${owner}/openagent-router:${platform_version}
-            - $(cat deploy/openagent/chat-image)
+            - ghcr.io/philfanzhou/openagent.chat:latest
 
-          使用方式见 docs/operations/deployment.md。指定版本或离线部署时，将上面的三个发布镜像分别 retag 为固定本地名称
-          openagent-engine:latest、openagent-router:latest、openagent-chat-server:latest。
+          使用方式见 docs/operations/deployment.md。Chat 由独立仓库发布，部署包不固定其版本。
+          离线或指定版本部署时，将所选镜像在本地标记为主 Compose 中对应的完整 GHCR 名称和 latest 标签。
           Preload the exact Nginx image and digest from deploy/nginx/docker-compose.yml before offline deployment.
           先运行 scripts/deploy.sh init，填写各服务的 .env 与共享认证配置，再运行 scripts/deploy.sh。
           请在 deploy/openagent/chat/.env 设置 Chat 的公开 HTTPS 地址。客户端 ID 复用共享 Authentication__ClientId。

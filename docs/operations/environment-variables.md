@@ -266,7 +266,7 @@ Redis 行为细节见 [Redis 集成](../integrations/redis-engine.md)。
 
 ## 6. Compose 部署配置
 
-应用的共享 `.env` 位于 `deploy/openagent/`，Engine 和 Router 只接收 [backend.keys](../../deploy/openagent/backend.keys) 列出的共享变量。Engine / Router / Chat 专用配置在其子目录，Nginx 配置在 `deploy/nginx/`。
+应用的共享 `.env` 位于 `deploy/openagent/`，Engine 和 Router 均加载其中的全部变量，只在这里填写两者共用的配置。Engine / Router / Chat 专用配置在其子目录，Nginx 配置在 `deploy/nginx/`。
 不再使用顶层 `.env` 或数据库/S3的 `OPENAGENT_*` 别名，各文件直接填写原生变量。
 项目和网络名称固定，可选项均注释；加载过程见 [部署指南](deployment.md)。
 

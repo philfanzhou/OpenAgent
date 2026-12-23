@@ -18,8 +18,6 @@ PREVIEW_DIR=".preview"
 LOCK_FILE="$PREVIEW_DIR/lock"
 ALLOC_FILE="$PREVIEW_DIR/allocations"
 COMPOSE_FILE="deploy/openagent/preview.compose.yml"
-OPENAGENT_CHAT_REF="$(cat deploy/openagent/chat-image)"
-export OPENAGENT_CHAT_REF
 
 # 端口区间（避开主实例 engine 5208 / router 5001 / chat 8081）
 ENGINE_BASE=5210
@@ -151,10 +149,10 @@ cmd_up() {
   fi
 
   echo "==> 构建并启动预览 '$slug' (engine=$engine_port router=$router_port chat=$chat_port redis_db=$redis_db)"
-  docker compose -f "$COMPOSE_FILE" --env-file "$PREVIEW_DIR/$slug.env" \
-    -p "openagent-preview-$slug" build --build-arg "OPENCODE_VERSION=$opencode_version"
-  docker compose -f "$COMPOSE_FILE" --env-file "$PREVIEW_DIR/$slug.env" \
-    -p "openagent-preview-$slug" up -d --no-build
+  local compose=(docker compose -f "$COMPOSE_FILE" --env-file "$PREVIEW_DIR/$slug.env" -p "openagent-preview-$slug")
+  docker image inspect ghcr.io/philfanzhou/openagent.chat:latest >/dev/null 2>&1 || "${compose[@]}" pull chat
+  "${compose[@]}" build --build-arg "OPENCODE_VERSION=$opencode_version"
+  "${compose[@]}" up -d --no-build --pull never
 
   local i
   for i in $(seq 1 90); do

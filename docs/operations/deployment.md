@@ -29,7 +29,7 @@ docker compose -f deploy/openagent/docker-compose.yml up -d --pull always --wait
 
 ### 离线部署或指定配套版本
 
-保留已有离线流程。准备好入口镜像和业务镜像后，部署脚本固定使用本地名称并禁止拉取。此路径也适用于没有正式标签的环境。需要从源码构建时见[镜像构建与 OpenCode](#镜像构建与-opencode)。
+在线与离线使用相同的镜像名。部署脚本用 `--pull never` 只启动本地已有的镜像。若尚未发布正式版，先将指定版本的镜像在本地标记为主 Compose 中的完整 GHCR 名称和 `latest` 标签。需要从源码构建时见[镜像构建与 OpenCode](#镜像构建与-opencode)。
 
 ```bash
 scripts/deploy.sh init   # 只补齐缺失的 .env，权限 0600
@@ -37,13 +37,13 @@ scripts/deploy.sh check  # 检查结构、证书和网络归属
 scripts/deploy.sh all    # 先入口后应用，也可分别执行 nginx 或 app
 ```
 
-`check` 不启动服务，数据库、S3 和 IdP 的连接与凭据还需通过实际读写和登录验证。业务升级期间可启用下文的前端维护页。使用在线正式镜像的环境应继续用上面的 Compose 命令，避免切回本地镜像。
+`check` 不启动服务，数据库、S3 和 IdP 的连接与凭据还需通过实际读写和登录验证。业务升级期间可启用下文的前端维护页。在线更新时使用上面的 Compose 命令重新拉取正式镜像。
 
 ## 固定名称与环境文件
 
 项目固定为 `openagent-nginx` / `openagent-app`；Nginx 管理 `openagent` 网络，应用以 external 方式加入。
 Engine/Router 另加入既有 `openagent-infrastructure` 网络。项目和网络名称固定。
-离线流程使用的本地业务镜像为 `openagent-engine:latest`、`openagent-router:latest`、`openagent-chat-server:latest`。
+业务镜像使用 `ghcr.io/philfanzhou/` 下的 `openagent-engine:latest`、`openagent-router:latest` 和 `openagent.chat:latest`。
 Nginx 镜像摘要由 [Compose](../../deploy/nginx/docker-compose.yml) 锁定。准备好环境文件后，在联网主机执行
 `docker compose -f deploy/nginx/docker-compose.yml pull nginx`。离线部署前，用 `docker image inspect` 确认目标主机可解析完整镜像引用。
 
@@ -55,8 +55,8 @@ Nginx 镜像摘要由 [Compose](../../deploy/nginx/docker-compose.yml) 锁定。
 | [openagent/chat/.env.example](../../deploy/openagent/chat/.env.example) | Chat 公开地址 |
 | [nginx/.env.example](../../deploy/nginx/.env.example) | 入口主机、端口、模板变量、证书目录与维护模式目录 |
 
-Engine 和 Router 只接收 [backend.keys](../../deploy/openagent/backend.keys) 列出的共享变量，再加载各自的专用文件，同名项以专用文件为准。清单随部署包提供，只含名称，值仍只填在共享 `.env`。
-升级时，若旧共享文件中有清单外的自定义参数，例如额外的 CORS 来源，请移到使用它们的服务目录下。
+Engine 和 Router 先加载共享 `.env` 的全部变量，再加载各自的专用文件，同名项以专用文件为准。
+升级前先迁移旧版 Chat 客户端 ID，清理共享文件中遗留的 `OPENAGENT_CHAT_*`，将各服务的私有凭据移到对应子目录。
 直接运行 Compose 时，避免在工作目录或 Shell 中设置同名变量。若根目录另有 `.env`，可进入 `deploy/openagent` 运行 `docker compose up -d --pull always --wait`。
 Nginx 的 `.env` 同时供 Compose 配置端口、挂载和容器模板使用。
 端口变量只控制宿主机发布端口；Nginx 容器内固定监听 Chat `8081`、Router `8082`、Engine `8083`，修改外部端口无需改模板。
@@ -78,7 +78,7 @@ Nginx Compose 仅直接引用入口文件中的字段；默认值集中在其 .e
 ## 镜像构建与 OpenCode
 
 ```bash
-scripts/build-images.sh               # 构建 Engine、Router，并拉取锁定的 Chat 镜像
+scripts/build-images.sh               # 构建 Engine、Router，复用本地 Chat 镜像，缺失时拉取
 scripts/build-images.sh ./dist/images # 额外导出一个 openagent-images.tar
 ```
 
@@ -88,7 +88,7 @@ Engine 的 OpenCode 版本从 `Backend/opencode.version` 读取并经 `OPENCODE_
 
 ### 服务端 Chat
 
-主 Compose 直接启动 [OpenAgent.Chat](https://github.com/philfanzhou/OpenAgent.Chat)。在线部署使用 `ghcr.io/philfanzhou/openagent.chat:latest`。离线构建与预览共用 `deploy/openagent/chat-image` 锁定的 Linux amd64 镜像，ARM 主机需要 amd64 模拟支持。Nginx 固定转发至 `chat:8080`，Chat 通过 `http://router:5001` 访问 Router。浏览器只访问 Chat，凭据由服务端会话持有。
+主 Compose 直接启动 [OpenAgent.Chat](https://github.com/philfanzhou/OpenAgent.Chat)。在线部署、离线构建和预览统一使用 `ghcr.io/philfanzhou/openagent.chat:latest`（Linux amd64），ARM 主机需要 amd64 模拟支持。Nginx 固定转发至 `chat:8080`，Chat 通过 `http://router:5001` 访问 Router。浏览器只访问 Chat，凭据由服务端会话持有。
 
 1. 在 `deploy/openagent/chat/.env` 填写 `OPENAGENT_CHAT_PUBLIC_ORIGIN`，例如 `https://chat.example.com:8081`。包含对外非默认端口，不含路径。修改入口后同步更新此值。
 2. Basic 模式无需 OIDC 配置。JwtBearer 模式下，浏览器和 Chat 容器均需能访问并信任共享配置中的公开 Issuer。在共享文件的 `Authentication__ClientId` 填写已注册的客户端 ID，按公开源登记回调路径 `/auth/callback` 和退出路径 `/`。
@@ -100,7 +100,7 @@ Chat 会话存于单个进程，重启后需要重新建立会话。
 
 升级后，旧 `chat/.env` 中的自动登录开关不再生效，可删除。
 
-指定版本的离线镜像须先拉取/导入并 retag 为上述固定本地名称；入口镜像也需提前准备。版本规则与发版步骤见[版本与发布](releases.md)。
+版本规则与发版步骤见[版本与发布](releases.md)。
 
 ### 启用 OpenCode 文件交换
 

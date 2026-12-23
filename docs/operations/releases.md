@@ -35,7 +35,7 @@ git push origin v0.1.0-rc.1
 
 1. 校验版本号。
 2. OpenCode 真实进程回归门禁（Engine 镜像的 `runtime-tests` 目标）。
-3. 推送 Engine 和 Router 镜像到 GHCR。Chat 由独立仓库构建，部署包记录配套的镜像摘要。
+3. 推送 Engine 和 Router 镜像到 GHCR。Chat 由独立仓库构建和发布。
 4. 打包 Compose 部署包。
 5. 创建 GitHub Release，附上 `openagent-compose-bundle-v<版本号>.tar.gz` 和它的 `.sha256` 文件。
 
@@ -52,12 +52,11 @@ git push origin v0.1.0-rc.1
 | `ghcr.io/philfanzhou/openagent-router:<版本号>` | 有 | 有 |
 | Engine 和 Router 的 `latest` | 更新 | 不更新 |
 
-Chat 的 `latest` 由 OpenAgent.Chat 仓库的正式发布更新。使用三个独立的正式镜像时，按[更新正式版](deployment.md#更新正式版)执行 Docker Compose。需要复现某次发布的精确组合时使用部署包中的版本和摘要。
+Chat 的 `latest` 由 OpenAgent.Chat 仓库的正式发布更新。使用三个独立的正式镜像时，按[更新正式版](deployment.md#更新正式版)执行 Docker Compose。部署包不锁定 Chat 版本。需要复现部署时，请记录实际使用的三个镜像摘要。
 
 ## 部署指定版本
 
-部署包里的 `RELEASE.md` 列出了后端版本标签和与之配套的 Chat 镜像，Chat 版本取自 `deploy/openagent/chat-image`。把三个发布镜像拉取或导入后 retag 为固定本地名称
-（`openagent-engine:latest` 等），再按[部署指南](deployment.md)操作。
+部署包里的 `RELEASE.md` 列出后端版本标签和 Chat 默认镜像名。拉取或导入指定版本的三个镜像，在本地标记为主 Compose 中对应的完整 GHCR 名称和 `latest` 标签，再按[离线部署](deployment.md#离线部署或指定配套版本)操作。
 回滚就是换成旧版本的镜像标签和部署包，重新部署一次。
 
 ## 与 OpenAgent.Audit 配套发版

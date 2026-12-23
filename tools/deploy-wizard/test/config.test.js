@@ -103,8 +103,6 @@ test('real Compose parses generated files, preserves literal credentials and kee
       mkdirSync(join(dir, 'deploy', name), { recursive: true });
       cpSync(join(root, 'deploy', name, 'docker-compose.yml'), join(dir, 'deploy', name, 'docker-compose.yml'));
     }
-    const backend = 'deploy/openagent/backend.keys';
-    cpSync(join(root, backend), join(dir, backend));
     const secret = `  p;$literal#'"\\tail  `;
     const form = complete({ clientId: 'site-client', pgPassword: secret, redisPassword: `p=$literal#'"\\tail`, s3SecretKey: secret, certDir: './certs with spaces', otlpHeaders: 'Authorization=Bearer $token#literal', tracesHeaders: 'Authorization=Bearer $trace#literal', intentKey: secret });
     const generated = buildEnvs(form);

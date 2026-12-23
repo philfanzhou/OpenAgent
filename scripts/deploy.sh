@@ -43,11 +43,6 @@ compose() {
   shift
   if [[ "$stack" == nginx ]]; then
     project=openagent-nginx
-  else
-    # Keep the preloaded local images for offline deployments.
-    local -x OPENAGENT_OFFLINE_ENGINE=openagent-engine:latest
-    local -x OPENAGENT_OFFLINE_ROUTER=openagent-router:latest
-    local -x OPENAGENT_OFFLINE_CHAT=openagent-chat-server:latest
   fi
   docker compose --project-name "$project" --env-file "deploy/$stack/.env" \
     --file "deploy/$stack/docker-compose.yml" "$@"

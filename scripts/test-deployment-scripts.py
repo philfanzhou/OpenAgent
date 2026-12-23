@@ -78,12 +78,10 @@ with open(os.environ['DOCKER_TEST_LOG'], 'a') as stream:
 if args[:2] == ['network', 'inspect']:
     if os.environ.get('MISSING_NETWORK'): sys.exit(1)
     print(os.environ.get('NETWORK_OWNER', 'openagent-nginx/openagent'))
+if args[:2] == ['image', 'inspect'] and os.environ.get('MISSING_CHAT'): sys.exit(1)
 if args[0] == 'compose':
-    if 'openagent-app' in args:
-        for suffix, image in [('ENGINE', 'openagent-engine'), ('ROUTER', 'openagent-router'), ('CHAT', 'openagent-chat-server')]:
-            assert os.environ['OPENAGENT_OFFLINE_' + suffix] == image + ':latest'
-        if 'up' in args:
-            assert args[args.index('--pull') + 1] == 'never'
+    if 'up' in args:
+        assert args[args.index('--pull') + 1] == 'never'
     if 'config' in args and os.environ.get('INVALID_CONFIG'): sys.exit(1)
     if 'up' in args and args[args.index('--project-name') + 1] == os.environ.get('FAILED_PROJECT'): sys.exit(1)
 ''')
@@ -201,22 +199,25 @@ if args[0] == 'compose':
         result, calls = self.run_script('build-images.sh', 'image exports')
         self.assertEqual(result.returncode, 0, result.stderr)
         builds = [call for call in calls if call[0] == 'build']
-        self.assertEqual({call[call.index('--tag') + 1] for call in builds},
-                         {'openagent-engine:latest', 'openagent-router:latest'})
-        chat_image = (self.tmp / 'openagent/chat-image').read_text().strip()
-        self.assertEqual([call for call in calls if call[0] in ('pull', 'tag')], [
-            ['pull', '--platform', 'linux/amd64', chat_image],
-            ['tag', chat_image, 'openagent-chat-server:latest'],
-        ])
+        engine_image = 'ghcr.io/philfanzhou/openagent-engine:latest'
+        router_image = 'ghcr.io/philfanzhou/openagent-router:latest'
+        chat_image = 'ghcr.io/philfanzhou/openagent.chat:latest'
+        self.assertEqual({call[call.index('--tag') + 1] for call in builds}, {engine_image, router_image})
+        self.assertIn(['image', 'inspect', chat_image], calls)
+        self.assertFalse(any(call[0] in ('pull', 'tag') for call in calls))
         for call in builds:
             self.assertTrue((self.checkout / call[call.index('--file') + 1]).is_file())
-        self.assertEqual(calls[-1][3:], ['openagent-engine:latest', 'openagent-router:latest',
-                                         'openagent-chat-server:latest'])
+        self.assertEqual(calls[-1][3:], [engine_image, router_image, chat_image])
         self.assertTrue(calls[-1][2].endswith('/image exports/openagent-images.tar'))
-        engine = next(call for call in builds if 'openagent-engine:latest' in call)
+        engine = next(call for call in builds if engine_image in call)
         version = (ROOT / 'Backend/opencode.version').read_text().strip()
         self.assertIn('OPENCODE_VERSION=' + version, engine)
 
+    def test_build_pulls_missing_chat_image(self):
+        self.env['MISSING_CHAT'] = '1'
+        result, calls = self.run_script('build-images.sh')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls[-1], ['pull', '--platform', 'linux/amd64', 'ghcr.io/philfanzhou/openagent.chat:latest'])
 
     def test_invalid_opencode_lock_fails_before_build(self):
         (self.checkout / 'Backend/opencode.version').write_text('latest\n')

@@ -1,7 +1,7 @@
 """Compose layout checks; OPENAGENT_TEST_NGINX=1 additionally runs isolated Docker checks."""
+import json
 import os
 from pathlib import Path
-import re
 import runpy
 import socket
 import ssl
@@ -36,22 +36,13 @@ class DeploymentLayoutTests(DeploymentFixture):
         runtime = nginx['services']['nginx']['image']
         self.assertRegex(runtime, r'^nginx:1\.31\.10-alpine3\.24@sha256:[0-9a-f]{64}$')
 
-    def test_offline_image_selection_does_not_change_runtime_configuration(self):
-        local = {'engine': 'openagent-engine:latest', 'router': 'openagent-router:latest',
-                 'chat': 'openagent-chat-server:latest'}
-        offline = self.config('openagent', {'OPENAGENT_OFFLINE_' + key.upper(): value for key, value in local.items()})
-        online = self.config('openagent')
-        for name, image in local.items():
-            self.assertEqual(offline['services'][name]['image'], image)
-            online['services'][name]['image'] = image
-        self.assertEqual(offline, online)
-
-    def test_backend_keys_match_shared_template_including_optional_entries(self):
-        shared = self.tmp / 'openagent'
-        keys = [line for line in (shared / 'backend.keys').read_text().splitlines()
-                if line and not line.startswith('#')]
-        example = re.findall(r'^(?:# )?([A-Za-z0-9_]+)=', (shared / '.env.example').read_text(), re.MULTILINE)
-        self.assertCountEqual(keys, example)
+    def test_preview_uses_the_same_chat_image_as_the_main_stack(self):
+        preview = subprocess.check_output(
+            [REAL_DOCKER, 'compose', '-f', str(self.tmp / 'openagent/preview.compose.yml'),
+             'config', '--format', 'json'], text=True,
+            env={**clean_environment(), 'OPENAGENT_REDIS_PASSWORD': 'preview-test'})
+        self.assertEqual(json.loads(preview)['services']['chat']['image'],
+                         self.config('openagent')['services']['chat']['image'])
 
     def test_shared_configuration_and_secret_scoping(self):
         services = self.config('openagent')['services']
@@ -80,7 +71,7 @@ class DeploymentLayoutTests(DeploymentFixture):
 
     def test_runtime_overrides_remain_supported(self):
         with (self.tmp / 'openagent/.env').open('a') as stream:
-            stream.write('\nOpenTelemetry__OtlpEndpoint=http://collector:4317\nCors__AllowedOrigins__0=https://review.example\nAuthentication__Authority=https://sso.example/realms/openagent\nAuthentication__ClientId=custom\nOPENAGENT_CHAT_LEGACY_TOKEN=legacy-secret\n')
+            stream.write('\nOpenTelemetry__OtlpEndpoint=http://collector:4317\nCors__AllowedOrigins__0=https://review.example\nAuthentication__Authority=https://sso.example/realms/openagent\nAuthentication__ClientId=custom\nCors__AllowedOrigins__1=https://second.example\n')
         with (self.tmp / 'openagent/engine/.env').open('a') as stream:
             stream.write('\nOpenTelemetry__ServiceName=custom-engine\n')
         with (self.tmp / 'openagent/chat/.env').open('a') as stream:
@@ -89,7 +80,7 @@ class DeploymentLayoutTests(DeploymentFixture):
         chat = app['services']['chat']['environment']
         self.assertEqual(chat['OPENAGENT_CHAT_OIDC_ISSUER'], 'https://sso.example/realms/openagent')
         self.assertEqual(chat['OPENAGENT_CHAT_OIDC_CLIENT_ID'], 'custom')
-        self.assertNotIn('OPENAGENT_CHAT_LEGACY_TOKEN', chat)
+        self.assertNotIn('Cors__AllowedOrigins__1', chat)
         # An obsolete toggle in an existing Chat env file must not disable the deployment default.
         self.assertEqual(chat['OPENAGENT_CHAT_OIDC_AUTO_LOGIN'], 'true')
         for name in ('engine', 'router'):
@@ -97,6 +88,7 @@ class DeploymentLayoutTests(DeploymentFixture):
             self.assertEqual(env['Authentication__ClientId'], chat['OPENAGENT_CHAT_OIDC_CLIENT_ID'])
             self.assertFalse(any(key.startswith('OPENAGENT_CHAT_') for key in env))
             self.assertEqual(env['Cors__AllowedOrigins__0'], 'https://review.example')
+            self.assertEqual(env['Cors__AllowedOrigins__1'], 'https://second.example')
             self.assertEqual(env['Authentication__Authority'], 'https://sso.example/realms/openagent')
             self.assertEqual(env['OpenTelemetry__OtlpEndpoint'], 'http://collector:4317')
         self.assertNotIn('OpenTelemetry__ServiceName', app['services']['router']['environment'])
