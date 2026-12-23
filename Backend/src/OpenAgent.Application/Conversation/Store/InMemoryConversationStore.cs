@@ -49,6 +49,13 @@ public sealed class InMemoryConversationStore : IConversationStore
         }
     }
 
+    public Task<ConversationHeader?> GetHeaderAsync(
+        string tenantId, string conversationId, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(ConversationHeader.FromRecord(GetOwnedRecord(tenantId, conversationId)));
+    }
+
     public Task<ConversationRecord?> GetRecordAsync(
         string tenantId, string conversationId, CancellationToken cancellationToken = default) =>
         Task.FromResult(GetOwnedRecord(tenantId, conversationId));

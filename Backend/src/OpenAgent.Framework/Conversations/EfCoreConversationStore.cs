@@ -79,6 +79,23 @@ internal sealed class EfCoreConversationStore(
             .SingleOrDefaultAsync(cancellationToken).ConfigureAwait(false);
     }
 
+    public async Task<ConversationHeader?> GetHeaderAsync(
+        string tenantId, string conversationId, CancellationToken cancellationToken = default)
+    {
+        if (!HasCurrentTenant(tenantId))
+        {
+            return null;
+        }
+
+        await using OpenAgentDbContext context = await contexts.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        return await OwnedConversation(context, tenantId, conversationId).AsNoTracking()
+            .Select(item => new ConversationHeader(
+                item.TenantId, item.ConversationId, item.UserId, (ConversationType)item.Type,
+                (ConversationStatus)item.Status, item.IsDeletedByUser,
+                item.Version, item.MessageCount, item.UpdatedAt, item.ManualTitle ?? item.Title))
+            .SingleOrDefaultAsync(cancellationToken).ConfigureAwait(false);
+    }
+
     public async Task<ConversationRecord?> GetRecordAsync(
         string tenantId,
         string conversationId,
@@ -90,10 +107,8 @@ internal sealed class EfCoreConversationStore(
         }
 
         await using OpenAgentDbContext context = await contexts.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-        ConversationEntity? entity = await context.Conversations.AsNoTracking().SingleOrDefaultAsync(
-            item => item.ConversationId == conversationId && item.TenantId == tenantId
-                && item.UserId == currentUser.UserId && item.PartitionId == CurrentPartition && !item.IsDeletedByUser,
-            cancellationToken).ConfigureAwait(false);
+        ConversationEntity? entity = await OwnedConversation(context, tenantId, conversationId)
+            .AsNoTracking().SingleOrDefaultAsync(cancellationToken).ConfigureAwait(false);
         if (entity == null)
         {
             return null;
@@ -403,25 +418,18 @@ internal sealed class EfCoreConversationStore(
         && !string.IsNullOrWhiteSpace(currentUser.TenantId)
         && string.Equals(currentUser.TenantId, tenantId, StringComparison.Ordinal);
 
-    private Task<ConversationEntity?> FindTrackedConversationAsync(
-        OpenAgentDbContext context,
-        string tenantId,
-        string conversationId,
-        CancellationToken cancellationToken) =>
-        context.Conversations.SingleOrDefaultAsync(
-            item => item.ConversationId == conversationId && item.TenantId == tenantId
-                && item.UserId == currentUser.UserId && item.PartitionId == CurrentPartition && !item.IsDeletedByUser,
-            cancellationToken);
+    private IQueryable<ConversationEntity> OwnedConversation(
+        OpenAgentDbContext context, string tenantId, string conversationId) =>
+        context.Conversations.Where(item => item.ConversationId == conversationId && item.TenantId == tenantId
+            && item.UserId == currentUser.UserId && item.PartitionId == CurrentPartition && !item.IsDeletedByUser);
 
-    private async Task<bool> ConversationExistsAsync(
-        OpenAgentDbContext context,
-        string tenantId,
-        string conversationId,
-        CancellationToken cancellationToken) =>
-        await context.Conversations.AsNoTracking().AnyAsync(
-            item => item.ConversationId == conversationId && item.TenantId == tenantId
-                && item.UserId == currentUser.UserId && item.PartitionId == CurrentPartition && !item.IsDeletedByUser,
-            cancellationToken).ConfigureAwait(false);
+    private Task<ConversationEntity?> FindTrackedConversationAsync(
+        OpenAgentDbContext context, string tenantId, string conversationId, CancellationToken cancellationToken) =>
+        OwnedConversation(context, tenantId, conversationId).SingleOrDefaultAsync(cancellationToken);
+
+    private Task<bool> ConversationExistsAsync(
+        OpenAgentDbContext context, string tenantId, string conversationId, CancellationToken cancellationToken) =>
+        OwnedConversation(context, tenantId, conversationId).AsNoTracking().AnyAsync(cancellationToken);
 
     internal static ConversationEntity ToEntity(ConversationRecord record) => new()
     {

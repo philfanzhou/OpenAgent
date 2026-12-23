@@ -49,7 +49,7 @@ internal sealed class ConversationSessionStore
             }
         }
 
-        EnsureOwnership(context, record);
+        EnsureOwnership(context, ConversationHeader.FromRecord(record));
 
         return BuildSession(record);
     }
@@ -134,7 +134,7 @@ internal sealed class ConversationSessionStore
         foreach (ContextSummary summary in summaries)
         {
             EnsureLockHeld(context, lockHandle);
-            ConversationRecord? record = await _store.GetRecordAsync(
+            ConversationHeader? record = await _store.GetHeaderAsync(
                 context.TenantId!, context.ConversationId!, cancellationToken).ConfigureAwait(false);
             EnsureOwnership(context, record);
             EnsureLockHeld(context, lockHandle);
@@ -158,7 +158,7 @@ internal sealed class ConversationSessionStore
             return null;
         }
         EnsureLockHeld(context, lockHandle);
-        ConversationRecord? record = await _store.GetRecordAsync(
+        ConversationHeader? record = await _store.GetHeaderAsync(
             context.TenantId!, context.ConversationId!, cancellationToken).ConfigureAwait(false);
         EnsureOwnership(context, record);
         bool consistent = true;
@@ -257,7 +257,7 @@ internal sealed class ConversationSessionStore
         }
     }
 
-    private static void EnsureOwnership(ConversationContext context, ConversationRecord? record)
+    private static void EnsureOwnership(ConversationContext context, ConversationHeader? record)
     {
         if (record is null
             || record.IsDeletedByUser
@@ -321,7 +321,7 @@ internal sealed class ConversationSessionStore
         IReadOnlyList<ConversationMessage> messages,
         CancellationToken cancellationToken)
     {
-        ConversationRecord? current = await _store.GetRecordAsync(
+        ConversationHeader? current = await _store.GetHeaderAsync(
             context.TenantId!,
             context.ConversationId!,
             cancellationToken).ConfigureAwait(false);
