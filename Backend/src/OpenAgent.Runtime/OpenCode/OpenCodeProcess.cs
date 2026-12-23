@@ -224,7 +224,9 @@ internal static class OpenCodeProcess
         catch
         {
             await StopAsync(client, process, logger).ConfigureAwait(false);
+            bool oomKilled = group?.OomKilled == true;
             group?.Dispose();
+            if (oomKilled) throw OpenCodeErrorClassifier.MemoryLimitExceeded();
             throw;
         }
     }

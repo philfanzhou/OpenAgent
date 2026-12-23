@@ -73,7 +73,8 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
             bool canRetry = true;
             while (true)
             {
-                await using IAsyncEnumerator<AgentStreamEvent> events = RunCoreAsync(invocation, deadline.Token).GetAsyncEnumerator();
+                bool oomKilled = false;
+                await using var events = RunCoreAsync(invocation, () => oomKilled = true, deadline.Token).GetAsyncEnumerator();
                 while (true)
                 {
                     bool available;
@@ -87,6 +88,10 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
                         // 轮次执行时限（#349 CPU 时限）：CPU 配额只保证超额先限速、任务在额度内继续跑，
                         // 达到时限仍由这里停止，用户文案使用 Issue #349 约定原文。
                         throw OpenCodeErrorClassifier.CpuTimeLimitExceeded();
+                    }
+                    catch (Exception) when (oomKilled)
+                    {
+                        throw OpenCodeErrorClassifier.MemoryLimitExceeded();
                     }
                     catch (AgentException)
                     {
@@ -122,7 +127,7 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
     }
 
     private async IAsyncEnumerable<AgentStreamEvent> RunCoreAsync(
-        RuntimeInvocation invocation,
+        RuntimeInvocation invocation, Action onOom,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         OpenCodeOptions settings = options.Value;
@@ -300,20 +305,7 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
                     await session.DisposeAsync().ConfigureAwait(false);
                     closed = true;
                 }
-                // #349：cgroup 监控发现 oom_kill 后已终止该进程树，更新流在此断开。
-                // 前置归因到本轮（内存超限），不落入通用"运行时异常退出"分类；
-                // 此 catch 体内没有 yield，符合迭代器 try/catch 约束。
-                bool available;
-                try
-                {
-                    available = await next.ConfigureAwait(false);
-                }
-                catch (Exception error) when (agent.Cgroup is { OomKilled: true }
-                    && error is IOException or ObjectDisposedException or JsonException)
-                {
-                    throw OpenCodeErrorClassifier.MemoryLimitExceeded();
-                }
-                if (!available)
+                if (!await next.ConfigureAwait(false))
                 {
                     break;
                 }
@@ -361,11 +353,6 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
             }
             if (completionFailure is not null)
             {
-                // #349：轮次以进程树被 OOM 终止收尾时，同样前置归因（完成任务的异常路径）。
-                if (agent.Cgroup is { OomKilled: true } && completionFailure is IOException or ObjectDisposedException or JsonException)
-                {
-                    throw OpenCodeErrorClassifier.MemoryLimitExceeded();
-                }
                 ExceptionDispatchInfo.Capture(completionFailure).Throw();
             }
             PromptResponse result = await turn.Completion.ConfigureAwait(false);
@@ -419,6 +406,7 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
         }
         finally
         {
+            if (!completed && agent?.Cgroup?.OomKilled == true) onOom();
             if (!completed) shared?.StopAccepting();
             // 吊销本轮工具注册：共享桥继续监听，但旧 bearer 立即失效。
             if (tools is not null)

@@ -122,6 +122,7 @@ public sealed class OpenCodeCgroupControllerTests
         Assert.NotNull(controller);
 
         fs.Files[Path.Combine(controller!.Directory, "memory.events")] = "low 0\noom 1\noom_kill 1\n";
+        Assert.True(controller.OomKilled);
         controller.SweepOnce();
 
         Assert.True(controller.OomKilled);

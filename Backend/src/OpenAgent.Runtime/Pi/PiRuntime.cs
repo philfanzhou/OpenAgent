@@ -23,7 +23,8 @@ internal sealed class PiRuntime(PiOptions options, RuntimeToolBridge bridge, ILo
     {
         using CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(invocation.Profile.Runtime?.TurnTimeoutSeconds ?? 1800));
-        await using IAsyncEnumerator<AgentStreamEvent> events = RunTurnAsync(invocation, deadline.Token).GetAsyncEnumerator();
+        bool oomKilled = false;
+        await using var events = RunTurnAsync(invocation, () => oomKilled = true, deadline.Token).GetAsyncEnumerator();
         while (true)
         {
             bool more;
@@ -36,6 +37,10 @@ internal sealed class PiRuntime(PiOptions options, RuntimeToolBridge bridge, ILo
                 cancellationToken.ThrowIfCancellationRequested();
                 throw new AgentException(AgentErrorCode.LlmTimeout, "The Pi turn exceeded its time limit.");
             }
+            catch (Exception) when (oomKilled)
+            {
+                throw OpenCodeErrorClassifier.MemoryLimitExceeded();
+            }
             catch (Exception error) when (error is not AgentException)
             {
                 logger.LogWarning("Pi runtime failed. TraceId={TraceId}, ErrorType={ErrorType}", invocation.Turn.TraceId, error.GetType().Name);
@@ -47,7 +52,7 @@ internal sealed class PiRuntime(PiOptions options, RuntimeToolBridge bridge, ILo
         }
     }
 
-    private async IAsyncEnumerable<AgentStreamEvent> RunTurnAsync(RuntimeInvocation invocation,
+    private async IAsyncEnumerable<AgentStreamEvent> RunTurnAsync(RuntimeInvocation invocation, Action onOom,
         [EnumeratorCancellation] CancellationToken ct)
     {
         if (!options.Enabled || !options.AllowedTenants.Contains(invocation.Turn.TenantId, StringComparer.Ordinal))
@@ -129,6 +134,7 @@ internal sealed class PiRuntime(PiOptions options, RuntimeToolBridge bridge, ILo
         }
         finally
         {
+            if (group?.OomKilled == true) onOom();
             group?.Dispose();
             try { Directory.Delete(root, recursive: true); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
