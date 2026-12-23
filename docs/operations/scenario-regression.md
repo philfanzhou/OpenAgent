@@ -182,7 +182,7 @@ TRX 与 `summary.md` 输出到 `Backend/tests/OpenAgent.Engine.Tests/bin/scenari
 | FILE-04 | 上传、读取、大小与租户隔离 | unit | 1 | `FileAssetServiceTests` |
 | FILE-05 | 分享链接的受众、有效期与下载上限 | unit | 1 | `FileShareServiceTests` |
 | FILE-06 | S3 对象存储下的上传/原生处理/导出/下载与冷启动恢复 | gated | 1 | `OpenCodeFileExchangeTests.HttpUpload_NativePython_ExportPublishAndDownload` |
-| FILE-07 | 工作区导出拒绝 outputs/ 之外、空与超大文件和链接 | unit | 1 | `OpenCodeWorkspaceFilesTests.SnapshotAsync_RejectsPathsOutsideOutputs`, `OpenCodeWorkspaceFilesTests.SnapshotAsync_RejectsLinksAndSpecialFilesWithoutBlocking` |
+| FILE-07 | 工作区导出拒绝 outputs/ 之外、空与超大文件和链接 | unit | 1 | `WorkspaceFilesTests.SnapshotAsync_RejectsPathsOutsideOutputs`, `WorkspaceFilesTests.SnapshotAsync_RejectsLinksAndSpecialFilesWithoutBlocking` |
 | FILE-08 | 上传仅接受包含一个文件的有效表单 | runtime | 5 | `Scenario_File_UploadRequiresExactlyOneFile` |
 | FILE-09 | download_file 从公网地址拉取文件：CI 无出网，且下载器拒绝回环地址 | gap | 0 | — |
 | FILE-10 | 文件工具的错误信封与参数校验 | unit | 1 | `FileAssetCapabilitySourceTests` |
