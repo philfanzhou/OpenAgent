@@ -18,7 +18,7 @@ CapabilityDefinition.Approval（能力域声明 + 预览构造）
 
 - **单次迁移**：持久层条件更新决定唯一终态，过期记录不能接受用户决策；重复点击批准、迟到拒绝、决策与超时竞态都只有一次生效，未生效方读回当前状态（HTTP 200 + 当前 state），不会触发二次执行。
 - **超时**：`AgentExecution:ToolApprovalTimeoutSeconds`（默认 300 秒）到期仍 Pending → Timeout，按拒绝处理；轮次取消 → Cancelled。
-- **重启恢复**：单 Engine 通过进程内信号唤醒等待方，无需轮询数据库。重启后等待任务丢失，启动时将所有遗留 Pending 标为 Timeout（`system:restart`），不重放工具。
+- **重启恢复**：Engine 启动时及每 5 分钟清理到期或超过 26 小时的待审批记录，保留其他节点仍在等待的有效审批，不重放工具。
 
 ## 拦截点与事件流
 
@@ -44,7 +44,7 @@ Router 将以下已认证路由转发到 Engine。路由挂在会话域下（`En
 | `POST .../approvals/{approvalId}/approve` | 批准（挂起方释放后执行一次） |
 | `POST .../approvals/{approvalId}/deny` | 拒绝（零执行） |
 
-非所有者 403；跨会话/不存在 404；重复决策返回当前状态。
+非所有者返回 403，跨会话或不存在返回 404。重复决策返回当前状态。当前节点没有对应等待者时，对仍为 Pending 的决策请求返回 409（`approval_not_local`），不更改记录。
 
 ## 声明审批动作（能力域）
 
@@ -65,13 +65,13 @@ new CapabilityDefinition(
 ## 边界与后续
 
 - 覆盖**平台工具**路径（`openagent_*` 桥工具）；OpenCode 原生工具与外部 MCP server 的 ACP `session/request_permission` 反向权限请求路径（A08 完整形态）与跨实例审批接管、RunGrant 均不在本闭环内，仍按 TODO A 系列推进。
-- 仅支持单 Engine。共享审批库的多个 Engine 同时运行或滚动启动会中断在途审批。
+- 审批使用进程内信号，决策请求须回到发起审批的 Engine。重启后不接管旧等待。
 - 审批记录与决策可经数据库审计；轮次回执（`IConversationTurnJournal`）记录工具调用结果，不含审批状态。
 
 ## 代码入口
 
 - 契约与状态机：`Backend/src/OpenAgent.Contracts/Approvals/ToolApprovalModels.cs`、`Contracts/Capabilities/ToolApprovalPolicy.cs`。
-- 协调服务与启动清扫：`Backend/src/OpenAgent.Application/Approvals/`（`ToolApprovalService`、`ToolApprovalSweeper`）。
+- 审批服务位于 `OpenAgent.Application/Approvals/ToolApprovalService.cs`，清理服务位于 `OpenAgent.Engine.Host/Streaming/ExecutionRecovery.cs`。
 - 拦截与事件合并：`Backend/src/OpenAgent.Application/Execution/RuntimePreparation.cs`、`TurnEventMerge.cs`、`RuntimePreparationScope.cs`、`RuntimeAgentExecutor.cs`。
 - 邮件能力：`Backend/src/OpenAgent.Capabilities/Email/`。
 - 持久化：`Backend/src/OpenAgent.Framework/Approvals/EfToolApprovalStore.cs`、`Entities/ToolApprovalEntity.cs`、`Persistence/Mapping/ToolApprovalEntityConfiguration.cs`、migration `20261201070618_AddToolApprovals`。

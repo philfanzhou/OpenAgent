@@ -114,6 +114,8 @@ internal static class ApprovalEndpoints
         {
             return TypedResults.NotFound();
         }
+        if (decision.Approval.State == ToolApprovalState.Pending)
+            return TypedResults.Conflict(new { error = "approval_not_local", detail = "当前节点未等待此审批，请刷新会话后重试。" });
         return TypedResults.Ok(decision.Approval);
     }
 
