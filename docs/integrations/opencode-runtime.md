@@ -129,6 +129,7 @@ Runtime 在独立设置页保存 ID、名称、Provider 和单轮时限，存入
 
 - 每轮使用 `session/resume` 重新连接 MCP 并轮换 bearer；空闲期旧凭证无效，不长期保留请求作用域或工具回调。该方案沿用现有 SDK，不新增工具代理、常驻事件消费者或分布式 session 服务。
 - 工具 schema、平台历史版本、旧有效压缩投影代次变化时重建原生 session。启动配置、Skill 内容或归属变化时换新进程/工作区。自定义上下文 Provider 仍使用完整历史的新会话路径。
+- OpenCode 2.x 的 `opencode/retry` 通知指示 `provider.transport` 时，同一模型步骤尚未输出正文可继续重试。正文已经通过 SSE 发出则以 `LlmConnectionFailed` 结束，保留失败轮次的已发片段，防止两次回答拼接。工具结果开始新的模型步骤。该行为依赖运行时提供重试通知。
 - 追加发生版本冲突重试或幂等去重时不签发续用检查点；平台落库失败、未确认取消或消费者中断时销毁进程。已提交成功后的清理错误不会把持久化记录重新写成失败。
 - 存储版本与检查点保存在受控原生状态目录中，跨进程恢复要求目录仍可访问；它不构成 Worker 分布式故障迁移或 fencing 协议。恢复不可用时从平台历史重建，不自动重放有副作用的工具。
 
@@ -136,7 +137,7 @@ Runtime 在独立设置页保存 ID、名称、Provider 和单轮时限，存入
 
 宿主将 `OpenCode__SharedSessionsPerProcess` 设为 `4` 可启用共享进程。默认值 `1` 使用独占模式。共享限于同租户、同用户、同 Agent 且启动配置与 Skill 内容一致的会话。配置了原生工具或外部 MCP 的请求，以及使用自定义上下文而无可提交检查点的请求，继续使用独占进程。每个会话使用自己的工作区、ACP session、检查点和按轮发放的工具凭据。
 
-`MaxSharedProcesses` 单独限制共享池内正在启动、运行、空闲和回收中的进程数，默认 4。满时先回收最久未用的空闲实例，其余请求等待名额并支持取消。一个共享身份同时使用一个共享实例；其并发轮次同时受 `SharedSessionsPerProcess` 和全局 `MaxConcurrentTurns` 限制。空闲进程受 `KeepAliveSeconds` 管理，Linux cgroup v2 达到可见有限额的 80% 时提前回收共享空闲进程。已运行轮次继续执行，达到累计轮次上限或发生失败的实例停止接收新轮次，待已有轮次退出后回收。进程级断连仍会影响该实例的全部会话。**配置 `MemoryLimitMegabytes > 0` 时共享池自动禁用**（见下节：进程级内存限额无法归因到单个任务，超限终止会连坐同进程的其他会话）；CPU 配额是限速性质的防干扰约束，与共享池兼容，不参与该判定。
+`MaxSharedProcesses` 单独限制共享池内正在启动、运行、空闲和回收中的进程数，默认 4。满时先回收最久未用的空闲实例，其余请求等待名额并支持取消。一个共享身份同时使用一个共享实例；其并发轮次同时受 `SharedSessionsPerProcess` 和全局 `MaxConcurrentTurns` 限制。空闲进程受 `KeepAliveSeconds` 管理，Linux cgroup v2 达到可见有限额的 80% 时提前回收共享空闲进程。达到累计轮次上限或轮次执行失败时，共享实例停止接收新轮次，待已有轮次退出后回收。平台提交成功后，单个会话的本地检查点写入失败只清理该原生会话和工作区，共享实例仍可接收追问，无需等待其他会话结束。进程级断连仍会影响该实例的全部会话。**配置 `MemoryLimitMegabytes > 0` 时共享池自动禁用**（见下节：进程级内存限额无法归因到单个任务，超限终止会连坐同进程的其他会话）；CPU 配额是限速性质的防干扰约束，与共享池兼容，不参与该判定。
 
 已提交的共享原生数据库存入 `SessionStateRoot/.shared`，每个会话的工作区和检查点仍在其原有的独立归属目录中。共享实例退出后，下一次使用同一数据卷可以恢复原生会话。新开启共享时，已有可用独占检查点的会话继续沿用原生状态。关闭共享、原生状态不可用或其他 Engine 正持有同一共享数据库时，可以使用独占进程和平台历史继续。会话检查点按既有保留期回收。共享实例启动时尝试清理共用数据库内已过期的原生记录；共享组的全部记录过期后，回收器可直接删除整个空闲数据库目录。
 
@@ -147,6 +148,8 @@ Runtime 在独立设置页保存 ID、名称、Provider 和单轮时限，存入
 - **CPU 限速**：`OpenCode__CpuQuotaCores`（0=关，建议按 `核数 / MaxConcurrentTurns` 量级配置）。每个执行进程（含其子进程树，含放行的原生 bash 等子进程）在启动时迁入委托根下的子 cgroup，写 `cpu.max` 限速——甲的重任务超额先被限速，在额度内继续执行，不抢占乙的执行。CPU 时限不改既有 deadline 逻辑：达到轮次时限（`TurnTimeoutSeconds` / Runtime 的 `TurnTimeoutSeconds` 取小）仍由超时路径停止，错误码为 `RuntimeCpuTimeLimitExceeded`（8205），用户文案"本次任务达到最长运行时间，已停止"。
 - **内存限额**：`OpenCode__MemoryLimitMegabytes`（0=关）。写 `memory.max` 限制进程树总量；控制器每秒读 `memory.events`，发现 `oom_kill` 增量即终止整棵进程树并归因到当轮，错误码 `RuntimeMemoryLimitExceeded`（8204），用户文案"本次任务使用的内存超过上限，已停止"。轮次回执沿用 `state="failed"`，失败原因经 `MessageErrorMetadata.Code` 持久化（SSE error 事件与会话消息同文案）。
 - **整机内存压力准入**：`RuntimeAdmission__MemoryPressureHeadroomPercent`（默认 10）与 `MemoryPressureSamplingSeconds`（默认 2）。优先采样引擎自身 cgroup 的可见限额（与共享池回收同一口径），无限额时退回 `/proc/meminfo` 的 `MemAvailable`。可用余量低于阈值时新轮次进入排队等待（不 429、不终止在跑轮次），压力解除后自动放行；采样失败一律按无压力处理。
+
+**进程组回收**：工作进程退出后，控制器通过 `cgroup.events` 的 `populated` 判断本次创建的子组及其后代是否仍有进程。无法读取该字段时逐组检查 `cgroup.procs`。有残留时向该子组的 `cgroup.kill` 写入 `1`，随后从最深层开始删除空组。内核不支持终止操作、写入被拒绝或重试后仍无法删除时记录告警。
 
 **cgroup 可用性与降级**：写 cgroup 需要运维委托（systemd `Delegate=yes`，或容器 `--cgroupns=private` + 可写 `/sys/fs/cgroup`）。`OpenCode__CgroupRoot` 可显式指定委托根（绝对路径），未设置时按 `/proc/self/cgroup` 自动定位。委托根不存在或建组/写入被拒绝时，限额对当次进程启动降级关闭并记录一次 Warning（EventId 4506），不影响执行。非 Linux 平台一律关闭。部署要求见[部署指南](../operations/deployment.md#单任务-cpu内存资源隔离349)。
 
@@ -180,7 +183,7 @@ dotnet test Backend/tests/OpenAgent.Runtime.Tests
 dotnet test Backend/tests/OpenAgent.Engine.Tests --filter FullyQualifiedName~OpenCodeSseTests
 ```
 
-测试启动临时 Kestrel 模型服务，使用假 key 与确定性响应，覆盖中文/历史、平台工具回喂、取消、错误脱敏，以及 HTTP/SSE → 会话保存 → 续聊。未设置变量时显式跳过真实进程场景，普通边界测试继续运行；不依赖 PostgreSQL/Redis/外部模型账户。
+测试启动临时 Kestrel 模型服务，使用假 key 与确定性响应，覆盖中文/历史、平台工具回喂、取消、错误脱敏，以及 HTTP/SSE → 会话保存 → 续聊。未设置变量时显式跳过真实进程场景，普通边界测试继续运行；不依赖 PostgreSQL/Redis/外部模型账户。`OpenCodeSseTests` 同时承载按权限、模型、Skill、MCP、RAG、文件、会话与组合分类的编号场景，分类运行、必测门禁与覆盖矩阵见 [场景回归测试](../operations/scenario-regression.md)。
 
 Linux 可通过 Dockerfile 的独立测试阶段复现相同链路：
 
@@ -272,13 +275,17 @@ dotnet test Backend/tests/OpenAgent.Engine.Tests --filter FullyQualifiedName~Ope
 | MaxQueuedTurns | 16 | Host 等待上限，0–4096；0 表示关闭排队并立即拒绝 |
 | MaxConcurrentPerTenant | 8 | 单租户活跃上限，1–Host 活跃上限；默认与 Host 相同，即不额外限制 |
 | MaxQueuedPerTenant | 16 | 单租户等待上限，0–Host 等待上限；默认与 Host 相同，单租户部署可以用满整个队列 |
+| MaxConcurrentPerUser | 2 | 同一租户内单账号的活跃轮次上限，至少 1 |
+| MaxQueuedPerUser | 4 | 同一租户内单账号的等待上限，0 表示该账号不排队 |
 | QueueTimeoutSeconds | 120 | 排队截止时间，1–3600 秒；不消耗执行时限 |
 | ExecutionTimeoutSeconds | 1800 | 从准入成功起到准备/执行/持久化结束的取消时限，1–86400 秒；与所选 Runtime 的时限取较小值 |
 | RetryAfterSeconds | 1 | 队列满/排队超时提示的重试间隔，1–3600 秒；不自动重试有副作用的轮次 |
 
 字段需成组调整，不能将租户限额设得高于 Host 上限；格式/范围错误在启动时失败。配置为 Host 局部、启动时固定，不提供分布式容量或热改现存队列。`OpenCode:MaxConcurrentTurns` 保留最后的活跃进程租约门，默认 8，与 Host 活跃上限相同；调低 `RuntimeAdmission:MaxConcurrentTurns` 时宜一并调低它，否则被接纳的请求还可能在驱动内等待。准入默认值只保证队列有界并在过载时给出信号，不按主机内存标定：本任务不改保活池与 `MaxKeptProcesses`（当前默认保活 300 秒、空闲上限 16），默认配置在 16 GB 主机上仍会因空闲进程占满内存而失败，见任务清单的 LT 记录。
 
-队列按进入顺序挑选符合租户活跃限额的最早请求；已饱和租户的等待项不会阻塞其他租户。同租户保持 FIFO，但这不是严格的租户轮转或跨 Host 调度。排队取消/超时立即移除等待项；取消与授予竞态通过单一锁串行化，并在准备前再次检查请求 token。活动轮次取消后必须先回收进程/工具、写回中止状态并释放会话锁，最后归还准入名额。排队中止不启动 OpenCode、不创建本轮消息或保存虚假的运行终态；已开始的用户取消/失败沿用部分结果持久化，执行截止导致的取消映射为 Failed 和 RuntimeExecutionTimeout。
+每个 Engine 进程按 `(TenantId, UserId)` 统计账号用量。执行和排队分别受进程、租户和账号三层上限约束。在没有其他负载且内存充足时，同一账号同时提交 8 个不同会话的请求，默认可执行 2 个、排队 4 个，其余 2 个收到 HTTP 429。
+
+调度等待队列时，按入队顺序放行同时满足租户和账号限额的请求。某账号已满时，同租户其他有空位的账号可以先执行。排队取消/超时立即移除等待项；取消与授予竞态通过单一锁串行化，并在准备前再次检查请求 token。活动轮次取消后必须先回收进程/工具、写回中止状态并释放会话锁，最后归还准入名额。排队中止不启动 OpenCode、不创建本轮消息或保存虚假的运行终态；已开始的用户取消/失败沿用部分结果持久化，执行截止导致的取消映射为 Failed 和 RuntimeExecutionTimeout。
 
 HTTP/SSE 行为见[执行协议](../modules/execution.md#执行编排)。**过载提示。** 队列满时 Engine 在流开始之前返回 HTTP 429，带 `Retry-After` 与问题详情（`errorCode` 8201、`retryAfterSeconds`），Router 原样透传；排队超时（8202）在流内以 `error` 加 `done{status:"error"}` 收尾，携带同一重试间隔。前端不把这两种情况当作执行故障：气泡用提示色显示「排队已满」或「排队等待超时」及可重试的说明，同时弹出提示条而不是错误；排队中的轮次显示「正在排队，请稍候…」。被 429 拒绝的请求在服务端不写入任何内容，用户的提问留在气泡里，可直接重试。`Retry-After` 只是提示，服务端与前端都不会自动重试。状态事件的 started 表示获准准备，不能当作模型首 token。Meter `OpenAgent.Admission` 已接入宿主现有 OpenTelemetry：`openagent_admission_active`、`openagent_admission_waiting`、`openagent_admission_rejected`、`openagent_admission_queue_duration` 与 `openagent_admission_execution_duration`，时长单位秒；无租户/会话标签，避免指标基数和身份泄漏。进程数/CPU/RSS 由容量夹具在测试进程及其子进程树采样，TTFT 从 HTTP 请求发出到首个正文事件，另保留原有 OpenCode 分段日志。
 

@@ -28,15 +28,15 @@ public sealed class LlmInteractionEndpointTests
         bool deleted)
     {
         var query = new Mock<IConversationQueryService>();
-        query.Setup(value => value.GetRecordAsync("tenant-1", "conversation-1", It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new ConversationRecord
+        query.Setup(value => value.GetHeaderAsync("tenant-1", "conversation-1", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(ConversationHeader.FromRecord(new ConversationRecord
             {
                 ConversationId = "conversation-1",
                 TenantId = recordTenant,
                 UserId = "user-1",
                 Type = recordType,
                 IsDeletedByUser = deleted
-            });
+            }));
         var interactions = new Mock<ILlmInteractionStore>();
         interactions.Setup(value => value.ListAsync(
                 "tenant-1",

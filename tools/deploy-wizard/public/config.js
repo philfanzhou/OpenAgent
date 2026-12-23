@@ -29,6 +29,7 @@ export const FIELDS = [
   field('redis', 'redisDatabase', '数据库编号', { type: 'number', min: 0, default: 0 }),
   field('redis', 'redisTls', '启用 TLS', { type: 'switch' }),
   field('auth', 'authMode', '认证模式', { env: 'Authentication__Mode', file: 'shared', type: 'select', options: ['JwtBearer', 'Basic'], default: 'JwtBearer', required: true }),
+  field('auth', 'initialAdmin', '初始管理员用户名', { env: 'OPENAGENT_INITIAL_ADMIN_USERNAME', file: 'engine', emitEmpty: true, help: '区分大小写。留空时，每个新租户的首位登录用户将成为管理员。已有租户不受影响。' }),
   field('auth', 'authority', '公开 Issuer / Realm URL', { env: 'Authentication__Authority', file: 'shared', default: 'https://sso.example.com/realms/openagent', cond: 'jwt', required: true, wide: true }),
   field('auth', 'metadataAddress', '内部 HTTPS Discovery URL', { env: 'Authentication__MetadataAddress', file: 'shared', cond: 'jwt', wide: true }),
   field('auth', 'audience', 'Audience', { env: 'Authentication__Audience', file: 'shared', default: 'openagent-api', cond: 'jwt', required: true }),
@@ -151,7 +152,7 @@ export function buildEnvs(values = {}) {
   for (const f of FIELDS) {
     if (!f.env || !active(f, form) || invalidKeys.has(f.key)) continue;
     const value = form[f.key];
-    if (value === '' && !f.required) continue;
+    if (value === '' && !f.required && !f.emitEmpty) continue;
     if (f.omitDefault && String(value) === String(f.default ?? false)) continue;
     append(f.file, f.env, value);
   }

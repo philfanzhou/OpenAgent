@@ -18,7 +18,7 @@ public static class ChatRequestContext
     public const string ClientTypeKey = "clientType";
     public const string TraceIdKey = "traceId";
     private static readonly string[] ReservedKeys =
-        [ConversationIdKey, AgentIdKey, RuntimeIdKey, LlmProfileIdKey, ConversationTypeKey, ClientTypeKey, TraceIdKey];
+        [ConversationIdKey, AgentIdKey, RuntimeIdKey, LlmProfileIdKey, ConversationTypeKey, ClientTypeKey, TraceIdKey, "scopeId", "externalContext"];
 
     /// <summary>
     /// 忽略大小写读取字符串值；值必须是字符串（JsonElement/CLR string）或 null，

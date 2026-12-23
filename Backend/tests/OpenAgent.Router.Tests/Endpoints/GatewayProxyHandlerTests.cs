@@ -38,8 +38,7 @@ public class GatewayProxyHandlerTests
             routeTable,
             NullLogger.Instance,
             HttpClient,
-            RequestConfig,
-            requireAuthentication: true);
+            RequestConfig);
 
         Assert.Equal("chat", routeTable.Intent);
         Assert.Equal("trusted-tenant", routeTable.TenantId);
@@ -55,42 +54,47 @@ public class GatewayProxyHandlerTests
         Assert.Equal("spoofed-agent", GetSingleHeader(forwarder.ProxyRequest, "X-Agent-Id"));
     }
 
-    [Fact]
-    public async Task HandleAsync_AnonymousAuthRequest_ForwardsApplicationHeaders()
+    [Theory]
+    [InlineData("/api/v1/agent/conversations?skip=2&take=10")]
+    [InlineData("/api/v1/agent/conversations/search?keyword=a%26b&skip=0&take=20")]
+    public async Task HandleAsync_ConversationQuery_UsesBoundParametersAndHeaderAffinity(string path)
     {
-        var context = CreateContext(HttpMethods.Post, "/api/v1/auth/token", "?mode=basic");
-        context.Request.Headers["X-Agent-Id"] = "spoofed-agent";
-        context.Request.Headers["X-User-Id"] = "spoofed-user";
-        context.Request.Headers["X-Tenant-Id"] = "spoofed-tenant";
-        context.Request.Headers["X-Conversation-Id"] = "spoofed-conversation";
-        context.Request.Headers["X-Trace-Id"] = "spoofed-trace";
-        var forwarder = new CapturingForwarder();
-        var routeTable = new StubRouteTable("http://engine:5100");
+        DefaultHttpContext context = CreateContext(HttpMethods.Get, "/api/v1/agent/conversations", "?extra=ignored");
+        context.Request.Headers["X-Conversation-Id"] = "conversation-1";
+        CapturingForwarder forwarder = new();
+        StubRouteTable routeTable = new("http://engine:5100/root/");
 
         await GatewayProxyHandler.HandleAsync(
-            context,
-            forwarder,
-            AnonymousUser,
-            routeTable,
-            NullLogger.Instance,
-            HttpClient,
-            RequestConfig,
-            requireAuthentication: false);
+            context, forwarder, AuthenticatedUser, routeTable, NullLogger.Instance, HttpClient,
+            RequestConfig, conversationQueryPath: path);
 
-        Assert.Equal(
-            "http://engine:5100/api/v1/auth/token?mode=basic",
-            forwarder.ProxyRequest?.RequestUri?.ToString());
-        Assert.Null(routeTable.TenantId);
-        Assert.Null(routeTable.ConversationId);
-        Assert.Equal("spoofed-agent", GetSingleHeader(forwarder.ProxyRequest, "X-Agent-Id"));
-        Assert.Equal("spoofed-user", GetSingleHeader(forwarder.ProxyRequest, "X-User-Id"));
-        Assert.Equal("spoofed-tenant", GetSingleHeader(forwarder.ProxyRequest, "X-Tenant-Id"));
-        Assert.Equal("spoofed-conversation", GetSingleHeader(forwarder.ProxyRequest, "X-Conversation-Id"));
-        Assert.Equal("spoofed-trace", GetSingleHeader(forwarder.ProxyRequest, "X-Trace-Id"));
+        Assert.Equal("chat", routeTable.Intent);
+        Assert.Equal("tenant-1", routeTable.TenantId);
+        Assert.Equal("conversation-1", routeTable.ConversationId);
+        Assert.Equal(HttpMethod.Get, forwarder.ProxyRequest?.Method);
+        Assert.Equal($"http://engine:5100/root{path}", forwarder.ProxyRequest?.RequestUri?.AbsoluteUri);
     }
 
     [Fact]
-    public async Task HandleAsync_AuthenticationRequired_DoesNotForwardAnonymousRequest()
+    public async Task HandleAsync_ConversationAction_PrefersRouteIdAndPreservesMethod()
+    {
+        DefaultHttpContext context = CreateContext(HttpMethods.Delete, "/api/v1/agent/conversations/route-id");
+        context.Request.RouteValues["conversationId"] = "route-id";
+        context.Request.Headers["X-Conversation-Id"] = "header-id";
+        CapturingForwarder forwarder = new();
+        StubRouteTable routeTable = new("http://engine:5100");
+
+        await GatewayProxyHandler.HandleAsync(
+            context, forwarder, AuthenticatedUser, routeTable, NullLogger.Instance, HttpClient, RequestConfig);
+
+        Assert.Equal("route-id", routeTable.ConversationId);
+        Assert.Equal(HttpMethod.Delete, forwarder.ProxyRequest?.Method);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("/api/v1/agent/conversations?skip=0&take=20")]
+    public async Task HandleAsync_AuthenticationRequired_DoesNotForwardAnonymousRequest(string? queryPath)
     {
         var context = CreateContext(HttpMethods.Get, "/api/v1/agent/me");
         var forwarder = new CapturingForwarder();
@@ -103,15 +107,17 @@ public class GatewayProxyHandlerTests
             NullLogger.Instance,
             HttpClient,
             RequestConfig,
-            requireAuthentication: true);
+            conversationQueryPath: queryPath);
         await result.ExecuteAsync(context);
 
         Assert.Equal(StatusCodes.Status401Unauthorized, context.Response.StatusCode);
         Assert.Null(forwarder.ProxyRequest);
     }
 
-    [Fact]
-    public async Task HandleAsync_NoEngineAvailable_ReturnsServiceUnavailable()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("/api/v1/agent/conversations?skip=0&take=20")]
+    public async Task HandleAsync_NoEngineAvailable_ReturnsServiceUnavailable(string? queryPath)
     {
         var context = CreateContext(HttpMethods.Get, "/api/v1/agent/me");
         var forwarder = new CapturingForwarder();
@@ -124,7 +130,7 @@ public class GatewayProxyHandlerTests
             NullLogger.Instance,
             HttpClient,
             RequestConfig,
-            requireAuthentication: true);
+            conversationQueryPath: queryPath);
         await result.ExecuteAsync(context);
 
         Assert.Equal(StatusCodes.Status503ServiceUnavailable, context.Response.StatusCode);

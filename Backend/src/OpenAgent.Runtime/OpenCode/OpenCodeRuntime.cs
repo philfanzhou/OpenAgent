@@ -73,7 +73,8 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
             bool canRetry = true;
             while (true)
             {
-                await using IAsyncEnumerator<AgentStreamEvent> events = RunCoreAsync(invocation, deadline.Token).GetAsyncEnumerator();
+                bool oomKilled = false;
+                await using var events = RunCoreAsync(invocation, () => oomKilled = true, deadline.Token).GetAsyncEnumerator();
                 while (true)
                 {
                     bool available;
@@ -87,6 +88,10 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
                         // 轮次执行时限（#349 CPU 时限）：CPU 配额只保证超额先限速、任务在额度内继续跑，
                         // 达到时限仍由这里停止，用户文案使用 Issue #349 约定原文。
                         throw OpenCodeErrorClassifier.CpuTimeLimitExceeded();
+                    }
+                    catch (Exception) when (oomKilled)
+                    {
+                        throw OpenCodeErrorClassifier.MemoryLimitExceeded();
                     }
                     catch (AgentException)
                     {
@@ -122,7 +127,7 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
     }
 
     private async IAsyncEnumerable<AgentStreamEvent> RunCoreAsync(
-        RuntimeInvocation invocation,
+        RuntimeInvocation invocation, Action onOom,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         OpenCodeOptions settings = options.Value;
@@ -269,6 +274,8 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
                     yield return item;
                 }
             }
+            // SSE 只能追加；同一推理步骤已交付的正文不能与 provider 重试的新回答拼接。
+            bool streamedContent = false;
             bool closed = false;
             Exception? completionFailure = null;
             while (true)
@@ -292,20 +299,7 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
                     await session.DisposeAsync().ConfigureAwait(false);
                     closed = true;
                 }
-                // #349：cgroup 监控发现 oom_kill 后已终止该进程树，更新流在此断开。
-                // 前置归因到本轮（内存超限），不落入通用"运行时异常退出"分类；
-                // 此 catch 体内没有 yield，符合迭代器 try/catch 约束。
-                bool available;
-                try
-                {
-                    available = await next.ConfigureAwait(false);
-                }
-                catch (Exception error) when (agent.Cgroup is { OomKilled: true }
-                    && error is IOException or ObjectDisposedException or JsonException)
-                {
-                    throw OpenCodeErrorClassifier.MemoryLimitExceeded();
-                }
-                if (!available)
+                if (!await next.ConfigureAwait(false))
                 {
                     break;
                 }
@@ -314,14 +308,22 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
                     firstUpdateAt = clock.ElapsedMilliseconds;
                 }
                 SessionUpdate update = updates.Current.Update;
-                if (update is InfoUpdate info && OpenCodeErrorClassifier.ClassifyRetry(info) is { } retryFailure)
+                if (update is InfoUpdate info && OpenCodeErrorClassifier.ClassifyRetry(info, streamedContent) is { } retryFailure)
                 {
-                    logger.LogWarning("OpenCode provider certificate validation failed. TraceId={TraceId}", invocation.Turn.TraceId);
+                    logger.LogWarning("OpenCode provider retry stopped. TraceId={TraceId}, Reason={Reason}", invocation.Turn.TraceId, retryFailure.Details);
                     throw retryFailure;
                 }
                 (long Used, long Size)? before = mapper.LastUsage;
                 foreach (AgentStreamEvent item in mapper.Map(update))
                 {
+                    if (item.Type == AgentStreamEventType.ToolResult)
+                    {
+                        streamedContent = false;
+                    }
+                    else if (item.Type == AgentStreamEventType.Content && !string.IsNullOrEmpty(item.Content))
+                    {
+                        streamedContent = true;
+                    }
                     if (firstTokenAt < 0 && item.Type is AgentStreamEventType.Content or AgentStreamEventType.Reasoning)
                     {
                         firstTokenAt = clock.ElapsedMilliseconds;
@@ -353,11 +355,6 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
             }
             if (completionFailure is not null)
             {
-                // #349：轮次以进程树被 OOM 终止收尾时，同样前置归因（完成任务的异常路径）。
-                if (agent.Cgroup is { OomKilled: true } && completionFailure is IOException or ObjectDisposedException or JsonException)
-                {
-                    throw OpenCodeErrorClassifier.MemoryLimitExceeded();
-                }
                 ExceptionDispatchInfo.Capture(completionFailure).Throw();
             }
             PromptResponse result = await turn.Completion.ConfigureAwait(false);
@@ -408,13 +405,14 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
                 OpenCodeSessionState.Snapshot snapshot = new(agent.Key, Path.GetFileName(agent.SessionHome), session.SessionId,
                     checkpoint, schema, [.. agent.ReportedCompactions], agent.SharedKey, agent.RuntimeMajor);
                 agent.Persisted = await state.TryCommitAsync(snapshot, logger, invocation.Turn.TraceId, cancellationToken).ConfigureAwait(false);
-                // The response is already durable. Discard the uncheckpointed session without retrying the prompt.
-                if (!agent.Persisted) yield break;
+                // 共享进程可继续服务其他会话，未落盘的原生会话由 finally 单独清理。
+                if (!agent.Persisted && shared is null) yield break;
             }
             reusable = true;
         }
         finally
         {
+            if (!reusable && agent?.Cgroup?.OomKilled == true) onOom();
             if (!reusable) shared?.StopAccepting();
             // 吊销本轮工具注册：共享桥继续监听，但旧 bearer 立即失效。
             if (tools is not null)

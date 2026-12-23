@@ -583,7 +583,7 @@ public sealed class OpenCodeKeepAliveTests
         Assert.Equal(1, commits);
         Assert.Equal("first answer", Text(first));
         Assert.Single(first, item => item.Type == AgentStreamEventType.Usage);
-        Assert.Equal(0, runtime.Provider.GetRequiredService<OpenCodeTurnGate>().KeptProcesses);
+        Assert.Equal(shared ? 1 : 0, runtime.Provider.GetRequiredService<OpenCodeTurnGate>().KeptProcesses);
         runtime.AssertWorkspacesReleased();
         Assert.Empty(Directory.GetFiles(durable, "checkpoint-*.tmp", SearchOption.AllDirectories));
 

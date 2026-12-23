@@ -27,6 +27,9 @@ public class BasicAuthenticationHandlerTests
         Assert.True(result.Succeeded);
         Assert.Equal("admin", result.Principal?.FindFirst("sub")?.Value);
         Assert.Equal("tenant-a", result.Principal?.FindFirst("tenant_id")?.Value);
+        var (_, basic) = OpenAgent.Engine.Host.Security.RoleAccessIdentity.Resolve(result.Principal!, "tenant-a");
+        Assert.Equal(new OpenAgent.Contracts.Security.SsoIdentity("urn:openagent:basic", "admin"), basic);
+        Assert.Equal("admin", OpenAgent.Engine.Host.Security.RoleAccessIdentity.DisplayName(result.Principal!, basic!));
     }
 
     [Fact]
@@ -117,10 +120,10 @@ public class BasicAuthenticationHandlerTests
     }
 
     [Theory]
-    [InlineData("admin:dedicated", true, true)]
-    [InlineData("admin:admin", false, false)]
-    [InlineData("test:test", true, false)]
-    public async Task ProductionAdmin_RequiresDedicatedCredential(string credential, bool valid, bool admin)
+    [InlineData("admin:dedicated", true)]
+    [InlineData("admin:admin", false)]
+    [InlineData("test:test", true)]
+    public async Task ProductionAdmin_RequiresDedicatedCredential(string credential, bool valid)
     {
         using ServiceProvider provider = CreateProvider(Environments.Production, adminPassword: "dedicated");
         var context = new DefaultHttpContext { RequestServices = provider };
@@ -129,7 +132,7 @@ public class BasicAuthenticationHandlerTests
         AuthenticateResult result = await context.AuthenticateAsync(BasicAuthenticationHandler.SchemeName);
 
         Assert.Equal(valid, result.Succeeded);
-        Assert.Equal(admin, result.Principal?.IsInRole("Admin") == true);
+        Assert.False(result.Principal?.IsInRole("Admin") == true);
     }
 
     private static ServiceProvider CreateProvider(

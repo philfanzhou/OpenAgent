@@ -32,7 +32,7 @@ public class JwtBearerAuthenticationTests
             new Claim("basic_verified", verified), new Claim(ClaimTypes.Role, "Admin")], scheme);
         var user = new AgentUserContext { UserId = "dev", TenantId = tenant };
         Assert.Equal(expected ? new SsoIdentity("urn:openagent:basic", "dev") : null,
-            RoleAccessIdentity.ManagementIdentity(new ClaimsPrincipal(identity), user));
+            RoleAccessIdentity.ReadBasic(new ClaimsPrincipal(identity), user.UserId, user.TenantId));
     }
 
     private const string Issuer = "https://identity.example";
@@ -64,6 +64,32 @@ public class JwtBearerAuthenticationTests
         Assert.Equal("tenant-1", user.TenantId);
         Assert.Empty(user.Roles);
         Assert.Equal(new SsoIdentity(Issuer, "user-1"), user.SsoIdentity);
+    }
+
+    [Fact]
+    public async Task BearerGrantsAreDiscardedAndOnlyAssignedPlatformRoleReachesExecution()
+    {
+        using ServiceProvider provider = CreateProvider();
+        ClaimsPrincipal principal = await AuthenticatePrincipalAsync(provider,
+        [
+            new Claim("roles", "Admin"), new Claim("group", "owners"), new Claim("scope", "agent.admin"),
+            new Claim("permissions", "tool.invoke"), new Claim("preferred_username", "alice")
+        ]);
+        Assert.DoesNotContain(principal.Claims, c => c.Type is "roles" or "group" or "scope" or "permissions");
+        var context = new DefaultHttpContext { User = principal };
+        context.Request.Path = "/api/v1/agent/chat";
+        context.Request.Method = "POST";
+        var roles = new Moq.Mock<IRoleAccessStore>(Moq.MockBehavior.Strict);
+        roles.Setup(r => r.GetAssignedRoleAsync("tenant-1", new SsoIdentity(Issuer, "user-1"), default))
+            .Returns(Task.FromResult<AccessRole?>(new AccessRole(Guid.NewGuid(), "Sales")));
+        AgentUserContextMiddleware middleware = new(
+            _ => Task.CompletedTask, NullLogger<AgentUserContextMiddleware>.Instance, roles.Object);
+        await middleware.InvokeAsync(context);
+        var user = context.GetAgentRequest().User;
+        Assert.Equal("alice", user.Username);
+        Assert.Equal("Sales", Assert.Single(user.Roles));
+        Assert.Empty(user.Groups);
+        Assert.False(user.Claims.ContainsKey("scope"));
     }
 
     [Fact]
@@ -121,6 +147,20 @@ public class JwtBearerAuthenticationTests
             [new Claim("email", "user@example.com"), new Claim("email_verified", "true")], "ApiKey"));
 
         Assert.Null(RoleAccessIdentity.VerifiedEmail(principal));
+    }
+
+    [Theory]
+    [InlineData("gty", "client-credentials")]
+    [InlineData("grant_type", "client_credentials")]
+    [InlineData("idtyp", "app")]
+    public async Task MachineTokenCannotStartAWorkspaceSession(string type, string value)
+    {
+        using ServiceProvider provider = CreateProvider();
+        var context = new DefaultHttpContext { RequestServices = provider };
+        string token = CreateToken(DateTime.UtcNow.AddMinutes(5), new Claim(type, value), new Claim("roles", "Admin"));
+        context.Request.Headers.Authorization = $"Bearer {token}";
+        var result = await context.AuthenticateAsync(JwtBearerDefaults.AuthenticationScheme);
+        Assert.False(result.Succeeded);
     }
 
     [Fact]
