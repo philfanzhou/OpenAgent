@@ -19,8 +19,8 @@ internal sealed class ChatTaskTracker(IChatTaskStore store, ILogger<ChatTaskTrac
         await using var stream = events.GetAsyncEnumerator(ct);
         // First frame follows authentication, model selection and admission.
         if (!await stream.MoveNextAsync().ConfigureAwait(false)) yield break;
-        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        Task? watch = signals?.WatchAsync(key, () => runs.StopExact(key), lifetime.Token);
+        using var lifetime = new CancellationTokenSource();
+        Task? watch = signals?.WatchAsync(key, () => runs.StopExact(key), ct, lifetime.Token);
         string terminal = "cancelled";
         try
         {
@@ -49,8 +49,8 @@ internal sealed class ChatTaskTracker(IChatTaskStore store, ILogger<ChatTaskTrac
         }
         finally
         {
-            lifetime.Cancel();
             await SaveAsync(token => store.UpdateAsync(key, terminal, null, true, token)).ConfigureAwait(false);
+            lifetime.Cancel();
             if (watch != null) await watch.ConfigureAwait(false);
         }
     }

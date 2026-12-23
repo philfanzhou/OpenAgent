@@ -43,38 +43,52 @@ internal sealed class EfChatTaskStore(IDbContextFactory<OpenAgentDbContext> cont
     {
         await using var db = await contexts.CreateDbContextAsync(ct).ConfigureAwait(false);
         var owned = Owned(db, tenant, user);
-        // Only inspect unfinished rows. A turn starting after this read must not be
-        // mistaken for an orphan. A subsequently persisted terminal state always wins.
-        var unfinished = await owned.Where(row => row.EndedAt == null)
-            .Select(row => new ChatTaskKey(tenant, user, row.ConversationId, row.TurnId))
+        int limit = Math.Clamp(take, 1, 100);
+        var filtered = owned;
+        if (conversation != null) filtered = filtered.Where(row => row.ConversationId == conversation);
+        if (before != null) filtered = filtered.Where(row => row.Cursor < before);
+        if (state != null)
+            filtered = state == "interrupted" ? filtered.Where(row => row.EndedAt == null || row.State == "interrupted")
+                : filtered.Where(row => row.State == state);
+
+        // Only a presence-dependent filter can move later rows into this page.
+        var candidates = state is "queued" or "running" or "waiting_approval" or "interrupted"
+            ? filtered : filtered.OrderByDescending(row => row.Cursor).Take(limit + 1);
+        var pending = owned.Where(row => row.EndedAt == null && row.State == "waiting_approval");
+        var unfinished = await candidates.Where(row => row.EndedAt == null)
+            .Select(row => new { row.ConversationId, row.TurnId, row.State })
+            .Union(pending.Select(row => new { row.ConversationId, row.TurnId, row.State }))
             .ToListAsync(ct).ConfigureAwait(false);
-        var remote = unfinished.Where(key => !isActive(key)).ToArray();
-        var states = signals == null ? new bool?[remote.Length] :
-            await Task.WhenAll(remote.Select(key => signals.ReadStopAsync(key, ct))).ConfigureAwait(false);
-        var missing = remote.Where((_, i) => states[i] == null).Select(key => key.TurnId).ToArray();
-        var stopping = remote.Where((_, i) => states[i] == true).Select(key => key.TurnId).ToHashSet();
-        var tasks = owned.Select(row => new
+        var remote = unfinished.Select(row => new ChatTaskKey(tenant, user, row.ConversationId, row.TurnId))
+            .Where(key => !isActive(key)).ToArray();
+        var observed = new Dictionary<string, ChatTaskSignal>(remote.Length);
+        if (remote.Length > 0)
+        {
+            var states = signals == null ? null : await signals.ReadAsync(remote, ct).ConfigureAwait(false);
+            for (int i = 0; i < remote.Length; i++)
+                observed[remote[i].TurnId] = states?[i] ?? ChatTaskSignal.Missing;
+        }
+        var missing = observed.Where(item => item.Value == ChatTaskSignal.Missing).Select(item => item.Key).ToArray();
+        int count = unfinished.Count(row => row.State == "waiting_approval"
+            && observed.GetValueOrDefault(row.TurnId, ChatTaskSignal.Live) == ChatTaskSignal.Live);
+
+        var tasks = filtered.Select(row => new
         {
             Row = row,
             State = row.EndedAt == null && missing.Contains(row.TurnId) ? "interrupted" : row.State
         });
-        int pending = await tasks.CountAsync(task => task.State == "waiting_approval" && task.Row.EndedAt == null, ct)
-            .ConfigureAwait(false);
-        if (conversation != null) tasks = tasks.Where(task => task.Row.ConversationId == conversation);
-        if (before != null) tasks = tasks.Where(task => task.Row.Cursor < before);
         if (state != null) tasks = tasks.Where(task => task.State == state);
-
-        int limit = Math.Clamp(take, 1, 100);
         var rows = await tasks.OrderByDescending(task => task.Row.Cursor).Take(limit + 1).ToListAsync(ct).ConfigureAwait(false);
         var items = rows.Take(limit).Select(task =>
         {
             var row = task.Row;
-            bool live = row.EndedAt == null && task.State != "interrupted";
+            var signal = observed.GetValueOrDefault(row.TurnId, ChatTaskSignal.Live);
+            bool live = row.EndedAt == null && signal == ChatTaskSignal.Live;
             return new ChatTaskItem(row.Cursor, row.ConversationId, row.TurnId, row.TraceId,
-                row.Title, row.AgentId, task.State,
-                row.StartedAt, row.EndedAt, live, live ? row.ApprovalId : null, live && stopping.Contains(row.TurnId));
+                row.Title, row.AgentId, task.State, row.StartedAt, row.EndedAt, live, live ? row.ApprovalId : null,
+                row.EndedAt == null && signal == ChatTaskSignal.Stopping);
         }).ToArray();
-        return new(items, rows.Count > limit ? items[^1].Cursor : null, pending);
+        return new(items, rows.Count > limit ? items[^1].Cursor : null, count);
     }
 
     public async Task<string> GetStopStatusAsync(ChatTaskKey key, CancellationToken ct)

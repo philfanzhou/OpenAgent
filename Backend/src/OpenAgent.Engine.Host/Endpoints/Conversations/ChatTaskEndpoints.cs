@@ -28,7 +28,7 @@ internal static class ChatTaskEndpoints
             var key = new ChatTaskKey(AgentEndpointRequestMapper.RequireTenant(context), user.UserId,
                 item.ConversationId, item.TurnId);
             var run = runs.FindExact(key);
-            return run == null ? item with { CanStop = !item.StopRequested }
+            return run == null ? item
                 : item with { CanStop = run.CanCancel, StopRequested = run.StopRequested };
         }).ToArray();
         return TypedResults.Ok(page with { Items = items });
@@ -44,9 +44,14 @@ internal static class ChatTaskEndpoints
         string status = await store.GetStopStatusAsync(key, ct).ConfigureAwait(false);
         if (status == "not_found") return TypedResults.NotFound();
         if (status == "finished") return TypedResults.Ok(new { status });
+        if (runs.StopExact(key)) return TypedResults.Ok(new { status = "requested" });
         var signals = context.RequestServices.GetService<IChatTaskSignals>();
-        return runs.StopExact(key) || (signals != null && await signals.RequestStopAsync(key, ct).ConfigureAwait(false))
-            ? TypedResults.Ok(new { status = "requested" })
-            : TypedResults.Conflict(new { status = "not_running" });
+        var result = signals == null ? ChatTaskSignal.Missing : await signals.RequestStopAsync(key, ct).ConfigureAwait(false);
+        return result switch
+        {
+            ChatTaskSignal.Stopping => TypedResults.Ok(new { status = "requested" }),
+            ChatTaskSignal.Unavailable => TypedResults.Json(new { status = "unavailable" }, statusCode: StatusCodes.Status503ServiceUnavailable),
+            _ => TypedResults.Conflict(new { status = "not_running" })
+        };
     }
 }

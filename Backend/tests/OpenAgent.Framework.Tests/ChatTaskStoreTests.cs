@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Moq;
 using OpenAgent.Contracts.Conversation;
 using OpenAgent.Framework.Conversations;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -27,6 +28,50 @@ public sealed class ChatTaskStoreTests
             .UseNpgsql(Environment.GetEnvironmentVariable(Variable)).Options);
     }
 
+    [TaskDatabaseFact]
+    public async Task ListAsync_FiltersBeforeRedisAndKeepsGlobalApprovalCount()
+    {
+        var contexts = new Contexts();
+        var signals = new Mock<IChatTaskSignals>(MockBehavior.Strict);
+        var store = new EfChatTaskStore(contexts, signals.Object);
+        string tenant = Guid.NewGuid().ToString("N");
+        ChatTaskKey Key(string name) => new(tenant, "u", name, Guid.NewGuid().ToString("N"));
+        var past = Key("past");
+        var remote = Key("remote");
+        var local = Key("local");
+        var approval = Key("approval");
+        Task<ChatTaskPage> List(string? conversation) =>
+            store.ListAsync(tenant, "u", null, conversation, null, 1, key => key == local, default);
+        await using var db = contexts.CreateDbContext();
+        try
+        {
+            foreach (var key in new[] { past, remote, local })
+                await store.StartAsync(new(key, DateTimeOffset.UtcNow, "test", null, null), "running", default);
+            await store.UpdateAsync(past, "completed", null, true, default);
+            Assert.Equal("completed", Assert.Single((await List("past")).Items).State);
+            Assert.True(Assert.Single((await List("local")).Items).CanStop);
+            signals.VerifyNoOtherCalls();
+
+            signals.Setup(s => s.ReadAsync(It.Is<IReadOnlyList<ChatTaskKey>>(keys => keys.Count == 1 && keys[0] == remote), default))
+                .ReturnsAsync([ChatTaskSignal.Unavailable]);
+            var item = Assert.Single((await List("remote")).Items);
+            Assert.Equal("running", item.State);
+            Assert.False(item.CanStop);
+
+            await store.StartAsync(new(approval, DateTimeOffset.UtcNow, "test", null, null), "waiting_approval", default);
+            signals.Setup(s => s.ReadAsync(It.Is<IReadOnlyList<ChatTaskKey>>(keys => keys.Count == 1 && keys[0] == approval), default))
+                .ReturnsAsync([ChatTaskSignal.Live]);
+            Assert.Equal(1, (await List("past")).PendingCount);
+            var first = await List(null);
+            Assert.Equal(1, first.PendingCount);
+            Assert.NotNull(first.NextCursor);
+        }
+        finally
+        {
+            await db.ChatTasks.Where(row => row.TenantId == tenant).ExecuteDeleteAsync();
+        }
+    }
+
     [TaskDatabaseFact(true)]
     public async Task RemoteSignal_TracksExactTurnAndRequestsStop()
     {
@@ -39,17 +84,18 @@ public sealed class ChatTaskStoreTests
         using var timeout = new CancellationTokenSource();
         var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var db = contexts.CreateDbContext();
-        Assert.False(await signals.RequestStopAsync(key, default));
-        var watch = signals.WatchAsync(key, () => stopped.SetResult(), timeout.Token);
+        Assert.Equal(ChatTaskSignal.Missing, await signals.RequestStopAsync(key, default));
+        using var execution = new CancellationTokenSource();
+        var watch = signals.WatchAsync(key, () => { execution.Cancel(); stopped.SetResult(); }, execution.Token, timeout.Token);
         try
         {
             await remote.StartAsync(new(key, DateTimeOffset.UtcNow, "test", "agent", null), "running", default);
             var page = await remote.ListAsync(key.TenantId, "u", null, null, null, 10, _ => false, default);
             Assert.Equal("running", Assert.Single(page.Items).State);
             Assert.Equal("not_found", await remote.GetStopStatusAsync(key with { UserId = "other" }, default));
-            Assert.True(await signals.RequestStopAsync(key, default));
+            Assert.Equal(ChatTaskSignal.Stopping, await signals.RequestStopAsync(key, default));
             await stopped.Task.WaitAsync(TimeSpan.FromSeconds(12));
-            Assert.True(await signals.ReadStopAsync(key, default));
+            Assert.Equal(ChatTaskSignal.Stopping, Assert.Single(await signals.ReadAsync([key], default)));
             await remote.UpdateAsync(key, "cancelled", null, true, default);
             var ended = await remote.ListAsync(key.TenantId, "u", null, null, null, 10, _ => false, default);
             Assert.Equal("cancelled", Assert.Single(ended.Items).State);
