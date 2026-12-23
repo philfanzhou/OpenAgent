@@ -247,8 +247,7 @@ public sealed class RuntimeAgentExecutor
         ResolvedFileRequest attachments = await _files.ResolveAsync(resolved, user, cancellationToken).ConfigureAwait(false);
         await using RuntimePreparationScope scope = await _preparation.CreateAsync(
             profile, turn, user, request.Query, attachments.Files, normalizeFailure, writer, cancellationToken,
-            request.ScopeId == null ? null : request.ExternalContext).ConfigureAwait(false);
-        scope.LlmProfileId = profile.LlmProfileId ?? request.LlmProfileId ?? string.Empty;
+            request.ScopeId == null ? null : request.ExternalContext, request.LlmProfileId).ConfigureAwait(false);
         // 驱动事件与平台侧审批事件（scope.TurnEvents）合并：工具挂起等待审批时
         // 驱动流暂停，approval_request/resolved 仍需及时进入 SSE 流。
         IAsyncEnumerator<AgentStreamEvent> events = TurnEventMerge.MergeAsync(
