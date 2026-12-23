@@ -88,7 +88,7 @@ Chat 源码位于 [OpenAgent.Chat](https://github.com/philfanzhou/OpenAgent.Chat
 
 默认部署和 preview 继续使用原来的静态镜像。独立部署可按以下步骤启用服务端会话。
 
-1. 在部署主机预载服务端 Chat 镜像，在 deploy/openagent/.env 增加 OPENAGENT_CHAT_SERVER_IMAGE 指向已验证的镜像或摘要。部署脚本不会主动拉取镜像。
+1. 服务端 Chat 的已验证镜像钉在 deploy/openagent/chat-server-image，scripts/build-images.sh 会一并预载（并随离线包导出）。未设置 OPENAGENT_CHAT_SERVER_IMAGE 时部署脚本直接使用该钉住值；需要跟踪其它 Chat 构建时，在 deploy/openagent/.env 设置 OPENAGENT_CHAT_SERVER_IMAGE 覆盖。部署脚本本身不拉取镜像。
 2. 复制 deploy/openagent/chat/.env.example 为同目录 .env，填写浏览器使用的 HTTPS 根地址。Chat 只接收专用配置和 Router 的认证模式、签发方。Basic 无需 OIDC 设置。JwtBearer 还需在提供方登记 /auth/callback 和退出返回地址 /，填写客户端 ID。机密客户端的密钥仅保存在 Chat 专用文件中。
 3. 运行 scripts/deploy.sh check 和 scripts/deploy.sh all。脚本检测到专用文件时加载 chat-server.compose.yml，并将 Nginx 内部上游从 80 切到 8080。对外端口不变。检查 /health/live 和工作台登录。回滚时移走专用文件并重新执行 all。
 
