@@ -48,6 +48,9 @@ compose() {
     port=8080
     if [[ "$stack" == openagent ]]; then
       files+=(--file deploy/openagent/chat-server.compose.yml)
+      # Unset means "use the verified pairing pinned next to the static image";
+      # an explicit value still wins for sites that track another Chat build.
+      export OPENAGENT_CHAT_SERVER_IMAGE="${OPENAGENT_CHAT_SERVER_IMAGE:-$(cat deploy/openagent/chat-server-image)}"
     fi
   fi
   OPENAGENT_CHAT_UPSTREAM_PORT="$port" docker compose --project-name "$project" --env-file "deploy/$stack/.env" "${files[@]}" "$@"

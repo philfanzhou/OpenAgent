@@ -79,6 +79,9 @@ if args[:2] == ['network', 'inspect']:
     if os.environ.get('MISSING_NETWORK'): sys.exit(1)
     print(os.environ.get('NETWORK_OWNER', 'openagent-nginx/openagent'))
 if args[0] == 'compose':
+    if os.environ.get('OPENAGENT_CHAT_SERVER_IMAGE'):
+        with open(os.environ['DOCKER_TEST_LOG'] + '.server-image', 'a') as stream:
+            stream.write(os.environ['OPENAGENT_CHAT_SERVER_IMAGE'] + '\\n')
     if 'config' in args and os.environ.get('INVALID_CONFIG'): sys.exit(1)
     if 'up' in args and args[args.index('--project-name') + 1] == os.environ.get('FAILED_PROJECT'): sys.exit(1)
 ''')
@@ -124,6 +127,22 @@ if args[0] == 'compose':
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([call[-1] for call in calls if overlay in call], ['--quiet', '--wait'])
         self.assertTrue(all('openagent-app' in call for call in calls if overlay in call))
+
+    def test_server_chat_defaults_to_pinned_image_unless_overridden(self):
+        pin = (self.tmp / 'openagent/chat-server-image').read_text().strip()
+        (self.tmp / 'openagent/chat/.env').write_text('OPENAGENT_CHAT_PUBLIC_ORIGIN=https://chat.example')
+        image_log = Path(str(self.log) + '.server-image')
+        image_log.unlink(missing_ok=True)
+        result, calls = self.run_script('deploy.sh', 'check')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(image_log.exists())
+        self.assertEqual(image_log.read_text().split(), [pin])  # the app stack's config check
+        self.env['OPENAGENT_CHAT_SERVER_IMAGE'] = 'custom/chat:sha-abcdef0'
+        image_log.unlink(missing_ok=True)
+        result, calls = self.run_script('deploy.sh', 'check')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # an explicit value is visible to every compose call (both stacks), not only the app stack
+        self.assertEqual(image_log.read_text().split(), ['custom/chat:sha-abcdef0'] * 2)
 
     def test_app_requires_nginx_network_and_never_touches_entrypoint(self):
         self.env['MISSING_NETWORK'] = '1'
@@ -185,7 +204,7 @@ if args[0] == 'compose':
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(any('up' in call for call in calls))
 
-    def test_build_uses_fixed_names_and_exports_three_dev_services(self):
+    def test_build_uses_fixed_names_and_exports_dev_services(self):
         self.env.update(OPENAGENT_ENGINE_IMAGE='override-image', OPENAGENT_ROUTER_IMAGE='override-image',
                         OPENAGENT_CHAT_IMAGE='override-image')
         result, calls = self.run_script('build-images.sh', 'image exports')
@@ -196,9 +215,13 @@ if args[0] == 'compose':
         chat_image = (self.tmp / 'openagent/chat-image').read_text().strip()
         self.assertIn(['pull', chat_image], calls)
         self.assertIn(['tag', chat_image, 'openagent-chat:latest'], calls)
+        server_chat_image = (self.tmp / 'openagent/chat-server-image').read_text().strip()
+        self.assertIn(['pull', server_chat_image], calls)
+        self.assertIn(['tag', server_chat_image, 'openagent-chat-server:latest'], calls)
         for call in builds:
             self.assertTrue((self.checkout / call[call.index('--file') + 1]).is_file())
-        self.assertEqual(calls[-1][-3:], ['openagent-engine:latest', 'openagent-router:latest', 'openagent-chat:latest'])
+        self.assertEqual(calls[-1][-4:], ['openagent-engine:latest', 'openagent-router:latest', 'openagent-chat:latest',
+                                          'openagent-chat-server:latest'])
         self.assertTrue(calls[-1][2].endswith('/image exports/openagent-images.tar'))
         engine = next(call for call in builds if 'openagent-engine:latest' in call)
         version = (ROOT / 'Backend/opencode.version').read_text().strip()

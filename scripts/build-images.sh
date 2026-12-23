@@ -26,8 +26,13 @@ done
 chat_image="$(cat deploy/openagent/chat-image)"
 docker pull "$chat_image"
 docker tag "$chat_image" openagent-chat:latest
+# The server-backed Chat (deploy/openagent/chat-server.compose.yml) is opt-in but its
+# verified image is pinned the same way, so an offline export carries it too.
+server_chat_image="$(cat deploy/openagent/chat-server-image)"
+docker pull "$server_chat_image"
+docker tag "$server_chat_image" openagent-chat-server:latest
 if [[ -n "$output_directory" ]]; then
   mkdir -p "$output_directory"
   docker save --output "$output_directory/openagent-images.tar" \
-    openagent-engine:latest openagent-router:latest openagent-chat:latest
+    openagent-engine:latest openagent-router:latest openagent-chat:latest openagent-chat-server:latest
 fi
