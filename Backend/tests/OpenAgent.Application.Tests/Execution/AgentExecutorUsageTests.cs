@@ -53,7 +53,9 @@ public class AgentExecutorUsageTests
         Assert.Empty(saved.CompactedMessages);
         Assert.Contains(record.Messages, message => message.Role == "user");
         Assert.Contains(record.Messages, message => message.Role == "assistant" && message.Content == "answer");
-        Assert.Equal(record.Messages, ConversationSessionStore.ResolveModelHistory(record));
+        ConversationSession session = ConversationSessionStore.BuildSession(record);
+        Assert.Empty(session.ContextGeneration);
+        Assert.Equal(record.Messages, session.History);
     }
 
     [Theory]
@@ -348,6 +350,8 @@ public class AgentExecutorUsageTests
         services.AddSingleton<IFileAssetRepository, EmptyFileAssetRepository>();
         IConfiguration configuration = new ConfigurationBuilder().Build();
         services.AddSingleton(configuration);
+        services.AddSingleton<OpenAgent.Capabilities.Security.IAgentAuthorizationService,
+            OpenAgent.Capabilities.Security.AllowAllAgentAuthorizationService>();
         services.AddAgentApplication(configuration);
         // 生产默认装配：RuntimeAgentExecutor + 注入的驱动替身。
         services.AddSingleton(driver);

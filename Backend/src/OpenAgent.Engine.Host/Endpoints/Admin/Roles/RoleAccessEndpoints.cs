@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Mvc;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Security;
 using OpenAgent.Engine.Hosting.Errors;
+using OpenAgent.Engine.Host.Security;
 
 namespace OpenAgent.Engine.Host.Endpoints.Admin.Roles;
 
@@ -15,8 +16,7 @@ internal static class RoleAccessEndpoints
     internal static void MapRoleAccessEndpoints(this IEndpointRouteBuilder endpoints)
     {
         RouteGroupBuilder group = endpoints.MapGroup("/api/v1/admin/role-access")
-            .RequireAuthorization().WithTags("Agent Role Access")
-            .AddEndpointFilter<RoleAccessAdminFilter>();
+            .RequireAuthorization(PlatformAdminPolicy.Name).WithTags("Agent Role Access");
 
         group.MapGet("/configuration", GetConfigurationAsync);
         group.MapGet("/users", GetUsersAsync);

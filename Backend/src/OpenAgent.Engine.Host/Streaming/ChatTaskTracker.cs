@@ -69,21 +69,3 @@ internal sealed class ChatTaskTracker(IChatTaskStore store, ILogger<ChatTaskTrac
         }
     }
 }
-
-/// <summary>After migration and before accepting requests, close rows from a previous Engine process.</summary>
-internal sealed class ChatTaskStartupRecovery(IChatTaskStore store, ILogger<ChatTaskStartupRecovery> logger) : IHostedService
-{
-    public async Task StartAsync(CancellationToken cancellationToken)
-    {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(3));
-        try { await store.InterruptUnfinishedAsync(timeout.Token).ConfigureAwait(false); }
-        catch (Exception error) when (!cancellationToken.IsCancellationRequested)
-        {
-            // The history projection must not prevent ordinary chat from starting.
-            logger.LogWarning("Chat task startup recovery unavailable ({ErrorType}).", error.GetType().Name);
-        }
-    }
-
-    public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
-}

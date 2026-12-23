@@ -36,6 +36,17 @@ test('default deployment matches all active dev example keys and scopes secrets'
   assert.equal(new Set(FIELDS.map(f => f.key)).size, FIELDS.length);
 });
 
+test('initial administrator is explicit, case-sensitive and only exported to Engine', () => {
+  const key = 'OPENAGENT_INITIAL_ADMIN_USERNAME';
+  assert.equal(outputMap(complete()).engine[key], '');
+  for (const authMode of ['Basic', 'JwtBearer']) {
+    const map = outputMap(complete({ authMode, basicPassword: 'example', initialAdmin: 'Ops.Admin' }));
+    assert.equal(map.engine[key], 'Ops.Admin');
+    for (const id of ['shared', 'router', 'nginx']) assert.equal(map[id][key], undefined);
+  }
+  assert.ok(buildEnvs(complete({ initialAdmin: 'one\ntwo' })).errors.some(error => error.key === 'initialAdmin'));
+});
+
 test('PostgreSQL components preserve delimiters, quotes and password whitespace', () => {
   const form = complete({ pgHost: 'db.internal', pgPort: '6432', pgDatabase: 'a;b', pgUser: 'a"b', pgPassword: ' x;"\'=$#\\ ', pgSslMode: 'VerifyFull' });
   assert.equal(postgresConnection(form), 'Host=db.internal;Port=6432;Database="a;b";Username="a""b";Password=" x;""\'=$#\\ ";SSL Mode=VerifyFull');

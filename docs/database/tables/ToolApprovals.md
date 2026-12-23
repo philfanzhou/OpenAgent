@@ -6,6 +6,6 @@
 - `Execution`：`NotExecuted(0) | Executed(1) | Failed(2)`，仅 Approved 记录在工具实际执行后回写（失败附 `ExecutionError`，上限 2048 字符）。
 - 终态迁移使用条件 `UPDATE ... WHERE state = Pending`（`EfToolApprovalStore.TransitionAsync`）保证原子性：并发决策（重复点击批准、批准与拒绝竞态、超时与迟到决策）只有一次生效，生效方释放进程内等待；未生效方读回当前状态，不触发二次执行。
 - `DecidedBy` 记录决策人（用户 ID）或系统主体（`system:timeout`、`system:turn-cancelled`、`system:restart`）；`DecidedAt` 为决策时间。
-- 宿主启动时 `ToolApprovalSweeper` 把残留 Pending 统一标为 Timeout（`system:restart`）：进程内审批等待无法跨重启保留，新一轮工具调用会重新请求审批，重启恢复只收敛状态、不执行任何工具。
-- 索引 `(TenantId, ConversationId)` 支撑会话审批列表查询；`(TenantId, State)` 支撑启动清扫扫描。
+- `ExecutionRecovery` 启动时及每 5 分钟将到期的 Pending 标为 Timeout（`system:timeout`）。未到期或未设期限的记录超过 26 小时才按 `system:restart` 收尾。
+- 索引 `(TenantId, ConversationId)` 支撑会话审批列表查询；`(TenantId, State)` 支持按租户和状态查询。
 - 决策端点按会话所有者（同租户+同用户）鉴权；非所有者 403，跨会话或不存在的审批统一 404，不暴露存在性。
