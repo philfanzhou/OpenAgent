@@ -84,9 +84,7 @@ internal sealed class EfChatTaskStore(IDbContextFactory<OpenAgentDbContext> cont
     {
         await using var db = await contexts.CreateDbContextAsync(ct).ConfigureAwait(false);
         var now = DateTimeOffset.UtcNow;
-        // Another Engine may still own recent rows during rolling restarts.
-        // Allow maximum queue (1h), execution (24h) and cleanup/clock margin (1h).
-        var cutoff = now.AddHours(-26);
+        var cutoff = now - ExecutionRecoveryWindow.MaxAge;
         await db.ChatTasks.Where(row => row.EndedAt == null && row.StartedAt < cutoff)
             .ExecuteUpdateAsync(set => set.SetProperty(row => row.State, "interrupted")
                 .SetProperty(row => row.ApprovalId, (string?)null).SetProperty(row => row.EndedAt, now), ct)

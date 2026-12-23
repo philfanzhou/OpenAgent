@@ -87,8 +87,16 @@ public sealed class ToolApprovalService(IToolApprovalStore? store = null) : IToo
             _memory.TryUpdate(approvalId, record with { Execution = execution, ExecutionError = error }, record);
     }
 
-    public Task<ToolApprovalDecision?> DecideAsync(string tenantId, string approvalId, bool approved, string decidedBy, CancellationToken cancellationToken = default) =>
-        TransitionAsync(tenantId, approvalId, approved ? ToolApprovalState.Approved : ToolApprovalState.Denied, decidedBy, cancellationToken);
+    public async Task<ToolApprovalDecision?> DecideAsync(string tenantId, string approvalId, bool approved, string decidedBy, CancellationToken cancellationToken = default)
+    {
+        if (!_pending.ContainsKey(approvalId))
+        {
+            var record = await GetAsync(tenantId, approvalId, cancellationToken).ConfigureAwait(false);
+            return record is null ? null : new(record, false);
+        }
+        return await TransitionAsync(tenantId, approvalId, approved ? ToolApprovalState.Approved : ToolApprovalState.Denied,
+            decidedBy, cancellationToken).ConfigureAwait(false);
+    }
 
     private async Task<ToolApprovalDecision?> TransitionAsync(string tenantId, string id, ToolApprovalState target, string actor, CancellationToken ct)
     {
@@ -151,9 +159,11 @@ public sealed class ToolApprovalService(IToolApprovalStore? store = null) : IToo
     {
         if (store != null) return await store.MarkInterruptedAsync(cancellationToken).ConfigureAwait(false);
         int count = 0;
-        foreach (var (id, waiter) in _pending)
+        var now = DateTimeOffset.UtcNow;
+        foreach (var (id, record) in _memory)
         {
-            if ((await TransitionAsync(waiter.TenantId, id, ToolApprovalState.Timeout, "system:restart", cancellationToken)
+            if (record.State != ToolApprovalState.Pending || record.ExpiresAt > now) continue;
+            if ((await TransitionAsync(record.TenantId, id, ToolApprovalState.Timeout, "system:timeout", cancellationToken)
                 .ConfigureAwait(false))?.Applied == true) count++;
         }
         return count;
