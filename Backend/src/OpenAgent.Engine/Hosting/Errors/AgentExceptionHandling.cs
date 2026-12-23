@@ -203,8 +203,8 @@ public sealed class AgentExceptionMapper
         AgentErrorCode.InvalidRequest or AgentErrorCode.MissingRequiredField
             or AgentErrorCode.InvalidIdempotencyKey or AgentErrorCode.SkillValidationFailed => 400,
         AgentErrorCode.AuthenticationRequired => 401,
-        AgentErrorCode.TenantMismatch => 403,
-        AgentErrorCode.TenantNotFound or AgentErrorCode.TenantDataIsolationViolation => 400,
+        AgentErrorCode.TenantMismatch or AgentErrorCode.TenantNotFound => 403,
+        AgentErrorCode.TenantDataIsolationViolation => 400,
         AgentErrorCode.RuntimeQueueFull => 429,
         AgentErrorCode.RuntimeQueueTimeout => 503,
         AgentErrorCode.RuntimeExecutionTimeout => 504,

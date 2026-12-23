@@ -23,7 +23,7 @@ public sealed class WriteThroughConversationStoreTests
     }
 
     [Fact]
-    public async Task CreateAndAppend_WriteDurableRecordThenRefreshHotCache()
+    public async Task AppendMessagesAsync_WithoutStatus_EvictsOldCopyAndReloadsOnDemand()
     {
         var durable = new FakeConversationStore();
         var cache = new FakeConversationCache();
@@ -56,12 +56,140 @@ public sealed class WriteThroughConversationStoreTests
 
         Assert.True(append.Success);
         Assert.Equal(2, durable.Record.Version);
+        Assert.Null(cache.Record);
+        Assert.Equal(0, durable.GetRecordCalls);
+        Assert.Equal(2, (await store.GetRecordAsync("tenant-1", "conversation-1"))!.Version);
         Assert.Equal("hello", Assert.Single(cache.Record!.Messages).Content);
         Assert.Equal(2, cache.Record.Version);
     }
 
+    [Theory]
+    [InlineData(ConversationStatus.Completed)]
+    [InlineData(ConversationStatus.Failed)]
+    [InlineData(ConversationStatus.Cancelled)]
+    public async Task AppendAndFinalize_LongHistory_RefreshesOnlyAfterTerminalStatus(ConversationStatus status)
+    {
+        FakeConversationStore durable = new();
+        durable.Record.Messages = Enumerable.Range(1, 1000).Select(i => new ConversationMessage
+        {
+            MessageId = $"message-{i}", Sequence = i, Role = "user", Content = "history"
+        }).ToList();
+        durable.Record.MessageCount = durable.Record.Messages.Count;
+        FakeConversationCache cache = new() { Record = Clone(durable.Record) };
+        WriteThroughConversationStore store = new(
+            durable, cache, new FakeUserContext(), NullLogger<WriteThroughConversationStore>.Instance);
+
+        var append = await store.AppendMessagesAsync("tenant-1", "conversation-1", 1,
+            [new() { MessageId = "reply", Sequence = 1001, Role = "assistant", Content = "reply" }]);
+        Assert.True(append.Success);
+        Assert.Equal(0, durable.GetRecordCalls);
+        Assert.True(await store.UpdateStatusAsync("tenant-1", "conversation-1", status, append.NewVersion));
+
+        Assert.Equal(1, durable.GetRecordCalls);
+        Assert.Equal(1, cache.SetCalls);
+        Assert.Equal(1001, cache.Record!.Messages.Count);
+        Assert.Equal(status, cache.Record.Status);
+        Assert.Equal(3, cache.Record.Version);
+    }
+
+    [Theory]
+    [InlineData("read")]
+    [InlineData("cancelled-read")]
+    [InlineData("cache-write")]
+    [InlineData("missing")]
+    public async Task Finalize_RefreshFails_PreservesCommitAndInvalidatesStaleCopy(string failure)
+    {
+        FakeConversationStore durable = new();
+        FakeConversationCache cache = new() { ThrowOnSet = failure == "cache-write" };
+        WriteThroughConversationStore store = new(
+            durable, cache, new FakeUserContext(), NullLogger<WriteThroughConversationStore>.Instance);
+
+        var append = await store.AppendMessagesAsync("tenant-1", "conversation-1", 1,
+            [new() { MessageId = "response", Sequence = 1, Role = "assistant", Content = "saved" }]);
+        Assert.True(append.Success);
+        cache.Record = Clone(durable.Record); // A concurrent read repopulated the intermediate version.
+        durable.ReadError = failure switch
+        {
+            "read" => new IOException("refresh failed"),
+            "cancelled-read" => new OperationCanceledException(),
+            _ => null
+        };
+        durable.AllowRead = failure != "missing";
+
+        Assert.True(await store.UpdateStatusAsync("tenant-1", "conversation-1", ConversationStatus.Completed, append.NewVersion));
+        Assert.Equal(3, durable.Record.Version);
+        Assert.Equal(ConversationStatus.Completed, durable.Record.Status);
+        Assert.Equal("saved", Assert.Single(durable.Record.Messages).Content);
+        Assert.Null(cache.Record);
+        Assert.Equal(1, durable.GetRecordCalls);
+        if (failure == "read")
+        {
+            // A primary read failure must still reach its caller.
+            await Assert.ThrowsAsync<IOException>(() => store.GetRecordAsync("tenant-1", "conversation-1"));
+        }
+    }
+
+    [Theory]
+    [InlineData("deleted")]
+    [InlineData("status")]
+    [InlineData("title")]
+    [InlineData("summary")]
+    public async Task Read_EvictionAndWriteFailed_DoesNotServeStaleSnapshot(string change)
+    {
+        FakeConversationStore durable = new();
+        FakeConversationCache cache = new() { Record = Clone(durable.Record), ThrowOnRemove = true, ThrowOnSet = true };
+        WriteThroughConversationStore store = new(
+            durable, cache, new FakeUserContext(), NullLogger<WriteThroughConversationStore>.Instance);
+
+        bool committed = change switch
+        {
+            "deleted" => await store.SoftDeleteAsync("tenant-1", "conversation-1"),
+            "status" => await store.UpdateStatusAsync("tenant-1", "conversation-1", ConversationStatus.Completed, 1),
+            "title" => await store.UpdateTitleAsync("tenant-1", "conversation-1", "new title"),
+            _ => await store.RecordCompressionAsync("tenant-1", "conversation-1", new ContextSummary
+            {
+                CompressionId = "summary", Strategy = "test", Trigger = "Manual", Status = "Succeeded"
+            })
+        };
+
+        Assert.True(committed);
+        Assert.NotNull(cache.Record);
+        Assert.Equal(1, cache.Record.Version);
+        var read = await store.GetRecordAsync("tenant-1", "conversation-1");
+        if (change == "deleted")
+        {
+            Assert.Null(read);
+            return;
+        }
+        Assert.NotNull(read);
+        Assert.NotSame(cache.Record, read);
+        Assert.Equal(durable.Record.Status, read.Status);
+        Assert.Equal(durable.Record.Title, read.Title);
+        Assert.Equal(durable.Record.ContextSummaries.Count, read.ContextSummaries.Count);
+    }
+
     [Fact]
-    public async Task GetRecord_UsesHotCacheBeforeDurableStore()
+    public async Task UpdateTitle_WritesDurableTitleThenRefreshesHotCacheWithoutAdvancingVersion()
+    {
+        FakeConversationStore durable = new();
+        FakeConversationCache cache = new();
+        WriteThroughConversationStore store = new(
+            durable,
+            cache,
+            new FakeUserContext(),
+            NullLogger<WriteThroughConversationStore>.Instance);
+
+        Assert.True(await store.UpdateTitleAsync("tenant-1", "conversation-1", "Credential refresh tokens"));
+
+        Assert.Equal("Credential refresh tokens", durable.Record.Title);
+        // 读走缓存记录的会话详情必须看到新标题；版本保持不变。
+        Assert.Equal("Credential refresh tokens", cache.Record!.Title);
+        Assert.Equal(cache.Record.Version, durable.Record.Version);
+        Assert.Equal(1, durable.GetRecordCalls);
+    }
+
+    [Fact]
+    public async Task GetRecord_ValidatesHeaderWithoutReadingFullHistoryAndPagedReadsBypassCache()
     {
         var durable = new FakeConversationStore();
         var cache = new FakeConversationCache
@@ -72,6 +200,7 @@ public sealed class WriteThroughConversationStoreTests
                 TenantId = "tenant-1",
                 UserId = "user-1",
                 AgentId = "agent-1",
+                MessageCount = 2,
                 Messages =
                 [
                     new ConversationMessage { MessageId = "message-1", Sequence = 1, Role = "user", Content = "first" },
@@ -85,12 +214,15 @@ public sealed class WriteThroughConversationStoreTests
             new FakeUserContext(),
             NullLogger<WriteThroughConversationStore>.Instance);
 
+        Assert.True(await durable.CreateAsync(cache.Record));
         ConversationRecord? record = await store.GetRecordAsync("tenant-1", "conversation-1");
 
         Assert.Same(cache.Record, record);
         Assert.Equal("last", Assert.Single(await store.GetMessagesAsync("tenant-1", "conversation-1", 1)).Content);
         Assert.Equal("first", Assert.Single(await store.GetMessagesPagedAsync("tenant-1", "conversation-1", 0, 1)).Content);
         Assert.Equal(0, durable.GetRecordCalls);
+        Assert.Equal(1, durable.GetHeaderCalls);
+        Assert.Equal(1, cache.GetCalls);
     }
 
     [Theory]
@@ -122,7 +254,7 @@ public sealed class WriteThroughConversationStoreTests
         Assert.Null(await store.GetRecordAsync("tenant-1", "conversation-1"));
         Assert.Empty(await store.GetMessagesAsync("tenant-1", "conversation-1", 10));
         Assert.Empty(await store.GetMessagesPagedAsync("tenant-1", "conversation-1", 0, 10));
-        Assert.Equal(3, durable.GetRecordCalls);
+        Assert.Equal(1, durable.GetRecordCalls);
         Assert.Equal(0, cache.SetCalls);
     }
 
@@ -193,6 +325,7 @@ public sealed class WriteThroughConversationStoreTests
         {
             Assert.False(await store.UpdateStatusAsync("tenant-1", "conversation-1", status, 1));
         }
+        Assert.False(await store.UpdateTitleAsync("tenant-1", "conversation-1", "unauthorized"));
         Assert.False(await store.SoftDeleteAsync("tenant-1", "conversation-1"));
         Assert.False(await store.RecordCompressionAsync("tenant-1", "conversation-1", new ContextSummary
         {
@@ -217,14 +350,21 @@ public sealed class WriteThroughConversationStoreTests
     {
         public ConversationRecord? Record { get; set; }
         public bool ThrowOnGet { get; init; }
+        public bool ThrowOnSet { get; init; }
+        public bool ThrowOnRemove { get; init; }
+        public int GetCalls { get; private set; }
         public int SetCalls { get; private set; }
         public int RemoveCalls { get; private set; }
 
-        public Task<ConversationRecord?> GetAsync(string tenantId, string conversationId, CancellationToken cancellationToken = default) =>
-            ThrowOnGet ? throw new InvalidOperationException("Cache unavailable") : Task.FromResult(Record);
+        public Task<ConversationRecord?> GetAsync(string tenantId, string conversationId, CancellationToken cancellationToken = default)
+        {
+            GetCalls++;
+            return ThrowOnGet ? throw new InvalidOperationException("Cache unavailable") : Task.FromResult(Record);
+        }
 
         public Task SetAsync(ConversationRecord record, CancellationToken cancellationToken = default)
         {
+            if (ThrowOnSet) throw new IOException("Cache unavailable");
             Record = Clone(record);
             SetCalls += 1;
             return Task.CompletedTask;
@@ -232,6 +372,7 @@ public sealed class WriteThroughConversationStoreTests
 
         public Task RemoveAsync(string tenantId, string conversationId, CancellationToken cancellationToken = default)
         {
+            if (ThrowOnRemove) throw new IOException("Cache unavailable");
             Record = null;
             RemoveCalls += 1;
             return Task.CompletedTask;
@@ -242,12 +383,14 @@ public sealed class WriteThroughConversationStoreTests
     {
         public ConversationRecord Record { get; private set; } = new()
         {
-            ConversationId = "uninitialized",
-            TenantId = "uninitialized",
-            UserId = "uninitialized"
+            ConversationId = "conversation-1",
+            TenantId = "tenant-1",
+            UserId = "user-1"
         };
         public int GetRecordCalls { get; private set; }
-        public bool AllowRead { get; init; } = true;
+        public int GetHeaderCalls { get; private set; }
+        public Exception? ReadError { get; set; }
+        public bool AllowRead { get; set; } = true;
         public bool AllowWrite { get; init; } = true;
 
         public Task<bool> CreateAsync(ConversationRecord record, CancellationToken cancellationToken = default)
@@ -277,10 +420,17 @@ public sealed class WriteThroughConversationStoreTests
         public Task<ConversationMetadata?> GetMetadataAsync(string tenantId, string conversationId, CancellationToken cancellationToken = default) =>
             Task.FromResult<ConversationMetadata?>(new(Record.UserId, Record.AgentId, Record.IsDeletedByUser));
 
+        public Task<ConversationHeader?> GetHeaderAsync(string tenantId, string conversationId, CancellationToken cancellationToken = default)
+        {
+            GetHeaderCalls++;
+            return Task.FromResult(AllowRead && !Record.IsDeletedByUser ? ConversationHeader.FromRecord(Record) : null);
+        }
+
         public Task<ConversationRecord?> GetRecordAsync(string tenantId, string conversationId, CancellationToken cancellationToken = default)
         {
             GetRecordCalls += 1;
-            return Task.FromResult<ConversationRecord?>(AllowRead ? Clone(Record) : null);
+            if (ReadError != null) return Task.FromException<ConversationRecord?>(ReadError);
+            return Task.FromResult<ConversationRecord?>(AllowRead && !Record.IsDeletedByUser ? Clone(Record) : null);
         }
 
         public Task<IReadOnlyList<ConversationMessage>> GetMessagesAsync(string tenantId, string conversationId, int maxMessages, CancellationToken cancellationToken = default) =>
@@ -289,8 +439,23 @@ public sealed class WriteThroughConversationStoreTests
         public Task<IReadOnlyList<ConversationMessage>> GetMessagesPagedAsync(string tenantId, string conversationId, int skip, int take, CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<ConversationMessage>>(AllowRead ? Record.Messages.Skip(skip).Take(take).ToArray() : []);
 
-        public Task<bool> UpdateStatusAsync(string tenantId, string conversationId, ConversationStatus status, int expectedVersion, CancellationToken cancellationToken = default) =>
-            Task.FromResult(AllowWrite);
+        public Task<bool> UpdateStatusAsync(string tenantId, string conversationId, ConversationStatus status, int expectedVersion, CancellationToken cancellationToken = default)
+        {
+            if (!AllowWrite || expectedVersion != Record.Version) return Task.FromResult(false);
+            Record.Status = status;
+            Record.Version++;
+            return Task.FromResult(true);
+        }
+
+        public Task<bool> UpdateTitleAsync(string tenantId, string conversationId, string title, CancellationToken cancellationToken = default)
+        {
+            if (!AllowWrite)
+            {
+                return Task.FromResult(false);
+            }
+            Record.Title = title;
+            return Task.FromResult(true);
+        }
 
         public Task<IReadOnlyList<ConversationRecord>> ListConversationsAsync(string tenantId, int skip, int take, CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<ConversationRecord>>([]);
@@ -298,8 +463,11 @@ public sealed class WriteThroughConversationStoreTests
         public Task<IReadOnlyList<ConversationRecord>> SearchConversationsAsync(string tenantId, string keyword, int skip, int take, CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<ConversationRecord>>([]);
 
-        public Task<bool> SoftDeleteAsync(string tenantId, string conversationId, CancellationToken cancellationToken = default) =>
-            Task.FromResult(AllowWrite);
+        public Task<bool> SoftDeleteAsync(string tenantId, string conversationId, CancellationToken cancellationToken = default)
+        {
+            if (AllowWrite) Record.IsDeletedByUser = true;
+            return Task.FromResult(AllowWrite);
+        }
 
         public Task<bool> RecordCompressionAsync(
             string tenantId,
@@ -311,6 +479,7 @@ public sealed class WriteThroughConversationStoreTests
             {
                 return Task.FromResult(false);
             }
+            Record.UpdatedAt = Record.UpdatedAt.AddSeconds(1);
             Record.ContextSummaries.Add(summary);
             return Task.FromResult(true);
         }
@@ -322,7 +491,10 @@ public sealed class WriteThroughConversationStoreTests
         TenantId = record.TenantId,
         UserId = record.UserId,
         AgentId = record.AgentId,
+        UpdatedAt = record.UpdatedAt,
+        Status = record.Status,
         Version = record.Version,
+        Title = record.Title,
         IsDeletedByUser = record.IsDeletedByUser,
         MessageCount = record.MessageCount,
         Messages = record.Messages.Select(message => new ConversationMessage

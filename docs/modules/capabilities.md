@@ -53,7 +53,7 @@ POST /skills/packages
 PostgreSQL SkillDefinitions + MinIO/S3
         │  租户共享对象键 + SkillPackageStorageIndex
         ▼
-AgentConfig.Skills → AgentSkillsProviderFactory
+AgentConfig.Skills → AgentSkillsProviderFactory（按归属过滤租户目录）
         │  租户范围对象文件 → request temp directory
         ▼
 AgentSkillsRuntime（RuntimeSkill 目录 + 平台工具）
@@ -62,7 +62,7 @@ AgentSkillsRuntime（RuntimeSkill 目录 + 平台工具）
 RuntimeInvocation.Skills → 驱动链接进本轮工作区供 harness 原生发现
 ```
 
-- **目录与绑定**：PostgreSQL 保存租户范围的 Skill 元数据（Redis `skill:published:index` 等仅作派生缓存，数据库可用时不用 Redis-only 数据恢复目录）；`SkillsConfig` 只从当前 Agent 配置选择已启用 Skill，目录注册不产生绑定；创建 provider 前按 Agent、Skill 和用户 ACL 过滤；`RuntimePreparationScope` 释放 skill 资源并删除临时目录。
+- **目录与归属**：PostgreSQL 保存租户范围的 Skill 元数据（Redis `skill:published:index` 等仅作派生缓存，数据库可用时不用 Redis-only 数据恢复目录）；每个目录条目带 Agent 归属，`AgentSkillsProviderFactory` 取出租户全部条目后按[资源归属](#资源归属mcp--skill)过滤，再按 Skill 和用户 ACL 过滤；`RuntimePreparationScope` 释放 skill 资源并删除临时目录。
 - **平台工具**：`read_skill_file` 读取包内文件，限制在物化包目录内。包内脚本没有平台执行路径：Skill 物化进工作区后由宿主放行的 OpenCode 原生工具（如 `bash`）直接运行，是否放行是宿主对 harness 进程的知情选择。
 - **在线编辑**：`PUT /skills/{skillId}/source` 原地替换 `SKILL.md`，包内其余文件保持不变；frontmatter `name` 不允许改变（改名需重新上传），否则 400。
 
@@ -75,25 +75,49 @@ Skill 只允许本地持久化来源：数据库中的目录元数据和租户�
 ```text
 MCP 配置页 → PostgreSQL openagent.mcp_configurations
         │
-AgentConfig.Mcp.EnabledServerIds
+McpServerConfig.AgentIds（通用 / 指定 Agent）
         │
         ▼
-McpFeatureFactory → RuntimeMcpServer[]（租户过滤、去重、逐 server 授权）
+McpFeatureFactory → RuntimeMcpServer[]（按归属过滤、去重、逐 server 授权）
         │ 随 ACP session/new 透传
         ▼
 harness 原生连接外部 MCP server
 ```
 
-- 配置目录：MCP Server 独立维护并持久化到 PostgreSQL 租户注册表（`openagent.mcp_configurations`），使用 Server 名称作为绑定 ID。
+- 配置目录：MCP Server 独立维护并持久化到 PostgreSQL 租户注册表（`openagent.mcp_configurations`），使用 Server 名称作为 ID。
 - 名称：服务器名同时是 harness 拼工具名的前缀，保存时按 [MCP 名称规则](../integrations/mcp-server.md#名称规则) 校验。
-- Agent 绑定：Agent 只保存 `EnabledServerIds`；运行时按 ID 经 `IMcpConfigRepository` 解析定义，内联 `Mcp.Servers` 仅作存量兼容。
+- Agent 归属：归属保存在 server 定义上，运行时按[资源归属](#资源归属mcp--skill)过滤租户注册表的全部 server；内联 `Mcp.Servers` 仅作存量兼容。
 - 权限：平台只对自有工具做逐调用授权；透传 server 的凭据与限流由 harness 持有。
 - 故障隔离：解析失败或未授权的 server 被跳过，不影响其余 server 透传。
 - 平台不代理聊天中的外部 MCP 连接，也不复制 MCP 协议或工具执行逻辑；设置页诊断使用官方 SDK 的独立短连接。
 
+## 资源归属（MCP / Skill）
+
+MCP server 与 Skill 目录条目都带 `AgentIds` 和 `IsClassified`（`McpServerConfig` / `SkillInstanceConfig`，随定义保存在各自的 JSON 列里，见[配置表](../database/tables/Configurations.md#runtime-与本机持久化补充)）。归属决定一个 Agent 能否使用该资源，规则在 `Backend/src/OpenAgent.Contracts/Configuration/AgentOwnership.cs`，运行时与管理端共用同一套判断：
+
+| 取值 | 含义 | 运行时 |
+|---|---|---|
+| `AgentIds = []` | 通用 | 对租户内所有 Agent 可用 |
+| `AgentIds = [a, b]` | 专属 | 只对列出的 Agent 可用 |
+| `AgentIds = null` 且 `IsClassified != true` | 存量记录 | 按租户内所有 Agent 的 `Mcp.EnabledServerIds` / `Skills.EnabledSkills` 汇总绑定。存在绑定时仅绑定方可用，否则通用 |
+| `AgentIds = null` 且 `IsClassified = true` | 已解除绑定 | 恢复通用，不再读取旧绑定 |
+
+- 解析入口：`McpFeatureFactory` 用 `IMcpConfigRepository.ListAsync` 取租户全部 server 再按规则过滤；`AgentSkillsProviderFactory.ResolveInstancesAsync` 对 `ISkillCatalogStore` 做同样处理。内联的 `Mcp.Servers` / `Skills.Instances` 保留为存量兼容：MCP 仅在没有注册表或 `EnabledServerIds` 为空时并入；Skill 按 Agent、类型与 ACL 过滤后并入，同名目录条目优先。
+- 旧绑定列表（`EnabledServerIds` / `EnabledSkills`）保留不清理，设置页原样回传，未归类条目靠它继续生效。条目一旦被写入归属，`IsClassified` 即为 `true`，此后解除归属不会再回落到旧绑定。
+- 管理端的归属读写、合并规则与端点见 [Agent 归属](../integrations/mcp-server.md#agent-归属)；按当前用户权限的可见性过滤见[权限评估](security.md#管理端按-agent-权限过滤)。
+- Agent 的默认模型（`OpenCode.DefaultLlmProfileId`）不属于资源归属：它只决定聊天切到该 Agent 时默认使用哪条模型连接，解析顺序为请求里的 `llmProfileId` → Agent 默认 → 内联 `OpenCode.Model`，见 `Backend/src/OpenAgent.Application/Execution/AgentRuntimeResolver.cs`。
+
 ## RAG
 
-RAG 业务实现位于 Capabilities，经 Application 适配为模型可调用的工具参与执行，是否被调用由模型和工具链路共同决定。多实例检索、适配器扩展（`IRagAdapter`）与基于用户上下文的 ACL 权限过滤均已落地。
+### RAG 的可见与调用范围
+
+`RagInstanceConfig.AgentIds` 随实例保存在原配置的 JSON 中。空数组表示通用，非空列表可指定多个 Agent。历史实例缺少该字段时只对原 Agent 可用。在资源明细中清空绑定并保存会显式写入空数组。保存 Agent 配置保留原有资源，不覆盖实例明细。
+
+每轮开始时，`ConfigurationService` 按目标 Agent 从同租户实例构建可用列表。实例停用和用户 ACL 继续生效。新建实例请使用租户内唯一的 ID，历史同 ID 的实例优先使用目标 Agent 本地记录。
+
+### 检索适配器
+
+`RagService` 根据 `IRagRegistry` 中的实例配置与用户 ACL 过滤可见范围，按类型选择 `IRagAdapter`，通过 `IHttpClientFactory` 访问实例配置的地址。
 
 | Adapter | Type | Index | Search |
 |---------|------|-------|--------|
@@ -118,6 +142,7 @@ Agent → ToolCall("search_knowledge_base")
 - 工具适配与隔离：`Backend/src/OpenAgent.Application/Tooling/Discovery/`（CapabilityToolFactory）、`Tooling/Invocation/`（隔离、预算与并发策略）、`Execution/RuntimePreparation.cs`。
 - Skill：`Backend/src/OpenAgent.Contracts/Capabilities/ISkillCatalog.cs`、`OpenAgent.Engine/Config/SkillCatalogStore.cs`、`OpenAgent.Application/Capabilities/Skill/`（AgentSkillsProviderFactory；包解析在 `Contracts/Skills/AgentSkillPackageArchive.cs`）、`OpenAgent.Engine/Management/Skills/SkillPackageManagementService.cs`（经 `Contracts/Skills/ISkillPackageManagementService` 暴露，Host 只做 HTTP 映射）。
 - MCP：`Backend/src/OpenAgent.Application/Capabilities/Mcp/McpFeatureFactory.cs`、`Contracts/Configuration/IMcpConfigRepository.cs`、`Framework/Configuration/McpConfigRepository.cs`。
+- 资源归属：规则 `Backend/src/OpenAgent.Contracts/Configuration/AgentOwnership.cs`；管理端读写 `OpenAgent.Engine/Config/ResourceOwnership.cs`。
 - RAG：`Backend/src/OpenAgent.Capabilities/Rag/`（RagCapabilitySource、RagService、Adapters/）、`Contracts/Models/IRagAdapter.cs`。
 - 计划工具与内置能力源：`Backend/src/OpenAgent.Capabilities/Plan/` 以及 `Files/Tools/`、`UserProfile/`。
 - 共享契约：`Backend/src/OpenAgent.Contracts/Capabilities/`（CapabilityDefinition、ICapabilitySource、ToolResult、ToolConcurrency）、`Contracts/Runtime/IAgentRuntimeDriver.cs`（RuntimeTool）。

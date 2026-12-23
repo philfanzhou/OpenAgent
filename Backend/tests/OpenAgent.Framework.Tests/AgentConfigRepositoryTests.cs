@@ -10,6 +10,21 @@ namespace OpenAgent.Framework.Tests;
 public class AgentConfigRepositoryTests
 {
     [Fact]
+    public async Task DefaultAgent_IsCreatedPerTenantAndRetainsBindings()
+    {
+        await using ServiceProvider services = CreateServices();
+        IAgentConfigRepository repository = CreateRepository(services);
+        AgentConfigEntity agent = Assert.Single(await repository.ListAsync("tenant-a"));
+        Assert.Equal("default", agent.AgentId);
+        Assert.Equal(AgentPublishStatus.Published, agent.Status);
+        agent.Config.Mcp.EnabledServerIds = ["tools"];
+        Assert.NotNull(await repository.UpsertAsync("tenant-a", "default", agent, agent.CurrentVersion));
+        Assert.Equal("tools", Assert.Single(Assert.Single(await repository.ListAsync("tenant-a")).Config.Mcp.EnabledServerIds));
+        AgentConfigEntity other = Assert.IsType<AgentConfigEntity>(await repository.GetAsync("tenant-b", "default"));
+        Assert.Empty(other.Config.Mcp.EnabledServerIds);
+    }
+
+    [Fact]
     public async Task UpsertAsync_RoundTripsColumnsAndNestedConfiguration()
     {
         await using ServiceProvider services = CreateServices();

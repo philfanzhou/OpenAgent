@@ -12,6 +12,7 @@ internal static class AgentCatalogEndpointHandler
         HttpContext context,
         CancellationToken cancellationToken)
     {
+        context.Response.Headers.CacheControl = "no-store";
         if (!userContext.IsAuthenticated)
         {
             return TypedResults.Problem(AgentProblemDetails.AuthenticationRequired(

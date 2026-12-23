@@ -56,7 +56,9 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
             Status = statusOverride ?? incoming.Status, Summary = incoming.Summary, Error = incoming.Error,
             LastCompressedAt = incoming.LastCompressedAt, SourceEndSequence = boundary,
             RuntimeSessionId = incoming.RuntimeSessionId, RuntimeCompactionId = incoming.RuntimeCompactionId,
-            TraceId = _conversation.TraceId, IsRuntimeEvent = true
+            WindowBefore = incoming.WindowBefore, WindowAfter = incoming.WindowAfter,
+            WindowBeforeAt = incoming.WindowBeforeAt, WindowAfterAt = incoming.WindowAfterAt,
+            ModelId = incoming.ModelId, TraceId = _conversation.TraceId, IsRuntimeEvent = true
         };
         _compactions[summary.CompressionId] = summary;
         return summary;
@@ -88,6 +90,7 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
     private bool _completionStaged;
     private int _responseStart;
     private ConversationStatus _pendingStatus = ConversationStatus.Completed;
+    private string? _title;
 
     public PlatformChatHistory(
         PlatformChatHistoryContext context,
@@ -163,6 +166,45 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
         _streamedToolMessages.Add(new ChatMessage(
             ChatRole.Tool,
             [new FunctionResultContent(callId, result)]));
+    }
+
+    /// <summary>
+    /// 暂存运行时为本轮会话生成的标题，随本轮提交写入会话。返回去除首尾空白后的标题；
+    /// 空白标题保留此前暂存的标题并返回 null。
+    /// </summary>
+    internal string? StageTitle(string? title)
+    {
+        if (string.IsNullOrWhiteSpace(title))
+        {
+            return null;
+        }
+        _title = title.Trim();
+        return _title;
+    }
+
+    /// <summary>
+    /// 标题在消息与状态提交成功后写入。它不属于模型历史：不校验也不递增 Version，
+    /// 以免让本轮刚产出的历史检查点失效。提交之后的辅助写入不响应请求取消，
+    /// 写入失败只告警，不改变已完成的本轮。
+    /// </summary>
+    private async Task PersistTitleAsync()
+    {
+        if (_title is not { } title)
+        {
+            return;
+        }
+        try
+        {
+            await _store.UpdateTitleAsync(_conversation, _lockHandle, title, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception error)
+        {
+            _logger.LogWarning(
+                error,
+                "Conversation title could not be persisted for '{ConversationId}'. TraceId={TraceId}",
+                _conversation.ConversationId,
+                _conversation.TraceId);
+        }
     }
 
     /// <summary>
@@ -273,6 +315,8 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
         return inline;
     }
 
+    internal ContextWindowSnapshot? ContextWindow { get; set; }
+    internal string? LlmProfileId { get; set; }
     internal RuntimeExecutionInfo? Runtime { get; set; }
 
     private Dictionary<string, string>? RuntimeMetadata => Runtime is { } runtime
@@ -299,6 +343,7 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
                 ExecutionStatus = status.ToString(),
                 Reasoning = reasoning.Length > 0 ? reasoning : null,
                 Error = error,
+                LlmProfileId = LlmProfileId,
                 Extensions = RuntimeMetadata
             },
             modelId: _modelId);
@@ -654,6 +699,12 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
         if (assistantIndex >= 0)
         {
             ConversationMessageMetadata? metadata = _pending[assistantIndex].Metadata;
+            if (ContextWindow != null || LlmProfileId != null)
+            {
+                metadata ??= new();
+                metadata.ContextWindow = ContextWindow;
+                metadata.LlmProfileId = LlmProfileId;
+            }
             if (RuntimeMetadata is { } runtimeMetadata)
             {
                 metadata ??= new();
@@ -681,6 +732,7 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
         _checkpointValid = savedVersion.HasValue;
         _currentVersion = savedVersion ?? _currentVersion;
         _stored = true;
+        await PersistTitleAsync().ConfigureAwait(false);
         FinalizeCompactions("Interrupted");
         await PersistCompactionsAsync(cancellationToken).ConfigureAwait(false);
         await ReleaseLockAsync().ConfigureAwait(false);
@@ -758,6 +810,7 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
                 status,
                 CancellationToken.None).ConfigureAwait(false);
             _stored = true;
+            await PersistTitleAsync().ConfigureAwait(false);
             FinalizeCompactions(error is OperationCanceledException ? "Cancelled" : "Interrupted");
             await PersistCompactionsAsync(CancellationToken.None).ConfigureAwait(false);
         }
@@ -791,6 +844,7 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
                     status,
                     CancellationToken.None).ConfigureAwait(false);
                 _stored = true;
+                await PersistTitleAsync().ConfigureAwait(false);
                 FinalizeCompactions("Interrupted");
                 await PersistCompactionsAsync(CancellationToken.None).ConfigureAwait(false);
             }

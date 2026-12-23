@@ -36,6 +36,17 @@ test('default deployment matches all active dev example keys and scopes secrets'
   assert.equal(new Set(FIELDS.map(f => f.key)).size, FIELDS.length);
 });
 
+test('initial administrator is explicit, case-sensitive and only exported to Engine', () => {
+  const key = 'OPENAGENT_INITIAL_ADMIN_USERNAME';
+  assert.equal(outputMap(complete()).engine[key], '');
+  for (const authMode of ['Basic', 'JwtBearer']) {
+    const map = outputMap(complete({ authMode, basicPassword: 'example', initialAdmin: 'Ops.Admin' }));
+    assert.equal(map.engine[key], 'Ops.Admin');
+    for (const id of ['shared', 'router', 'chat', 'nginx']) assert.equal(map[id][key], undefined);
+  }
+  assert.ok(buildEnvs(complete({ initialAdmin: 'one\ntwo' })).errors.some(error => error.key === 'initialAdmin'));
+});
+
 test('Chat origin follows the public port or an explicit HTTPS origin', () => {
   const form = complete({ serverName: 'chat.example.com alt.example.com', chatPort: '9443', clientId: 'chat-site' });
   assert.deepEqual(outputMap(form).chat, {
@@ -57,6 +68,13 @@ test('Redis components support ACL, TLS, database and IPv6', () => {
   assert.equal(redisConnection(complete({ redisHost: '::1', redisPort: '6380', redisUser: 'agent', redisPassword: 's=$#', redisTls: true, redisDatabase: '2' })), '[::1]:6380,user=agent,password=s=$#,defaultDatabase=2,ssl=true');
 });
 
+test('only exports custom discovery and intent timeout settings', () => {
+  const metadataAddress = 'https://internal.example/discovery';
+  const { shared, router } = outputMap(complete({ metadataAddress, intentTimeout: '8500' }));
+  assert.equal(shared.Authentication__MetadataAddress, metadataAddress);
+  assert.equal(router.RouterSettings__IntentRecognition__TimeoutMs, '8500');
+});
+
 test('Basic mode switches fields and requires password without exporting JWT settings', () => {
   const form = complete({ authMode: 'Basic' });
   assert.ok(buildEnvs(form).errors.some(e => e.key === 'basicPassword'));
@@ -64,7 +82,7 @@ test('Basic mode switches fields and requires password without exporting JWT set
   const map = outputMap(form).shared;
   assert.equal(map.Authentication__Mode, 'Basic');
   assert.deepEqual(Object.keys(outputMap(form).chat), ['OPENAGENT_CHAT_PUBLIC_ORIGIN']);
-  assert.equal(map.Authentication__EnableKeycloak, 'false');
+  assert.equal(map.Authentication__ClientId, undefined);
   assert.equal(map.Authentication__Authority, undefined);
   assert.equal(map.Authentication__MetadataAddress, undefined);
   assert.deepEqual(Object.keys(map).filter(key => key.startsWith('Authentication__Basic')).sort(),

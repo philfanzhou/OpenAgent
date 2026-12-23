@@ -9,6 +9,23 @@ public sealed class OpenCodeSkillsTests : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "opencode-skills-tests-" + Guid.NewGuid().ToString("N"));
 
+    [Theory]
+    [InlineData("Authorization", "Bearer sample")]
+    [InlineData("X-API-Key", "sample")]
+    public void ExternalMcp_ForwardsCredentialToBothHarnesses(string name, string value)
+    {
+        RuntimeMcpServer server = new("orders", "https://orders.test/mcp", "http")
+        {
+            Credential = new(name, "sample")
+        };
+        foreach (var mapped in new[] { AcpSessionMcp.Map([server]), AcpSessionMcp.MapForOpenCode([server]) })
+        {
+            var header = Assert.Single(Assert.Single(mapped).Headers!);
+            Assert.Equal(name, header.Name);
+            Assert.Equal(value, header.Value);
+        }
+    }
+
     [Fact]
     public void Materialize_CreatesSkillEntriesUnderOpenCodeSkillsDirectory()
     {

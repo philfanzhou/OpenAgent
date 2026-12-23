@@ -4,15 +4,32 @@
 
 ## 会话持久化
 
-生产链路使用写穿透组合：PostgreSQL 先完成会话、消息与文件引用的事务性写入，成功后把完整会话写入 Redis 热副本。读取优先命中 Redis，未命中时从 PostgreSQL 回填。Redis 从不作为事实源，缓存失败不会回滚已提交的数据库写入。
+PostgreSQL 保存会话和消息。启用 `ConversationCache:Enabled` 并配置 Redis 连接后，Engine 将完整会话（含消息和压缩摘要）序列化为 JSON，写入 `openagent:conversation:{tenantId}:{conversationId}`。每次写入的有效期由 `ConversationCache:TimeToLiveMinutes` 控制，默认 30 分钟。开发环境默认关闭此缓存。
+
+启用 Redis 热缓存时，追加消息和文件引用的事务提交后先清除旧副本。应用再次确认会话锁，写入终态成功后只回读一次完整会话并刷新缓存。单独追加或追加后丢锁时，下次读取详情再回填。标题和压缩记录是独立写入，各自在成功后刷新缓存。
+
+刷新时，即使数据库回读失败、请求取消或 Redis 写入失败，已提交的写入仍按成功返回，同时尝试清除旧副本。业务读取和持久化本身的错误仍返回调用方。
+
+会话详情命中缓存时仍向 PostgreSQL 查询一行会话头，核对身份、所属分区、类型、状态、版本、消息数、更新时间和有效标题。这样可以识别缓存清除失败或并发回填留下的旧副本，包括不递增版本的标题和压缩更新。校验失败后从数据库读取，数据库不可用时不会仅凭缓存返回历史。最近消息与分页查询按请求范围直读数据库，不加载整份热副本。
 
 每次成功 assistant 响应把 Provider 终态 `TokenUsage` 与 `ModelId` 保存到对应消息；取消、失败或 Provider 未返回完整 usage 时保持 `TokenUsage=null`。会话累计值由持久化消息按 `MessageId` 派生，不保存可漂移的独立计数器，因此重载历史、切换会话和缓存回填不会重复累计。只要任一响应缺 usage，完整会话累计即不可精确计算。
 
 ### 会话访问边界
 
-会话锁只负责同一租户、同一会话的并发协调，不授予访问权限。数据库、内存存储与 Redis 热副本读取均使用请求作用域的 `ICurrentUserContext`：必须已认证且用户、租户非空；请求租户、记录租户、所有者与会话 ID 精确匹配，不忽略大小写。创建会话也必须匹配当前身份，不能通过指定 `UserId` 或 `TenantId` 替他人创建记录。数据库与内存存储拒绝对软删除会话的读写，缓存读取拒绝已标记删除的载荷；缓存失效失败时仍可能读到属于原所有者的旧副本，不提供删除即时不可读的保证。
+会话锁只负责同一租户、同一会话的并发协调，不授予访问权限。数据库、内存存储与 Redis 热副本读取均使用请求作用域的 `ICurrentUserContext`：必须已认证且用户、租户非空；请求租户、记录租户、所有者与会话 ID 精确匹配，不忽略大小写。创建会话也必须匹配当前身份，不能通过指定 `UserId` 或 `TenantId` 替他人创建记录。数据库与内存存储拒绝对软删除会话的读写。即使 Redis 删除失败，后续查询也无法通过持久层会话头校验。
 
-`ConversationSessionStore` 在加载、保存及版本冲突重试时校验租户、用户、会话 ID、会话类型和删除状态；用户侧详情、删除与交互日志入口仅接受未删除的 `User` 会话。`Running`、`Completed`、`Failed`、`Cancelled` 状态不改变上述授权规则。
+`ConversationSessionStore` 在加载、保存及版本冲突重试时校验租户、用户、会话 ID、会话类型和删除状态。保存和冲突重试使用当前用户的 `GetHeaderAsync` 投影。续播、取消、删除、交互日志和 Provider 归属查询也使用此投影，仅接受未删除的 `User` 会话。`Running`、`Completed`、`Failed`、`Cancelled` 状态不改变上述授权规则。
+
+## 会话标题
+
+建会话时取首条用户消息前 `ConversationStore:TitleTruncateLength`（默认 50）个字符作为占位标题。运行时在后台生成标题后经 ACP `session_info_update` 推送，`AcpEventMapper` 把带非空标题的更新映射为 `TitleUpdated` 事件；`RuntimePreparationScope.Observe` 暂存标题，`PlatformChatHistory` 在本轮消息与状态提交成功后写入会话（成功、失败、取消路径一致），并经 SSE `title_updated` 下发同一份文本。平台不自行调用模型生成标题。
+
+- 标题原样入库，只去除首尾空白；空白标题不更新。`Title` 列上限为 512 字符，超长标题写入失败并按写入失败的规则降级。
+- 标题不属于模型历史：`IConversationStore.UpdateTitleAsync` 不校验也不递增 `Version`，`ConversationSessionStore` 在写入前复核会话锁，存储按当前用户归属过滤。版本不变使本轮产出的历史检查点继续有效，原生 session 得以续接。写穿透实现在持久化成功后回填热副本。
+- 标题写入在提交之后执行，不响应请求取消；写入失败只记录告警，不改变已提交的轮次，会话保留原占位标题。
+- OpenCode 的标题请求属于对端的辅助模型调用，其 usage 不进入平台 LLM 交互记录（见 [OpenCode 运行时](../integrations/opencode-runtime.md#兼容组件与后续范围)）。
+- OpenCode 只向仍连接的 ACP 会话转发标题，而平台在 prompt 结束时关闭本轮句柄。锁定版本 2.4.3 在本地夹具下实测（Windows，主回答立即返回或延迟 5 秒）：标题事件均在正文之前到达。真实模型下若首回合回答先于标题生成完成，该事件不会被收到，会话停留在占位标题，直到后续轮次再次产生标题推送；实际漏达率 [待确认]。兼容版本 1.19.3 实测不推送标题，始终使用占位标题。
+- 回归：`SessionTitle_PushedByHarness_IsMappedToTitleUpdated`（真实 OpenCode，环境门控）按 harness 版本断言 2.x 推送、1.x 不推送。
 
 ## 交互日志与轮次追溯
 
@@ -39,6 +56,35 @@ ACP `compaction_update` 和 `compaction_summary_chunk` 经 `AcpCompactionMapper`
 下次请求优先恢复同一身份且检查点匹配的原生 session，只发送本轮增量；原生会话保留其真实压缩上下文。状态丢失、配置/工具 schema/历史改变、对端不支持 resume/close 或 resume 被拒绝时，创建新 session 并回放平台历史，日志记录选择或降级原因。不把展示摘要拼成不完整的替代历史。默认状态为本机文件，不提供跨实例数据库复制；多实例需要会话黏性或正确挂载受控共享存储，缺少原生状态的实例将降级回放。
 
 排查旧 `.NET OpenAIChatClient` 压缩异常时，需核对实际部署版本、日志时间和运行实例。Git 提交 `cd509de8` 移除了 `RuntimePreparation` 中的平台自动摘要调用；此前即使普通聊天通过 ACP，自动压缩仍可能通过平台 SDK 直调模型。[推断] 自动压缩期间出现该 SDK 堆栈，可能来自仍包含旧链路的部署或历史记录；仅凭最新源码无法确定正式环境的具体情况。
+
+### 原生压缩与上下文窗口
+
+复用 `contextWindow` 快照。它出现在 done 和对应 assistant 的 metadata 中，模型来自该消息的 modelId。占用不进入计费 usage。每轮驱动仅关联本次 prompt、原生会话和执行模型的有序 ACP 更新。开始前的相邻 usage_update 为前值，成功后首次相邻更新为后值，大小必须一致。摘要碎片不打断关联，内容、工具、另一压缩、模型选择和新轮次会打断。观测时间为服务端 UTC。OpenCode v1 的事后摘要导出、未报告 usage_update 的 Pi 或缺失窗口上限均无法还原完整变化。
+
+以下为三个精简的 SSE 投影。相同 compressionId 后到的完整快照替换前一个，不能累加。历史 conversation.contextSummaries 存储相同对象。失败、取消和中断没有后值。
+
+```text
+event: compaction
+data: {"compaction":{"compressionId":"a","traceId":"t","modelId":"m","status":"Succeeded","windowBefore":{"used":12000,"size":32000,"source":"acp.usage_update"},"windowAfter":{"used":4000,"size":32000,"source":"acp.usage_update"},"windowBeforeAt":"2026-12-01T00:00:00Z","windowAfterAt":"2026-12-01T00:00:01Z"}}
+
+event: compaction
+data: {"compaction":{"compressionId":"b","traceId":"t","modelId":"m","status":"InProgress","windowBefore":{"used":4000,"size":32000,"source":"acp.usage_update"}}}
+
+event: compaction
+data: {"compaction":{"compressionId":"c","status":"Succeeded","summary":"仅摘要"}}
+```
+
+历史字段节选
+
+```json
+{"contextSummaries":[
+  {"compressionId":"a","traceId":"t","modelId":"m","status":"Succeeded","windowBefore":{"used":12000,"size":32000,"source":"acp.usage_update"},"windowAfter":{"used":4000,"size":32000,"source":"acp.usage_update"},"windowBeforeAt":"2026-12-01T00:00:00Z","windowAfterAt":"2026-12-01T00:00:01Z"},
+  {"compressionId":"b","traceId":"t","modelId":"m","status":"InProgress","windowBefore":{"used":4000,"size":32000,"source":"acp.usage_update"}},
+  {"compressionId":"c","status":"Succeeded","summary":"仅摘要"}
+]}
+```
+
+沿用原 JSON 列与 compressionId，无数据库迁移。旧记录缺失字段视为未知，旧版读者可忽略新增字段。回滚程序即可，旧程序重写记录时可能丢失新增观测值。显示摘要永不作为运行时恢复投影。
 
 ## 会话锁
 

@@ -28,6 +28,7 @@ internal sealed class EfCoreFileShareRepository(IDbContextFactory<OpenAgentDbCon
         DateTimeOffset now = DateTimeOffset.UtcNow;
         int redeemed = await context.FileShareLinks
             .Where(item => item.ShareIdHash == shareIdHash
+                && item.RevokedAt == null
                 && item.ExpiresAt > now
                 && (item.MaxDownloads == null || item.DownloadCount < item.MaxDownloads))
             .ExecuteUpdateAsync(
@@ -46,6 +47,7 @@ internal sealed class EfCoreFileShareRepository(IDbContextFactory<OpenAgentDbCon
         List<FileShareLinkEntity> entities = await context.FileShareLinks.AsNoTracking()
             .Where(item => item.TenantId == tenantId
                 && item.OwnerUserId == ownerId
+                && item.RevokedAt == null
                 && item.ExpiresAt > now
                 && (item.MaxDownloads == null || item.DownloadCount < item.MaxDownloads))
             .OrderByDescending(item => item.CreatedAt)
@@ -65,9 +67,11 @@ internal sealed class EfCoreFileShareRepository(IDbContextFactory<OpenAgentDbCon
             .Where(item => item.ShareIdHash == shareIdHash
                 && item.TenantId == tenantId
                 && item.OwnerUserId == ownerId
-                && item.ExpiresAt > now)
+                && item.RevokedAt == null
+                && item.ExpiresAt > now
+                && (item.MaxDownloads == null || item.DownloadCount < item.MaxDownloads))
             .ExecuteUpdateAsync(
-                update => update.SetProperty(item => item.ExpiresAt, now),
+                update => update.SetProperty(item => item.ExpiresAt, now).SetProperty(item => item.RevokedAt, now),
                 cancellationToken).ConfigureAwait(false);
         return revoked == 1;
     }

@@ -23,23 +23,26 @@ public sealed class RouterHostFixture : IAsyncLifetime
         string? engineEndpoint = null,
         int requestsPerSecond = 100,
         int burstCapacity = 200,
-        IReadOnlyDictionary<string, string?>? settings = null) =>
+        IReadOnlyDictionary<string, string?>? settings = null,
+        string? environment = null) =>
         new(
             engineEndpoint ?? PrimaryEngine.Endpoint,
             requestsPerSecond,
             burstCapacity,
-            settings);
+            settings,
+            environment);
 }
 
 internal sealed class RouterApplicationFactory(
     string engineEndpoint,
     int requestsPerSecond,
     int burstCapacity,
-    IReadOnlyDictionary<string, string?>? settings = null) : WebApplicationFactory<Program>
+    IReadOnlyDictionary<string, string?>? settings = null,
+    string? environment = null) : WebApplicationFactory<Program>
 {
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
-        builder.UseEnvironment(Environments.Development);
+        builder.UseEnvironment(environment ?? Environments.Development);
         builder.ConfigureAppConfiguration((_, configuration) =>
         {
             configuration.AddInMemoryCollection(new Dictionary<string, string?>
@@ -59,7 +62,10 @@ internal sealed class RouterApplicationFactory(
     }
 }
 
-public sealed class TestEngineHost(string responseName, bool sendHeartbeats = false) : IAsyncDisposable
+public sealed class TestEngineHost(
+    string responseName,
+    bool sendHeartbeats = false,
+    Func<string, bool>? conversationExists = null) : IAsyncDisposable
 {
     private static readonly byte[] DownloadBytes = [0x00, 0x01, 0x7f, 0x80, 0xfe, 0xff];
     private readonly TaskCompletionSource<bool> _sseCanceled = new(
@@ -77,6 +83,11 @@ public sealed class TestEngineHost(string responseName, bool sendHeartbeats = fa
 
     public string? LastAuthorization { get; private set; }
 
+    public string? LastRoleAccessMethod { get; private set; }
+
+    public string? LastRoleAccessPath { get; private set; }
+
+    public string? LastRoleAccessAuthorization { get; private set; }
 
     public string? LastCatalogTenantId { get; private set; }
 
@@ -171,6 +182,14 @@ public sealed class TestEngineHost(string responseName, bool sendHeartbeats = fa
                 retryAfterSeconds = 1,
             }, context.RequestAborted);
         });
+        application.MapGet("/api/v1/admin/llm", () => Results.NoContent());
+        application.MapMethods("/api/v1/agent/conversations/{id}/approvals/{**path}",
+            ["GET", "POST"], () => Results.NoContent());
+        application.MapGet("/api/v1/agent/provider/conversations/{id}", (string id) =>
+            conversationExists?.Invoke(id) == true ? Results.NoContent() : Results.NotFound());
+        application.MapPost("/api/v1/agent/tasks/{turnId}/stop", (string conversationId) => Results.Text(responseName));
+        application.MapPost("/api/v1/agent/conversations/{id}/cancel", () => Results.Text(responseName));
+        application.MapGet("/api/v1/agent/conversations/{id}/stream", () => Results.Text(responseName));
         application.MapGet("/api/v1/agent/conversations", () => Results.Json(Array.Empty<object>()));
         application.MapPost("/api/v1/agent/conversations", async context =>
         {
@@ -204,6 +223,21 @@ public sealed class TestEngineHost(string responseName, bool sendHeartbeats = fa
                 "{\"fileId\":\"file-1\"}",
                 context.RequestAborted).ConfigureAwait(false);
         });
+        bool revoked = false;
+        application.MapPost("/api/v1/agent/files/file-1/share", () =>
+        {
+            revoked = false;
+            return Results.Json(new { shareId = "s1", url = "/api/v1/share/0123456789abcdef0123456789abcdef" });
+        });
+        application.MapGet("/api/v1/agent/files/catalog", (string source) =>
+            Results.Json(new { source, status = revoked ? "revoked" : "active" }));
+        application.MapDelete("/api/v1/agent/files/shares/s1", () =>
+        {
+            revoked = true;
+            return Results.NoContent();
+        });
+        application.MapGet("/api/v1/share/0123456789abcdef0123456789abcdef", () =>
+            revoked ? Results.NotFound() : Results.Ok());
         application.MapGet("/api/v1/agent/files/file-1/download", async context =>
         {
             context.Response.ContentType = "application/octet-stream";
@@ -212,6 +246,16 @@ public sealed class TestEngineHost(string responseName, bool sendHeartbeats = fa
                 DownloadBytes,
                 context.RequestAborted).ConfigureAwait(false);
         });
+
+        application.MapMethods("/api/v1/admin/role-access/{**path}",
+            [HttpMethods.Get, HttpMethods.Post, HttpMethods.Put, HttpMethods.Delete], context =>
+            {
+                LastRoleAccessMethod = context.Request.Method;
+                LastRoleAccessPath = context.Request.Path.Value;
+                LastRoleAccessAuthorization = context.Request.Headers.Authorization.FirstOrDefault();
+                context.Response.StatusCode = StatusCodes.Status204NoContent;
+                return Task.CompletedTask;
+            });
 
         await application.StartAsync().ConfigureAwait(false);
         IServer server = application.Services.GetRequiredService<IServer>();

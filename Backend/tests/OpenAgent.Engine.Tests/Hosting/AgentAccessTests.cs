@@ -32,8 +32,7 @@ public class AgentAccessTests
         {
             ["Authentication:Mode"] = "JwtBearer", ["Authentication:Authority"] = Issuer,
             ["Authentication:Audience"] = "interactive", ["Authentication:ClientId"] = "chat",
-            ["AgentAccess:Enabled"] = "true", ["AgentAccess:Audience"] = "work-api",
-            ["Authorization:Mode"] = "Claims"
+            ["AgentAccess:Enabled"] = "true", ["AgentAccess:Audience"] = "work-api"
         }).Build();
 
     private static DefaultHttpContext Chat(string context)
@@ -51,9 +50,27 @@ public class AgentAccessTests
     private static async Task ApplyAsync(HttpContext http)
     {
         var middleware = new AgentAccessMiddleware(_ => Task.CompletedTask, Policy,
-            Options.Create(Config.GetSection("Authentication").Get<AgentAuthenticationOptions>()!), Config,
+            Options.Create(Config.GetSection("Authentication").Get<AgentAuthenticationOptions>()!),
             NullLogger<AgentAccessMiddleware>.Instance);
         await middleware.InvokeAsync(http);
+    }
+
+    [Fact]
+    public async Task DirectTenant_UsesOnlyConfiguredScopes()
+    {
+        var http = new DefaultHttpContext();
+        http.User = new(new ClaimsIdentity([
+            new Claim("client_id", "chat"), new Claim("aud", "interactive"), new Claim("iss", Issuer),
+            new Claim("sub", "person"), new Claim("scope", "agent.admin")], "Bearer"));
+        var policy = new AgentAccessPolicy { DirectTenant = "org", DirectScopes = ["model.invoke"] };
+        var middleware = new AgentAccessMiddleware(_ => Task.CompletedTask, policy,
+            Options.Create(Config.GetSection("Authentication").Get<AgentAuthenticationOptions>()!),
+            NullLogger<AgentAccessMiddleware>.Instance);
+        await middleware.InvokeAsync(http);
+        var user = RequestIdentity.Create(http.User, TenantIdentityResolver.ResolveClaimsOnly(http.User), []);
+        Assert.Equal("org", user.TenantId);
+        Assert.Equal("model.invoke", user.Claims["oa.direct_scope"]);
+        Assert.False(user.Claims.ContainsKey("scope"));
     }
 
     [Theory]
@@ -107,6 +124,12 @@ public class AgentAccessTests
         await ApplyAsync(http);
         if (scenario != "valid") { Assert.Equal(403, http.Response.StatusCode); return; }
         Assert.Equal(200, http.Response.StatusCode);
+        OpenAgent.Contracts.Security.IAgentUserContext user = RequestIdentity.Create(http.User, "org", []);
+        Assert.True(user.IsDelegated);
+        Assert.True(Policy.Allows(user, "guide"));
+        Assert.False(Policy.Allows(user, "other"));
+        Assert.Equal("reader", Assert.Single(user.Roles));
+        Assert.Equal("agent.execute model.invoke", user.Claims["scope"]);
         Assert.Equal("account", http.User.FindFirst("oa.subject")?.Value);
         Assert.Equal(AgentAccessPolicy.Owner("west", Issuer, "org", "delegated", "partner", "account", "guide", "Case_4"),
             http.User.FindFirst("sub")?.Value);
@@ -159,5 +182,12 @@ public class AgentAccessTests
             new Claim("tenant_id", "org"), new Claim("scope", "agent.execute model.invoke")], "ApiKey"));
         await ApplyAsync(http);
         Assert.Equal(status, http.Response.StatusCode);
+        if (status == 200)
+        {
+            var user = RequestIdentity.Create(http.User, "org", []);
+            Assert.True(user.IsApiKey);
+            Assert.True(Policy.Allows(user, "extract"));
+            Assert.Equal("agent.execute model.invoke", user.Claims["scope"]);
+        }
     }
 }

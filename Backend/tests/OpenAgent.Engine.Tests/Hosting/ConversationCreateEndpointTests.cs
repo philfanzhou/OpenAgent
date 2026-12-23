@@ -130,13 +130,15 @@ public sealed class ConversationCreateEndpointTests
         }
     }
 
-    [Fact]
-    public async Task Create_WhenAccessBoundaryDeniesAgent_Returns404()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Create_WhenRoleOrAccessBoundaryDeniesAgent_Returns404(bool restricted)
     {
         var store = new InMemoryConversationStore(CurrentUser());
         Mock<IAgentAccessBoundary> boundary = new();
         boundary.Setup(value => value.Allows(It.IsAny<IAgentUserContext>(), It.IsAny<string>())).Returns(false);
-        await using WebApplication app = await BuildAppAsync(store, claims: new Dictionary<string, string>(), boundary: boundary.Object);
+        await using WebApplication app = await BuildAppAsync(store, claims: new Dictionary<string, string>(), boundary: restricted ? null : boundary.Object, restricted: restricted);
         using HttpClient client = new() { BaseAddress = new Uri(app.Urls.Single()) };
 
         using HttpResponseMessage response = await client.PostAsJsonAsync("/api/v1/agent/conversations",
@@ -165,12 +167,17 @@ public sealed class ConversationCreateEndpointTests
         Mock.Of<ICurrentUserContext>(c => c.UserId == "user-1" && c.TenantId == "tenant-1" && c.IsAuthenticated);
 
     private static async Task<WebApplication> BuildAppAsync(IConversationStore store,
-        IReadOnlyDictionary<string, string> claims, IAgentAccessBoundary? boundary = null, int titleLimit = 50)
+        IReadOnlyDictionary<string, string> claims, IAgentAccessBoundary? boundary = null, int titleLimit = 50, bool restricted = false)
     {
         Mock<IAgentConfigProvider> config = new();
         config.Setup(value => value.ListAgentsAsync("tenant-1", It.IsAny<CancellationToken>())).ReturnsAsync(Agents);
         WebApplicationBuilder builder = WebApplication.CreateBuilder();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
+        Mock<IRoleAccessStore> roles = new();
+        roles.Setup(r => r.FindDeniedAgentsAsync("tenant-1", null, It.IsAny<string[]>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string tenant, SsoIdentity? identity, string[] agents, CancellationToken ct) =>
+                restricted ? agents : Array.Empty<string>());
+        builder.Services.AddSingleton(roles.Object);
         builder.Services.AddSingleton(store);
         builder.Services.AddSingleton(config.Object);
         builder.Services.AddSingleton<IOptions<ConversationStoreOptions>>(

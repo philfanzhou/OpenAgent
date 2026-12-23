@@ -19,7 +19,7 @@ public static class ApplicationServiceExtensions
         services.TryAddSingleton<IConfiguration>(configuration);
         services.AddHttpContextAccessor();
         return services
-            .AddSecurityServices(configuration)
+            .AddSecurityServices()
             .AddToolingServices(configuration)
             .AddBuiltinCapabilityServices(configuration)
             .AddConversationServices(configuration)

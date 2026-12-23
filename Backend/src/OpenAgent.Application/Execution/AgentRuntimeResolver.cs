@@ -1,5 +1,6 @@
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Conversation;
+using OpenAgent.Contracts.Requests;
 using OpenAgent.Contracts.Security;
 using OpenAgent.Capabilities.Security;
 
@@ -11,7 +12,7 @@ namespace OpenAgent.Application.Execution;
 internal sealed class AgentRuntimeResolver(
     IAgentConfigProvider configs,
     ILlmConfigProvider models,
-    AgentAuthorizationGate authorization,
+    IAgentAuthorizationService authorization,
     IAgentAccessBoundary? boundary = null) : IAgentRuntimeResolver
 {
     public async Task<AgentRuntimeProfile> ResolveAsync(
@@ -33,6 +34,11 @@ internal sealed class AgentRuntimeResolver(
                 null,
                 null,
                 "TenantId is required but not provided");
+        await authorization.EnsureAgentAuthorizedAsync(
+                agentId,
+                userContext,
+                cancellationToken)
+            .ConfigureAwait(false);
         AgentConfig config = await configs.GetConfigAsync(
                 agentId,
                 tenantId,
@@ -40,22 +46,17 @@ internal sealed class AgentRuntimeResolver(
             .ConfigureAwait(false)
             ?? throw new InvalidOperationException($"Agent configuration not found: {agentId}");
         ValidateSkillTenant(agentId, config, userContext);
-        await authorization.EnsureAgentAuthorizedAsync(
-                agentId,
-                userContext,
-                cancellationToken)
-            .ConfigureAwait(false);
 
-        // 模型解析顺序：请求显式选择的 llmProfileId 优先；未携带时回落到
-        // Agent 的 OpenCode 内嵌模型；两者都没有才视为配置缺失。
+        // 模型解析顺序：请求显式选择的 llmProfileId 优先；未携带时依次回落到
+        // Agent 的默认模型连接、OpenCode 内嵌模型；三者都没有才视为配置缺失。
         LlmConfig model;
         if (string.IsNullOrWhiteSpace(llmProfileId))
         {
-            OpenCodeModelConfig? inline = config.OpenCode?.Model;
-            model = inline is null
-                ? throw new InvalidOperationException(
-                    $"Request selected no LLM profile and agent '{agentId}' has no OpenCode model configured.")
-                : CreateInlineModel(config.TenantId, inline);
+            LlmProviderProfile? defaultProfile = await ResolveDefaultProfileAsync(
+                config, tenantId, cancellationToken).ConfigureAwait(false);
+            model = defaultProfile is not null
+                ? CreateExecutionModel(defaultProfile)
+                : CreateInlineModel(config);
         }
         else
         {
@@ -83,18 +84,41 @@ internal sealed class AgentRuntimeResolver(
         };
     }
 
-    private static LlmConfig CreateInlineModel(string tenantId, OpenCodeModelConfig model) => new()
+    // 默认模型连接被删除后引用会悬空：此时回落到内嵌模型，而不是让 Agent 无法执行。
+    private async Task<LlmProviderProfile?> ResolveDefaultProfileAsync(
+        AgentConfig config,
+        string tenantId,
+        CancellationToken cancellationToken)
     {
-        TenantId = tenantId,
-        Provider = "opencode",
-        Format = model.Format,
-        ModelId = model.ModelId,
-        ApiKey = model.ApiKey,
-        Endpoint = model.Endpoint,
-        Temperature = model.Temperature,
-        // 未配置上下文窗口时沿用驱动侧记录的回退值，避免必填项校验把内嵌配置挡下。
-        ContextTokens = model.ContextTokens > 0 ? model.ContextTokens : 128000
-    };
+        string? profileId = config.OpenCode?.DefaultLlmProfileId;
+        if (string.IsNullOrWhiteSpace(profileId))
+        {
+            return null;
+        }
+        return await models.GetAsync(tenantId, profileId, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static LlmConfig CreateInlineModel(AgentConfig config)
+    {
+        OpenCodeModelConfig? inline = config.OpenCode?.Model;
+        if (inline is null)
+        {
+            throw new AgentException(AgentErrorCode.MissingRequiredField,
+                "此 Agent 未配置默认模型，请选择可用的模型连接或联系管理员。");
+        }
+        return new LlmConfig
+        {
+            TenantId = config.TenantId,
+            Provider = "opencode",
+            Format = inline.Format,
+            ModelId = inline.ModelId,
+            ApiKey = inline.ApiKey,
+            Endpoint = inline.Endpoint,
+            Temperature = inline.Temperature,
+            // 未配置上下文窗口时沿用驱动侧记录的回退值，避免必填项校验把内嵌配置挡下。
+            ContextTokens = inline.ContextTokens > 0 ? inline.ContextTokens : 128000
+        };
+    }
 
     private static LlmConfig CreateExecutionModel(LlmProviderProfile profile) => new()
     {

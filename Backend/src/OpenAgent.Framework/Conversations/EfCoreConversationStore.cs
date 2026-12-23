@@ -79,6 +79,23 @@ internal sealed class EfCoreConversationStore(
             .SingleOrDefaultAsync(cancellationToken).ConfigureAwait(false);
     }
 
+    public async Task<ConversationHeader?> GetHeaderAsync(
+        string tenantId, string conversationId, CancellationToken cancellationToken = default)
+    {
+        if (!HasCurrentTenant(tenantId))
+        {
+            return null;
+        }
+
+        await using OpenAgentDbContext context = await contexts.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        return await OwnedConversation(context, tenantId, conversationId).AsNoTracking()
+            .Select(item => new ConversationHeader(
+                item.TenantId, item.ConversationId, item.UserId, (ConversationType)item.Type,
+                (ConversationStatus)item.Status, item.IsDeletedByUser,
+                item.Version, item.MessageCount, item.UpdatedAt, item.ManualTitle ?? item.Title))
+            .SingleOrDefaultAsync(cancellationToken).ConfigureAwait(false);
+    }
+
     public async Task<ConversationRecord?> GetRecordAsync(
         string tenantId,
         string conversationId,
@@ -90,10 +107,8 @@ internal sealed class EfCoreConversationStore(
         }
 
         await using OpenAgentDbContext context = await contexts.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-        ConversationEntity? entity = await context.Conversations.AsNoTracking().SingleOrDefaultAsync(
-            item => item.ConversationId == conversationId && item.TenantId == tenantId
-                && item.UserId == currentUser.UserId && item.PartitionId == CurrentPartition && !item.IsDeletedByUser,
-            cancellationToken).ConfigureAwait(false);
+        ConversationEntity? entity = await OwnedConversation(context, tenantId, conversationId)
+            .AsNoTracking().SingleOrDefaultAsync(cancellationToken).ConfigureAwait(false);
         if (entity == null)
         {
             return null;
@@ -254,6 +269,38 @@ internal sealed class EfCoreConversationStore(
         }
     }
 
+    public async Task<bool> UpdateTitleAsync(
+        string tenantId,
+        string conversationId,
+        string title,
+        CancellationToken cancellationToken = default)
+    {
+        if (!HasCurrentTenant(tenantId))
+        {
+            return false;
+        }
+
+        await using OpenAgentDbContext context = await contexts.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        ConversationEntity? conversation = await FindTrackedConversationAsync(
+            context, tenantId, conversationId, cancellationToken).ConfigureAwait(false);
+        if (conversation == null)
+        {
+            return false;
+        }
+
+        // Version 是并发令牌：只改标题时以原版本号作 WHERE 条件，但本方法不递增它。
+        conversation.Title = title;
+        try
+        {
+            await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return false;
+        }
+    }
+
     public async Task<IReadOnlyList<ConversationRecord>> ListConversationsAsync(
         string tenantId,
         int skip,
@@ -371,31 +418,20 @@ internal sealed class EfCoreConversationStore(
         && !string.IsNullOrWhiteSpace(currentUser.TenantId)
         && string.Equals(currentUser.TenantId, tenantId, StringComparison.Ordinal);
 
-    private async Task<bool> ConversationExistsAsync(
-        OpenAgentDbContext context,
-        string tenantId,
-        string conversationId,
-        CancellationToken cancellationToken) =>
-        await context.Conversations.AsNoTracking().AnyAsync(
-            item => item.ConversationId == conversationId && item.TenantId == tenantId
-                && item.UserId == currentUser.UserId && item.PartitionId == CurrentPartition && !item.IsDeletedByUser,
-            cancellationToken).ConfigureAwait(false);
+    private IQueryable<ConversationEntity> OwnedConversation(
+        OpenAgentDbContext context, string tenantId, string conversationId) =>
+        context.Conversations.Where(item => item.ConversationId == conversationId && item.TenantId == tenantId
+            && item.UserId == currentUser.UserId && item.PartitionId == CurrentPartition && !item.IsDeletedByUser);
 
-    /// <summary>
-    /// Loads the caller-owned, non-deleted conversation for write paths; the entity stays
-    /// tracked so callers can mutate it and persist with <see cref="OpenAgentDbContext.SaveChangesAsync(CancellationToken)"/>.
-    /// </summary>
-    private async Task<ConversationEntity?> FindTrackedConversationAsync(
-        OpenAgentDbContext context,
-        string tenantId,
-        string conversationId,
-        CancellationToken cancellationToken) =>
-        await context.Conversations.SingleOrDefaultAsync(
-            item => item.ConversationId == conversationId && item.TenantId == tenantId
-                && item.UserId == currentUser.UserId && item.PartitionId == CurrentPartition && !item.IsDeletedByUser,
-            cancellationToken).ConfigureAwait(false);
+    private Task<ConversationEntity?> FindTrackedConversationAsync(
+        OpenAgentDbContext context, string tenantId, string conversationId, CancellationToken cancellationToken) =>
+        OwnedConversation(context, tenantId, conversationId).SingleOrDefaultAsync(cancellationToken);
 
-    private static ConversationEntity ToEntity(ConversationRecord record) => new()
+    private Task<bool> ConversationExistsAsync(
+        OpenAgentDbContext context, string tenantId, string conversationId, CancellationToken cancellationToken) =>
+        OwnedConversation(context, tenantId, conversationId).AsNoTracking().AnyAsync(cancellationToken);
+
+    internal static ConversationEntity ToEntity(ConversationRecord record) => new()
     {
         ConversationId = record.ConversationId,
         TenantId = record.TenantId,
@@ -408,6 +444,7 @@ internal sealed class EfCoreConversationStore(
         CreatedAt = record.CreatedAt,
         UpdatedAt = record.UpdatedAt,
         LastMessageAt = record.LastMessageAt,
+        ConversationBranchJson = record.BranchSource == null ? null : JsonSerializer.Serialize(record.BranchSource),
         MessageCount = record.MessageCount,
         Title = record.Title,
         IsDeletedByUser = record.IsDeletedByUser,
@@ -415,7 +452,7 @@ internal sealed class EfCoreConversationStore(
         ContextSummariesJson = JsonSerializer.Serialize(record.ContextSummaries)
     };
 
-    private static ConversationMessageEntity ToEntity(string conversationId, ConversationMessage message) => new()
+    internal static ConversationMessageEntity ToEntity(string conversationId, ConversationMessage message) => new()
     {
         MessageId = message.MessageId,
         ConversationId = conversationId,
@@ -436,7 +473,7 @@ internal sealed class EfCoreConversationStore(
         ModelId = message.ModelId
     };
 
-    private static ConversationRecord ToRecord(
+    internal static ConversationRecord ToRecord(
         ConversationEntity entity,
         IReadOnlyList<ConversationMessage> messages,
         bool includeSummaries = true) => new()
@@ -452,8 +489,12 @@ internal sealed class EfCoreConversationStore(
         CreatedAt = entity.CreatedAt,
         UpdatedAt = entity.UpdatedAt,
         LastMessageAt = entity.LastMessageAt,
+        BranchSource = entity.ConversationBranchJson == null ? null : JsonSerializer.Deserialize<BranchSource>(entity.ConversationBranchJson),
         MessageCount = entity.MessageCount,
-        Title = entity.Title,
+        Title = entity.ManualTitle ?? entity.Title,
+        Pinned = entity.Pinned,
+        Favorite = entity.Favorite,
+        Archived = entity.Archived,
         IsDeletedByUser = entity.IsDeletedByUser,
         DeletedAt = entity.DeletedAt,
         Messages = messages.ToList(),

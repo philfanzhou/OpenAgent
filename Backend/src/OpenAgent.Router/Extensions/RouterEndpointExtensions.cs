@@ -1,3 +1,4 @@
+using OpenAgent.Contracts.Files;
 using OpenAgent.Contracts.Security;
 using OpenAgent.Router.Endpoints;
 using Yarp.ReverseProxy.Forwarder;
@@ -49,6 +50,10 @@ public static class RouterEndpointExtensions
         // Keep the legacy alias out of OpenAPI to avoid a duplicate operation.
         app.MapGet("/api/v1/agents", ListAgentsAsync)
             .ExcludeFromDescription();
+        app.MapMethods("/api/v1/agent/conversation-directory", [HttpMethods.Get, HttpMethods.Post],
+            ForwardAuthenticatedAsync)
+            .WithName("RouterConversationDirectory")
+            .WithTags("Conversations");
 
         app.MapGet("/api/v1/agent/conversations", (
             HttpContext context, IHttpForwarder forwarder, IAgentUserContext userContext,
@@ -95,6 +100,9 @@ public static class RouterEndpointExtensions
                     streamingRequestConfig))
             .WithName("RouterResumeConversationStream")
             .WithTags("Conversations");
+        app.MapPost("/api/v1/agent/conversations/{conversationId}/branches", ForwardAuthenticatedAsync)
+            .WithName("RouterCreateConversationBranch")
+            .WithTags("Conversations");
         app.MapPost(
             "/api/v1/agent/conversations/{conversationId}/cancel",
             ForwardAuthenticatedAsync)
@@ -118,8 +126,6 @@ public static class RouterEndpointExtensions
         app.MapGet("/api/v1/agent/me", ForwardAuthenticatedAsync)
             .WithName("RouterCurrentUser")
             .WithTags("Agent Catalog");
-        app.MapGet("/api/v1/agent/models", ForwardAuthenticatedAsync)
-            .WithName("RouterAvailableModels");
         app.MapGet("/api/v1/agent/runtimes", ForwardAuthenticatedAsync)
             .WithName("RouterAvailableAgentRuntimes");
         // File assets are owned by Engine, but clients use the Router as their
@@ -131,19 +137,37 @@ public static class RouterEndpointExtensions
             ForwardAuthenticatedAsync)
             .WithName("RouterFiles")
             .WithTags("Files");
-        IHostEnvironment environment = app.ServiceProvider.GetRequiredService<IHostEnvironment>();
-        if (environment.IsDevelopment())
-        {
-            // The management proxy forwards to Engine management endpoints and does
-            // not establish a production authorization boundary. Keep it
-            // unreachable outside Development.
-            app.MapMethods(
-                "/api/v1/admin/{**path}",
-                [HttpMethods.Get, HttpMethods.Post, HttpMethods.Put, HttpMethods.Delete, HttpMethods.Patch],
-                ForwardAuthenticatedAsync)
-                .WithName("RouterAdminProxy")
-                .WithTags("Admin");
-        }
+        app.MapDelete("/api/v1/agent/files/shares/{shareId}", ForwardAuthenticatedAsync)
+            .WithName("RouterRevokeFileShare").WithTags("Files");
+        app.MapGet(IFileShareService.RoutePrefix + "/{token:guid}", (
+            HttpContext context, IHttpForwarder forwarder, IAgentUserContext userContext,
+            IRouteTable routeTable, ILogger<Program> logger) =>
+            GatewayProxyHandler.HandleAsync(context, forwarder, userContext, routeTable, logger,
+                httpClient, requestConfig, requireAuthentication: false))
+            .WithName("RouterDownloadFileShare").WithTags("Files");
+        RouteGroupBuilder roleAccess = app.MapGroup("/api/v1/admin/role-access").WithTags("Agent Role Access");
+        roleAccess.MapGet("/configuration", ForwardAuthenticatedAsync);
+        roleAccess.MapGet("/users", ForwardAuthenticatedAsync);
+        roleAccess.MapGet("/users/summary", ForwardAuthenticatedAsync);
+        roleAccess.MapPost("/roles", ForwardAuthenticatedAsync);
+        roleAccess.MapPost("/invitations", ForwardAuthenticatedAsync);
+        roleAccess.MapPut("/users/{userId:guid}", ForwardAuthenticatedAsync);
+        roleAccess.MapPut("/invitations/{invitationId:guid}", ForwardAuthenticatedAsync);
+        roleAccess.MapDelete("/invitations/{invitationId:guid}", ForwardAuthenticatedAsync);
+        roleAccess.MapPut("/agents/{agentId}", ForwardAuthenticatedAsync);
+
+        app.MapGet("/api/v1/agent/tasks", ForwardAuthenticatedAsync).WithName("RouterListChatTasks");
+        app.MapPost("/api/v1/agent/tasks/{turnId}/stop", ForwardAuthenticatedAsync).WithName("RouterStopChatTask");
+
+        app.MapGet("/api/v1/agent/health-report", ForwardAuthenticatedAsync).WithName("RouterAgentHealthReport");
+        app.MapGet("/api/v1/agent/models", ForwardAuthenticatedAsync).WithName("RouterAvailableModels");
+
+        app.MapMethods(
+            "/api/v1/admin/{**path}",
+            [HttpMethods.Get, HttpMethods.Post, HttpMethods.Put, HttpMethods.Delete, HttpMethods.Patch],
+            ForwardAuthenticatedAsync)
+            .WithName("RouterAdminProxy")
+            .WithTags("Admin");
         return app;
     }
 }

@@ -19,6 +19,9 @@ internal static class PiProcessConfiguration
             ["HOME"] = agentDirectory,
             ["USERPROFILE"] = agentDirectory
         };
+        foreach (var (server, index) in (invocation.McpServers ?? []).Select((server, index) => (server, index)))
+            if (server.Type == "http" && server.DisabledTools is { Count: > 0 } && server.Credential is { } auth)
+                environment[$"OPENAGENT_PI_MCP_{index}"] = auth.Value;
         foreach (string name in new[] { "PATH", "SystemRoot", "WINDIR", "NODE_EXTRA_CA_CERTS" })
             if (Environment.GetEnvironmentVariable(name) is { } value)
                 environment[name] = value;
@@ -68,8 +71,24 @@ internal static class PiProcessConfiguration
         string extensionDir = Path.Combine(directory, "extensions");
         OpenCodeWorkspace.CreatePrivateDirectory(extensionDir);
         bool hasMcpTools = invocation.Tools.Count > 0 || invocation.McpServers is { Count: > 0 };
+        // ACP HTTP entries have no toolExposure field. Register filtered servers once through
+        // the same native Pi MCP extension and never also pass them unfiltered via session/new.
+        var filtered = (invocation.McpServers ?? []).Select((server, index) => (server, index))
+            .Where(item => item.server.Type == "http" && item.server.DisabledTools is { Count: > 0 }
+                && McpServerName.IsValid(item.server.Name))
+            .Select(item => new
+            {
+                name = item.server.Name, url = item.server.Url,
+                header = item.server.Credential?.Header, variable = $"OPENAGENT_PI_MCP_{item.index}",
+                toolExposure = item.server.DisabledTools!.Distinct(StringComparer.Ordinal).ToDictionary(name => name, _ => "hidden")
+            });
         string extension = $$"""
             export default function (pi) {
+              for (const entry of JSON.parse({{JsonSerializer.Serialize(JsonSerializer.Serialize(filtered))}})) {
+                pi.registerMcpServer(entry.name, {
+                  type: 'http', url: entry.url, headers: entry.header ? { [entry.header]: process.env[entry.variable] } : {}, exposure: 'deferred', toolExposure: entry.toolExposure
+                });
+              }
               const allowed = new Set({{JsonSerializer.Serialize(options.AllowedNativeTools)}});
               const hasMcpTools = {{JsonSerializer.Serialize(hasMcpTools)}};
               const canUse = name => allowed.has(name) ||

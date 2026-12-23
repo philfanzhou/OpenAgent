@@ -141,20 +141,16 @@ public sealed class ToolApprovalServiceTests
     }
 
     [Fact]
-    public async Task SweepInterruptedAsync_MarksPendingAsTimeoutWithoutExecuting()
+    public async Task SweepInterruptedAsync_OnlyExpiresOverdueApprovals()
     {
         ToolApprovalService service = new();
-        await service.OpenAsync(Request());
-        await service.OpenAsync(Request());
+        var active = await service.OpenAsync(Request());
+        var expired = await service.OpenAsync(Request(timeout: TimeSpan.FromMilliseconds(1)));
+        await Task.Delay(20);
 
-        int swept = await service.SweepInterruptedAsync();
-
-        Assert.Equal(2, swept);
-        IReadOnlyList<ToolApprovalRecord> records = await service.ListAsync("tenant-1", "conversation-1");
-        Assert.All(records, record =>
-        {
-            Assert.Equal(ToolApprovalState.Timeout, record.State);
-            Assert.Equal("system:restart", record.DecidedBy);
-        });
+        Assert.Equal(1, await service.SweepInterruptedAsync());
+        Assert.Equal(0, await service.SweepInterruptedAsync());
+        Assert.Equal(ToolApprovalState.Pending, (await service.GetAsync(active.TenantId, active.ApprovalId))!.State);
+        Assert.Equal("system:timeout", (await service.GetAsync(expired.TenantId, expired.ApprovalId))!.DecidedBy);
     }
 }

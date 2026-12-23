@@ -171,6 +171,41 @@ public class SkillPackageManagementServiceTests
     }
 
     [Fact]
+    public async Task UploadAsync_ValidatesBeforeStorageAndPublishesWithFinalOwners()
+    {
+        var catalog = new RecordingSkillCatalogStore();
+        var (service, _, store) = await CreateServiceAsync(catalog: catalog);
+        Task<SkillPackageUploadResult> Upload(string accessible, string? target) => service.UploadAsync(
+            "tenant", "user", "customer.zip", "application/zip", new MemoryStream(CreatePackage()), default,
+            new SkillUploadScope(new HashSet<string> { accessible }, target));
+
+        await Upload(AgentId, AgentId);
+        Assert.Equal([AgentId], Assert.Single(catalog.Published).AgentIds);
+        string[] objects = [.. store.Objects.Keys];
+        var error = await Assert.ThrowsAsync<ResourceOwnershipException>(() => Upload("other", "other"));
+        Assert.True(error.Forbidden);
+        Assert.Equal(objects, store.Objects.Keys);
+        Assert.Single(catalog.Published);
+        await Upload(AgentId, null);
+        Assert.Equal(2, catalog.Published.Count);
+        Assert.Equal([AgentId], catalog.Published.Last().AgentIds);
+    }
+
+    [Fact]
+    public async Task UploadAsync_PreservesLegacyOwnersBeforeRepublishing()
+    {
+        var catalog = new RecordingSkillCatalogStore();
+        var (service, configs, _) = await CreateServiceAsync(catalog: catalog);
+        var agent = (await configs.GetAgentAsync(AgentId, "tenant", default))!;
+        agent.Config.Skills.EnabledSkills = ["customer-lookup"];
+        await configs.SaveAgentAsync(AgentId, "tenant", agent, agent.CurrentVersion);
+        await catalog.PublishAsync(new SkillInstanceConfig { Id = "customer-lookup", Name = "customer-lookup", TenantId = "tenant" });
+        var result = await service.UploadAsync("tenant", "user", "customer.zip", "application/zip",
+            new MemoryStream(CreatePackage()), default, new SkillUploadScope(new HashSet<string> { AgentId }, null));
+        Assert.Equal([AgentId], result.Skill.AgentIds);
+    }
+
+    [Fact]
     public async Task UploadAsync_RecordsResourceCount()
     {
         (SkillPackageManagementService service, _, _) = await CreateServiceAsync();
@@ -281,8 +316,9 @@ public class SkillPackageManagementServiceTests
         RecordingSkillCatalogStore? catalog = null)
     {
         var redis = new UnavailableRedisConnectionProvider();
+        var agents = new InMemoryAgentConfigRepository();
         var configs = new ConfigurationService(
-            new InMemoryAgentConfigRepository(),
+            agents,
             new Moq.Mock<ILlmConfigRepository>().Object,
             redis,
             Options.Create(new AgentConfigSourceOptions()),
@@ -298,7 +334,7 @@ public class SkillPackageManagementServiceTests
             configs,
             store,
             NullLogger<SkillPackageManagementService>.Instance,
-            catalog), configs, store);
+            catalog, agents), configs, store);
     }
 
     private static byte[] CreatePackage(Action<ZipArchive>? addEntries = null)

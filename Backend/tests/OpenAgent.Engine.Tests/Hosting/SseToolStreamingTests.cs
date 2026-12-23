@@ -42,6 +42,7 @@ namespace OpenAgent.Engine.Tests.Hosting;
 /// </summary>
 public sealed class SseToolStreamingTests
 {
+    internal const string DirectStreamProfileId = "test-profile";
     private const string TenantId = "tenant-1";
     private static readonly AgentUserContext User = new()
     {
@@ -84,6 +85,48 @@ public sealed class SseToolStreamingTests
         Assert.Equal("tool-shape-conversation", doneData.GetProperty("conversationId").GetString());
         // 正常结束的 done 不带 status，载荷与引入取消状态之前一致。
         Assert.False(doneData.TryGetProperty("status", out _));
+    }
+
+    [Fact]
+    public async Task Stream_PersistsRequestedProfileOnAssistantMessage()
+    {
+        var driver = new ScriptedRuntimeDriver(
+        [
+            new AgentStreamEvent { Type = AgentStreamEventType.Content, Content = "reply" }
+        ]);
+        await using StreamingHost host = await StreamingHost.StartAsync(driver);
+        const string conversationId = "profile-conversation";
+        var frames = await host.PostStreamAsync(conversationId);
+        Assert.DoesNotContain(frames, frame => frame.Event == "error");
+        var record = await host.Store.GetRecordAsync(TenantId, conversationId);
+        Assert.NotNull(record);
+        var assistant = Assert.Single(record.Messages, message => message.Role == "assistant");
+        Assert.Equal(DirectStreamProfileId, assistant.Metadata?.LlmProfileId);
+    }
+
+    [Fact]
+    public async Task Stream_TitleUpdated_EmitsEventAndStoresTitleWithoutAdvancingVersion()
+    {
+        // 运行时（如 OpenCode）在后台生成会话标题后推送；此前平台丢弃该更新，
+        // 标题永远停在首条用户消息的截取。
+        var driver = new ScriptedRuntimeDriver(
+        [
+            new AgentStreamEvent { Type = AgentStreamEventType.TitleUpdated, Title = "  Credential refresh tokens  " },
+            new AgentStreamEvent { Type = AgentStreamEventType.Content, Content = "回答" }
+        ]);
+        await using StreamingHost host = await StreamingHost.StartAsync(driver);
+
+        List<(string Event, JsonElement Data)> frames =
+            await host.PostStreamAsync("title-conversation", message: "请帮 credential.ts 加上刷新令牌支持");
+
+        (string _, JsonElement titleData) = Assert.Single(frames, frame => frame.Event == "title_updated");
+        Assert.Equal("Credential refresh tokens", titleData.GetProperty("title").GetString());
+        ConversationRecord? record = await host.Store.GetRecordAsync(TenantId, "title-conversation");
+        Assert.NotNull(record);
+        Assert.Equal(ConversationStatus.Completed, record.Status);
+        Assert.Equal("Credential refresh tokens", record.Title);
+        // 创建 1 + 追加消息 1 + 状态 1：标题写入不推进版本，历史检查点保持有效。
+        Assert.Equal(3, record.Version);
     }
 
     [Fact]
@@ -150,7 +193,7 @@ public sealed class SseToolStreamingTests
             entry.Category.Contains("AgentExceptionHandler", StringComparison.Ordinal));
     }
 
-    internal sealed record CapturedLog(LogLevel Level, EventId EventId, string Category, string Message);
+    internal sealed record CapturedLog(LogLevel Level, EventId EventId, string Category, string Message, string? StackTrace);
 
     internal sealed class CapturingLoggerProvider : ILoggerProvider
     {
@@ -183,7 +226,8 @@ public sealed class SseToolStreamingTests
                     logLevel,
                     eventId,
                     category,
-                    formatter(state, exception)));
+                    formatter(state, exception),
+                    logLevel >= LogLevel.Warning ? exception?.StackTrace : null));
         }
     }
 
@@ -242,6 +286,11 @@ public sealed class SseToolStreamingTests
                 : new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
             builder.Services.AddSingleton<IConfiguration>(configuration);
             builder.Services.AddSingleton<ICurrentUserContext>(new FixedCurrentUserContext());
+            var access = new Moq.Mock<IRoleAccessStore>();
+            access.Setup(store => store.FindDeniedAgentsAsync(Moq.It.IsAny<string>(), Moq.It.IsAny<SsoIdentity?>(),
+                Moq.It.IsAny<string[]>(), Moq.It.IsAny<CancellationToken>()))
+                .Returns(Task.FromResult<IReadOnlyList<string>>([]));
+            builder.Services.AddSingleton(access.Object);
             builder.Services.AddAgentApplication(configuration);
             // 生产默认执行器（RuntimeAgentExecutor）；驱动由测试注入，未注入时
             // 由 configure 提供（如 OpenCodeSseTests 的 AddOpenCodeRuntime）。
@@ -320,7 +369,7 @@ public sealed class SseToolStreamingTests
                     Query = input?.Message ?? "hello",
                     FileIds = input?.FileIds ?? [],
                     AgentId = "default",
-                    LlmProfileId = "test-profile",
+                    LlmProfileId = DirectStreamProfileId,
                     ConversationId = context.Request.Headers["X-Conversation-Id"].FirstOrDefault()
                         ?? Guid.NewGuid().ToString("N"),
                     TraceId = Guid.NewGuid().ToString("N")
@@ -357,7 +406,7 @@ public sealed class SseToolStreamingTests
             return ParseSse(body);
         }
 
-        private static List<(string Event, JsonElement Data)> ParseSse(string body)
+        internal static List<(string Event, JsonElement Data)> ParseSse(string body)
         {
             var frames = new List<(string Event, JsonElement Data)>();
             string? currentEvent = null;

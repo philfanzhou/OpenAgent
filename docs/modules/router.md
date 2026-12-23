@@ -7,7 +7,8 @@ Router 使用 Redis Engine 注册索引发现动态实例，并以静态 `Router
 - Engine 维护 `engine:registry:index` Set，并以带 TTL 的 `engine:registry:{engineId}` String 保存注册值。
 - Router 通过 `SMEMBERS` 读取索引，再用一次 `MGET` 批量读取注册值，不执行 `KEYS`/`SCAN` 全库枚举。
 - 注册值按 EngineId 排序；候选实例按 intent 过滤，再按负载、EngineId 确定性排序。
-- 会话亲和使用 tenantId 与 conversationId 的组合键，候选集合变化时使用一致性哈希重新映射。
+- 会话亲和使用 tenantId 与 conversationId 的组合键。带 ID 的新聊天首次绑定动态 Engine Provider 时，若一致性哈希命中的实例负载达到 100，Router 在负载低于 100 的健康候选中重新哈希。全部满载时沿用原哈希，由 Engine 做最终准入。
+- 仅改选时在现有 Provider 亲和记录中保存 EngineId，沿用 24 小时过期时间。追问、续播和取消按当前发现快照解析该 ID。负载反转不会迁移会话。记录过期、实例离线或被隔离时回退到正常选路。已存在的会话（包括显式预创建的空会话）和固定 BaseUrl 不触发首次分流。
 - TTL 已过期、心跳超时、JSON 无效或索引悬空的实例会被排除；悬空索引成员会尽力清理。
 
 ## 故障与告警策略
@@ -24,6 +25,16 @@ Router 使用 Redis Engine 注册索引发现动态实例，并以静态 `Router
 固定 fail-open 无法在 Redis 故障时维持安全边界，因此默认 `FailureMode=Local`：每个 Router 进程使用并发安全的本地令牌桶继续限流。也可显式选择 `FailOpen`（可用性优先）或 `FailClosed`（安全边界优先）。所有拒绝响应均为 429，并携带秒级 `Retry-After`。
 
 指标 `openagent_router_rate_limit_decisions_total` 按 outcome、source 与 degraded 标签区分 Redis、local、fail-open 和 fail-closed 路径。
+
+## Intern Decision 路由接口
+
+Router 向 `POST /v1/route` 发送 JSON。请求包含用户本轮的 `query`、映射为 `{Agent ID: 说明}` 的 `agents`，以及其中一个 Agent ID 作为 `fallback`。候选经过平台授权，最多 62 个。授权候选中存在已配置的 fallback 时使用它，否则选第一个候选。服务密钥通过 `OPENAGENT_INTERN_DECISION_API_KEY` 提供，放在请求的 `X-API-Key` 头。
+
+响应包含 `agent`、`confidence` 和 `action`。`execute` 与 `review` 可进入 Router 的候选与置信度复核。`fallback`、无有效决策、网络故障或超时时，Router 继续执行配置的授权回退规则。HTTP 请求不走系统代理，也不跟随重定向。HTTP 失败日志保留状态码和 Provider ID。
+
+调用时限使用 `RouterSettings:IntentRecognition:TimeoutMs`，默认 5000 毫秒。连续 5 次请求失败后暂停调用 30 秒，冷却后允许一个探测请求，通过后恢复。调用人取消会传递到下游。部署新服务地址时先确保 `RouterSettings:AgentProviders:Providers:<索引>:Settings:BaseUrl` 与现网配置一致，再验证 Auto 实际选路和降级行为。
+
+本地合同测试由 `OPENAGENT_INTERN_DECISION_TEST_URL` 启用，缺少测试服务会显示跳过。部署核对见 [部署指南](../operations/deployment.md)。
 
 ## Provider 请求日志
 

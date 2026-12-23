@@ -44,6 +44,10 @@ public interface IFileAssetService
         CancellationToken cancellationToken,
         long? maxBytes = null);
 
+    /// <summary>Read at most the requested prefix for an authorized preview.</summary>
+    Task<byte[]> ReadPreviewAsync(string objectKey, FileAssetScope scope, int limit, CancellationToken ct)
+        => ReadObjectAsync(objectKey, scope, ct, limit);
+
     Task CopyReferencedToAsync(string fileId, FileAssetScope scope, Stream destination, long maxBytes, CancellationToken cancellationToken);
 
     Task<string> ReadTextAsync(

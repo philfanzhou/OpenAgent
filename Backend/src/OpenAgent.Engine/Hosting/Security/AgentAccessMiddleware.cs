@@ -3,7 +3,6 @@ using System.Security.Claims;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Http;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using OpenAgent.Contracts.Security;
@@ -14,7 +13,7 @@ namespace OpenAgent.Engine.Hosting.Security;
 
 /// <summary>认证完成后、缓存和用户上下文建立前，在 Router 和 Engine 各自执行。</summary>
 public sealed class AgentAccessMiddleware(RequestDelegate next, AgentAccessPolicy policy,
-    IOptions<AgentAuthenticationOptions> authentication, IConfiguration configuration,
+    IOptions<AgentAuthenticationOptions> authentication,
     ILogger<AgentAccessMiddleware> logger)
 {
     private static readonly JsonDocumentOptions Strict = new() { AllowDuplicateProperties = false, MaxDepth = 12 };
@@ -44,8 +43,7 @@ public sealed class AgentAccessMiddleware(RequestDelegate next, AgentAccessPolic
         string? Header(string name) => headers[name].SingleOrDefault();
         var auth = authentication.Value;
         bool service = principal.Identity?.AuthenticationType == "ApiKey";
-        bool delegated = policy.Enabled && !string.IsNullOrWhiteSpace(policy.Audience)
-            && principal.HasClaim("aud", policy.Audience);
+        bool delegated = policy.IsDelegated(principal);
         bool restricted = service && policy.RestrictServices;
         bool chat = path.Equals("/api/v1/agent/chat", StringComparison.OrdinalIgnoreCase)
             || path.Equals("/api/v1/agent/chat/stream", StringComparison.OrdinalIgnoreCase);
@@ -62,13 +60,13 @@ public sealed class AgentAccessMiddleware(RequestDelegate next, AgentAccessPolic
                 && principal.Identity is ClaimsIdentity { IsAuthenticated: true } direct
                 && !string.IsNullOrWhiteSpace(policy.DirectTenant))
             {
-                if (One("client_id") != auth.ClientId || One("aud") != auth.Audience
+                if (string.IsNullOrWhiteSpace(auth.ClientId) || One("client_id") != auth.ClientId || One("aud") != auth.Audience
                     || One("iss") != auth.Authority || One("act") != null) return false;
                 if (TenantIdentityResolver.ResolveClaimsOnly(principal) == null)
                     direct.AddClaim(new("tenant_id", policy.DirectTenant));
                 else if (TenantIdentityResolver.ResolveClaimsOnly(principal) != policy.DirectTenant) return false;
                 foreach (var c in direct.FindAll("scope").ToArray()) direct.RemoveClaim(c);
-                direct.AddClaim(new("scope", string.Join(' ', policy.DirectScopes)));
+                direct.AddClaim(new("oa.direct_scope", string.Join(' ', policy.DirectScopes)));
             }
             if (!chat || !request.HasJsonContentType() || !principal.Identities.Any(i => i.IsAuthenticated)) return true;
             // 旧版仍接受平铺扩展字段。显式范围请求不能降级。
@@ -83,7 +81,6 @@ public sealed class AgentAccessMiddleware(RequestDelegate next, AgentAccessPolic
         if (restricted && !delegated && path == "/api/v1/agent/me") return true;
         if (principal.Identity?.IsAuthenticated != true || principal.Identities.Count() != 1
             || string.IsNullOrWhiteSpace(policy.Instance)
-            || !string.Equals(configuration["Authorization:Mode"], "Claims", StringComparison.OrdinalIgnoreCase)
             || !Regex.IsMatch(path, @"\A/api/v1/agent/(agents|chat(/stream)?|(?:provider/)?conversations(/[a-zA-Z0-9_-]+(/(stream|cancel))?)?|files(/[a-zA-Z0-9_-]+(/(content|download))?)?)\z")
             || path.Equals("/api/v1/agent/files/shares", StringComparison.OrdinalIgnoreCase)
             || path.Equals("/api/v1/agent/files/object", StringComparison.OrdinalIgnoreCase)

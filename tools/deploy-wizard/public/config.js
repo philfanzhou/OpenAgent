@@ -26,15 +26,15 @@ export const FIELDS = [
   field('redis', 'redisHost', '主机', { default: 'redis', required: true }),
   field('redis', 'redisPort', '端口', { type: 'port', default: 6379, required: true }),
   field('redis', 'redisUser', 'ACL 用户名', { help: '可选；无 ACL 认证时留空。' }),
-  field('redis', 'redisPassword', '密码', { type: 'password', help: '内建 Redis 需填写部署时设置的密码。' }),
+  field('redis', 'redisPassword', '密码', { type: 'password', help: '内建 Redis 无密码，留空即可。' }),
   field('redis', 'redisDatabase', '数据库编号', { type: 'number', min: 0, default: 0 }),
   field('redis', 'redisTls', '启用 TLS', { type: 'switch' }),
   field('auth', 'authMode', '认证模式', { env: 'Authentication__Mode', file: 'shared', type: 'select', options: ['JwtBearer', 'Basic'], default: 'JwtBearer', required: true }),
-  field('auth', 'authority', '公开 Issuer / Realm URL', { env: 'Authentication__Authority', file: 'shared', default: 'https://agent.monolithicpower.com:8443/realms/openagent', cond: 'jwt', required: true, wide: true }),
-  field('auth', 'metadataAddress', '内部 HTTPS Discovery URL', { env: 'Authentication__MetadataAddress', file: 'shared', default: 'https://openagent-infrastructure-keycloak-1:8443/realms/openagent/.well-known/openid-configuration', cond: 'jwt', wide: true }),
+  field('auth', 'initialAdmin', '初始管理员用户名', { env: 'OPENAGENT_INITIAL_ADMIN_USERNAME', file: 'engine', emitEmpty: true, help: '区分大小写。留空时，每个新租户的首位登录用户将成为管理员。已有租户不受影响。' }),
+  field('auth', 'authority', '公开 Issuer / Realm URL', { env: 'Authentication__Authority', file: 'shared', default: 'https://sso.example.com/realms/openagent', cond: 'jwt', required: true, wide: true }),
+  field('auth', 'metadataAddress', '内部 HTTPS Discovery URL', { env: 'Authentication__MetadataAddress', file: 'shared', cond: 'jwt', wide: true }),
   field('auth', 'audience', 'Audience', { env: 'Authentication__Audience', file: 'shared', default: 'openagent-api', cond: 'jwt', required: true }),
   field('auth', 'clientId', 'Client ID', { env: 'Authentication__ClientId', file: 'shared', default: 'openagent-chat', cond: 'jwt', required: true }),
-  field('auth', 'enableKeycloak', '启用 Keycloak 登录', { env: 'Authentication__EnableKeycloak', file: 'shared', type: 'switch', default: true, cond: 'jwt' }),
   field('auth', 'basicTenantId', 'Basic 租户 ID', { env: 'Authentication__BasicTenantId', file: 'shared', default: 'development', cond: 'basic', required: true }),
   field('auth', 'basicPassword', 'Basic 密码', { env: 'Authentication__BasicPassword', file: 'shared', type: 'password', gen: true, cond: 'basic', required: true }),
   field('storage', 'fileAssetsEnabled', '启用文件资产', { env: 'FileAssets__Enabled', file: 'engine', type: 'switch', default: true }),
@@ -151,11 +151,10 @@ export function buildEnvs(values = {}) {
         url.search || url.hash || url.hostname.includes('*') || url.hostname === '_') throw new Error();
     if (!invalidKeys.has('chatOrigin')) append('chat', 'OPENAGENT_CHAT_PUBLIC_ORIGIN', url.origin);
   } catch { error('chatOrigin', '请填写无路径的 Chat 公开 HTTPS 地址'); }
-  append('shared', 'Authentication__EnableKeycloak', form.authMode === 'JwtBearer' && form.enableKeycloak);
   for (const f of FIELDS) {
-    if (!f.env || f.key === 'enableKeycloak' || !active(f, form) || invalidKeys.has(f.key)) continue;
+    if (!f.env || !active(f, form) || invalidKeys.has(f.key)) continue;
     const value = form[f.key];
-    if (value === '' && !f.required) continue;
+    if (value === '' && !f.required && !f.emitEmpty) continue;
     if (f.omitDefault && String(value) === String(f.default ?? false)) continue;
     append(f.file, f.env, value);
   }

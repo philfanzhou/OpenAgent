@@ -49,6 +49,13 @@ public sealed class InMemoryConversationStore : IConversationStore
         }
     }
 
+    public Task<ConversationHeader?> GetHeaderAsync(
+        string tenantId, string conversationId, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(ConversationHeader.FromRecord(GetOwnedRecord(tenantId, conversationId)));
+    }
+
     public Task<ConversationRecord?> GetRecordAsync(
         string tenantId, string conversationId, CancellationToken cancellationToken = default) =>
         Task.FromResult(GetOwnedRecord(tenantId, conversationId));
@@ -123,6 +130,23 @@ public sealed class InMemoryConversationStore : IConversationStore
         record.Status = status;
         record.Version++;
         record.UpdatedAt = DateTimeOffset.UtcNow;
+
+        return Task.FromResult(true);
+    }
+
+    public Task<bool> UpdateTitleAsync(
+        string tenantId, string conversationId, string title, CancellationToken cancellationToken = default)
+    {
+        ConversationRecord? record = GetOwnedRecord(tenantId, conversationId);
+        if (record == null)
+        {
+            return Task.FromResult(false);
+        }
+
+        lock (record)
+        {
+            record.Title = title;
+        }
 
         return Task.FromResult(true);
     }

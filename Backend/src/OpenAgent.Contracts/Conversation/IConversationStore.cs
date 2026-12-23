@@ -2,6 +2,11 @@ namespace OpenAgent.Contracts.Conversation;
 
 public interface IConversationStore
 {
+    /// <summary>Read caller-owned state. Persistent stores project the header without loading history.</summary>
+    async Task<ConversationHeader?> GetHeaderAsync(
+        string tenantId, string conversationId, CancellationToken cancellationToken = default) =>
+        ConversationHeader.FromRecord(await GetRecordAsync(tenantId, conversationId, cancellationToken).ConfigureAwait(false));
+
     /// <summary>Reads the routing and ownership fields. Stores can override this to avoid loading history.</summary>
     async Task<ConversationMetadata?> GetMetadataAsync(
         string tenantId,
@@ -66,6 +71,16 @@ public interface IConversationStore
         string conversationId,
         ConversationStatus status,
         int expectedVersion,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// 更新会话标题。标题不属于模型历史：不校验也不递增 Version，不影响乐观锁和历史检查点。
+    /// 会话不存在、已删除或不属于当前认证用户（ICurrentUserContext）时返回 false。
+    /// </summary>
+    Task<bool> UpdateTitleAsync(
+        string tenantId,
+        string conversationId,
+        string title,
         CancellationToken cancellationToken = default);
 
     /// <summary>
