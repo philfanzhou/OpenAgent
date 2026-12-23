@@ -246,6 +246,8 @@ public sealed class AgentMessageAdapterTests
             content => content.Text.Contains("[File:", StringComparison.Ordinal));
         Assert.Contains("fileId=file-1", descriptor.Text);
         Assert.Contains("read_file", descriptor.Text);
+        Assert.Equal(1, descriptor.Text.Split("file-1").Length - 1);
+        Assert.DoesNotContain("create_file_transfer_url", descriptor.Text);
         Assert.DoesNotContain("#", descriptor.Text);
     }
 

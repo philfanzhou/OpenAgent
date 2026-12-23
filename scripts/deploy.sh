@@ -48,6 +48,9 @@ compose() {
     port=8080
     if [[ "$stack" == openagent ]]; then
       files+=(--file deploy/openagent/chat-server.compose.yml)
+      # Leave OPENAGENT_CHAT_SERVER_IMAGE to Compose so both shell and .env overrides win.
+      local -x OPENAGENT_CHAT_SERVER_PIN
+      OPENAGENT_CHAT_SERVER_PIN="$(tr -d '[:space:]' < deploy/openagent/chat-server-image)"
     fi
   fi
   OPENAGENT_CHAT_UPSTREAM_PORT="$port" docker compose --project-name "$project" --env-file "deploy/$stack/.env" "${files[@]}" "$@"
