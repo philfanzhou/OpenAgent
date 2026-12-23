@@ -58,13 +58,12 @@ Authentication__Mode=JwtBearer
 Authentication__AllowDevelopmentAnonymous=false
 Authentication__Audience=openagent-api
 Authentication__Authority=https://sso.example.com/realms/openagent
-OPENAGENT_CHAT_PUBLIC_ORIGIN=https://chat.example.com
-OPENAGENT_CHAT_OIDC_CLIENT_ID=openagent-chat
+Authentication__ClientId=openagent-chat
 ```
 
 - `Authentication__Mode` 支持 Basic 与 JwtBearer。应用默认 Basic，当前部署示例显式选择 JWT；如改用 Basic，直接在共享 `.env` 设置 `Authentication__BasicPassword`，Production 下不能留空。
 - `Authentication__EnableApiKey=true` 时，Router 和 Engine 增加数据库中的第三方 Bearer API Key 认证，不访问 Keycloak；该开关与 `Authentication__Mode` 并存，不替换 Basic/JWT Bearer 方案。API Key 记录位于 `openagent.third_party_api_keys`。
-- 在共享配置中填写 `Authentication__Authority` 和 `OPENAGENT_CHAT_OIDC_CLIENT_ID`，Compose 默认申请 `openid profile email organization`，注册回调 `https://chat.example.com/auth/callback` 和退出返回地址 `https://chat.example.com/`。
+- 在 `deploy/openagent/chat/.env` 中填写 `OPENAGENT_CHAT_PUBLIC_ORIGIN=https://chat.example.com`，注册回调 `https://chat.example.com/auth/callback` 和退出返回地址 `https://chat.example.com/`。
 - `Authentication__Audience` 指定 API 的 JWT 受众。
 - 共享配置 `Authentication__Authority` 是浏览器使用的公开 Issuer 地址；`Authentication__MetadataAddress` 是 Engine/Router 访问 discovery 的服务端地址。
 - Engine 和 Router 固定解析认证 token 中的租户 claim，并在 Agent/管理接口缺少租户时拒绝请求，不提供关闭租户隔离的配置。
