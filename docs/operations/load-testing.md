@@ -58,9 +58,17 @@ python3 tools/loadtest/scripts/lt.py compare before after
 - 每次运行一个结果目录（已被 gitignore）：逐请求的 `requests-*.csv`、资源与指标采样 `resources.ndjson` 和 `metrics.ndjson`、Engine 与 Router 日志，以及记录被测镜像和运行参数的 `manifest.json`。
 - Engine 与 Router 的环境变量和 [并行预览](local-preview.md#并行预览实例) 的 compose 对齐，但不导出 OTLP，避免把压测数据写进共享的观测后端。
 
-## 四账号长稳
+## 四账号回归
 
-在已有本地 OpenCode 可执行文件的 macOS 或 Linux 上设置 OPENAGENT_TEST_OPENCODE 为绝对路径，OPENAGENT_RUN_CAPACITY=1、OPENAGENT_SOAK_MINUTES=480、OPENAGENT_SOAK_OUTPUT 为新 NDJSON 文件路径，执行 `dotnet test Backend/tests/OpenAgent.Engine.Tests --filter FullyQualifiedName~Soak_RepeatedBursts`。每两分钟四账号同时执行，各自每四轮换新会话。使用回环模型桩和内存历史，校验账号标记、回复、归属及空闲回收，异常即停止。输出按轮追加，结束以测试进程退出状态为准。
+在 macOS 或 Linux 上使用本地 OpenCode、回环模型和内存历史。默认连续跑 5 轮，每轮 4 个账号并发，前 4 轮检查各自的对话历史，第 5 轮切换新会话并检查旧消息是否混入。每轮等待空闲进程退出，回收后立即继续。
+
+```bash
+output="$(mktemp)"
+OPENAGENT_TEST_OPENCODE="$(command -v opencode)" OPENAGENT_RUN_CAPACITY=1 OPENAGENT_SOAK_OUTPUT="$output" \
+dotnet test Backend/tests/OpenAgent.Engine.Tests --filter FullyQualifiedName~Soak_RepeatedBursts
+```
+
+需要长稳测试时再设置 `OPENAGENT_SOAK_MINUTES`（1 至 1440 分钟）。按时长安排每轮启动时间，间隔最多两分钟。每轮结果追加到 `OPENAGENT_SOAK_OUTPUT` 指定的 NDJSON 文件。
 
 ## 局限
 

@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using OpenAgent.Application.Execution;
@@ -25,55 +26,78 @@ public sealed class OpenCodeCapacityTests
     [CapacityFact]
     public async Task Soak_RepeatedBurstsKeepAccountHistoryIsolated()
     {
-        if (!int.TryParse(Environment.GetEnvironmentVariable("OPENAGENT_SOAK_MINUTES"), out int minutes)) return;
-        Assert.InRange(minutes, 1, 1440);
+        const int turnsPerSession = 4;
+        const int quickRounds = turnsPerSession + 1;
+        int minutes = 0;
+        if (Environment.GetEnvironmentVariable("OPENAGENT_SOAK_MINUTES") is { } value)
+        {
+            Assert.True(int.TryParse(value, out minutes), "OPENAGENT_SOAK_MINUTES must be an integer.");
+            Assert.InRange(minutes, 1, 1440);
+        }
+        var duration = TimeSpan.FromMinutes(minutes);
+        var interval = duration / Math.Max(quickRounds, (minutes + 1) / 2);
         string output = Environment.GetEnvironmentVariable("OPENAGENT_SOAK_OUTPUT") ?? Path.GetTempFileName();
         string root = Directory.CreateTempSubdirectory().FullName;
         try
         {
             await using var model = await ModelFixture.StartAsync((context, request) =>
             {
-                var users = Enumerable.Range(0, 4).Where(i => request.GetRawText().Contains($"soak-user-{i}", StringComparison.Ordinal));
-                return ModelFixture.TextAsync(context, $"reply-{Assert.Single(users)}");
+                var markers = Regex.Matches(request.GetProperty("messages").GetRawText(), @"soak-(?:user|reply)-(\d+)-(\d+)");
+                Assert.NotEmpty(markers);
+                var current = markers[^1];
+                string user = current.Groups[1].Value;
+                int turn = int.Parse(current.Groups[2].Value, CultureInfo.InvariantCulture);
+                int previous = turn % turnsPerSession;
+                var expected = Enumerable.Range(turn - previous, previous)
+                    .SelectMany(t => new[] { $"soak-user-{user}-{t}", $"soak-reply-{user}-{t}" })
+                    .Append($"soak-user-{user}-{turn}");
+                Assert.Equal(expected, markers.Select(m => m.Value));
+                return ModelFixture.TextAsync(context, $"soak-reply-{user}-{turn}");
             });
             var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["OpenCode:Executable"] = Environment.GetEnvironmentVariable("OPENAGENT_TEST_OPENCODE"),
                 ["OpenCode:WorkspaceRoot"] = Path.Combine(root, "work"),
                 ["OpenCode:SessionStateRoot"] = Path.Combine(root, "state"),
-                ["OpenCode:KeepAliveSeconds"] = "15"
+                ["OpenCode:KeepAliveSeconds"] = interval < TimeSpan.FromSeconds(22) ? "1" : "15"
             }).Build();
             var accessor = new HttpContextAccessor();
             await using var host = await StreamingHost.StartAsync(configure: services =>
                 services.AddSingleton<ICurrentUserContext>(new HttpCurrentUserContext(accessor)).AddOpenCodeRuntime(config),
                 model: new LlmConfig { ModelId = "fixture", Endpoint = model.Endpoint, ApiKey = "local-test", ContextTokens = 100000 });
             var clock = Stopwatch.StartNew();
-            using var timer = new PeriodicTimer(TimeSpan.FromMinutes(Math.Min(minutes, 2)));
-            for (int round = 0; ; round++)
+            for (int round = 0; minutes > 0 || round < quickRounds; round++)
             {
+                var wait = interval * round - clock.Elapsed;
+                if (wait > TimeSpan.Zero) await Task.Delay(wait);
+                if (minutes > 0 && clock.Elapsed >= duration) break;
                 using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
                 var burst = Stopwatch.StartNew();
                 await Task.WhenAll(Enumerable.Range(0, 4).Select(async i =>
                 {
-                    string user = $"soak-user-{i}", id = $"soak-{round / 4}-{i}";
+                    string user = $"soak-user-{i}", id = $"soak-{round / turnsPerSession}-{i}";
                     accessor.HttpContext = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity(
                         [new Claim("sub", user), new Claim("tid", "tenant-1")], "fixture")) };
                     await using var scope = host.Services.CreateAsyncScope();
                     var executor = scope.ServiceProvider.GetRequiredService<RuntimeAgentExecutor>();
-                    var response = await executor.ExecuteAsync(new() { Query = user, ConversationId = id,
+                    var response = await executor.ExecuteAsync(new() { Query = $"{user}-{round}", ConversationId = id,
                         AgentId = "default", LlmProfileId = DirectStreamProfileId },
                         new AgentUserContext { TenantId = "tenant-1", UserId = user }, deadline.Token);
-                    Assert.Equal($"reply-{i}", response.Content.Trim());
+                    Assert.Equal($"soak-reply-{i}-{round}", response.Content.Trim());
                     Assert.Equal(user, (await host.Store.GetRecordAsync("tenant-1", id))?.UserId);
                 }));
                 long elapsedMs = burst.ElapsedMilliseconds;
                 deadline.Token.ThrowIfCancellationRequested();
-                await Task.Delay(TimeSpan.FromSeconds(22));
-                var idle = await SampleAsync();
+                var cleanup = Stopwatch.StartNew();
+                ResourceSample idle;
+                do
+                {
+                    await Task.Delay(250);
+                    idle = await SampleAsync();
+                } while (idle.OpenCodeProcesses > 0 && cleanup.Elapsed < TimeSpan.FromSeconds(22));
                 await File.AppendAllTextAsync(output, JsonSerializer.Serialize(new { at = DateTimeOffset.UtcNow, round, elapsedMs, idle }) + "\n");
                 Assert.Equal(0, idle.OpenCodeProcesses);
                 Assert.True(idle.RssKiB < 3L * 1024 * 1024);
-                if (clock.Elapsed >= TimeSpan.FromMinutes(minutes) || !await timer.WaitForNextTickAsync()) break;
             }
         }
         finally { Directory.Delete(root, true); }
@@ -261,6 +285,7 @@ public sealed class OpenCodeCapacityTests
         using Process ps = Process.Start(start)!;
         string text = await ps.StandardOutput.ReadToEndAsync();
         await ps.WaitForExitAsync();
+        Assert.Equal(0, ps.ExitCode);
         var rows = text.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line => line.Split(' ', StringSplitOptions.RemoveEmptyEntries))
             .Where(row => row.Length >= 5).Select(row => new
             {
@@ -268,6 +293,7 @@ public sealed class OpenCodeCapacityTests
                 Cpu = double.Parse(row[2], CultureInfo.InvariantCulture), Rss = long.Parse(row[3], CultureInfo.InvariantCulture),
                 Name = Path.GetFileName(row[4])
             }).ToArray();
+        Assert.Contains(rows, row => row.Id == Environment.ProcessId);
         HashSet<int> owned = [Environment.ProcessId];
         bool changed;
         do
