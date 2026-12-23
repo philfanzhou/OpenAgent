@@ -55,7 +55,9 @@ git push origin v0.1.0-rc.1
 
 ## 部署指定版本
 
-构建脚本默认拉取 `ghcr.io/philfanzhou/openagent.chat:latest`。Chat 与后端分别发布，RC 联调时请选用对应的 Chat 版本。正式部署使用三个本地标签 `openagent-engine:latest`、`openagent-router:latest`、`openagent-chat:latest`，不会自动拉取或构建。
+发布前检查同名 Release 和两个服务的版本标签。只有同一提交的未完成发布可复用已有镜像标签。发布工作流将 Chat 镜像标签解析为摘要并写入部署包的 `RELEASE.md`。默认解析同一组织的 Chat 最新正式版。RC 联调或仓库令牌无法读取 Chat 包时，可设置仓库变量 `OPENAGENT_CHAT_REF`，指定 GHCR 标签或已核验的完整摘要引用。记录摘要不代表完成了跨仓联调。
+
+本地构建脚本也接受环境变量 `OPENAGENT_CHAT_REF`，导出时在镜像包旁写入 `openagent-chat.digest`。构建脚本默认拉取 `ghcr.io/philfanzhou/openagent.chat:latest`。Chat 与后端分别发布，RC 联调时请选用对应的 Chat 版本。正式部署使用三个本地标签 `openagent-engine:latest`、`openagent-router:latest`、`openagent-chat:latest`，不会自动拉取或构建。
 
 在已经部署的主机上，以下示例仅切换 Chat，假定当前目录是部署包根目录。按实际版本替换示例标签。
 

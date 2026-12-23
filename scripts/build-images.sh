@@ -23,11 +23,15 @@ for service in engine router; do
   esac
   docker build --tag "openagent-$service:latest" "${args[@]}" --file "$dockerfile" .
 done
-chat_image=ghcr.io/philfanzhou/openagent.chat:latest
+chat_image="${OPENAGENT_CHAT_REF:-ghcr.io/philfanzhou/openagent.chat:latest}"
 docker pull "$chat_image"
-docker tag "$chat_image" openagent-chat:latest
+chat_digest="$(docker image inspect --format '{{index .RepoDigests 0}}' "$chat_image")"
+[[ "$chat_digest" =~ @sha256:[0-9a-f]{64}$ ]] || { echo "Missing Chat image digest" >&2; exit 1; }
+echo "Chat image: $chat_digest"
+docker tag "$chat_digest" openagent-chat:latest
 if [[ -n "$output_directory" ]]; then
   mkdir -p "$output_directory"
+  echo "$chat_digest" > "$output_directory/openagent-chat.digest"
   docker save --output "$output_directory/openagent-images.tar" \
     openagent-engine:latest openagent-router:latest openagent-chat:latest
 fi

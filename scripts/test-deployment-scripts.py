@@ -75,6 +75,8 @@ import json, os, sys
 args = sys.argv[1:]
 with open(os.environ['DOCKER_TEST_LOG'], 'a') as stream:
     stream.write(json.dumps(args) + '\\n')
+if args[:2] == ['image', 'inspect']:
+    print('ghcr.io/philfanzhou/openagent.chat@sha256:' + 'a' * 64)
 if args[:2] == ['network', 'inspect']:
     if os.environ.get('MISSING_NETWORK'): sys.exit(1)
     print(os.environ.get('NETWORK_OWNER', 'openagent-nginx/openagent'))
@@ -195,7 +197,9 @@ if args[0] == 'compose':
                          {'openagent-engine:latest', 'openagent-router:latest'})
         chat_image = 'ghcr.io/philfanzhou/openagent.chat:latest'
         self.assertIn(['pull', chat_image], calls)
-        self.assertIn(['tag', chat_image, 'openagent-chat:latest'], calls)
+        digest = 'ghcr.io/philfanzhou/openagent.chat@sha256:' + 'a' * 64
+        self.assertIn(['tag', digest, 'openagent-chat:latest'], calls)
+        self.assertEqual((self.tmp / 'image exports/openagent-chat.digest').read_text().strip(), digest)
         for call in builds:
             self.assertTrue((self.checkout / call[call.index('--file') + 1]).is_file())
         self.assertEqual(calls[-1][-3:], ['openagent-engine:latest', 'openagent-router:latest', 'openagent-chat:latest'])
