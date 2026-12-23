@@ -47,7 +47,26 @@ class DeploymentLayoutTests(DeploymentFixture):
             self.assertEqual(app['services'][name]['image'], 'openagent-' + name + ':latest')
             self.assertEqual(app['services'][name]['pull_policy'], 'never')
             self.assertNotIn('build', app['services'][name])
-        self.assertEqual(nginx['services']['nginx']['image'], 'nginx:latest')
+        runtime = nginx['services']['nginx']['image']
+        self.assertRegex(runtime, r'^nginx:1\.31\.10-alpine3\.24@sha256:[0-9a-f]{64}$')
+        static = (self.tmp / 'nginx/Dockerfile.static-chat').read_text().splitlines()
+        self.assertEqual([line for line in static if line.startswith('FROM ')], ['FROM ' + runtime])
+
+    def test_chat_overlay_uses_dedicated_settings_and_keeps_server_port(self):
+        app = self.tmp / 'openagent'
+        (app / 'chat/.env').write_text('OPENAGENT_CHAT_PUBLIC_ORIGIN=https://chat.example\n'
+                                      'OPENAGENT_CHAT_OIDC_CLIENT_SECRET=dedicated-secret\n')
+        services = json.loads(subprocess.check_output([
+            REAL_DOCKER, 'compose', '--env-file', str(app / '.env'), '-f', str(app / 'docker-compose.yml'),
+            '-f', str(app / 'chat-server.compose.yml'), 'config', '--format', 'json'],
+            env={**clean_environment(), 'OPENAGENT_CHAT_SERVER_IMAGE': 'custom-chat:test'}, text=True))['services']
+        self.assertEqual(services['chat']['image'], 'custom-chat:test')
+        chat = services['chat']['environment']
+        self.assertEqual(chat['OPENAGENT_CHAT_PUBLIC_ORIGIN'], 'https://chat.example')
+        self.assertEqual(chat['OPENAGENT_CHAT_OIDC_CLIENT_SECRET'], 'dedicated-secret')
+        for name in ('engine', 'router'):
+            self.assertNotIn('dedicated-secret', services[name]['environment'].values())
+        self.assertEqual(self.config('nginx')['services']['nginx']['environment']['OPENAGENT_CHAT_UPSTREAM_PORT'], '8080')
 
     def test_shared_configuration_and_secret_scoping(self):
         services = self.config('openagent')['services']
@@ -228,6 +247,7 @@ class NginxDeploymentTests(DeploymentFixture):
                     '--file', str(compose), 'up', '--detach', '--pull', 'never', '--wait')
         self.nginx = self.prefix + '-nginx-1'
         self.containers.append(self.nginx)
+        self.assertEqual(self.docker('exec', self.nginx, 'nginx', '-v'), 'nginx version: nginx/1.31.10')
         self.context = ssl._create_unverified_context()
 
     def cleanup_docker(self):
@@ -275,6 +295,10 @@ class NginxDeploymentTests(DeploymentFixture):
                 self.request(port)
             self.assertEqual(result.exception.code, 502)
             result.exception.close()
+        with self.assertRaises(urllib.error.HTTPError) as result:
+            self.request(self.ports[0], '/auth/callback?code=failed-private-code')
+        self.assertEqual(result.exception.code, 502)
+        result.exception.close()
         backend = self.start_backend('first-instance')
         self.wait_for_body('first-instance')
         with self.request(self.ports[0], '/api/v1/share/private-share-id?token=private-query') as response:
@@ -282,7 +306,7 @@ class NginxDeploymentTests(DeploymentFixture):
         with self.request(self.ports[0], '/auth/callback?code=private-code') as response:
             self.assertEqual(response.read(), b'first-instance')
         logs = self.docker('logs', self.nginx)
-        self.assertIn('/auth/callback', logs)
+        self.assertNotIn('/auth/callback', logs)
         self.assertNotIn('private-code', logs)
         self.assertIn('/api/v1/share/[redacted]', logs)
         self.assertNotIn('private-share-id', logs)

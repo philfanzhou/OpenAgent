@@ -84,22 +84,18 @@ public sealed class RuntimeAgentExecutor
     public IAsyncEnumerable<AgentStreamEvent> ExecuteStreamingAsync(AgentRequest request, IAgentUserContext user, CancellationToken cancellationToken) =>
         ExecuteEventsAsync(request, user, "stream", cancellationToken);
 
+    // Agent-bound service and delegated requests retain identity tags only.
+    private static bool CanAuditContent(IAgentUserContext user) => !user.Claims.ContainsKey("oa.agent");
+
     private async Task PublishAuditAttachmentsAsync(
         AgentRequest request,
-        IAgentUserContext user,
         TurnContext turn,
         CancellationToken cancellationToken)
     {
         try
         {
-            FileAssetScope scope = new()
-            {
-                TenantId = turn.TenantId,
-                UserId = turn.UserId,
-                ConversationId = turn.ConversationId
-            };
             IReadOnlyList<AuditAttachment> attachments = await AuditAttachmentBuilder.BuildAsync(
-                _fileReader, request.FileIds, scope, cancellationToken).ConfigureAwait(false);
+                _fileReader, request.FileIds, turn.ToFileAssetScope(), cancellationToken).ConfigureAwait(false);
             AuditActivityEnrichment.PublishAttachments(attachments);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -137,11 +133,7 @@ public sealed class RuntimeAgentExecutor
         {
             _auditWarning.ReportMissingIdentity();
         }
-        // 用户输入立即上标签：即使轮次中途失败，审计台也能看到用户问了什么。
-        AuditActivityEnrichment.PublishContent(request.Query, null);
-        // 附件同样立即发布（尽力而为）：审计网关加密转存后删除 base64 标签，
-        // 会话详情里才能看到用户传了什么文件。失败绝不影响对话本身。
-        await PublishAuditAttachmentsAsync(request, user, turn, cancellationToken).ConfigureAwait(false);
+        if (CanAuditContent(user)) AuditActivityEnrichment.PublishContent(request.Query, null);
         AgentRuntimeProfile profile = await _profiles.ResolveAsync(agentId, request.LlmProfileId ?? string.Empty, user, cancellationToken).ConfigureAwait(false);
         if (!string.IsNullOrWhiteSpace(request.RuntimeId))
         {
@@ -162,7 +154,7 @@ public sealed class RuntimeAgentExecutor
             throw new AgentException(AgentErrorCode.InvalidRequest, "The selected runtime provider is unavailable.");
         }
         // 准入在 Agent、模型与 Runtime 校验之后：被拒绝的请求不占用历史、会话锁和工具准备资源。
-        using AdmissionTicket ticket = _admission.Enter(turn.TenantId, cancellationToken);
+        using AdmissionTicket ticket = _admission.Enter(turn.TenantId, cancellationToken, turn.UserId);
         if (ticket.WasQueued)
         {
             yield return new AgentStreamEvent { Type = AgentStreamEventType.ExecutionStatus, Status = "queued" };
@@ -220,6 +212,11 @@ public sealed class RuntimeAgentExecutor
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        // 审计正文占用当前轮次的名额和超时预算。仅传播上下文时无需读取文件。
+        if (request.FileIds.Count > 0 && Activity.Current?.IsAllDataRequested == true && CanAuditContent(user))
+        {
+            await PublishAuditAttachmentsAsync(request, turn, cancellationToken).ConfigureAwait(false);
+        }
         StringBuilder responseText = new();
         AgentRequest resolved = new()
         {
@@ -237,12 +234,15 @@ public sealed class RuntimeAgentExecutor
             await _preparation.EnsureConversationAsync(turn, request.Query, cancellationToken).ConfigureAwait(false);
         }
         ResolvedFileRequest attachments = await _files.ResolveAsync(resolved, user, cancellationToken).ConfigureAwait(false);
-        await using RuntimePreparationScope scope = await _preparation.CreateAsync(profile, turn, user, request.Query, attachments.Files, normalizeFailure, writer, cancellationToken).ConfigureAwait(false);
+        await using RuntimePreparationScope scope = await _preparation.CreateAsync(
+            profile, turn, user, request.Query, attachments.Files, normalizeFailure, writer, cancellationToken,
+            request.ScopeId == null ? null : request.ExternalContext).ConfigureAwait(false);
         scope.LlmProfileId = request.LlmProfileId ?? string.Empty;
-        IAsyncEnumerator<AgentStreamEvent> runtime = driver.RunAsync(scope.InvocationRequest, cancellationToken).GetAsyncEnumerator();
         // 驱动事件与平台侧审批事件（scope.TurnEvents）合并：工具挂起等待审批时
         // 驱动流暂停，approval_request/resolved 仍需及时进入 SSE 流。
-        IAsyncEnumerator<AgentStreamEvent> events = TurnEventMerge.MergeAsync(runtime, scope.TurnEvents.Reader, cancellationToken).GetAsyncEnumerator();
+        IAsyncEnumerator<AgentStreamEvent> events = TurnEventMerge.MergeAsync(
+            token => driver.RunAsync(scope.InvocationRequest, token),
+            scope.TurnEvents.Reader, cancellationToken).GetAsyncEnumerator();
         using ToolAuditTrail tools = new(turn, user.Username);
         bool finalized = false;
         Exception? failure = null;
@@ -304,7 +304,8 @@ public sealed class RuntimeAgentExecutor
             }
             // done/usage 只能在保存成功后发送，客户端收到终态即可安全刷新会话。
             // 收尾时把完整问答写上 Activity：审计台由此展示对话内容（网关先掩码再转发）。
-            AuditActivityEnrichment.PublishContent(request.Query, responseText.ToString());
+            if (CanAuditContent(user))
+                AuditActivityEnrichment.PublishContent(request.Query, responseText.ToString());
             yield return terminal ?? new AgentStreamEvent
             {
                 Type = AgentStreamEventType.Usage,
@@ -320,7 +321,6 @@ public sealed class RuntimeAgentExecutor
                 // 先确认取消并回收进程/工具，随后才持久化中止状态并释放会话锁。
                 // 否则下一轮可能拿到锁，而上一轮工具仍在修改同一会话的数据。
                 await events.DisposeAsync().ConfigureAwait(false);
-                await runtime.DisposeAsync().ConfigureAwait(false);
             }
             finally
             {

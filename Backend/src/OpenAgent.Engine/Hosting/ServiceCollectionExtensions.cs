@@ -19,7 +19,6 @@ namespace OpenAgent.Engine.Hosting;
 public static class ServiceCollectionExtensions
 {
     private const int CorsPreflightMaxAgeMinutes = 30;
-    private const int AgentLoginHttpClientTimeoutSeconds = 30;
 
     public static IServiceCollection AddAgentHost(
         this IServiceCollection services,
@@ -123,12 +122,6 @@ public static class ServiceCollectionExtensions
         {
             builder.ConfigurePrimaryHttpMessageHandler(() =>
                 HttpClientSecurity.CreateHttpClientHandler(configuration));
-        });
-        services.AddHttpClient("AgentLogin", client =>
-        {
-            client.Timeout = TimeSpan.FromSeconds(AgentLoginHttpClientTimeoutSeconds);
-            client.DefaultRequestHeaders.Accept.Add(
-                new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("application/json"));
         });
         if (options.EnableHealthChecks)
         {

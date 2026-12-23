@@ -82,6 +82,8 @@ public sealed class OpenCodeCapacityTests
                 {
                     ["RuntimeAdmission:MaxConcurrentTurns"] = capacity.ToString(CultureInfo.InvariantCulture),
                     ["RuntimeAdmission:MaxConcurrentPerTenant"] = capacity.ToString(CultureInfo.InvariantCulture),
+                    ["RuntimeAdmission:MaxConcurrentPerUser"] = capacity.ToString(CultureInfo.InvariantCulture),
+                    ["RuntimeAdmission:MaxQueuedPerUser"] = (capacity * 2).ToString(CultureInfo.InvariantCulture),
                     ["RuntimeAdmission:MaxQueuedTurns"] = (capacity * 2).ToString(CultureInfo.InvariantCulture),
                     ["RuntimeAdmission:MaxQueuedPerTenant"] = (capacity * 2).ToString(CultureInfo.InvariantCulture),
                     ["RuntimeAdmission:QueueTimeoutSeconds"] = "60"

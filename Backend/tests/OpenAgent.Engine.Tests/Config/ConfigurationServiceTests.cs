@@ -1,3 +1,4 @@
+using Moq;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Options;
@@ -10,6 +11,23 @@ namespace OpenAgent.Engine.Tests.Config;
 
 public class ConfigurationServiceTests
 {
+    [Fact]
+    public async Task ListAgentsAsync_DescribesInlineModelWithoutSerializingItsConfiguration()
+    {
+        var repository = new Mock<IAgentConfigRepository>();
+        AgentConfigEntity embedded = new() { TenantId = "tenant-a", AgentId = "inline" };
+        embedded.Config.OpenCode.Model = new() { ApiKey = "private-key", Endpoint = "https://private.example" };
+        repository.Setup(r => r.ListAsync("tenant-a", default))
+            .ReturnsAsync([embedded, new AgentConfigEntity { TenantId = "tenant-a", AgentId = "external" }]);
+
+        var agents = await CreateManager(repository.Object).ListAgentsAsync("tenant-a");
+
+        Assert.True(agents[0].HasEmbeddedModel);
+        Assert.False(agents[1].HasEmbeddedModel);
+        string json = System.Text.Json.JsonSerializer.Serialize(agents);
+        Assert.DoesNotContain("private", json, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task SaveAsync_StampsTenantOwnershipOnNestedBindings()
     {
@@ -49,7 +67,7 @@ public class ConfigurationServiceTests
 
     private static ConfigurationService CreateManager(IAgentConfigRepository repository) => new(
         repository,
-        new Moq.Mock<ILlmConfigRepository>().Object,
+        new Mock<ILlmConfigRepository>().Object,
         new FakeRedisConnectionProvider { IsAvailable = false },
         Options.Create(new AgentConfigSourceOptions()),
         new ConfigurationSecretResolver(new ConfigurationBuilder().Build()),

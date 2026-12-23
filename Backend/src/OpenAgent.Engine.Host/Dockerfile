@@ -23,9 +23,10 @@ RUN npm install --prefix /opt/pi --ignore-scripts --no-audit --no-fund \
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
 ENV NUGET_PACKAGES=/opt/nuget/packages
-# libfontconfig1 supplies SkiaSharp; python3 supports real harness execution regressions.
+# libfontconfig1 supplies SkiaSharp; python3 supports real harness execution regressions
+# and the scenario summary; procps provides ps for process-recycling scenarios.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libfontconfig1 python3 \
+    && apt-get install -y --no-install-recommends libfontconfig1 python3 procps \
     && rm -rf /var/lib/apt/lists/*
 
 COPY Backend/ Backend/
@@ -45,26 +46,26 @@ RUN case "${TARGETARCH}" in \
         --no-restore \
         --output /app/publish
 
-# 显式目标：真实 Linux OpenCode + 本地模型/工具链路，不使用外部模型账户。
-FROM build AS runtime-tests
+# 显式目标：真实 Linux OpenCode/Pi + 本地模型/工具链路，不使用外部模型账户。
+FROM build AS runtime-test-runner
 COPY --from=opencode /opencode /usr/local/bin/opencode
 COPY --from=opencode /usr/local/bin/node /usr/local/bin/node
+COPY --from=pi /opt/pi /opt/pi
+COPY docs/operations/scenario-regression.md docs/operations/
+COPY scripts/scenario-summary.py scripts/test-scenarios.sh scripts/test-runtime.sh scripts/
 RUN chown -R ${APP_UID}:${APP_UID} /src /home/app
 ENV HOME=/home/app
 USER $APP_UID
-RUN OPENAGENT_TEST_OPENCODE=/usr/local/bin/opencode dotnet test Backend/tests/OpenAgent.Runtime.Tests --no-restore --nologo
-RUN OPENAGENT_TEST_OPENCODE=/usr/local/bin/opencode dotnet test Backend/tests/OpenAgent.Engine.Tests --no-restore --nologo \
-    --filter FullyQualifiedName~OpenCodeSseTests --logger "trx;LogFileName=opencode-sse.trx" --results-directory /tmp/sse-results \
-    && { grep -Eq '<Counters .*passed="[1-9][0-9]*"' /tmp/sse-results/opencode-sse.trx \
-        || { echo "No OpenCode SSE tests passed. Check the test filter and runtime prerequisites." >&2; exit 1; }; }
+RUN dotnet build Backend/tests/OpenAgent.Engine.Tests --no-restore --nologo \
+    && dotnet build Backend/tests/OpenAgent.Runtime.Tests --no-restore --nologo
+CMD ["sh", "scripts/test-runtime.sh"]
+
+# 保留本地 docker build --target runtime-tests 的门禁语义。CI 在容器内运行同一脚本，失败时仍可导出报告。
+FROM runtime-test-runner AS runtime-tests
+RUN sh scripts/test-runtime.sh
 
 # 显式选择才构建的容量测试目标：生产镜像不安装 ps，也不运行负载测试。
 FROM runtime-tests AS capacity-tests
-USER root
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends procps \
-    && rm -rf /var/lib/apt/lists/*
-USER $APP_UID
 ENV OPENAGENT_TEST_OPENCODE=/usr/local/bin/opencode \
     OPENAGENT_RUN_CAPACITY=1 \
     OPENAGENT_CAPACITY_OUTPUT=/tmp/openagent-capacity.json

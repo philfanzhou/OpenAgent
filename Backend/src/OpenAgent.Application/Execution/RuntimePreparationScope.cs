@@ -40,7 +40,7 @@ internal sealed class RuntimePreparationScope(
     internal async Task<string?> CommitAsync(CancellationToken ct)
     {
         await CompleteAsync(ct).ConfigureAwait(false);
-        return HistoryCheckpoint;
+        return InvocationRequest.HistoryCheckpoint is null ? null : HistoryCheckpoint;
     }
 
     internal AgentStreamEvent Observe(AgentStreamEvent item)
@@ -100,7 +100,7 @@ internal sealed class RuntimePreparationScope(
         {
             await provider.InvokedAsync(Context, responses, ct).ConfigureAwait(false);
         }
-        await history.PersistAsync(responses, ct).ConfigureAwait(false);
+        history.StageCompletion(responses);
         await history.CompleteAsync(_usage, InvocationRequest.Profile.Model.ModelId, ct).ConfigureAwait(false);
         TurnWriter?.Finish("completed");
         _completed = true;
@@ -115,7 +115,7 @@ internal sealed class RuntimePreparationScope(
         // 请求 token 已取消时仍需落库部分正文和最终状态；沿用平台的有界存储清理路径。
         try
         {
-            await history.PersistFailureAsync(error, CancellationToken.None).ConfigureAwait(false);
+            await history.PersistFailureAsync(error).ConfigureAwait(false);
         }
         catch (Exception persistenceError)
         {

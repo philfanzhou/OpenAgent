@@ -71,6 +71,14 @@ internal static class EndpointExtensions
             return TypedResults.Ok(configured);
         }).WithName("AvailableAgentRuntimes").WithTags(AgentTag);
 
+        // Router ACL evaluation must not register users or initialize the tenant administrator.
+        group.MapGet("/current-roles", (HttpContext context) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            var user = context.GetAgentRequest().User;
+            return TypedResults.Ok(new { user.TenantId, user.UserId, user.Roles });
+        }).WithName("CurrentPlatformRoles").WithTags(AgentTag);
+
         static async Task<IResult> AccountMemoryAsync(HttpContext context, [FromServices] IAccountMemory memory, CancellationToken ct)
         {
             context.Response.Headers.CacheControl = "no-store";
@@ -103,24 +111,24 @@ internal static class EndpointExtensions
         {
             context.Response.Headers.CacheControl = "no-store";
             IAgentUserContext user = context.GetAgentRequest().User;
-            SsoIdentity? identity = RoleAccessIdentity.ManagementIdentity(context.User, user);
-            bool canManageAgentRoles = identity != null
-                && await roles.RegisterSsoUserAsync(Endpoints.AgentEndpointRequestMapper.RequireTenant(context),
-                    identity, RoleAccessIdentity.DisplayName(context.User, identity),
-                    RoleAccessIdentity.VerifiedEmail(context.User), cancellationToken).ConfigureAwait(false);
+            SsoIdentity? identity = user.IsAuthenticated ? user.PlatformIdentity : null;
+            string tenant = Endpoints.AgentEndpointRequestMapper.RequireTenant(context);
+            AccessRole? assigned = identity == null ? null : await roles.RegisterUserAsync(
+                tenant, identity, RoleAccessIdentity.DisplayName(context.User, identity),
+                RoleAccessIdentity.VerifiedEmail(context.User), cancellationToken).ConfigureAwait(false);
             return TypedResults.Ok(new MeResponse
             {
-                CanManageSettings = canManageAgentRoles,
+                CanManageSettings = assigned?.IsAdministrator == true,
                 InitialAdministrator = identity == null ? null
-                    : await roles.GetInitialAdministratorAsync(Endpoints.AgentEndpointRequestMapper.RequireTenant(context),
+                    : await roles.GetInitialAdministratorAsync(tenant,
                         cancellationToken).ConfigureAwait(false),
-                CanManageAgentRoles = canManageAgentRoles,
+                CanManageAgentRoles = assigned?.IsAdministrator == true,
                 SsoIdentity = user.SsoIdentity,
                 UserId = user.UserId,
                 Username = user.Username,
                 Email = user.Email,
                 TenantId = user.TenantId,
-                Roles = user.Roles,
+                Roles = assigned == null ? user.Roles : [assigned.Name],
                 Groups = user.Groups,
                 Claims = user.Claims,
                 Audience = user.Audience,

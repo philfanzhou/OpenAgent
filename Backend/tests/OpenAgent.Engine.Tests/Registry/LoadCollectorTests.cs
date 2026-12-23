@@ -15,6 +15,22 @@ public sealed class LoadCollectorTests
         public int KeptProcesses => 0;
     }
 
+    private sealed class Platform(int active, int queued, int capacity, bool pressure = false) : ITurnAdmissionLoadSource
+    {
+        public TurnAdmissionLoad GetLoad() => new(active, queued, capacity, pressure);
+    }
+
+    [Theory]
+    [InlineData(0, 3, 1, 50)] // Pi 及等待队列，无 OpenCode 占用。
+    [InlineData(2, 4, 2, 75)] // 混合运行时不重复累计。
+    [InlineData(4, 4, 0, 100)] // 驱动名额先满。
+    [InlineData(0, 8, 9, 100)]
+    public void GetTurnSaturation_UsesBusierOfAdmissionAndDriver(int openCode, int active, int queued, int expected)
+    {
+        LoadCollector collector = new([new FixedLoadSource(openCode, 0, 4)], admissionLoad: new Platform(active, queued, 8));
+        Assert.Equal(expected, collector.GetTurnSaturation());
+    }
+
     [Theory]
     [InlineData(0, 0, 8, 0)]
     [InlineData(3, 0, 8, 37)]
@@ -43,6 +59,7 @@ public sealed class LoadCollectorTests
     [Fact]
     public void GetCurrentLoad_SaturatedRuntime_RaisesTheReportedLoad()
     {
+        Assert.Equal(100, new LoadCollector(admissionLoad: new Platform(0, 0, 8, pressure: true)).GetCurrentLoad());
         // 此前 3 个轮次在跑、名额已满时，心跳上报的负载是 1 或 0：宿主压力项几乎为 0，又没有名额信号。
         Assert.Equal(100, new LoadCollector([new FixedLoadSource(8, 0, 8)]).GetCurrentLoad());
         Assert.InRange(new LoadCollector([new FixedLoadSource(3, 0, 8)]).GetCurrentLoad(), 37, 100);
