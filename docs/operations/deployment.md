@@ -91,7 +91,7 @@ Engine 的 OpenCode 版本从 `Backend/opencode.version` 读取并经 `OPENCODE_
 主 Compose 直接启动 [OpenAgent.Chat](https://github.com/philfanzhou/OpenAgent.Chat)。在线部署、离线构建和预览统一使用 `ghcr.io/philfanzhou/openagent.chat:latest`（Linux amd64），ARM 主机需要 amd64 模拟支持。Nginx 固定转发至 `chat:8080`，Chat 通过 `http://router:5001` 访问 Router。浏览器只访问 Chat，凭据由服务端会话持有。
 
 1. 在 `deploy/openagent/chat/.env` 填写 `OPENAGENT_CHAT_PUBLIC_ORIGIN`，例如 `https://chat.example.com:8081`。包含对外非默认端口，不含路径。修改入口后同步更新此值。
-2. Basic 模式无需 OIDC 配置。JwtBearer 模式下，浏览器和 Chat 容器均需能访问并信任共享配置中的公开 Issuer。在共享文件的 `Authentication__ClientId` 填写已注册的客户端 ID，按公开源登记回调路径 `/auth/callback` 和退出路径 `/`。
+2. Basic 模式无需 OIDC 配置。JwtBearer 模式下，浏览器和 Chat 容器均需能访问并信任共享配置中的公开 Issuer。在共享文件的 `Authentication__ClientId` 填写已注册的客户端 ID，按公开源登记回调路径 `/auth/callback`。
 3. 从旧版本升级时，将旧 `OPENAGENT_CHAT_OIDC_CLIENT_ID` 的值迁到共享 `Authentication__ClientId`，确认三个服务使用同一客户端 ID。将 Chat 公开地址移至 `chat/.env`，清理共享文件中遗留的 `OPENAGENT_CHAT_*`。同步更新 Nginx 与应用，入口须指向 `chat:8080`。验证 Chat 的 `/health/live` 和实际登录。回滚需恢复配套的旧部署包和镜像。
 
 Chat 会话存于单个进程，重启后需要重新建立会话。
