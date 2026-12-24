@@ -115,6 +115,8 @@ internal sealed class AgentRuntimeResolver(
             ApiKey = inline.ApiKey,
             Endpoint = inline.Endpoint,
             Temperature = inline.Temperature,
+            // 内嵌模型同样需要声明模态，否则执行链路会按 Text 丢弃图片附件。
+            Modality = inline.Modality,
             // 未配置上下文窗口时沿用驱动侧记录的回退值，避免必填项校验把内嵌配置挡下。
             ContextTokens = inline.ContextTokens > 0 ? inline.ContextTokens : 128000
         };
