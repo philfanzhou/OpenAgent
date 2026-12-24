@@ -29,7 +29,7 @@ public class BasicAuthenticationHandlerTests
         Assert.Equal("tenant-a", result.Principal?.FindFirst("tenant_id")?.Value);
         var (_, basic) = OpenAgent.Engine.Host.Security.RoleAccessIdentity.Resolve(result.Principal!, "tenant-a");
         Assert.Equal(new OpenAgent.Contracts.Security.SsoIdentity("urn:openagent:basic", "admin"), basic);
-        Assert.Equal("admin", OpenAgent.Engine.Host.Security.RoleAccessIdentity.DisplayName(result.Principal!, basic!));
+        Assert.Equal("admin", OpenAgent.Engine.Host.Security.RoleAccessIdentity.LoginName(result.Principal!, basic!));
     }
 
     [Fact]

@@ -33,15 +33,11 @@ internal static class RoleAccessIdentity
             : null;
     }
 
-    internal static string DisplayName(ClaimsPrincipal principal, SsoIdentity sso)
+    internal static string LoginName(ClaimsPrincipal principal, SsoIdentity sso)
     {
         ClaimsIdentity? identity = GetBearerIdentity(principal);
-        string? username = identity?.FindFirst("preferred_username")?.Value
-            ?? identity?.FindFirst("username")?.Value
-            ?? (identity == null && sso.Issuer == "urn:openagent:basic" ? sso.Subject : null);
-        return username is { Length: <= 256 } && !string.IsNullOrWhiteSpace(username) && !username.Contains('\0')
-            ? username
-            : string.Empty;
+        return RequestIdentity.LoginName(identity)
+            ?? (identity == null && sso.Issuer == "urn:openagent:basic" ? sso.Subject : string.Empty);
     }
 
     // Only an email address the identity provider verified may be stored or matched with a pre-assignment.

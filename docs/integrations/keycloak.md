@@ -68,6 +68,7 @@ Authentication__ClientId=openagent-chat
 - 共享配置 `Authentication__Authority` 是浏览器使用的公开 Issuer 地址；`Authentication__MetadataAddress` 是 Engine/Router 访问 discovery 的服务端地址。
 - Engine 和 Router 固定解析认证 token 中的租户 claim，并在 Agent/管理接口缺少租户时拒绝请求，不提供关闭租户隔离的配置。
 - 本地 Realm 已启用 Organization。`organization` scope 可提供组织信息，租户声明由独立的用户属性映射器生成。
+- 请确认发给 API 的 Access Token 包含登录名 `preferred_username` 或 `username`。只在 ID Token 或 UserInfo 中提供登录名时，Engine 无法读取。详见[用户登记与授权](../modules/security.md#平台用户角色与-agent-可见性)。
 - 邮箱由 Keycloak 用户资料维护，并通过 OIDC `email` scope 返回。
 
 退出登录会调用 Keycloak 的 OIDC end-session endpoint，并在下一次登录时发送 `prompt=login`，避免浏览器保留 Keycloak SSO 会话导致“退出后直接进入”。
