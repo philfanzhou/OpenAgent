@@ -19,6 +19,7 @@ x-backend-environment: &backend-environment
   Authentication__Authority: &preview-issuer ${Authentication__Authority:-}
   Authentication__ClientId: &preview-client ${Authentication__ClientId:-}
   Authentication__Audience: ${Authentication__Audience:-openagent-api}
+  OPENAGENT_ALLOW_INSECURE_TLS: &preview-tls "${OPENAGENT_ALLOW_INSECURE_TLS:-false}"
   Authentication__RequireHttpsMetadata: "true"
   Authentication__ClockSkewSeconds: "60"
 
@@ -97,6 +98,7 @@ services:
     platform: linux/amd64
     environment:
       OPENAGENT_CHAT_PUBLIC_ORIGIN: http://localhost:${PREVIEW_CHAT_PORT:-8090}
+      OPENAGENT_ALLOW_INSECURE_TLS: *preview-tls
       OPENAGENT_CHAT_ROUTER_URL: http://router:5001
       OPENAGENT_CHAT_AUTH_MODE: *preview-mode
       OPENAGENT_CHAT_OIDC_ISSUER: *preview-issuer
