@@ -257,7 +257,7 @@ Redis 行为细节见 [Redis 集成](../overview/DataOwnership.md#redis-键与�
 
 | 变量 | 默认 | 作用 |
 |---|---|---|
-| `OPENAGENT_ALLOW_INSECURE_TLS` | `false` | 部署逃生门：跳过 LLM、S3、MCP、RAG、OIDC 回调等出站请求的 TLS 证书校验。仅自签证书受控场景使用，生产优先安装内部 CA |
+| `OPENAGENT_ALLOW_INSECURE_TLS` | `false` | 正式与预览 Compose 共用此开关。设为 `true` 会跳过 Engine、Router 和 Chat 服务端的出站证书校验，涉及 LLM、S3、MCP、RAG 及 Chat 访问的 OIDC、Router 和上下文服务。浏览器仍校验证书。仅限受控环境临时使用，生产请安装内部 CA |
 | `Secrets__{tenantId}__{name}` | 无 | 租户密钥的配置引用形式（`Backend/src/OpenAgent.Engine/Config/ConfigurationSecretResolver.cs`） |
 
 ## 6. Compose 部署配置
@@ -271,7 +271,7 @@ Redis 行为细节见 [Redis 集成](../overview/DataOwnership.md#redis-键与�
 | `deploy/openagent/.env` | Production、Redis、客户端 ID、JWT/Keycloak、Issuer/discovery、Audience；可选 Basic、API Key、CORS、OTLP 与服务版本 |
 | `deploy/openagent/engine/.env` | 完整数据库连接串、迁移开关、S3 地址与凭据、文件资产、心跳；可选 bucket/region、分享基地址、Node TLS |
 | `deploy/openagent/router/.env` | Engine 内部地址、意图识别超时；可选 Intern-Decision 密钥 |
-| `deploy/openagent/chat/.env` | 浏览器访问 Chat 使用的完整 HTTPS 源 |
+| `deploy/openagent/chat/.env` | 浏览器访问 Chat 使用的完整 HTTPS 源，以及可选的 OIDC 客户端密钥、作用域、退出提示和响应签发方校验配置 |
 | `deploy/nginx/.env` | server name、入口端口、请求体上限、证书目录、维护模式目录 |
 
 只有 Nginx 文件由脚本做证书预检时 source；应用文件仅由 Compose 解析，连接串的分号不经过 shell 执行。

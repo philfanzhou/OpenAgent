@@ -67,6 +67,7 @@ class DeploymentLayoutTests(DeploymentFixture):
         self.assertNotIn('ConnectionStrings__OpenAgentDatabase', router)
         self.assertNotIn('FileAssets__ObjectStorage__SecretKey', router)
         self.assertEqual(services['chat']['environment'], {
+            'OPENAGENT_ALLOW_INSECURE_TLS': 'false',
             'OPENAGENT_CHAT_PUBLIC_ORIGIN': 'https://localhost:8081',
             'OPENAGENT_CHAT_ROUTER_URL': 'http://router:5001',
             'OPENAGENT_CHAT_AUTH_MODE': 'JwtBearer',
@@ -78,7 +79,7 @@ class DeploymentLayoutTests(DeploymentFixture):
 
     def test_runtime_overrides_remain_supported(self):
         with (self.tmp / 'openagent/.env').open('a') as stream:
-            stream.write('\nOpenTelemetry__OtlpEndpoint=http://collector:4317\nCors__AllowedOrigins__0=https://review.example\nAuthentication__Authority=https://sso.example/realms/openagent\nAuthentication__MetadataAddress=https://internal.example/discovery\nAuthentication__ClientId=custom\nCors__AllowedOrigins__1=https://second.example\n')
+            stream.write('\nOPENAGENT_ALLOW_INSECURE_TLS=true\nOpenTelemetry__OtlpEndpoint=http://collector:4317\nCors__AllowedOrigins__0=https://review.example\nAuthentication__Authority=https://sso.example/realms/openagent\nAuthentication__MetadataAddress=https://internal.example/discovery\nAuthentication__ClientId=custom\nCors__AllowedOrigins__1=https://second.example\n')
         with (self.tmp / 'openagent/engine/.env').open('a') as stream:
             stream.write('\nOpenTelemetry__ServiceName=custom-engine\n')
         with (self.tmp / 'openagent/chat/.env').open('a') as stream:
@@ -87,6 +88,8 @@ class DeploymentLayoutTests(DeploymentFixture):
         chat = app['services']['chat']['environment']
         self.assertEqual(chat['OPENAGENT_CHAT_OIDC_ISSUER'], 'https://sso.example/realms/openagent')
         self.assertEqual(chat['OPENAGENT_CHAT_OIDC_CLIENT_ID'], 'custom')
+        for service in app['services'].values():
+            self.assertEqual(service['environment']['OPENAGENT_ALLOW_INSECURE_TLS'], 'true')
         self.assertNotIn('Cors__AllowedOrigins__1', chat)
         # An obsolete toggle in an existing Chat env file must not disable the deployment default.
         self.assertEqual(chat['OPENAGENT_CHAT_OIDC_AUTO_LOGIN'], 'true')
@@ -163,7 +166,7 @@ class DeploymentLayoutTests(DeploymentFixture):
     def test_preview_uses_oidc_and_allocated_port(self):
         app = self.tmp / 'openagent'
         env = {**clean_environment(), 'OPENAGENT_REDIS_PASSWORD': 'test', 'PREVIEW_CHAT_PORT': '8129',
-               'Authentication__ClientId': 'preview-client'}
+               'Authentication__ClientId': 'preview-client', 'OPENAGENT_ALLOW_INSECURE_TLS': 'true'}
         services = json.loads(subprocess.check_output([
             REAL_DOCKER, 'compose', '--env-file', str(app / '.env.example'),
             '-f', str(app / 'preview.compose.yml'), 'config', '--format', 'json'], env=env))['services']
@@ -172,6 +175,8 @@ class DeploymentLayoutTests(DeploymentFixture):
         self.assertEqual(chat['OPENAGENT_CHAT_PUBLIC_ORIGIN'], 'http://localhost:8129')
         self.assertEqual(chat['OPENAGENT_CHAT_ROUTER_URL'], 'http://router:5001')
         self.assertEqual(chat['OPENAGENT_CHAT_OIDC_CLIENT_ID'], 'preview-client')
+        for service in services.values():
+            self.assertEqual(service['environment']['OPENAGENT_ALLOW_INSECURE_TLS'], 'true')
         self.assertEqual(chat['OPENAGENT_CHAT_OIDC_AUTO_LOGIN'], 'true')
         for name in ('engine', 'router'):
             service = services[name]['environment']

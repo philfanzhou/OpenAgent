@@ -9,7 +9,7 @@
 
 先准备基础设施、证书及下表中的环境文件。首次部署将各目录的 `.env.example` 复制为同目录的 `.env`，限制为仅当前用户可读写。保留已有环境文件。
 
-- 在 `deploy/openagent/.env` 统一填写 Redis 和认证配置。Engine、Router 和 Chat 共用认证模式、公开 Issuer 和客户端 ID。仅在容器需要独立发现地址时填写 `Authentication__MetadataAddress`。
+- 在 `deploy/openagent/.env` 统一填写 Redis 和认证配置。Engine、Router 和 Chat 共用认证模式、公开 Issuer、客户端 ID 和[出站 TLS 证书校验开关](environment-variables.md#512-其他)。仅在容器需要独立发现地址时填写 `Authentication__MetadataAddress`。
 - 在 `engine/.env` 填写数据库及对象存储凭据，在 `chat/.env` 填写浏览器使用的 HTTPS 源。详见[服务端 Chat](#服务端-chat)。
 - 在 `deploy/nginx/.env` 核对主机、端口和证书目录。首次部署先启动 Nginx，让它创建 `openagent` 网络。
 

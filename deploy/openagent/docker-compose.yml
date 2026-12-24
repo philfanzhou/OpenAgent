@@ -41,6 +41,7 @@ services:
     env_file:
       - ./chat/.env
     environment:
+      OPENAGENT_ALLOW_INSECURE_TLS: "${OPENAGENT_ALLOW_INSECURE_TLS:-false}"
       OPENAGENT_CHAT_ROUTER_URL: http://router:5001
       OPENAGENT_CHAT_AUTH_MODE: ${Authentication__Mode:-Basic}
       OPENAGENT_CHAT_OIDC_ISSUER: ${Authentication__Authority:-}
