@@ -12,6 +12,7 @@ internal sealed class FileShareLinkEntity
     public long Length { get; init; }
     public int Mode { get; init; }
     public required DateTimeOffset ExpiresAt { get; init; }
+    public DateTimeOffset? RevokedAt { get; set; }
     public int? MaxDownloads { get; init; }
     public int DownloadCount { get; set; }
     public required DateTimeOffset CreatedAt { get; init; }

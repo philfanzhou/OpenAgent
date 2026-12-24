@@ -207,20 +207,26 @@ internal static class OpenCodeProcess
         return string.Join(';', kept);
     }
 
-    internal static async Task<(AcpProcess Process, AcpClient Client, InitializeResponse Initialized)> StartAsync(
-        AcpProcessOptions start, AcpConnectionOptions options, ILogger logger, CancellationToken ct)
+    internal static async Task<(AcpProcess Process, AcpClient Client, InitializeResponse Initialized, OpenCodeCgroupController? Group)> StartAsync(
+        AcpProcessOptions start, AcpConnectionOptions options, OpenCodeOptions limits, ILogger logger, CancellationToken ct)
     {
         AcpProcess process = AcpProcess.Start(start);
         AcpClient? client = null;
+        OpenCodeCgroupController? group = null;
         try
         {
+            // Attach before ACP initialization so tools launched by the handshake inherit the worker quota.
+            group = OpenCodeCgroupController.TryCreate(limits, process.Id, process.Kill, logger);
             client = new AcpClient(process.Transport, options: options);
             InitializeResponse initialized = await client.InitializeAsync(new("OpenAgent", "1"), ct).ConfigureAwait(false);
-            return (process, client, initialized);
+            return (process, client, initialized, group);
         }
         catch
         {
             await StopAsync(client, process, logger).ConfigureAwait(false);
+            bool oomKilled = group?.OomKilled == true;
+            group?.Dispose();
+            if (oomKilled) throw OpenCodeErrorClassifier.MemoryLimitExceeded();
             throw;
         }
     }
@@ -302,6 +308,9 @@ internal static class OpenCodeProcess
         StringBuilder identity = new();
         identity.Append(launch.FileName).Append('\0');
         identity.Append(JsonSerializer.Serialize(invocation.McpServers)).Append('\0');
+        foreach (var server in invocation.McpServers ?? [])
+            if (server.Credential is { } credential)
+                identity.Append(server.Name).Append('\0').Append(credential.Header).Append('\0').Append(credential.Value).Append('\0');
         identity.Append(invocation.Profile.Runtime?.Id).Append('\0');
         foreach (string argument in launch.Arguments)
         {
@@ -336,6 +345,12 @@ internal static class OpenCodeProcess
         {
             permission[server.Name + "_*"] = "allow";
             permission["mcp_" + server.Name + "_*"] = "allow";
+        }
+        // Denials must follow every wildcard allow. Use the exact same alias order as session/new.
+        foreach ((string server, string tool) in AcpSessionMcp.OpenCodeDenials(invocation.McpServers))
+        {
+            permission[server + "_" + tool] = "deny";
+            permission["mcp_" + server + "_" + tool] = "deny";
         }
         // Native tools remain opt-in. Managed skills are authorized by name even when the host enables the skill tool.
         foreach (string tool in allowedNativeTools)

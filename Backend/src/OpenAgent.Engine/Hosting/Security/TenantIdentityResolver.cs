@@ -15,11 +15,7 @@ public static class TenantIdentityResolver
         ClaimsPrincipal principal,
         IHeaderDictionary headers)
     {
-        string? claimTenantId = ResolveSingle(
-            principal.Claims
-                .Where(claim => claim.Type is TenantIdClaimType or TenantIdAliasClaimType)
-                .Select(claim => claim.Value),
-            ConflictingTenantClaimsMessage);
+        string? claimTenantId = ResolveClaimsOnly(principal);
         string? headerTenantId = ResolveHeader(headers);
 
         if (claimTenantId != null

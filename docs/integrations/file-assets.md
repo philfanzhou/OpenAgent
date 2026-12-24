@@ -36,6 +36,20 @@ OpenCode 和 Pi 共用附件提示。文件描述符保留文件标识、类型�
 
 权限校验通过 `FileAssetScope` 的 TenantId/OwnerUserId 边界在 `FileAssetService` 内强制执行（缺失时抛 `TenantDataIsolationException`）。
 
+## OpenCode 文件收发
+
+[输入准备、自动归档与冷启动](opencode-runtime.md#文件输入交付与冷启动)由运行时处理。文件工具按轮次授权，资产访问仍校验租户、用户和会话引用。工作区副本与原资产独立，原生 shell 的权限取决于进程身份。
+
+| 操作 | 结果与重试边界 |
+|---|---|
+| `import_file(fileId)` | 按需恢复会话内可访问的 Ready 原件。同名文件按 ID 分目录，复用副本前核对哈希。 |
+| `export_file(path)` | 只登记 `outputs/` 内的普通文件。可指定文件名。同轮按规范路径和 SHA-256 复用成功结果，内容变化时创建新资产。 |
+| `publish_files(paths)` 或 `publish_files(fileIds)` | 按路径先登记，按 ID 复用已有资产。只有消息保存后才能从历史附件恢复发布关系。 |
+
+验收时分别检查上传、会话引用与消息保存。拒绝越界路径、链接、设备与管道，验证并发修改、超限和取消时的快照一致性。跨进程重试可能留下未发布资产。消息保存失败不得发送成功 `done` 或确认原生会话可续接。取消时先停止接收操作，再排空传输，未排空的环境不得回池。
+
+端到端验证用真实 OpenCode 与独立 S3 存储，上传 `销售表.xlsx`，生成分析表和 PNG，发布后清空测试工作区并核对下载哈希、附件恢复与续聊。记录操作系统、解析库和字体。回退时按[部署指南](../operations/deployment.md#启用-opencode-文件交换)关闭交换入口并排空在途操作，保留资产、消息引用和下载能力。
+
 ## HTML 附件在线预览
 
 前端聊天界面对 `text/html` 附件提供在线预览：预览弹窗中不再展示源码文本，而是直接渲染为 HTML 页面。实现路径与图片预览一致——前端经认证 `GET /files/{fileId}/content` 拉取字节后转为 blob URL 交给渲染层（浏览器 iframe 无法携带 `Authorization` 头，不能直接引用端点地址），内容按需懒加载，不随会话预取。

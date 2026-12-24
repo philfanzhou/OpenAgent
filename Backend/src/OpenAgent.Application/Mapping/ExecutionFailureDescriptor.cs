@@ -88,14 +88,13 @@ public static class ExecutionFailureDescriptor
             return null;
         }
 
-        ClientResultException? provider = FindClientResultException(exception);
         // 上下文超限（含 Runtime 分类器产出的 LlmContextOverflow 模板文案，同样命中
         // 链式标记）：精确可执行建议优先于错误码标题映射，并携带 Code 供前端分级。
         if (IsContextLengthExceeded(exception))
         {
             return new MessageErrorMetadata(
                 ContextOverflowTitle,
-                BuildContextOverflowDetail(provider?.Status, provider?.Message),
+                BuildContextOverflowDetail(exception),
                 traceId,
                 AgentErrorCode.LlmContextOverflow.ToString());
         }
@@ -107,7 +106,7 @@ public static class ExecutionFailureDescriptor
                 traceId,
                 agent.ErrorCode.ToString());
         }
-        if (provider != null)
+        if (FindClientResultException(exception) is { } provider)
         {
             return new MessageErrorMetadata(
                 "模型服务返回错误",
@@ -118,6 +117,12 @@ public static class ExecutionFailureDescriptor
             GenericTitle,
             GenericDetail,
             traceId);
+    }
+
+    public static string BuildContextOverflowDetail(Exception exception)
+    {
+        ClientResultException? provider = FindClientResultException(exception);
+        return BuildContextOverflowDetail(provider?.Status, provider?.Message);
     }
 
     public static string BuildContextOverflowDetail(int? status, string? message)

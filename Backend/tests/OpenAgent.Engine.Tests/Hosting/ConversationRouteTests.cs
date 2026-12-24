@@ -19,12 +19,12 @@ public sealed class ConversationRouteTests
     public async Task Delete_WithoutLlmProfileQuery_DeletesOwnedConversation()
     {
         var query = new Mock<IConversationQueryService>();
-        query.Setup(value => value.GetRecordAsync("tenant-1", "conversation-1", Moq.It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new ConversationRecord
+        query.Setup(value => value.GetHeaderAsync("tenant-1", "conversation-1", Moq.It.IsAny<CancellationToken>()))
+            .ReturnsAsync(ConversationHeader.FromRecord(new ConversationRecord
             {
                 ConversationId = "conversation-1", TenantId = "tenant-1",
                 UserId = "user-1", AgentId = "agent-1", Type = ConversationType.User
-            });
+            }));
         query.Setup(value => value.SoftDeleteAsync("tenant-1", "conversation-1", Moq.It.IsAny<CancellationToken>()))
             .ReturnsAsync(true);
         WebApplicationBuilder builder = WebApplication.CreateBuilder();

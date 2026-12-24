@@ -33,6 +33,7 @@ internal sealed class RuntimePreparationScope(
     private TokenUsage? _usage;
     private bool _completed;
 
+    internal string? LlmProfileId { set => history.LlmProfileId = value; }
     internal string? HistoryCheckpoint => history.Checkpoint;
 
     internal async Task<string?> CommitAsync(CancellationToken ct)
@@ -69,7 +70,12 @@ internal sealed class RuntimePreparationScope(
             case AgentStreamEventType.Compaction when item.Compaction is { } compaction:
                 item = item with { Compaction = history.ObserveCompaction(compaction) };
                 break;
+            // SSE 下发与落库使用同一份标题，避免前端先显示原文、刷新后再跳变。
+            case AgentStreamEventType.TitleUpdated when item.Title is { } title && history.StageTitle(title) is { } staged:
+                item = item with { Title = staged };
+                break;
             case AgentStreamEventType.Usage:
+                history.ContextWindow = item.ContextWindow;
                 _usage = item.Usage;
                 break;
         }

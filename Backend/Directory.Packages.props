@@ -25,6 +25,8 @@
     <PackageVersion Include="Microsoft.EntityFrameworkCore.InMemory" Version="10.0.4" />
     <PackageVersion Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.3" />
     <PackageVersion Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.12" />
+    <!-- 传递钉版：JwtBearer 经 IdentityModel.Tokens 引入的 10.0.2 受 CVE-2026-128145 影响 -->
+    <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
     <PackageVersion Include="Swashbuckle.AspNetCore" Version="6.6.2" />
 
     <!-- Microsoft.Extensions -->

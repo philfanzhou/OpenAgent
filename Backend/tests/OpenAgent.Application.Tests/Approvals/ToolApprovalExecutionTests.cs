@@ -51,17 +51,17 @@ public sealed class ToolApprovalExecutionTests
                 }
             }
         });
-        await approvalReady.Task.WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
+        await approvalReady.Task.WaitAsync(TimeSpan.FromSeconds(30));
         AgentStreamEvent request = events.Single(item => item.Type == AgentStreamEventType.ApprovalRequested);
         string approvalId = request.ApprovalId!;
 
         // 工具在批准前不应执行。
         Assert.Equal(0, tickets.Executions);
-        ToolApprovalDecision decision = (await service.DecideAsync("tenant-1", approvalId, true, "user-1").ConfigureAwait(false))!;
+        ToolApprovalDecision decision = (await service.DecideAsync("tenant-1", approvalId, true, "user-1"))!;
         // 重复点击批准：不触发第二次执行。
-        ToolApprovalDecision repeat = (await service.DecideAsync("tenant-1", approvalId, true, "user-1").ConfigureAwait(false))!;
+        ToolApprovalDecision repeat = (await service.DecideAsync("tenant-1", approvalId, true, "user-1"))!;
         Assert.False(repeat.Applied);
-        await run.ConfigureAwait(false);
+        await run;
 
         Assert.True(decision.Applied);
         Assert.Equal(1, tickets.Executions);
@@ -70,7 +70,7 @@ public sealed class ToolApprovalExecutionTests
         Assert.Equal(approvalId, resolved.ApprovalId);
         AgentStreamEvent toolResult = events.Single(item => item.Type == AgentStreamEventType.ToolResult);
         Assert.DoesNotContain("\"error\"", toolResult.Content);
-        ToolApprovalRecord record = (await service.GetAsync("tenant-1", approvalId).ConfigureAwait(false))!;
+        ToolApprovalRecord record = (await service.GetAsync("tenant-1", approvalId))!;
         Assert.Equal(ToolApprovalState.Approved, record.State);
         Assert.Equal(ToolApprovalExecutionState.Executed, record.Execution);
     }
@@ -97,18 +97,18 @@ public sealed class ToolApprovalExecutionTests
                 }
             }
         });
-        await approvalReady.Task.WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
+        await approvalReady.Task.WaitAsync(TimeSpan.FromSeconds(30));
         AgentStreamEvent request = events.Single(item => item.Type == AgentStreamEventType.ApprovalRequested);
 
-        await service.DecideAsync("tenant-1", request.ApprovalId!, false, "user-1").ConfigureAwait(false);
-        await run.ConfigureAwait(false);
+        await service.DecideAsync("tenant-1", request.ApprovalId!, false, "user-1");
+        await run;
 
         Assert.Equal(0, tickets.Executions);
         AgentStreamEvent toolResult = events.Single(item => item.Type == AgentStreamEventType.ToolResult);
         Assert.Contains("approval_denied", toolResult.Content);
         AgentStreamEvent resolved = events.Single(item => item.Type == AgentStreamEventType.ApprovalResolved);
         Assert.Equal(ToolApprovalState.Denied.ToString(), resolved.ApprovalState);
-        ToolApprovalRecord record = (await service.GetAsync("tenant-1", request.ApprovalId!).ConfigureAwait(false))!;
+        ToolApprovalRecord record = (await service.GetAsync("tenant-1", request.ApprovalId!))!;
         Assert.Equal(ToolApprovalState.Denied, record.State);
         Assert.Equal(ToolApprovalExecutionState.NotExecuted, record.Execution);
     }
@@ -134,13 +134,13 @@ public sealed class ToolApprovalExecutionTests
                 events.Add(item);
             }
         });
-        await run.ConfigureAwait(false);
+        await run;
 
         Assert.Equal(0, tickets.Executions);
         AgentStreamEvent toolResult = events.Single(item => item.Type == AgentStreamEventType.ToolResult);
         Assert.Contains("approval_timeout", toolResult.Content);
         AgentStreamEvent request = events.Single(item => item.Type == AgentStreamEventType.ApprovalRequested);
-        ToolApprovalRecord record = (await service.GetAsync("tenant-1", request.ApprovalId!).ConfigureAwait(false))!;
+        ToolApprovalRecord record = (await service.GetAsync("tenant-1", request.ApprovalId!))!;
         Assert.Equal(ToolApprovalState.Timeout, record.State);
     }
 
@@ -170,9 +170,9 @@ public sealed class ToolApprovalExecutionTests
                 }
             }
         });
-        await firstReady.Task.WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
+        await firstReady.Task.WaitAsync(TimeSpan.FromSeconds(30));
         // 批准第一次调用。
-        await service.DecideAsync("tenant-1", approvalIds[0], true, "user-1").ConfigureAwait(false);
+        await service.DecideAsync("tenant-1", approvalIds[0], true, "user-1");
         // 第二次调用参数不同：必须等待新的审批，旧批准不复用。
         await Task.Run(async () =>
         {
@@ -191,11 +191,11 @@ public sealed class ToolApprovalExecutionTests
                 }
                 await Task.Delay(20).ConfigureAwait(false);
             }
-        }).ConfigureAwait(false);
-        await run.ConfigureAwait(false);
+        });
+        await run;
 
         Assert.Equal(2, tickets.Executions);
-        IReadOnlyList<ToolApprovalRecord> finalRecords = await service.ListAsync("tenant-1", "change-conversation").ConfigureAwait(false);
+        IReadOnlyList<ToolApprovalRecord> finalRecords = await service.ListAsync("tenant-1", "change-conversation");
         Assert.Equal(2, finalRecords.Count);
         Assert.All(finalRecords, record => Assert.Equal(ToolApprovalState.Approved, record.State));
     }

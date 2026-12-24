@@ -47,8 +47,7 @@ public static class AuditActivityEnrichment
     }
 
     /// <summary>
-    /// 为可提供 Agent 名称的调用方保留。当前轮次只发布 openagent.agent_id，
-    /// 审计网关默认不读取 openagent.agent_name。
+    /// 把 Agent 的可读名称写入当前 Activity 的 openagent.agent_name 标签。
     /// </summary>
     public static void PublishAgentName(string? agentName)
     {

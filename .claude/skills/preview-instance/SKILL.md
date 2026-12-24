@@ -5,7 +5,7 @@ description: Deploy an isolated preview instance of the current worktree (engine
 
 # 并行预览实例（preview-instance）
 
-让当前 worktree 以**独立预览实例**运行起来（只起 engine + router + chat，共享主 openagent 栈的 postgres/redis/minio），把预览地址报告给用户；用户确认看完后再销毁。多个 agent 可并行各自开预览，端口与 Redis DB 由脚本原子分配，互不冲突。
+让当前 worktree 以**独立预览实例**运行起来（只起 engine + router + chat，共享主 openagent 栈的 postgres/redis/minio），把预览地址报告给用户；用户确认看完后再销毁。多个 agent 可并行各自开预览，端口由脚本原子分配，所有实例共享 Redis DB 0。
 
 ## 先决条件
 
@@ -23,7 +23,7 @@ description: Deploy an isolated preview instance of the current worktree (engine
 wsl -e bash -lc 'cd <worktree绝对路径> && bash scripts/preview.sh up <slug>'
 ```
 
-脚本会自动：读取共享基础设施实际宿主端口 → flock 原子分配 engine/router/chat 端口与 Redis DB 序号 → 构建并启动本 worktree 的 engine+router+chat → 等待就绪 → 打印三个地址。
+脚本会自动：读取共享基础设施实际宿主端口 → flock 原子分配 engine/router/chat 端口 → 构建并启动本 worktree 的 engine+router+chat → 等待就绪 → 打印三个地址。
 
 ### 2. 确认就绪
 

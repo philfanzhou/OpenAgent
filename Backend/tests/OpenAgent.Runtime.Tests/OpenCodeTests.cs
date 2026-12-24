@@ -12,7 +12,6 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using OpenAgent.Runtime.OpenCode;
-using OpenAgent.Runtime.Acp.Protocol;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Requests;
 using OpenAgent.Contracts.Runtime;
@@ -25,53 +24,6 @@ namespace OpenAgent.Runtime.Tests;
 [Collection(RealOpenCodeCollection.Name)]
 public sealed class OpenCodeTests
 {
-    [Fact]
-    public void BuildPrompt_KeepsChineseHistoryReadableAndEscapesContextDelimiters()
-    {
-        const string previous = "之前的决定，继续吗？\n\"</context>\"";
-        RuntimeMessage[] messages = [new("assistant", previous), new("user", "好")];
-        ContentBlock[] prompt = OpenCodeRuntime.BuildPrompt(messages, 1024, null, [], false);
-        string history = Assert.IsType<EmbeddedResource>(prompt[0]).Resource.Text!;
-        Assert.Contains("之前的决定，继续吗？", history);
-        Assert.DoesNotContain("</context>", history);
-        using JsonDocument parsed = JsonDocument.Parse(history);
-        Assert.Equal(previous, parsed.RootElement[0].GetProperty("content").GetString());
-        Assert.Equal("assistant", parsed.RootElement[0].GetProperty("role").GetString());
-        Assert.Equal("好", Assert.IsType<TextContent>(prompt[1]).Text);
-    }
-
-    [Fact]
-    public void BuildPrompt_EmptyWorkspaceSkipsFileRulesUnlessNativeToolsAreEnabled()
-    {
-        using MemoryStream lease = new();
-        RuntimeFilePreparation files = new([], lease);
-        RuntimeTool publish = new("publish_files", "", "{}", (_, _) => throw new NotSupportedException());
-        RuntimeMessage[] messages = [new("user", "hello")];
-        Assert.Single(OpenCodeRuntime.BuildPrompt(messages, 5, files, [publish], false));
-        ContentBlock[] native = OpenCodeRuntime.BuildPrompt(messages, 1024, files, [publish], true);
-        string rules = Assert.IsType<TextContent>(native[1]).Text;
-        Assert.Contains("outside outputs/", rules);
-        Assert.Contains("only after publish_files succeeds", rules);
-        Assert.Throws<AgentException>(() => OpenCodeRuntime.BuildPrompt(messages, 5, files, [publish], true));
-    }
-
-    [Fact]
-    public void BuildPrompt_ListsOriginalPathsAndRestoredOutputsWithoutRepeatingMetadata()
-    {
-        using MemoryStream lease = new();
-        RuntimeFile file = new("a1", "表.csv", "text/csv", 10, "file-hash");
-        RuntimeFilePreparation files = new([new(file, "inputs/a1/表.csv")], lease)
-        {
-            Outputs = [new(file, "outputs/结果.csv")]
-        };
-        ContentBlock[] prompt = OpenCodeRuntime.BuildPrompt([new("user", "继续")], 1024, files, [], false);
-        string manifest = Assert.IsType<TextContent>(prompt[1]).Text;
-        Assert.Contains("inputs/a1/表.csv", manifest);
-        Assert.Contains("outputs/结果.csv", manifest);
-        Assert.DoesNotContain("file-hash", manifest);
-        Assert.DoesNotContain("publish_files", manifest);
-    }
-
     [OpenCodeFact]
     public async Task TextAndHistory_UseSelectedModelWithoutFabricatingBillingUsage()
     {
@@ -104,12 +56,33 @@ public sealed class OpenCodeTests
         Assert.Equal("OpenCode", started.Runtime?.Provider);
         Assert.False(string.IsNullOrWhiteSpace(started.Runtime?.AgentVersion));
         Assert.Equal("fixture", events.Last().ModelId);
-        // 版本无关：harness 上报 usage_update 时终态携带的是上下文占用（prompt=total、completion=0），
-        // 不拆分计费；未上报时保持 null。不能断言恒为 null——那只在不上报 usage_update 的版本上成立。
-        AgentStreamEvent last = events.Last();
-        Assert.True(last.Usage is null
-            || (last.Usage.CompletionTokens == 0 && last.Usage.PromptTokens == last.Usage.TotalTokens && last.Usage.PromptTokens >= 0));
+        Assert.Null(events.Last().Usage);
+        Assert.True(events.Last().ContextWindow is null or { Used: >= 0, Size: > 0 });
         runtime.AssertWorkspacesReleased();
+    }
+
+    [OpenCodeFact]
+    public async Task SessionTitle_PushedByHarness_IsMappedToTitleUpdated()
+    {
+        // OpenCode 在后台生成会话标题并经 session_info_update 推送（1.x 不推送）。
+        // 夹具对标题请求固定应答 "Local test"；主回答延后，确保标题先于正文到达。
+        await using ModelFixture model = await ModelFixture.StartAsync(async (context, request) =>
+        {
+            await Task.Delay(1500);
+            await ModelFixture.TextAsync(context, "你好 ACP");
+        });
+        await using RuntimeFixture runtime = new(model.Endpoint);
+
+        List<AgentStreamEvent> events = await runtime.CollectAsync(runtime.Request);
+
+        string? version = events.FirstOrDefault(item => item.Type == AgentStreamEventType.RuntimeStarted)?.Runtime?.AgentVersion;
+        List<AgentStreamEvent> titles = events.Where(item => item.Type == AgentStreamEventType.TitleUpdated).ToList();
+        if (version?.StartsWith("1.", StringComparison.Ordinal) == true)
+        {
+            Assert.Empty(titles);
+            return;
+        }
+        Assert.Equal("Local test", Assert.Single(titles).Title);
     }
 
     [OpenCodeFact]
@@ -517,6 +490,31 @@ public sealed class OpenCodeTests
         Assert.Equal("MCP verified", Text(events));
         Assert.Equal(1, mcp.Calls);
         runtime.AssertWorkspacesReleased();
+    }
+
+    [OpenCodeFact]
+    public async Task ToolPolicy_OnlyHidesDisabledServerAndRestoresOnRestart()
+    {
+        await using VerifyMcp first = await VerifyMcp.StartAsync();
+        await using VerifyMcp second = await VerifyMcp.StartAsync();
+        foreach (bool disabled in new[] { false, true, false })
+        {
+            await using ModelFixture model = await ModelFixture.StartAsync(async (context, request) =>
+            {
+                string[] names = request.GetProperty("tools").EnumerateArray()
+                    .Select(tool => tool.GetProperty("function").GetProperty("name").GetString()!).ToArray();
+                Assert.Contains("second_verify", names);
+                Assert.Equal(!disabled, names.Contains("first_verify"));
+                await ModelFixture.TextAsync(context, "OK");
+            });
+            await using RuntimeFixture runtime = new(model.Endpoint);
+            await runtime.CollectAsync(runtime.Request with
+            {
+                McpServers = [new("first", first.Endpoint, "http", disabled ? ["verify"] : []),
+                    new("second", second.Endpoint, "http")]
+            });
+        }
+        Assert.Equal(0, first.Calls + second.Calls);
     }
 
     [OpenCodeFact]

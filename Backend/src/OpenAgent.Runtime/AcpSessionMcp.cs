@@ -9,7 +9,7 @@ internal static class AcpSessionMcp
 {
     /// <summary>名称按 harness 拼工具名的规则归一；保留名会顶掉平台工具桥，不透传。</summary>
     internal static McpServer[] Map(IReadOnlyList<RuntimeMcpServer>? servers) =>
-        Candidates(servers).Select(entry => Create(entry.Server, entry.Name)).ToArray();
+        Candidates(servers).Where(entry => entry.Server.DisabledTools is not { Count: > 0 }).Select(entry => Create(entry.Server, entry.Name)).ToArray();
 
     // OpenCode registers servers by name before discovering tools. Pi already allocates unique namespaces.
     internal static McpServer[] MapForOpenCode(IReadOnlyList<RuntimeMcpServer>? servers)
@@ -38,6 +38,13 @@ internal static class AcpSessionMcp
         return entries.Select(entry => Create(entry.Server, entry.Name)).ToArray();
     }
 
+    internal static IEnumerable<(string Server, string Tool)> OpenCodeDenials(IReadOnlyList<RuntimeMcpServer>? servers)
+    {
+        foreach (var (candidate, alias) in Candidates(servers).Zip(MapForOpenCode(servers)))
+            foreach (string tool in candidate.Server.DisabledTools ?? [])
+                yield return (alias.Name, McpServerName.RuntimeName(tool));
+    }
+
     private static IEnumerable<(RuntimeMcpServer Server, string Name)> Candidates(IReadOnlyList<RuntimeMcpServer>? servers) =>
         (servers ?? [])
             .Select(server => (Server: server, Name: McpServerName.RuntimeName(server.Name)))
@@ -47,6 +54,6 @@ internal static class AcpSessionMcp
     {
         Type = server.Type,
         Url = server.Url,
-        Headers = []
+        Headers = server.Credential is { } auth ? [new(auth.Header, auth.Value)] : []
     };
 }

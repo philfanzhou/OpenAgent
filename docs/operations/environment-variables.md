@@ -36,24 +36,22 @@ Engine 与 Router 共用同一套认证（都经 `AddAgentHost` 组合，`Backen
 |---|---|---|---|
 | `Authentication__Mode` | 部署选择 | 应用默认 Basic；本部署示例显式 JwtBearer | 选择认证模式 |
 | `Authentication__Authority` | JWT 必填 | 应用为空；部署文件直接填写完整 Realm URL | OIDC 签发方 |
-| `Authentication__Audience` / `ClientId` | JWT 必填 | 部署示例 openagent-api / openagent-chat | API audience 与 SPA client |
-| `Authentication__MetadataAddress` | 可选 | 应用无固定地址；本部署填写内部 HTTPS discovery | 服务端发现地址，与公开 Issuer 分开配置 |
+| `Authentication__Audience` | JWT 必填 | openagent-api | API 受众 |
+| `Authentication__MetadataAddress` | 可选 | 默认根据 Authority 发现；仅内部地址不同才填写 | 服务端发现地址，与公开 Issuer 分开配置 |
 | `Authentication__RequireHttpsMetadata` | 可选 | 默认 true | 生产 metadata 必须 HTTPS |
 | `Authentication__ClockSkewSeconds` | 可选 | 默认 60（0..300） | JWT 时钟容差 |
-| `Authentication__Scopes__0..n` | 可选 | json：openid、profile、email、organization | 下发给前端的 OIDC scopes |
-| `Authentication__EnableKeycloak` | 可选 | 应用默认 false；本部署示例显式 true | 显示 OIDC 登录入口 |
 | `Authentication__EnableApiKey` | 可选 | 默认 false | 叠加第三方 API Key 认证 |
 
 **校验规则**（`Backend/src/OpenAgent.Engine/Hosting/Authentication/AgentAuthenticationOptionsValidator.cs`，启动即校验、失败拒绝启动）：
 
-- `Mode=JwtBearer` 时 `Authority`、`Audience`、`ClientId` 三者缺一即启动失败；
+- JWT 启动时校验 `Authority` 和 `Audience`；
 - Authority 必须是绝对 HTTP(S) URI；`RequireHttpsMetadata=true` 时 Authority 必须 HTTPS；
 - `RequireHttpsMetadata=false` 仅允许 Development 环境 + localhost Authority（本地 Docker 联调可用；生产置 false 会启动失败）；
 - 非 Development 环境 `MetadataAddress` 必须 HTTPS。
 
 ### 3.2 Keycloak 侧需要准备
 
-基础设施 Compose（`deploy/infrastructure/docker-compose.yml`）首次启动自动导入 Realm（`deploy/infrastructure/keycloak/realm/openagent-realm.json`）：Realm `openagent`、公开 SPA Client `openagent-chat`（Authorization Code + PKCE）、audience mapper（把 `openagent-api` 写入 access token）、`tenant_id`/`roles` claim mapper。**用户和租户组织需在管理台手动创建**，且用户属性 `tenant_id` 必须与所属 Organization 一致，否则已登录请求会因缺租户 claim 被拒。完整步骤见 [Keycloak 本地认证集成](../integrations/keycloak.md)。
+基础设施 Compose（`deploy/infrastructure/docker-compose.yml`）首次启动自动导入 Realm（`deploy/infrastructure/keycloak/openagent-realm.json`）：Realm `openagent`、公开 OIDC Client `openagent-chat`（Authorization Code + PKCE）、audience mapper（把 `openagent-api` 写入 access token）、`tenant_id`/`roles` claim mapper。**由管理员维护单值用户属性 `tenant_id`**，用户不可自行编辑。组织成员资格不会自动产生租户声明。已有 Realm 需单独更新映射器。完整步骤见 [Keycloak 本地认证集成](../integrations/keycloak.md)。
 
 ### 3.3 最小配置示例
 
@@ -64,30 +62,25 @@ ASPNETCORE_ENVIRONMENT=Production
 Authentication__Mode=JwtBearer
 Authentication__Authority=https://keycloak.example.com/realms/openagent
 Authentication__Audience=openagent-api
-Authentication__ClientId=openagent-chat
 Authentication__RequireHttpsMetadata=true
 ```
 
-Compose 部署按应用 Compose 中的 OIDC 注释启用（取消 `Authentication__Mode=JwtBearer` 等注释行并启动 `keycloak` profile），公开地址按基础设施 Compose 注释覆盖；Engine 与 Router 必须使用同一组参数。
 
-前端不需要任何认证环境变量：OIDC 参数由 `GET /api/v1/auth/config` 下发。
+Chat 的登录配置见第 7 节。
 
 ## 4. Basic 认证（应用默认，可按部署显式启用）
 
-Basic 是部署默认认证方式，内置双账号 `admin` / `test`（默认密码与用户名相同），任意环境可用，不区分 Development 与 Production，Engine 与 Router 共用（`Backend/src/OpenAgent.Engine/Hosting/Authentication/BasicCredentials.cs`）。设置 `Authentication__BasicPassword` 后两个账号共用该密码，覆盖内置密码（固定时间比较）；租户默认 `development`。
+Basic 使用账号密码登录，内置双账号 `admin` / `test`（默认密码与用户名相同），任意环境可用，不区分 Development 与 Production，Engine 与 Router 共用（`Backend/src/OpenAgent.Engine/Hosting/Authentication/BasicCredentials.cs`）。设置 `Authentication__BasicPassword` 后两个账号共用该密码，覆盖内置密码（固定时间比较）；租户默认 `development`。
 
 | 环境变量 | 默认 | 说明 |
 |---|---|---|
-| `Authentication__Mode=Basic` | 部署默认 | 任意环境可用，无需 Development |
+| `Authentication__Mode=Basic` | 应用默认 | 任意环境可用，无需 Development |
 | `Authentication__BasicPassword` | 空 | 可选；设置后覆盖内置双账号密码（`admin` 与 `test` 共用该密码） |
 | `Authentication__BasicTenantId` | `development` | Basic 登录租户；Engine 与 Router 必须一致 |
-| `Authentication__EnableKeycloak=false` | `false` | 隐藏前端 OIDC 登录入口，只留账号密码表单 |
 | `Authentication__AllowDevelopmentAnonymous` | 默认 false；Development 可另行覆盖 | `true` 时无凭据请求认证为 `development-user`；`false` 时必须带 Basic 头 |
 | `Authentication__DevelopmentUserId` / `__DevelopmentTenantId` | `development-user` / `development` | 匿名身份与租户 |
 
-Basic 模式下 `POST /api/v1/auth/password/token`（`Mode=Basic` 时映射）返回 `base64(user:pass)` 供前端当 AccessToken 使用。
-
-本部署示例使用 JWT。如需 Basic，在共享 `.env` 中显式设置 `Authentication__Mode=Basic`、`Authentication__EnableKeycloak=false`；可选设置 `Authentication__BasicPassword` 覆盖内置双账号密码；匿名访问默认关闭。
+正式 Compose 将 `Authentication__Mode` 注入 Chat 的 `OPENAGENT_CHAT_AUTH_MODE`，不向 Chat 注入后端密码。独立运行 Chat 时显式配置 `OPENAGENT_CHAT_AUTH_MODE=Basic` 或 `JwtBearer`。只有 JwtBearer 需要 OIDC 参数。
 
 ## 5. .NET 配置环境变量参考
 
@@ -125,7 +118,7 @@ Basic 模式下 `POST /api/v1/auth/password/token`（`Mode=Basic` 时映射）�
 | `ConversationCache__ConnectionString` | E | 空 | 专用缓存连接串，优先于 `ConnectionStrings__Redis` |
 | `ConfigurationStore__RedisCacheTtlSeconds` | E | `300` | Agent/LLM 配置的 Redis 缓存 TTL |
 
-Redis 行为细节见 [Redis 集成](../integrations/redis-engine.md)。
+Redis 行为细节见 [Redis 集成](../overview/DataOwnership.md#redis-键与生命周期)。
 
 ### 5.4 认证（Engine 与 Router 共用）
 
@@ -139,7 +132,8 @@ Redis 行为细节见 [Redis 集成](../integrations/redis-engine.md)。
 
 | 变量 | 默认 | 作用 / 缺失影响 |
 |---|---|---|
-| `Authorization__Mode` | 代码 `AllowAll`；Engine.Host 生产 json `Claims`、Development json `AllowAll` | `Claims`：拒绝未认证、`Admin` 角色全通、按 scope/permissions 匹配；`AllowAll`：全放行。见 [权限文档](../modules/security.md) |
+| `OPENAGENT_INITIAL_ADMIN_USERNAME` | Engine 专用，默认留空 | 可指定初始管理员登录名，非空即关闭首登自动授权。详见[管理员初始化](../modules/security.md#平台用户角色与-agent-可见性) |
+| `Authorization__Mode` | 已移除 | Engine 统一执行平台授权。旧值 `Claims`、`Platform` 和 `AllowAll` 均不再切换策略，可以删除该环境变量。见 [权限文档](../modules/security.md) |
 
 已认证用户访问 `/api/v1/agent`、`/api/v1/admin` 必须携带 `tenant_id`（或 `tid`）claim，缺失即 403；与 `X-Tenant-Id` 头冲突也 403。
 
@@ -185,13 +179,15 @@ Redis 行为细节见 [Redis 集成](../integrations/redis-engine.md)。
 | `RuntimeAdmission__MaxQueuedTurns` | `16`（0..4096） | 整个进程的等待队列上限，超出立即返回 429；0 表示不排队 |
 | `RuntimeAdmission__MaxConcurrentPerTenant` | `8`（1..进程上限） | 单个租户同时执行的轮次上限；多租户部署可调低以保证公平 |
 | `RuntimeAdmission__MaxQueuedPerTenant` | `16`（0..进程队列上限） | 单个租户的等待队列上限 |
+| `RuntimeAdmission__MaxConcurrentPerUser` | `2`（≥1） | 同租户内单账号同时执行的轮次上限 |
+| `RuntimeAdmission__MaxQueuedPerUser` | `4`（≥0） | 同租户内单账号等待上限，0 表示不排队 |
 | `RuntimeAdmission__QueueTimeoutSeconds` | `120`（1..3600） | 排队最长等待时间，超时按错误收尾 |
 | `RuntimeAdmission__ExecutionTimeoutSeconds` | `1800`（1..86400） | 从获准执行到持久化结束的时限，与所选 Runtime 的时限取较小值 |
 | `RuntimeAdmission__RetryAfterSeconds` | `1`（1..3600） | 429 与排队超时提示的重试间隔（秒）；不自动重试 |
 | `RuntimeAdmission__MemoryPressureHeadroomPercent` | `10`（1..50） | #349 整机内存压力阈值（可用余量百分比）：低于时新轮次排队等待（不 429、不终止在跑），压力解除自动放行；优先采样引擎 cgroup，兜底 /proc/meminfo |
 | `RuntimeAdmission__MemoryPressureSamplingSeconds` | `2`（1..60） | #349 内存压力采样的缓存秒数 |
 
-两级上限需成组调整：租户限额不能高于进程限额，否则启动校验失败。
+租户限额高于进程限额会导致启动校验失败。账号限额与前两级共同生效，各 Engine 进程独立计数。
 
 
 ### 5.7 文件资产 / 对象存储（Engine）
@@ -254,27 +250,28 @@ Redis 行为细节见 [Redis 集成](../integrations/redis-engine.md)。
 | `RouterSettings__Caching__IdempotencyTtlSeconds` / `__IdempotencyPendingTtlSeconds` / `__QueryTtlSeconds` | `86400` / `120` / `300` | 缓存 TTL |
 | `RouterSettings__RateLimiting__RequestsPerSecond` / `__BurstCapacity` / `__FailureMode` | `100` / `200` / `Local` | 令牌桶限流 |
 | `RouterSettings__ServiceDiscovery__RefreshIntervalSeconds` / `__HeartbeatStaleAfterSeconds` / `__SnapshotMaxAgeSeconds` / `__RedisFailureMode` | `5` / `60` / `15` / `StaticOnly` | Redis 服务发现 |
-| `RouterSettings__IntentRecognition__Enabled` / `__TimeoutMs` / `__MinimumConfidence` | `true` / `5000`（Compose `30000`）/ `0.5` | 意图识别路由 |
+| `RouterSettings__IntentRecognition__Enabled` / `__TimeoutMs` / `__MinimumConfidence` | `true` / `5000`/ `0.5` | 意图识别路由 |
 | `RouterSettings__AgentProviders__DefaultProviderId` 等 | appsettings.json 提供 `self-engine` | Provider 注册表；结构无效时 Router 启动失败（默认配置已满足，一般无需 env） |
 
 ### 5.12 其他
 
 | 变量 | 默认 | 作用 |
 |---|---|---|
-| `OPENAGENT_ALLOW_INSECURE_TLS` | `false` | 部署逃生门：跳过 LLM、S3、MCP、RAG、OIDC 回调等出站请求的 TLS 证书校验。仅自签证书受控场景使用，生产优先安装内部 CA |
+| `OPENAGENT_ALLOW_INSECURE_TLS` | `false` | 正式与预览 Compose 共用此开关。设为 `true` 会跳过 Engine、Router 和 Chat 服务端的出站证书校验，涉及 LLM、S3、MCP、RAG 及 Chat 访问的 OIDC、Router 和上下文服务。浏览器仍校验证书。仅限受控环境临时使用，生产请安装内部 CA |
 | `Secrets__{tenantId}__{name}` | 无 | 租户密钥的配置引用形式（`Backend/src/OpenAgent.Engine/Config/ConfigurationSecretResolver.cs`） |
 
 ## 6. Compose 部署配置
 
-应用的共享 `.env` 位于 `deploy/openagent/`；Engine / Router 专用配置在其子目录，Nginx 配置在 `deploy/nginx/`。
+应用的共享 `.env` 位于 `deploy/openagent/`；Engine / Router / Chat 专用配置在各自的子目录，Nginx 配置在 `deploy/nginx/`。
 不再使用顶层 `.env` 或数据库/S3的 `OPENAGENT_*` 别名，各文件直接填写原生变量。
 项目/网络/镜像名称固定，可选项均注释；加载过程见 [部署指南](deployment.md)。
 
 | 位置 | 主要配置 |
 |---|---|
-| `deploy/openagent/.env` | Production、Redis、JWT/Keycloak、Issuer/discovery、Audience/ClientId；可选 Basic、API Key、CORS、OTLP 与服务版本 |
+| `deploy/openagent/.env` | Production、Redis、客户端 ID、JWT/Keycloak、Issuer/discovery、Audience；可选 Basic、API Key、CORS、OTLP 与服务版本 |
 | `deploy/openagent/engine/.env` | 完整数据库连接串、迁移开关、S3 地址与凭据、文件资产、心跳；可选 bucket/region、分享基地址、Node TLS |
 | `deploy/openagent/router/.env` | Engine 内部地址、意图识别超时；可选 Intern-Decision 密钥 |
+| `deploy/openagent/chat/.env` | 浏览器访问 Chat 使用的完整 HTTPS 源，以及可选的 OIDC 客户端密钥、作用域、退出提示和响应签发方校验配置 |
 | `deploy/nginx/.env` | server name、入口端口、请求体上限、证书目录、维护模式目录 |
 
 只有 Nginx 文件由脚本做证书预检时 source；应用文件仅由 Compose 解析，连接串的分号不经过 shell 执行。
@@ -285,21 +282,21 @@ Redis 行为细节见 [Redis 集成](../integrations/redis-engine.md)。
 
 ## 7. 前端连接
 
-Chat 只使用浏览器中保存的连接，不读取前端环境变量或部署配置文件。首次打开页面选择 Router 或直连 Engine，
-填写当前模式的一个完整 HTTP(S) 后台地址；支持路径前缀，不允许账号、密码、查询参数或片段。
-默认连接模式为 Router，地址为空时直接显示连接页，不请求后台 API，也不猜测 localhost 端口。
-地址和连接模式保存在 localStorage，认证凭据保存在当前标签页的 sessionStorage。
-租户显示默认值为 development，登录后以服务端认证身份中的租户为准。
+Chat 使用 8080 端口，Nginx 宿主机端口仍由 `deploy/nginx/.env` 中的 `OPENAGENT_CHAT_PORT` 指定。Compose 只向 Chat 传入所需变量，不传后端密码或连接字符串。浏览器通过 `GET /auth/session` 获取登录方式。
 
-旧版 `VITE_OPENAGENT_*` 前端构建变量及 `OPENAGENT_TENANT_ID` 不再读取。
-认证参数（authority、clientId、scopes、模式）由目标后台 `GET /api/v1/auth/config` 下发。
-独立前端部署见[部署指南](deployment.md#前端连接)。
+### Chat 环境变量迁移清单
+
+1. 在共享 `deploy/openagent/.env` 中设置 `Authentication__Mode`。JwtBearer 模式复用 `Authentication__Authority`，将旧 Chat 客户端 ID 迁到 `Authentication__ClientId`。
+2. 将 `OPENAGENT_CHAT_PUBLIC_ORIGIN` 移到 `deploy/openagent/chat/.env`，与浏览器的 HTTPS 来源一致，包含非默认端口。
+3. 从共享文件删除所有旧的 `OPENAGENT_CHAT_*`，避免将私有变量传给 Engine 和 Router。主 Compose 固定连接 `http://router:5001`，使用公开客户端和 PKCE，默认启用一次静默登录。
+
+独立开发保留 Chat 仓库的 `.env.local`。独立运行时使用 `OPENAGENT_CHAT_AUTH_MODE` 和 `OPENAGENT_CHAT_OIDC_ISSUER`，本地证书使用 `OPENAGENT_CHAT_TLS_CERT` 与 `OPENAGENT_CHAT_TLS_KEY`。
 
 ## 8. 必填与缺失影响总览
 
 | 变量 | 适用场景 | 缺失 / 非法后果 |
 |---|---|---|
-| `Authentication__Authority` / `__Audience` / `__ClientId` | `Mode=JwtBearer`（可选启用） | Engine 与 Router **启动失败**；生产 json 三者为空，必须经 `.env` 或直接环境变量提供 |
+| `Authentication__Authority` / `__Audience` | `Mode=JwtBearer`（可选启用） | Engine 与 Router **启动失败**；生产 json 两者为空，必须经 `.env` 或直接环境变量提供 |
 | `Authentication__Mode=Basic` 且 `__BasicTenantId` 为空 | `Mode=Basic` | 启动失败（Basic 登录租户不能为空；内置双账号始终可用） |
 | `RequireHttpsMetadata=false` 且（非 Development 或 Authority 非 localhost） | 本地 HTTP 联调外 | 启动失败 |
 | `ConnectionStrings__OpenAgentDatabase` | Engine | 键完全缺失 → 启动异常；保留默认值 → 只连本机库（生产不可用） |

@@ -57,21 +57,12 @@ Capabilities 不依赖 MCP/模型 SDK 或 Application。Application 的 Executio
 
 ## 前端修改入口
 
-下表以 [OpenAgent.Chat 的 src](https://github.com/philfanzhou/OpenAgent.Chat/tree/main/src) 为根。feature 仅依赖本域与 shared，shared 不引用 feature/app，跨域协作由 app 或参数/回调完成。
-
-| 目录 | 当前职责 |
-|---|---|
-| features/models、mcp、skills、rag | 各域 API、设置状态、面板与编辑/绑定弹窗；Skill Markdown 归 skills |
-| features/agents/api.ts | Agent 目录与配置接口 |
-| features/chat、conversations、files、auth、diagnostics 的 api.ts | 对应业务 API；旧组件和状态尚未全部迁入 |
-| shared/api/http.ts、browserCrypto.ts | HTTP、错误、认证头、连接/凭证存储与浏览器加密 |
-| shared/contracts/types.ts、streaming/parseSseBlock.ts | 共享 wire 类型与 SSE 解析 |
-| app/useSettings.ts、SettingsDialog.vue | Agent 草稿、编辑与跨域设置组合 |
-| 根 api.ts、types.ts、browserCrypto.ts、composables/useSettings.ts | 旧调用方兼容导出；新 feature 不引用这些门面 |
-
-修改模型保存、MCP 测试、Skill 上传或 RAG 编辑时，在本域完成。兼容导出在全仓库调用方迁移后删除。未完成的迁移与前置关系见 [任务清单](../planning/TODO.md)。
+目录职责、依赖规则和同源服务入口见 [OpenAgent.Chat 开发导航](https://github.com/philfanzhou/OpenAgent.Chat/blob/main/README.md#代码入口)。涉及 Router 接口、重连或取消时同步核对 [Chat 工作台](../modules/chat-workspace.md)。
 
 ## 审查与验证
+
+- PR、推送到 dev/main 和版本发布共用 `.github/workflows/opencode.yml`，按[场景回归的 CI 规则](../operations/scenario-regression.md#ci)运行完整门禁或跳过纯文档与部署配置变更。真实进程的版本由 `Backend/opencode.version` 指定，本地 `runtime-tests` 构建目标复用同一测试脚本。普通 `dotnet test` 在未配置 `OPENAGENT_TEST_OPENCODE` 时会跳过这类用例。涉及请求字段和历史记录的契约同时用进程内驱动验证，预期值取自请求输入。
+- 权限、模型、Skill、MCP、RAG、文件、会话及其组合的改动同时归属 [场景回归](../operations/scenario-regression.md) 的编号场景：新增场景在 `OpenCodeSseTests` 分部文件中以 `TestCategory` / `Scenario` 特征标注，并在覆盖矩阵登记测试映射；本地用 `sh scripts/test-scenarios.sh <分类>` 运行。
 
 - 保持 HTTP 路由、JSON 字段、错误码、SSE 顺序、schema、Redis key 兼容；结构迁移与功能改变分别验收。Engine.Host 中间件和认证管道按现有 Program 保持，不在 Application 添加 Web 管道。
 - 正确传播 CancellationToken、释放流式/连接资源，保持现有 DI 生命周期；包版本在 Directory.Packages.props 管理，不全局压制警告。检查授权/租户边界、参数化查询及凭证泄露。

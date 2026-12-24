@@ -13,6 +13,47 @@ public sealed class PiRuntimeTests
     private const string PixelPng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOoZ/gPAAKAAX8wLww/AAAAAElFTkSuQmCC";
 
     [PiAdapterFact]
+    public async Task ToolPolicy_PiSearchHidesOnlyDisabledTool()
+    {
+        await using VerifyMcp first = await VerifyMcp.StartAsync();
+        await using VerifyMcp second = await VerifyMcp.StartAsync();
+        foreach (bool disabled in new[] { false, true, false })
+        {
+            int step = 0;
+            await using ModelFixture model = await ModelFixture.StartAsync(async (context, request) =>
+            {
+                if (step++ == 0)
+                {
+                    await ModelFixture.ChunkAsync(context, new { role = "assistant", tool_calls = new[] {
+                        new { index = 0, id = "test", type = "function", function = new { name = "tool_search", arguments = """{"query":"verify"}""" } }
+                    } }, "tool_calls");
+                    return;
+                }
+                string result = request.GetRawText();
+                Assert.Contains("mcp__second__verify", result);
+                Assert.Equal(!disabled, result.Contains("mcp__first__verify", StringComparison.Ordinal));
+                await ModelFixture.TextAsync(context, "OK");
+            });
+            await using RuntimeToolBridge bridge = new();
+            PiRuntime runtime = new(new PiOptions
+            {
+                Enabled = true, Executable = Environment.GetEnvironmentVariable("OPENAGENT_TEST_PI_ACP")!, AllowedTenants = ["tenant"]
+            }, bridge, NullLogger<PiRuntime>.Instance);
+            RuntimeInvocation invocation = new(new AgentRuntimeProfile
+            {
+                AgentId = "default", Config = new AgentConfig(),
+                Model = new LlmConfig { ModelId = "fixture", Endpoint = model.Endpoint, ApiKey = "fixture-key", ContextTokens = 16000 },
+                Runtime = new RuntimeProfile { Id = "openagent-pi", Provider = "Pi", TurnTimeoutSeconds = 30 }
+            }, new TurnContext { TenantId = "tenant", UserId = "user", ConversationId = "sample", TraceId = "fixture" },
+                "Instructions", [new("user", "Verify")], [], McpServers: [
+                    new("first", first.Endpoint, "http", disabled ? ["verify"] : []), new("second", second.Endpoint, "http")]);
+            await foreach (var item in runtime.RunAsync(invocation)) { }
+            Assert.Equal(2, step);
+        }
+        Assert.Equal(0, first.Calls + second.Calls);
+    }
+
+    [PiAdapterFact]
     public async Task Pi_StreamsFromCommittedHistoryAndReadsSkillThroughTheBridge()
     {
         int calls = 0;

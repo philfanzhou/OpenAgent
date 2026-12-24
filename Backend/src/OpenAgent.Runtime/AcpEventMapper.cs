@@ -8,21 +8,25 @@ namespace OpenAgent.Runtime;
 /// <param name="toolNamePrefix">
 /// harness 给 MCP 工具名加的服务器前缀（如 OpenCode 的 "openagent_"），映射前剥掉以沿用平台工具名；null 表示不剥。
 /// </param>
-internal sealed class AcpEventMapper(string? toolNamePrefix = null, string? sessionId = null)
+internal sealed class AcpEventMapper(string? toolNamePrefix = null, string? sessionId = null, string? modelId = null)
 {
     private const string CompletedStatus = "completed";
     private const string FailedStatus = "failed";
     private readonly Dictionary<string, ToolState> _tools = [];
-    private readonly AcpCompactionMapper _compactions = new(sessionId ?? "unknown");
+    private readonly AcpCompactionMapper _compactions = new(sessionId ?? "unknown", modelId);
 
     /// <summary>
     /// 最近一次 usage_update：Used 为本轮结束时 harness 的上下文占用，Size 为其对端窗口上限。
-    /// 是占用量而非逐项计费值；映射进 TokenUsage 时只填 total/prompt，不拆分 completion。
+    /// 只保留最近快照，不计入 TokenUsage。
     /// </summary>
     internal (long Used, long Size)? LastUsage { get; private set; }
+    internal ContextWindowSnapshot? ContextWindow => LastUsage is { Used: >= 0, Size: > 0 } snapshot
+        ? new(snapshot.Used, snapshot.Size, "acp.usage_update") : null;
 
     internal IEnumerable<AgentStreamEvent> Map(SessionUpdate update)
     {
+        if (update is not (UsageUpdate or CompactionUpdate or CompactionSummaryChunk))
+            _compactions.BreakSequence();
         switch (update)
         {
             case AgentMessageChunk { Content: TextContent text }:
@@ -39,11 +43,21 @@ internal sealed class AcpEventMapper(string? toolNamePrefix = null, string? sess
                     Content = text.Text
                 };
                 break;
+            // harness 异步生成会话标题后经 session_info_update 推送；未带标题的会话信息更新不产生事件。
+            case InfoUpdate { Title.IsDefined: true, Title.IsNull: false } info
+                when !string.IsNullOrWhiteSpace(info.Title.Value):
+                yield return new()
+                {
+                    Type = AgentStreamEventType.TitleUpdated,
+                    Title = info.Title.Value
+                };
+                break;
             case ToolCall call:
                 ToolState state = new(call.Name ?? call.Title, call.RawInput, call.Content, call.RawOutput);
                 _tools[call.ToolCallId] = state;
-                yield return Call(call.ToolCallId, state);
-                if (call.Status is CompletedStatus or FailedStatus)
+                bool terminalCall = call.Status is CompletedStatus or FailedStatus;
+                yield return Call(call.ToolCallId, state, terminalCall);
+                if (terminalCall)
                 {
                     state.Completed = true;
                     yield return Result(call.ToolCallId, state, call.Status == FailedStatus);
@@ -71,11 +85,12 @@ internal sealed class AcpEventMapper(string? toolNamePrefix = null, string? sess
                 {
                     current.Output = patch.RawOutput.IsNull ? null : patch.RawOutput.Value;
                 }
+                bool terminalUpdate = patch.Status.Value is CompletedStatus or FailedStatus;
                 if (first || previousName != current.Name || (patch.RawInput.IsDefined && previousInput != current.Input?.GetRawText()))
                 {
-                    yield return Call(patch.ToolCallId, current, isUpdate: true);
+                    yield return Call(patch.ToolCallId, current, terminalUpdate, isUpdate: true);
                 }
-                if (!current.Completed && patch.Status.Value is CompletedStatus or FailedStatus)
+                if (!current.Completed && terminalUpdate)
                 {
                     current.Completed = true;
                     yield return Result(patch.ToolCallId, current, patch.Status.Value == FailedStatus);
@@ -96,6 +111,8 @@ internal sealed class AcpEventMapper(string? toolNamePrefix = null, string? sess
                 break;
             case UsageUpdate usage:
                 LastUsage = (usage.Used, usage.Size);
+                if (_compactions.Observe(ContextWindow) is { } enriched)
+                    yield return new() { Type = AgentStreamEventType.Compaction, Compaction = enriched };
                 break;
         }
     }
@@ -116,13 +133,14 @@ internal sealed class AcpEventMapper(string? toolNamePrefix = null, string? sess
         return output.ValueKind == JsonValueKind.String ? output.GetString() ?? string.Empty : output.GetRawText();
     }
 
-    private AgentStreamEvent Call(string id, ToolState tool, bool isUpdate = false) => new()
+    private AgentStreamEvent Call(string id, ToolState tool, bool terminal, bool isUpdate = false) => new()
     {
         Type = AgentStreamEventType.ToolCall,
         ToolCallId = id,
         ToolName = Name(tool.Name),
         IsBridgedTool = IsBridged(tool.Name),
         IsToolUpdate = isUpdate,
+        IsTerminalToolSnapshot = terminal,
         ToolArguments = tool.Input is { ValueKind: JsonValueKind.Object } input
             ? JsonSerializer.Deserialize<Dictionary<string, object?>>(input)
             : new Dictionary<string, object?>()

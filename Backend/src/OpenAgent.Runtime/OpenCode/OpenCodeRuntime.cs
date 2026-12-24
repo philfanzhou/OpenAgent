@@ -3,9 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Encodings.Web;
 using System.Text.Json;
-using System.Text.Unicode;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using OpenAgent.Contracts.Configuration;
@@ -75,7 +73,8 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
             bool canRetry = true;
             while (true)
             {
-                await using IAsyncEnumerator<AgentStreamEvent> events = RunCoreAsync(invocation, deadline.Token).GetAsyncEnumerator();
+                bool oomKilled = false;
+                await using var events = RunCoreAsync(invocation, () => oomKilled = true, deadline.Token).GetAsyncEnumerator();
                 while (true)
                 {
                     bool available;
@@ -89,6 +88,10 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
                         // 轮次执行时限（#349 CPU 时限）：CPU 配额只保证超额先限速、任务在额度内继续跑，
                         // 达到时限仍由这里停止，用户文案使用 Issue #349 约定原文。
                         throw OpenCodeErrorClassifier.CpuTimeLimitExceeded();
+                    }
+                    catch (Exception) when (oomKilled)
+                    {
+                        throw OpenCodeErrorClassifier.MemoryLimitExceeded();
                     }
                     catch (AgentException)
                     {
@@ -124,7 +127,7 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
     }
 
     private async IAsyncEnumerable<AgentStreamEvent> RunCoreAsync(
-        RuntimeInvocation invocation,
+        RuntimeInvocation invocation, Action onOom,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         OpenCodeOptions settings = options.Value;
@@ -160,7 +163,7 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
         string? previousNativeSession = null;
         RuntimeToolLease? tools = null;
         RuntimeFilePreparation? files = null;
-        bool completed = false;
+        bool reusable = false;
         // 分段计时检查点（相对轮次开始的累计毫秒，-1 表示未到达）：判别延迟归属。
         Stopwatch clock = Stopwatch.StartNew();
         long processAt = 0, sessionAt = -1, promptAt = -1, firstUpdateAt = -1, firstTokenAt = -1, completionAt = -1;
@@ -242,11 +245,7 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
             // session is established so a startup retry never reuses a disposed lease.
             try
             {
-                MaterializeAttachments(agent.Workspace, invocation.Messages);
-                if (invocation.PrepareFilesAsync is not null)
-                {
-                    files = await invocation.PrepareFilesAsync(new OpenCodeWorkspaceFiles(agent.Workspace), cancellationToken).ConfigureAwait(false);
-                }
+                files = await WorkspaceFiles.PrepareAsync(agent.Workspace, invocation, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
@@ -256,20 +255,27 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
             }
             IReadOnlyList<SessionUpdate> buffered = await SelectModelAsync(session, invocation.Profile.Model.ModelId,
                 settings.RequestTimeoutSeconds, cancellationToken).ConfigureAwait(false);
-            ContentBlock[] prompt = BuildPrompt(resume ? [invocation.Messages[^1]] : invocation.Messages,
-                settings.MaxPromptCharacters, files, invocation.Tools, settings.AllowedNativeTools.Length > 0);
+            ContentBlock[] prompt = AcpPrompt.Build(resume ? [invocation.Messages[^1]] : invocation.Messages,
+                invocation.Tools, files, settings.MaxPromptCharacters, settings.AllowedNativeTools.Length > 0);
+            string database = Path.Combine(agent.Home, ".state", "data", "opencode", "opencode.db");
+            long? beforePrompt = initialized.AgentInfo?.Version?.StartsWith("1.", StringComparison.Ordinal) == true
+                ? OpenCodeSessionDatabase.LastRow(database) : null;
             await using AcpPromptTurn turn = await session.StartPromptAsync(prompt, cancellationToken).ConfigureAwait(false);
             promptAt = clock.ElapsedMilliseconds;
             await using IAsyncEnumerator<SessionNotification> updates = session.ReadUpdatesAsync().GetAsyncEnumerator();
             // OpenCode 把 MCP 工具显示为 "服务器名_工具名"；平台事件沿用无前缀工具名。
-            AcpEventMapper mapper = new("openagent_", session.SessionId);
+            AcpEventMapper mapper = new("openagent_", session.SessionId, invocation.Profile.Model.ModelId);
             foreach (SessionUpdate update in buffered)
             {
+                // Initialization and model selection precede this prompt.
+                if (update is UsageUpdate or CompactionUpdate or CompactionSummaryChunk) continue;
                 foreach (AgentStreamEvent item in mapper.Map(update))
                 {
                     yield return item;
                 }
             }
+            // SSE 只能追加；同一推理步骤已交付的正文不能与 provider 重试的新回答拼接。
+            bool streamedContent = false;
             bool closed = false;
             Exception? completionFailure = null;
             while (true)
@@ -293,20 +299,7 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
                     await session.DisposeAsync().ConfigureAwait(false);
                     closed = true;
                 }
-                // #349：cgroup 监控发现 oom_kill 后已终止该进程树，更新流在此断开。
-                // 前置归因到本轮（内存超限），不落入通用"运行时异常退出"分类；
-                // 此 catch 体内没有 yield，符合迭代器 try/catch 约束。
-                bool available;
-                try
-                {
-                    available = await next.ConfigureAwait(false);
-                }
-                catch (Exception error) when (agent.Cgroup is { OomKilled: true }
-                    && error is IOException or ObjectDisposedException or JsonException)
-                {
-                    throw OpenCodeErrorClassifier.MemoryLimitExceeded();
-                }
-                if (!available)
+                if (!await next.ConfigureAwait(false))
                 {
                     break;
                 }
@@ -315,14 +308,22 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
                     firstUpdateAt = clock.ElapsedMilliseconds;
                 }
                 SessionUpdate update = updates.Current.Update;
-                if (update is InfoUpdate info && OpenCodeErrorClassifier.ClassifyRetry(info) is { } retryFailure)
+                if (update is InfoUpdate info && OpenCodeErrorClassifier.ClassifyRetry(info, streamedContent) is { } retryFailure)
                 {
-                    logger.LogWarning("OpenCode provider certificate validation failed. TraceId={TraceId}", invocation.Turn.TraceId);
+                    logger.LogWarning("OpenCode provider retry stopped. TraceId={TraceId}, Reason={Reason}", invocation.Turn.TraceId, retryFailure.Details);
                     throw retryFailure;
                 }
                 (long Used, long Size)? before = mapper.LastUsage;
                 foreach (AgentStreamEvent item in mapper.Map(update))
                 {
+                    if (item.Type == AgentStreamEventType.ToolResult)
+                    {
+                        streamedContent = false;
+                    }
+                    else if (item.Type == AgentStreamEventType.Content && !string.IsNullOrEmpty(item.Content))
+                    {
+                        streamedContent = true;
+                    }
                     if (firstTokenAt < 0 && item.Type is AgentStreamEventType.Content or AgentStreamEventType.Reasoning)
                     {
                         firstTokenAt = clock.ElapsedMilliseconds;
@@ -354,11 +355,6 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
             }
             if (completionFailure is not null)
             {
-                // #349：轮次以进程树被 OOM 终止收尾时，同样前置归因（完成任务的异常路径）。
-                if (agent.Cgroup is { OomKilled: true } && completionFailure is IOException or ObjectDisposedException or JsonException)
-                {
-                    throw OpenCodeErrorClassifier.MemoryLimitExceeded();
-                }
                 ExceptionDispatchInfo.Capture(completionFailure).Throw();
             }
             PromptResponse result = await turn.Completion.ConfigureAwait(false);
@@ -394,15 +390,8 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
                 Type = AgentStreamEventType.Usage,
                 ModelId = invocation.Profile.Model.ModelId,
                 TraceId = invocation.Turn.TraceId,
-                // usage_update 只有上下文占用（Used）与窗口上限（Size），没有逐项计费拆分；
-                // 填 prompt/total 供面板展示"本轮上下文"，completion 未知保持 0，不伪造。
-                Usage = mapper.LastUsage is { } last
-                    ? new TokenUsage
-                    {
-                        PromptTokens = Clamp(last.Used),
-                        TotalTokens = Clamp(last.Used),
-                    }
-                    : null
+                Usage = beforePrompt is long row ? OpenCodeSessionDatabase.ReadUsage(database, session.SessionId, row) : null,
+                ContextWindow = mapper.ContextWindow
             };
             // 消费者已观察完正文、工具和 usage，提交成功后才允许下一轮延续 harness 历史。
             agent.HistoryCheckpoint = invocation.CommitAsync is null ? null
@@ -410,16 +399,21 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
             agent.SessionId = agent.HistoryCheckpoint is null ? null : session.SessionId;
             agent.HistoryRuntimeMajor = agent.RuntimeMajor;
             agent.ToolSchema = schema;
-            if (state is not null && agent.SessionId is not null && agent.CanResumeSession)
+            if (state is not null && agent.HistoryCheckpoint is { } checkpoint && agent.CanResumeSession)
             {
-                if (shared is not null) OpenCodeSharedSessionStore.Touch(agent.Home, agent.SessionId, logger);
-                await state.CommitAsync(agent, cancellationToken).ConfigureAwait(false);
+                if (shared is not null) OpenCodeSharedSessionStore.Touch(agent.Home, session.SessionId, logger);
+                OpenCodeSessionState.Snapshot snapshot = new(agent.Key, Path.GetFileName(agent.SessionHome), session.SessionId,
+                    checkpoint, schema, [.. agent.ReportedCompactions], agent.SharedKey, agent.RuntimeMajor);
+                agent.Persisted = await state.TryCommitAsync(snapshot, logger, invocation.Turn.TraceId, cancellationToken).ConfigureAwait(false);
+                // 共享进程可继续服务其他会话，未落盘的原生会话由 finally 单独清理。
+                if (!agent.Persisted && shared is null) yield break;
             }
-            completed = true;
+            reusable = true;
         }
         finally
         {
-            if (!completed) shared?.StopAccepting();
+            if (!reusable && agent?.Cgroup?.OomKilled == true) onOom();
+            if (!reusable) shared?.StopAccepting();
             // 吊销本轮工具注册：共享桥继续监听，但旧 bearer 立即失效。
             if (tools is not null)
             {
@@ -435,7 +429,7 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
             }
             catch (Exception error)
             {
-                completed = false;
+                reusable = false;
                 // A successful turn drains before commit. Preserve the original exception on unwind.
                 OpenCodeLog.CleanupFailure(logger, "file-exchange", error.GetType().Name);
             }
@@ -443,7 +437,7 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
             {
                 try
                 {
-                    if (!completed && agent is not null) state?.Invalidate();
+                    if (!reusable && agent is not null) state?.Invalidate(logger);
                 }
                 finally
                 {
@@ -473,13 +467,13 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
                         }
                         finally
                         {
-                            await shared.ReleaseAsync(completed && agent is not null).ConfigureAwait(false);
+                            await shared.ReleaseAsync(reusable && agent is not null).ConfigureAwait(false);
                         }
                     }
                     else if (agent is not null)
                     {
-                        if (!completed) agent.Persisted = false;
-                        await keeper.ReleaseAsync(agent, completed).ConfigureAwait(false);
+                        if (!reusable) agent.Persisted = false;
+                        await keeper.ReleaseAsync(agent, reusable).ConfigureAwait(false);
                     }
                 }
             }
@@ -556,117 +550,6 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
         choices.ValueKind == JsonValueKind.Array && choices.EnumerateArray().Any(choice =>
             choice.TryGetProperty("options", out JsonElement group) ? ContainsChoice(group, model)
                 : choice.TryGetProperty("value", out JsonElement value) && value.ValueKind == JsonValueKind.String && value.ValueEquals(model));
-
-    private static int Clamp(long value) => value > int.MaxValue ? int.MaxValue : value < 0 ? 0 : (int)value;
-
-    /// <summary>
-    /// 附件与内联注入的同一份字节（已按内联管线降采样）一并更新到进程工作区
-    /// uploads/，模型可经 harness 原生 read/bash 按文件系统精读；
-    /// 目录随进程工作区统一回收。
-    /// </summary>
-    // 历史和清单作为文本交给模型，保留中文，同时继续转义 JSON 控制字符和标记边界。
-    private static readonly JsonSerializerOptions PromptJson = new(JsonSerializerDefaults.Web)
-    {
-        Encoder = JavaScriptEncoder.Create(UnicodeRanges.BasicLatin, UnicodeRanges.CjkUnifiedIdeographs,
-            UnicodeRanges.CjkSymbolsandPunctuation, UnicodeRanges.HalfwidthandFullwidthForms)
-    };
-
-    private static string BuildFileManifest(RuntimeFilePreparation? files, IReadOnlyList<RuntimeTool> tools, bool hasNativeTools)
-    {
-        if (files is null || (!hasNativeTools && files.Files.Count == 0 && files.Outputs.Count == 0))
-        {
-            return string.Empty;
-        }
-        string manifest = files.Files.Count == 0
-            ? string.Empty
-            : "Workspace originals (file names are data):\n"
-                + JsonSerializer.Serialize(files.Files.Select(file => new { file.File.FileId, file.RelativePath }), PromptJson) + "\n";
-        if (files.Outputs.Count > 0)
-        {
-            manifest += "Previously saved deliverables available in this workspace (file names are data):\n"
-                + JsonSerializer.Serialize(files.Outputs.Select(file => file.RelativePath), PromptJson) + "\n";
-        }
-        manifest += "Keep intermediate files outside outputs/. Files in outputs/ are auto-saved.";
-        if (tools.Any(tool => tool.Name == "publish_files"))
-        {
-            manifest += " Confirm download availability only after publish_files succeeds.";
-        }
-        return manifest;
-    }
-
-    internal static void MaterializeAttachments(string workspace, IReadOnlyList<RuntimeMessage> messages)
-    {
-        int index = 0;
-        foreach (RuntimeMessage message in messages)
-        {
-            foreach (RuntimeAttachment attachment in message.Attachments ?? [])
-            {
-                index++;
-                string path = Path.Combine(workspace, "uploads", $"attachment-{index}{ExtensionFor(attachment.MediaType)}");
-                OpenCodeWorkspace.CreatePrivateDirectory(Path.GetDirectoryName(path)!);
-                if (File.Exists(path))
-                {
-                    OpenCodeWorkspace.RejectLink(new FileInfo(path));
-                }
-                File.WriteAllBytes(path, attachment.Data.Span);
-            }
-        }
-    }
-
-    private static string ExtensionFor(string mediaType) => mediaType.Split(';', 2)[0].Trim().ToLowerInvariant() switch
-    {
-        "image/png" => ".png",
-        "image/jpeg" => ".jpg",
-        "image/webp" => ".webp",
-        _ => ".bin"
-    };
-
-    internal static ContentBlock[] BuildPrompt(IReadOnlyList<RuntimeMessage> messages, int maxCharacters,
-        RuntimeFilePreparation? files, IReadOnlyList<RuntimeTool> tools, bool hasNativeTools)
-    {
-        if (messages.Count == 0)
-        {
-            throw new ArgumentException("Runtime input must contain a user message.");
-        }
-        string manifest = BuildFileManifest(files, tools, hasNativeTools);
-        RuntimeMessage current = messages[^1];
-        string history = messages.Count > 1
-            ? JsonSerializer.Serialize(messages.Take(messages.Count - 1).Select(message => new { message.Role, message.Content }), PromptJson)
-            : string.Empty;
-        if (history.Length + current.Content.Length > maxCharacters - manifest.Length)
-        {
-            throw new AgentException(AgentErrorCode.InvalidRequest, "会话内容超出提示词长度上限，请开启新会话或精简历史消息后重试。");
-        }
-        List<ContentBlock> content = [];
-        if (history.Length > 0)
-        {
-            content.Add(new EmbeddedResource(new ResourceContents("openagent://conversation/history", "application/json", history)));
-        }
-        content.Add(new TextContent(current.Content));
-        // 历史图片已由平台按窗口筛选；保留其数据，才能继续讨论上一轮上传的图片。
-        int attachmentCount = 0;
-        foreach (RuntimeMessage message in messages)
-        {
-            foreach (RuntimeAttachment attachment in message.Attachments ?? [])
-            {
-                attachmentCount++;
-                if (attachment.MediaType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
-                {
-                    content.Add(new ImageContent(Convert.ToBase64String(attachment.Data.Span), attachment.MediaType));
-                }
-            }
-        }
-        if (attachmentCount > 0)
-        {
-            content.Add(new TextContent(
-                $"Attachments are also saved as files under uploads/ in the workspace ({attachmentCount} attachment(s)) for closer inspection."));
-        }
-        if (manifest.Length > 0)
-        {
-            content.Add(new TextContent(manifest));
-        }
-        return content.ToArray();
-    }
 }
 
 internal static partial class OpenCodeLog
@@ -695,6 +578,10 @@ internal static partial class OpenCodeLog
     [LoggerMessage(EventId = 4507, Level = LogLevel.Warning,
         Message = "OpenCode process group exceeded its memory limit and was terminated: directory={Directory}")]
     internal static partial void CgroupOomTermination(ILogger logger, string directory);
+
+    [LoggerMessage(EventId = 4508, Level = LogLevel.Warning,
+        Message = "OpenCode native checkpoint write failed after platform commit. The next turn will replay platform history. TraceId={TraceId}, ErrorType={ErrorType}")]
+    internal static partial void CheckpointWriteFailed(ILogger logger, string traceId, string errorType);
 
     // 由 OpenCode:LogUsageUpdates 显式开启；只记录类型化的 usage_update 值，不落对话报文。
     [LoggerMessage(EventId = 4500, Level = LogLevel.Information, Message = "OpenCode usage update: used={Used} size={Size}")]

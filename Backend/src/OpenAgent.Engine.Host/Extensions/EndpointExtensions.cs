@@ -9,7 +9,9 @@ using OpenAgent.Engine.Host.Endpoints.Conversations;
 using OpenAgent.Engine.Host.Endpoints.Files;
 using OpenAgent.Engine.Host.Endpoints.Provider;
 using OpenAgent.Engine.Host.Middleware;
+using OpenAgent.Engine.Host.Security;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 
 namespace OpenAgent.Engine.Host.Extensions;
 
@@ -28,6 +30,29 @@ internal static class EndpointExtensions
         group.MapAgentProviderContract();
         group.MapConversations();
         group.MapApprovals();
+        group.MapChatTasks();
+
+        // Workspace users need diagnostic status, never cross-tenant counts or exceptions.
+        group.MapGet("/health-report", async (
+            [FromServices] HealthCheckService service, HttpContext context, CancellationToken ct) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            HealthReport report = await service.CheckHealthAsync(registration => registration.Name is
+                "redis" or "database" or "file-object-storage" or "agent-config" or "model-config", ct)
+                .ConfigureAwait(false);
+            return TypedResults.Ok(new HealthReportResponse
+            {
+                Service = "Engine",
+                Status = report.Status.ToString(),
+                TotalDurationMs = Math.Round(report.TotalDuration.TotalMilliseconds),
+                Items = report.Entries.Select(entry => new HealthReportItemResponse
+                {
+                    Key = entry.Key,
+                    Status = entry.Value.Status.ToString(),
+                    LatencyMs = Math.Round(entry.Value.Duration.TotalMilliseconds)
+                }).ToArray()
+            });
+        }).WithName("AgentHealthReport").WithTags(AgentTag);
 
         group.MapGet("/models", async (
             [FromServices] IModelCatalog catalog,
@@ -46,16 +71,39 @@ internal static class EndpointExtensions
             return TypedResults.Ok(configured);
         }).WithName("AvailableAgentRuntimes").WithTags(AgentTag);
 
-        group.MapGet("/me", (HttpContext context) =>
+        // Router ACL evaluation must not register users or initialize the tenant administrator.
+        group.MapGet("/current-roles", (HttpContext context) =>
         {
+            context.Response.Headers.CacheControl = "no-store";
+            var user = context.GetAgentRequest().User;
+            return TypedResults.Ok(new { user.TenantId, user.UserId, user.Roles });
+        }).WithName("CurrentPlatformRoles").WithTags(AgentTag);
+
+        group.MapGet("/me", async (
+            HttpContext context,
+            [FromServices] IRoleAccessStore roles,
+            CancellationToken cancellationToken) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
             IAgentUserContext user = context.GetAgentRequest().User;
+            SsoIdentity? identity = user.IsAuthenticated ? user.PlatformIdentity : null;
+            string tenant = Endpoints.AgentEndpointRequestMapper.RequireTenant(context);
+            AccessRole? assigned = identity == null ? null : await roles.RegisterUserAsync(
+                tenant, identity, RoleAccessIdentity.LoginName(context.User, identity),
+                RoleAccessIdentity.VerifiedEmail(context.User), user.Username, cancellationToken).ConfigureAwait(false);
             return TypedResults.Ok(new MeResponse
             {
+                CanManageSettings = assigned?.IsAdministrator == true,
+                InitialAdministrator = identity == null ? null
+                    : await roles.GetInitialAdministratorAsync(tenant,
+                        cancellationToken).ConfigureAwait(false),
+                CanManageAgentRoles = assigned?.IsAdministrator == true,
+                SsoIdentity = user.SsoIdentity,
                 UserId = user.UserId,
                 Username = user.Username,
                 Email = user.Email,
                 TenantId = user.TenantId,
-                Roles = user.Roles,
+                Roles = assigned == null ? user.Roles : [assigned.Name],
                 Groups = user.Groups,
                 Claims = user.Claims,
                 Audience = user.Audience,

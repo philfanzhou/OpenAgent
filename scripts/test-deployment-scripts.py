@@ -78,10 +78,10 @@ with open(os.environ['DOCKER_TEST_LOG'], 'a') as stream:
 if args[:2] == ['network', 'inspect']:
     if os.environ.get('MISSING_NETWORK'): sys.exit(1)
     print(os.environ.get('NETWORK_OWNER', 'openagent-nginx/openagent'))
+if args[:2] == ['image', 'inspect'] and os.environ.get('MISSING_CHAT'): sys.exit(1)
 if args[0] == 'compose':
-    if os.environ.get('OPENAGENT_CHAT_SERVER_IMAGE'):
-        with open(os.environ['DOCKER_TEST_LOG'] + '.server-image', 'a') as stream:
-            stream.write(os.environ['OPENAGENT_CHAT_SERVER_IMAGE'] + '\\n')
+    if 'up' in args:
+        assert args[args.index('--pull') + 1] == 'never'
     if 'config' in args and os.environ.get('INVALID_CONFIG'): sys.exit(1)
     if 'up' in args and args[args.index('--project-name') + 1] == os.environ.get('FAILED_PROJECT'): sys.exit(1)
 ''')
@@ -117,32 +117,21 @@ if args[0] == 'compose':
         self.assertTrue(all('--no-build' in call and '--wait' in call for call in updates))
         self.assertFalse(any(call[:2] == ['network', 'create'] for call in calls))
 
-    def test_server_chat_is_explicit_and_only_changes_application_files(self):
-        overlay = 'deploy/openagent/chat-server.compose.yml'
+    def test_chat_config_is_private_and_each_stack_uses_one_compose_file(self):
+        chat = self.tmp / 'openagent/chat/.env'
+        self.assertEqual(chat.stat().st_mode & 0o777, 0o600)
+        original = 'OPENAGENT_CHAT_PUBLIC_ORIGIN=https://chat.example\n'
+        chat.write_text(original)
+        result, _ = self.run_script('deploy.sh', 'init')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(chat.read_text(), original)
         result, calls = self.run_script()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertFalse(any(overlay in call for call in calls))
-        (self.tmp / 'openagent/chat/.env').write_text('OPENAGENT_CHAT_PUBLIC_ORIGIN=https://chat.example')
-        result, calls = self.run_script()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual([call[-1] for call in calls if overlay in call], ['--quiet', '--wait'])
-        self.assertTrue(all('openagent-app' in call for call in calls if overlay in call))
-
-    def test_server_chat_defaults_to_pinned_image_unless_overridden(self):
-        pin = (self.tmp / 'openagent/chat-server-image').read_text().strip()
-        (self.tmp / 'openagent/chat/.env').write_text('OPENAGENT_CHAT_PUBLIC_ORIGIN=https://chat.example')
-        image_log = Path(str(self.log) + '.server-image')
-        image_log.unlink(missing_ok=True)
-        result, calls = self.run_script('deploy.sh', 'check')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue(image_log.exists())
-        self.assertEqual(image_log.read_text().split(), [pin])  # the app stack's config check
-        self.env['OPENAGENT_CHAT_SERVER_IMAGE'] = 'custom/chat:sha-abcdef0'
-        image_log.unlink(missing_ok=True)
-        result, calls = self.run_script('deploy.sh', 'check')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        # an explicit value is visible to every compose call (both stacks), not only the app stack
-        self.assertEqual(image_log.read_text().split(), ['custom/chat:sha-abcdef0'] * 2)
+        for call in calls:
+            if call[0] == 'compose':
+                self.assertEqual(call.count('--file'), 1)
+                stack = 'nginx' if 'openagent-nginx' in call else 'openagent'
+                self.assertEqual(call[call.index('--file') + 1], f'deploy/{stack}/docker-compose.yml')
 
     def test_app_requires_nginx_network_and_never_touches_entrypoint(self):
         self.env['MISSING_NETWORK'] = '1'
@@ -191,7 +180,7 @@ if args[0] == 'compose':
         self.assertTrue(any('up' in call for call in calls))
 
     def test_nginx_can_deploy_without_application_env_files(self):
-        for relative in ('openagent/.env', 'openagent/engine/.env', 'openagent/router/.env'):
+        for relative in ('openagent/.env', 'openagent/engine/.env', 'openagent/router/.env', 'openagent/chat/.env'):
             (self.tmp / relative).unlink()
         result, calls = self.run_script('deploy.sh', 'nginx')
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -210,23 +199,25 @@ if args[0] == 'compose':
         result, calls = self.run_script('build-images.sh', 'image exports')
         self.assertEqual(result.returncode, 0, result.stderr)
         builds = [call for call in calls if call[0] == 'build']
-        self.assertEqual({call[call.index('--tag') + 1] for call in builds},
-                         {'openagent-engine:latest', 'openagent-router:latest'})
-        chat_image = (self.tmp / 'openagent/chat-image').read_text().strip()
-        self.assertIn(['pull', chat_image], calls)
-        self.assertIn(['tag', chat_image, 'openagent-chat:latest'], calls)
-        server_chat_image = (self.tmp / 'openagent/chat-server-image').read_text().strip()
-        self.assertIn(['pull', server_chat_image], calls)
-        self.assertIn(['tag', server_chat_image, 'openagent-chat-server:latest'], calls)
+        engine_image = 'ghcr.io/philfanzhou/openagent-engine:latest'
+        router_image = 'ghcr.io/philfanzhou/openagent-router:latest'
+        chat_image = 'ghcr.io/philfanzhou/openagent.chat:latest'
+        self.assertEqual({call[call.index('--tag') + 1] for call in builds}, {engine_image, router_image})
+        self.assertIn(['image', 'inspect', chat_image], calls)
+        self.assertFalse(any(call[0] in ('pull', 'tag') for call in calls))
         for call in builds:
             self.assertTrue((self.checkout / call[call.index('--file') + 1]).is_file())
-        self.assertEqual(calls[-1][-4:], ['openagent-engine:latest', 'openagent-router:latest', 'openagent-chat:latest',
-                                          'openagent-chat-server:latest'])
+        self.assertEqual(calls[-1][3:], [engine_image, router_image, chat_image])
         self.assertTrue(calls[-1][2].endswith('/image exports/openagent-images.tar'))
-        engine = next(call for call in builds if 'openagent-engine:latest' in call)
+        engine = next(call for call in builds if engine_image in call)
         version = (ROOT / 'Backend/opencode.version').read_text().strip()
         self.assertIn('OPENCODE_VERSION=' + version, engine)
 
+    def test_build_pulls_missing_chat_image(self):
+        self.env['MISSING_CHAT'] = '1'
+        result, calls = self.run_script('build-images.sh')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls[-1], ['pull', '--platform', 'linux/amd64', 'ghcr.io/philfanzhou/openagent.chat:latest'])
 
     def test_invalid_opencode_lock_fails_before_build(self):
         (self.checkout / 'Backend/opencode.version').write_text('latest\n')

@@ -29,6 +29,19 @@ Agent 与 LLM 配置以 PostgreSQL 为事实源，共用 `OpenAgentDbContext`，
 
 历史注记：`20260903140518_AddCodeExecutionConfiguration` 曾引入 CodeExecutionJson 列保存 Agent 代码执行开关；独立 Runner 移除后，`20261028091823_RemoveCodeExecutionConfiguration` 已删除该列（Down 迁移可恢复为 `"{}"`）。Agent 最大轮次列 MaxTurns（`20260903090000_UseConfigurationColumns` 引入）已由 `20261203020848_RemoveAgentMaxTurns` 删除，平台不再下发 Agent 级轮次上限；旧版本会读写该列，须在旧实例全部停止后应用该迁移，回滚应用前先执行 Down（以 50 恢复列，原值不保留）。
 
+## 角色与 Agent 访问
+
+| 表 | 主键与约束 | 用途 |
+|---|---|---|
+| `access_roles` | `(TenantId, Id)`；同租户大小写归一后的角色名唯一 | 租户本地角色，包含按固定 ID 识别的内置 Admin |
+| `sso_user_roles` | `(TenantId, Id)`；`(TenantId, Issuer, Subject)` 唯一；可空 RoleId 按租户引用角色 | 已登录的 SSO 用户、显示用户名、身份提供方已验证的邮箱（可空）、角色和并发修订号 |
+| `sso_user_invitations` | `(TenantId, Id)`；`(TenantId, NormalizedLogin)` 唯一；RoleId 按租户引用角色 | 尚未登录用户的角色预分配。NormalizedLogin 是登录名或邮箱去除首尾空格并转为大写后的值，首次登录匹配成功后删除该行 |
+| `role_access_administrators` | `TenantId` 主键，与 UserId 共同引用租户内的 SSO 用户 | 初始管理员历史记录，每租户一条。当前管理权限取决于 sso_user_roles.RoleId 是否为该租户内置 Admin 的 ID |
+| `agent_role_policies` | `(TenantId, AgentId)` 引用 Agent 配置；含 Restricted 和修订号 | 保存单个 Agent 的访问模式。缺少记录时按租户公开 |
+| `agent_role_permissions` | `(TenantId, AgentId, RoleId)`；共同租户约束策略与角色 | 枚举受限 Agent 允许的角色 |
+
+迁移 `AddAgentRoleAccess` 建立角色和权限表，`AddRoleAccessAdministrator` 建立管理员表，`AddSsoUserInvitations` 建立预分配表并为 `sso_user_roles` 增加可空的 `Email` 列。用户登记、首次管理员写入和预分配生效使用同一个事务，按租户主键处理并发。预分配生效时先按读到的角色条件删除预分配行，再把角色写到尚无角色的用户记录，因此管理员直接设置的角色优先，管理员同时修改预分配时也不会写入过期的角色。应用迁移后，再升级 Engine 和 Router，最后更新 Chat 并配置受限 Agent。角色策略保存按修订号并发校验，变更访问模式与角色名单在同一事务落库。若要退回旧版本，先保留表及其数据，旧 Engine 会忽略这些角色规则和预分配；`AddSsoUserInvitations` 的 Down 会删除预分配表和邮箱列，执行前先导出需要保留的预分配。管理员操作与匹配规则见 [SSO 用户角色与 Agent 可见性](../../modules/security.md#平台用户角色与-agent-可见性)。
+
 ## 种子数据
 
 `20260916022059_SeedDefaultAgents` 为 `development` 租户种子两个 `Published` 初始 Agent（Version 1、空能力配置），让未配置任何 Agent 的全新部署开箱即可路由与意图识别：
@@ -51,6 +64,18 @@ Agent 与 LLM 配置以 PostgreSQL 为事实源，共用 `OpenAgentDbContext`，
 
 ## Runtime 与本机持久化补充
 
-`runtime_configurations` 使用 `(TenantId, RuntimeId)` 复合主键及 `DefinitionJson jsonb`，保存 Runtime 名称、Provider 和 TurnTimeoutSeconds；资源绑定不在该记录中。`mcp_configurations` 使用 `(TenantId, Name)` 和 `DefinitionJson jsonb` 保存原有 MCP 定义。`Name` 由保存入口按[名称规则](../../integrations/mcp-server.md#名称规则)校验，库层没有对应约束，规则生效前的名称保持原样。运行时读取始终按当前认证租户过滤。
+`runtime_configurations` 使用 `(TenantId, RuntimeId)` 复合主键及 `DefinitionJson jsonb`，保存 Runtime 名称、Provider 和 TurnTimeoutSeconds；资源绑定不在该记录中。`mcp_configurations` 使用 `(TenantId, Name)` 和 `DefinitionJson jsonb` 保存 MCP 定义，含 Agent 归属 `AgentIds` 与 `IsClassified`。`Name` 由保存入口按[名称规则](../../integrations/mcp-server.md#名称规则)校验，库层没有对应约束，规则生效前的名称保持原样。运行时读取始终按当前认证租户过滤。
 
-`agent_configurations.OpenCodeJson jsonb NOT NULL DEFAULT '{}'` 持久化原有 Agent 内嵌模型连接，其中 API Key 由配置服务加密、读取时解密、管理端响应脱敏；原有 MCP/Skill 列和绑定不变。迁移为 `AddRuntimeProfilesAndDurableLocalConfiguration`。迁移历史表固定为 `public.__EFMigrationsHistory`。
+`agent_configurations.OpenCodeJson jsonb NOT NULL DEFAULT '{}'` 持久化 Agent 的 OpenCode 运行配置：原有内嵌模型连接的 API Key 由配置服务加密、读取时解密、管理端响应脱敏；`DefaultLlmProfileId` 是 Agent 的默认模型连接，引用 `llm_configurations` 的 `ProfileId`，保存时校验其存在，留空写 `null`。原有 MCP/Skill 列保留。
+
+### Agent 默认模型与资源归属
+
+两项都落在既有 jsonb 列里，没有新增迁移。
+
+| 字段 | 位置 | 含义 |
+|---|---|---|
+| `DefaultLlmProfileId` | `agent_configurations.OpenCodeJson`，可空 | 聊天切到该 Agent 时默认使用的模型连接；不存在时运行时回落到内嵌模型 |
+| `AgentIds`、`IsClassified` | `mcp_configurations.DefinitionJson` 与 Skill 目录定义，均可空 | MCP server / Skill 的 Agent 归属：空数组通用，非空专属，`null` 且未归类时沿用旧绑定 |
+| `enabledServerIds`、`enabledSkills` | `agent_configurations.McpJson` / `SkillsJson` | 引入归属前的 Agent 绑定列表，保留不清理，供未归类条目继续生效；设置页原样回传 |
+
+四种取值的运行时语义见[资源归属](../../modules/capabilities.md#资源归属mcp--skill)。旧记录的 `AgentIds` 与 `IsClassified` 都是 `null`，升级后优先沿用旧绑定，无绑定则通用。迁移为 `AddRuntimeProfilesAndDurableLocalConfiguration`。迁移历史表固定为 `public.__EFMigrationsHistory`。

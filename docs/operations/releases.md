@@ -3,7 +3,8 @@
 ## 分支规则
 
 - `main` 是发布分支，受保护：只能通过 PR 合并，禁止直接推送、强推和删除，对管理员同样生效。
-- 合入 `main` 前 CI 的两项检查（`Backend build and test`、`Frontend build and test`）必须通过，且分支要与 `main` 保持最新。拆分后的前端检查验证平台实际引用的 Chat 镜像，前端源码测试在 OpenAgent.Chat 仓库执行。
+- 本仓 CI 分别执行 .NET 构建与测试、部署脚本及 Compose 配置校验。部署校验只解析本仓配置，不下载 Chat 源码或镜像。Chat 的构建、测试、镜像验证与发布由 OpenAgent.Chat 仓库负责。
+- 合入 `main` 前分支须保持最新并通过两项必需检查。部署校验通常显示为 `Deployment configuration`，面向 `main` 时沿用分支保护要求的名称 `Frontend build and test`。
 - `main` 上的 PR 目前不要求审批，作者可以自己合并；未解决的评论会阻止合并。
 - `dev` 是日常集成分支，不受保护：可以直接推送，PR 也不必等 CI 通过就能合并。CI 仍会在 PR 和推送时运行，结果仅供参考。
 
@@ -48,15 +49,24 @@ git push origin v0.1.0-rc.1
 
 | 标签 | 正式版 | 预发布版 |
 |---|---|---|
-| `ghcr.io/philfanzhou/openagent-engine:<版本号>-oc<OpenCode 版本>` | 有 | 有 |
+| `ghcr.io/philfanzhou/openagent-engine:<版本号>` | 有 | 有 |
 | `ghcr.io/philfanzhou/openagent-router:<版本号>` | 有 | 有 |
-| Engine 和 Router 的 `latest` | 更新 | 不更新 |
+| Engine、Router 和 Chat 各自的 `latest` | 对应仓库发布正式版时更新 | 不更新 |
 
 ## 部署指定版本
 
-部署包里的 `RELEASE.md` 列出了后端版本标签和与之配套的 Chat 镜像，Chat 版本取自 `deploy/openagent/chat-image`。把三个发布镜像拉取或导入后 retag 为固定本地名称
-（`openagent-engine:latest` 等），再按[部署指南](deployment.md)操作。
-回滚就是换成旧版本的镜像标签和部署包，重新部署一次。
+Chat 与后端分别发布。在线更新见[更新正式版](deployment.md#更新正式版)。离线部署和 RC 联调时，先将所选镜像在本地标记为主 Compose 使用的完整 GHCR 名称和 `latest` 标签。部署包不锁定 Chat 版本，回滚前请保留各镜像摘要。
+
+在已经部署的主机上，以下示例仅切换 Chat，假定当前目录是部署包根目录。按实际版本替换示例标签。
+
+```bash
+sha256sum -c openagent-chat.tar.gz.sha256
+docker load -i openagent-chat.tar.gz
+docker tag openagent-chat:1.2.3-rc.1 ghcr.io/philfanzhou/openagent.chat:latest
+scripts/deploy.sh app
+```
+
+旧归档只包含提交号标签，使用 `docker load` 输出的完整镜像名作为 `docker tag` 的来源。若同时更换 Router 或 Engine，也要先为它们设置对应的本地标签。部署脚本执行 `up --no-build --pull never`，镜像变化时重建容器。单独执行 `restart` 无法应用新镜像。导入后不要运行 `scripts/build-images.sh`，否则它会重新构建后端并覆盖本地后端标签。回滚时重新标记旧镜像后再次部署。
 
 ## 与 OpenAgent.Audit 配套发版
 

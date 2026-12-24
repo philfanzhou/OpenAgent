@@ -317,6 +317,8 @@ public sealed class ConversationRecoveryEndpointTests
             RecoveryHost? host = null;
             query.Setup(value => value.GetRecordAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
                 .ReturnsAsync(() => host!.Record);
+            query.Setup(value => value.GetHeaderAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(() => ConversationHeader.FromRecord(host!.Record));
             query.Setup(value => value.SoftDeleteAsync("tenant-1", "conversation-1", It.IsAny<CancellationToken>()))
                 .ReturnsAsync(true);
             builder.Services.AddSingleton(query.Object);

@@ -84,6 +84,9 @@ public sealed class RuntimeAgentExecutor
     public IAsyncEnumerable<AgentStreamEvent> ExecuteStreamingAsync(AgentRequest request, IAgentUserContext user, CancellationToken cancellationToken) =>
         ExecuteEventsAsync(request, user, "stream", cancellationToken);
 
+    // Agent-bound service and delegated requests retain identity tags only.
+    private static bool CanAuditContent(IAgentUserContext user) => !user.Claims.ContainsKey("oa.agent");
+
     private async Task PublishAuditAttachmentsAsync(
         AgentRequest request,
         TurnContext turn,
@@ -130,19 +133,15 @@ public sealed class RuntimeAgentExecutor
         {
             _auditWarning.ReportMissingIdentity();
         }
-        // 用户输入立即上标签：即使轮次中途失败，审计台也能看到用户问了什么。
-        if (!user.Claims.ContainsKey("oa.agent")) AuditActivityEnrichment.PublishContent(request.Query, null);
-        // 附件同样立即发布（尽力而为）：审计网关加密转存后删除 base64 标签，
-        // 会话详情里才能看到用户传了什么文件。失败绝不影响对话本身。
-        if (!user.Claims.ContainsKey("oa.agent"))
-            await PublishAuditAttachmentsAsync(request, turn, cancellationToken).ConfigureAwait(false);
+        if (CanAuditContent(user)) AuditActivityEnrichment.PublishContent(request.Query, null);
         AgentRuntimeProfile profile = await _profiles.ResolveAsync(agentId, request.LlmProfileId ?? string.Empty, user, cancellationToken).ConfigureAwait(false);
         if (!string.IsNullOrWhiteSpace(request.RuntimeId))
         {
-            RuntimeProfile? runtime = _runtimes is null ? null
-                : await _runtimes.GetAsync(turn.TenantId, request.RuntimeId, cancellationToken).ConfigureAwait(false);
             IReadOnlyList<RuntimeProfile> configured = _configuredRuntimes?.ListForTenant(turn.TenantId) ?? [];
-            runtime ??= configured.FirstOrDefault(item => item.Id == request.RuntimeId);
+            RuntimeProfile? runtime = request.RuntimeId == RuntimeProfile.OpenCodeId
+                ? RuntimeProfile.OpenCode() : configured.FirstOrDefault(item => item.Id == request.RuntimeId);
+            if (runtime == null && !RuntimeProfile.IsBuiltIn(request.RuntimeId) && _runtimes != null)
+                runtime = await _runtimes.GetAsync(turn.TenantId, request.RuntimeId, cancellationToken).ConfigureAwait(false);
             if (runtime is null || runtime.TurnTimeoutSeconds is < 1 or > 86400
                 || (runtime.Provider != "OpenCode" && !configured.Any(item => item.Provider == runtime.Provider)))
             {
@@ -155,7 +154,7 @@ public sealed class RuntimeAgentExecutor
             throw new AgentException(AgentErrorCode.InvalidRequest, "The selected runtime provider is unavailable.");
         }
         // 准入在 Agent、模型与 Runtime 校验之后：被拒绝的请求不占用历史、会话锁和工具准备资源。
-        using AdmissionTicket ticket = _admission.Enter(turn.TenantId, cancellationToken);
+        using AdmissionTicket ticket = _admission.Enter(turn.TenantId, cancellationToken, turn.UserId);
         if (ticket.WasQueued)
         {
             yield return new AgentStreamEvent { Type = AgentStreamEventType.ExecutionStatus, Status = "queued" };
@@ -165,11 +164,11 @@ public sealed class RuntimeAgentExecutor
         using CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(Math.Min(_limits.ExecutionTimeoutSeconds,
             profile.Runtime?.TurnTimeoutSeconds ?? _limits.ExecutionTimeoutSeconds)));
-        using IConversationTurnWriter? writer = await _preparation.BeginTurnAsync(turn, request.Query, deadline.Token).ConfigureAwait(false);
+        using IConversationTurnWriter? writer = await _preparation.BeginTurnAsync(turn, request.TurnId, request.Query, deadline.Token).ConfigureAwait(false);
         yield return new AgentStreamEvent
         {
             Type = AgentStreamEventType.ExecutionStatus, Status = "started",
-            QueueMilliseconds = (long)Stopwatch.GetElapsedTime(ticket.EnqueuedAt, ticket.StartedAt).TotalMilliseconds
+            QueueMilliseconds = RecordQueueTime(ticket, writer)
         };
         Exception Normalize(Exception error) => error is OperationCanceledException && deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested
             ? new AgentException(AgentErrorCode.RuntimeExecutionTimeout, "Runtime execution exceeded its time limit.") : error;
@@ -185,13 +184,25 @@ public sealed class RuntimeAgentExecutor
             catch (Exception error)
             {
                 Exception failure = Normalize(error);
-                writer?.Finish(failure is OperationCanceledException ? "cancelled" : "failed");
+                if (failure is OperationCanceledException) writer?.Finish("cancelled");
+                else writer?.Fail((failure as AgentException)?.ErrorCode.ToString() ?? nameof(AgentErrorCode.InternalError));
                 if (!ReferenceEquals(error, failure)) throw failure;
                 throw;
             }
             if (!available) break;
-            yield return admitted.Current;
+            AgentStreamEvent item = admitted.Current;
+            TurnStep? step = item.Type is AgentStreamEventType.ToolCall or AgentStreamEventType.ToolResult
+                or AgentStreamEventType.ApprovalRequested or AgentStreamEventType.ApprovalResolved or AgentStreamEventType.PlanUpdated
+                ? writer?.Observe(item) : null;
+            yield return step == null ? item : item with { Step = step };
         }
+    }
+
+    private static long RecordQueueTime(AdmissionTicket ticket, IConversationTurnWriter? writer)
+    {
+        long elapsed = (long)Stopwatch.GetElapsedTime(ticket.EnqueuedAt, ticket.StartedAt).TotalMilliseconds;
+        writer?.Observe(new() { Type = AgentStreamEventType.ExecutionStatus, QueueMilliseconds = elapsed });
+        return elapsed;
     }
 
     private async IAsyncEnumerable<AgentStreamEvent> ExecuteAdmittedAsync(
@@ -201,6 +212,11 @@ public sealed class RuntimeAgentExecutor
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        // 审计正文占用当前轮次的名额和超时预算。仅传播上下文时无需读取文件。
+        if (request.FileIds.Count > 0 && Activity.Current?.IsAllDataRequested == true && CanAuditContent(user))
+        {
+            await PublishAuditAttachmentsAsync(request, turn, cancellationToken).ConfigureAwait(false);
+        }
         StringBuilder responseText = new();
         AgentRequest resolved = new()
         {
@@ -221,6 +237,7 @@ public sealed class RuntimeAgentExecutor
         await using RuntimePreparationScope scope = await _preparation.CreateAsync(
             profile, turn, user, request.Query, attachments.Files, normalizeFailure, writer, cancellationToken,
             request.ScopeId == null ? null : request.ExternalContext).ConfigureAwait(false);
+        scope.LlmProfileId = request.LlmProfileId ?? string.Empty;
         // 驱动事件与平台侧审批事件（scope.TurnEvents）合并：工具挂起等待审批时
         // 驱动流暂停，approval_request/resolved 仍需及时进入 SSE 流。
         IAsyncEnumerator<AgentStreamEvent> events = TurnEventMerge.MergeAsync(
@@ -287,7 +304,7 @@ public sealed class RuntimeAgentExecutor
             }
             // done/usage 只能在保存成功后发送，客户端收到终态即可安全刷新会话。
             // 收尾时把完整问答写上 Activity：审计台由此展示对话内容（网关先掩码再转发）。
-            if (!user.Claims.ContainsKey("oa.agent"))
+            if (CanAuditContent(user))
                 AuditActivityEnrichment.PublishContent(request.Query, responseText.ToString());
             yield return terminal ?? new AgentStreamEvent
             {

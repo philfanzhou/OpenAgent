@@ -1,64 +1,67 @@
 # 部署指南
 
-本指南基于 `dev`：Engine（.NET 10 + OpenCode ACP）、Router、Chat；没有独立 Runner。
+应用栈由 Engine（.NET 10 + OpenCode ACP）、Router 和服务端 Chat 组成。
 基础设施配置与 Realm 保持不变。以下命令在 Linux、macOS 或 WSL 的仓库根目录执行，要求 Docker Compose >= 2.20。
 
 ## 配置与启动
 
-```bash
-scripts/deploy.sh init
-# 填写 deploy/openagent/ 的共享/专用 .env，以及 deploy/nginx/.env。
-scripts/build-images.sh
-scripts/deploy.sh check
-scripts/deploy.sh
-```
+### 直接使用 Docker Compose
 
-`init` 只将缺失的 `.env.example` 复制为 `.env`（0600），不覆盖已有文件。
-数据库连接串、S3 API 地址和凭据直接填入 Engine 文件；入口主机和端口直接填入 Nginx 文件。
-可选项全部注释并说明用途。默认保留当前 dev Compose 的 Production + JwtBearer / Keycloak 选择；
-共享文件中的公开 Issuer、内部 HTTPS discovery、Audience 和 ClientId 必须匹配现有 IdP。
-应用 appsettings 自身默认 Basic，与部署选择不同；如改用 Basic，须同时设置共享文件中的模式和密码。
+先准备基础设施、证书及下表中的环境文件。首次部署将各目录的 `.env.example` 复制为同目录的 `.env`，限制为仅当前用户可读写。保留已有环境文件。
 
-先准备已有基础设施和有效证书，再运行部署。脚本只使用本地镜像，不自动 build / pull。
-默认先部署 Nginx 并由其创建网络，再启动业务并等待健康检查，也可分开执行：
+- 在 `deploy/openagent/.env` 统一填写 Redis 和认证配置。Engine、Router 和 Chat 共用认证模式、公开 Issuer、客户端 ID 和[出站 TLS 证书校验开关](environment-variables.md#512-其他)。仅在容器需要独立发现地址时填写 `Authentication__MetadataAddress`。
+- 在 `engine/.env` 填写数据库及对象存储凭据，在 `chat/.env` 填写浏览器使用的 HTTPS 源。详见[服务端 Chat](#服务端-chat)。
+- 在 `deploy/nginx/.env` 核对主机、端口和证书目录。首次部署先启动 Nginx，让它创建 `openagent` 网络。
 
 ```bash
-scripts/deploy.sh nginx  # 不要求数据库/S3凭据或业务镜像，可先启动入口
-scripts/deploy.sh app    # 业务就绪后加入 Nginx 网络
+docker compose -f deploy/nginx/docker-compose.yml up -d --wait
 ```
 
-`check` 校验环境文件格式/路径、证书存在、Compose 结构及网络归属，不启动服务。
-它不验证数据库、S3 或 IdP 的真实连接与凭据；这些由服务启动和健康检查验证。
-Nginx 失败时不启动业务；业务失败时保留入口。脚本不会操作 infrastructure。
-维护页与维护开关尚未实现，本次提供独立入口生命周期。
+### 更新正式版
+
+OpenAgent 和 OpenAgent.Chat 分别发布正式版。确认三个 GHCR 镜像均有兼容的 `latest` 标签后，在仓库或部署包根目录运行以下命令。首次启动应用和后续升级使用同一条命令。
+
+```bash
+docker compose -f deploy/openagent/docker-compose.yml up -d --pull always --wait
+```
+
+这条命令拉取 Engine、Router 和 Chat 的正式镜像并更新业务容器，保留已有环境文件、网络、数据卷和独立 Nginx。发布标签本身不会重启服务器上的容器。升级前核对版本兼容性并备份数据库，默认启动时执行迁移。若版本要求修改配置或入口，先按对应发布说明处理。预览版不会更新 `latest`。
+
+### 离线部署或指定配套版本
+
+在线与离线使用相同的镜像名。部署脚本用 `--pull never` 只启动本地已有的镜像。若尚未发布正式版，先将指定版本的镜像在本地标记为主 Compose 中的完整 GHCR 名称和 `latest` 标签。需要从源码构建时见[镜像构建与 OpenCode](#镜像构建与-opencode)。
+
+```bash
+scripts/deploy.sh init   # 只补齐缺失的 .env，权限 0600
+scripts/deploy.sh check  # 检查结构、证书和网络归属
+scripts/deploy.sh all    # 先入口后应用，也可分别执行 nginx 或 app
+```
+
+`check` 不启动服务，数据库、S3 和 IdP 的连接与凭据还需通过实际读写和登录验证。业务升级期间可启用下文的前端维护页。在线更新时使用上面的 Compose 命令重新拉取正式镜像。
 
 ## 固定名称与环境文件
 
 项目固定为 `openagent-nginx` / `openagent-app`；Nginx 管理 `openagent` 网络，应用以 external 方式加入。
-Engine/Router 另加入既有 `openagent-infrastructure` 网络。项目、网络和镜像名称不接受环境变量覆盖。
-The application images are `openagent-engine:latest`, `openagent-router:latest` and `openagent-chat:latest`.
-Nginx uses the 1.31.10 Alpine 3.24 index pinned in [Compose](../../deploy/nginx/docker-compose.yml).
-After configuring the environment, preload it with `docker compose -f deploy/nginx/docker-compose.yml pull nginx` on a connected host.
-For offline deployment, verify that `docker image inspect` resolves the complete pinned reference on the target before running the deployment script with its offline pull policy.
-
-For a standalone gateway serving static Chat files, use [Dockerfile.static-chat](../../deploy/nginx/Dockerfile.static-chat) with a separate build directory containing only `html/` copied from the approved static Chat bundle. Run `docker build -f deploy/nginx/Dockerfile.static-chat -t "$NEW_IMAGE" "$BUILD_DIR"` from the repository root. Keep the existing site configuration and TLS material mounted at runtime. The standard proxy stack and .NET Chat image do not need this packaging step.
-
-Check the asset hashes, `nginx -v`, `nginx -t`, TLS endpoints and protected routes before and after switching. Update the standalone deployment generator and its rendered Compose image together. To roll back, restore both references and recreate only the gateway using the retained image.
+Engine/Router 另加入既有 `openagent-infrastructure` 网络。项目和网络名称固定。
+业务镜像使用 `ghcr.io/philfanzhou/` 下的 `openagent-engine:latest`、`openagent-router:latest` 和 `openagent.chat:latest`。
+Nginx 镜像摘要由 [Compose](../../deploy/nginx/docker-compose.yml) 锁定。准备好环境文件后，在联网主机执行
+`docker compose -f deploy/nginx/docker-compose.yml pull nginx`。离线部署前，用 `docker image inspect` 确认目标主机可解析完整镜像引用。
 
 | 示例文件（以 deploy/ 为根） | 对应 .env 的用途 |
 |---|---|
 | [openagent/.env.example](../../deploy/openagent/.env.example) | Engine / Router 共用环境、Redis、认证、遥测 |
 | [openagent/engine/.env.example](../../deploy/openagent/engine/.env.example) | 数据库、对象存储、心跳、Node/OpenCode TLS |
 | [openagent/router/.env.example](../../deploy/openagent/router/.env.example) | Engine 地址、意图识别超时和 Intern-Decision 密钥 |
+| [openagent/chat/.env.example](../../deploy/openagent/chat/.env.example) | Chat 公开地址 |
 | [nginx/.env.example](../../deploy/nginx/.env.example) | 入口主机、端口、模板变量、证书目录与维护模式目录 |
 
-文件位置固定；Engine/Router 先读共享文件，再读专用文件，同名项以后者为准。
-应用的三个文件直接填写 .NET 原生 `__` 配置，由 Compose `env_file` 加载；不再有顶层 `deploy/.env` 或 S3/数据库别名转译。
-应用 Compose 显式使用 `deploy/openagent/.env` 作为 CLI 环境文件，避免隐式读取工作目录中的其他 `.env`。
-Nginx 的 `.env` 同时供其 Compose `--env-file`（端口、挂载）与容器 `env_file`（模板）使用，部署脚本仅读它做证书预检。
+Engine 和 Router 先加载共享 `.env` 的全部变量，再加载各自的专用文件，同名项以专用文件为准。
+升级前先迁移旧版 Chat 客户端 ID，清理共享文件中遗留的 `OPENAGENT_CHAT_*`，将各服务的私有凭据移到对应子目录。
+直接运行 Compose 时，避免在工作目录或 Shell 中设置同名变量。若根目录另有 `.env`，可进入 `deploy/openagent` 运行 `docker compose up -d --pull always --wait`。
+Nginx 的 `.env` 同时供 Compose 配置端口、挂载和容器模板使用。
 端口变量只控制宿主机发布端口；Nginx 容器内固定监听 Chat `8081`、Router `8082`、Engine `8083`，修改外部端口无需改模板。
 原生服务值可包含连接串分号；含 `$`、`#` 的值用单引号包裹，不要用 shell source 应用文件。
-修改运行配置后重新部署即可生效。共享认证与遥测字段仅注入 Engine/Router，数据库与 S3 密钥只注入 Engine。
+修改运行配置后重新部署即可生效。数据库与 S3 密钥只注入 Engine。Chat 从共享文件只接收认证模式、公开签发方和客户端 ID。请勿在 Engine 或 Router 专用文件中覆盖这三项。
 
 ### 监听地址与容器地址
 
@@ -75,27 +78,30 @@ Nginx Compose 仅直接引用入口文件中的字段；默认值集中在其 .e
 ## 镜像构建与 OpenCode
 
 ```bash
-scripts/build-images.sh               # 构建 Engine、Router，并拉取锁定的 Chat 镜像
+scripts/build-images.sh               # 构建 Engine、Router，复用本地 Chat 镜像，缺失时拉取
 scripts/build-images.sh ./dist/images # 额外导出一个 openagent-images.tar
 ```
 
 Engine 的 OpenCode 版本从 `Backend/opencode.version` 读取并经 `OPENCODE_VERSION` 构建参数传入，
 保留平台版本 label。升级版本先修改锁文件，并运行 Engine Dockerfile 的 `runtime-tests` 真实进程门禁。
 从 1.x 升到 2.x 前，在停写后备份 `OpenCode:SessionStateRoot`。使用同一状态卷的 Engine 应统一 OpenCode 大版本。2.x 可迁移旧版原生数据库，回退时使用升级前备份的原生状态。运行时检测到检查点由更高的大版本写入、平台检查点已推进或原生恢复被拒绝时，会回放平台历史重建会话。
-Chat 源码位于 [OpenAgent.Chat](https://github.com/philfanzhou/OpenAgent.Chat)。`deploy/openagent/chat-image` 锁定经过验证的镜像摘要，镜像不携带部署地址：在登录页连接设置中填写实际 Router/Engine 地址。
 
-### 可选的服务端 Chat
+### 服务端 Chat
 
-默认部署和 preview 继续使用原来的静态镜像。独立部署可按以下步骤启用服务端会话。
+主 Compose 直接启动 [OpenAgent.Chat](https://github.com/philfanzhou/OpenAgent.Chat)。在线部署、离线构建和预览统一使用 `ghcr.io/philfanzhou/openagent.chat:latest`（Linux amd64），ARM 主机需要 amd64 模拟支持。Nginx 固定转发至 `chat:8080`，Chat 通过 `http://router:5001` 访问 Router。浏览器只访问 Chat，凭据由服务端会话持有。
 
-1. 服务端 Chat 的已验证镜像钉在 deploy/openagent/chat-server-image，scripts/build-images.sh 会一并预载（并随离线包导出）。未设置 OPENAGENT_CHAT_SERVER_IMAGE 时部署脚本直接使用该钉住值；需要跟踪其它 Chat 构建时，在 deploy/openagent/.env 设置 OPENAGENT_CHAT_SERVER_IMAGE 覆盖。部署脚本本身不拉取镜像。
-2. 复制 deploy/openagent/chat/.env.example 为同目录 .env，填写浏览器使用的 HTTPS 根地址。Chat 只接收专用配置和 Router 的认证模式、签发方。Basic 无需 OIDC 设置。JwtBearer 还需在提供方登记 /auth/callback 和退出返回地址 /，填写客户端 ID。机密客户端的密钥仅保存在 Chat 专用文件中。
-3. 运行 scripts/deploy.sh check 和 scripts/deploy.sh all。脚本检测到专用文件时加载 chat-server.compose.yml，并将 Nginx 内部上游从 80 切到 8080。对外端口不变。检查 /health/live 和工作台登录。回滚时移走专用文件并重新执行 all。
+1. 在 `deploy/openagent/chat/.env` 填写 `OPENAGENT_CHAT_PUBLIC_ORIGIN`，例如 `https://chat.example.com:8081`。包含对外非默认端口，不含路径。修改入口后同步更新此值。
+2. Basic 模式无需 OIDC 配置。JwtBearer 模式下，浏览器和 Chat 容器均需能访问并信任共享配置中的公开 Issuer。在共享文件的 `Authentication__ClientId` 填写已注册的客户端 ID，按公开源登记登录回调 `/auth/callback` 和退出回调 `/`。以上例为准，SSO 客户端的退出回调地址（`post_logout_redirect_uri`）应填写 `https://chat.example.com:8081/`，保留非默认端口和末尾斜杠。
+3. 从旧版本升级时，将旧 `OPENAGENT_CHAT_OIDC_CLIENT_ID` 的值迁到共享 `Authentication__ClientId`，确认三个服务使用同一客户端 ID。将 Chat 公开地址移至 `chat/.env`，清理共享文件中遗留的 `OPENAGENT_CHAT_*`。同步更新 Nginx 与应用，入口须指向 `chat:8080`。验证 Chat 的 `/health/live` 和实际登录。回滚需恢复配套的旧部署包和镜像。
 
-Keycloak 使用在线会话即可。若提供方要求显式申请刷新权限，按其客户端设置配置 OPENAGENT_CHAT_OIDC_SCOPES。Chat 不会添加离线权限。自动登录默认关闭。会话存于单个 Chat 进程，重启后需要重新建立会话。
+Chat 会话存于单个进程，重启后需要重新建立会话。
 
-Windows 在 WSL 中执行同一套 Bash 脚本，不再维护重复 PowerShell 实现或跨宿主 Docker 模式分支。
-发布仓库中的镜像须先拉取/导入并 retag 为上述固定本地名称；入口镜像也需提前准备。版本规则与发版步骤见[版本与发布](releases.md)。
+主 Compose 和预览固定开启 OIDC 静默登录，标准部署的 `chat/.env` 只需填写公开地址。首次打开且没有 Chat 会话时，浏览器向企业 SSO 发起一次 `prompt=none` 请求。企业会话有效且无需交互时直接进入工作台。若需要输入密码、验证码或授权，返回 Chat 登录页，用户点击企业登录后再跳转。主动退出后暂停自动登录。Basic 模式不受影响。
+
+升级后，旧 `chat/.env` 中的自动登录开关不再生效，可删除。
+
+本地并行预览使用 `deploy/openagent/.env.preview`，沿用相同的认证键名，公开来源按端口生成。详见[本地预览](local-preview.md#并行预览实例)。
+版本规则与发版步骤见[版本与发布](releases.md)。
 
 ### 启用 OpenCode 文件交换
 
@@ -141,7 +147,7 @@ Engine 的 `engine-data-protection` 卷继续挂载到 `/home/app/.aspnet/DataPr
 原 `OPENAGENT_OTLP_TRACES_ENDPOINT` / `HEADERS` 对应共享文件中的 OTEL 通用出口；也可显式采用 traces 专用变量，
 使审计掩码网关仅接收 traces。旧 Basic 密码迁到 `Authentication__BasicPassword`，Intern-Decision 密钥迁到 Router 文件。
 原 dev 的 `NODE_TLS_REJECT_UNAUTHORIZED=0` 改为可选项；依赖自签名回源时需按 Engine 示例显式取消注释，或配置附加 CA。
-生产 OIDC metadata 保持 HTTPS；公开 Issuer 与内部 discovery 地址按实际部署分别配置。
+生产 OIDC metadata 保持 HTTPS；默认使用公开 Issuer 发现元数据，可单独指定内部 discovery 地址。
 
 ## 基础设施与排障
 
@@ -157,5 +163,7 @@ Nginx 的 Engine 公共端口将 `/api/v1/agent/chat` 及其子路径交给 Rout
 
 抓取应用 `openagent_trace_export_failures_total` 和 Collector 内网 `8888` 的队列容量、占用和发送失败指标。队列上限为 10000 个请求。演练时在网关离线期间生成带工具调用的轮次，重启 Collector，再恢复网关并核对积压记录。回退时将应用 traces 专用端点和授权头恢复到原网关，保留 Collector 队列目录，待核对积压状态后再停用 Collector。
 MinIO 镜像源按原基础设施 Compose 中的说明配置；应用启动会执行待应用的 EF 迁移。
+MinIO 启用 TLS 后健康检查与 `minio-init` 建桶仍然可用，TLS 回退不校验证书；容器日志已限制大小。
+健康检查命令必须自带超时且总耗时要短于 Docker 的 `timeout`：被超时强杀的 exec 在部分 Docker 版本下会残留 `/run/containerd` 下的文件并耗尽 `/run` 的 inode，表现为全机健康检查失败、容器无法重建（上游 [moby/moby#48908](https://github.com/moby/moby/issues/48908) 未修复）。出现该症状时先用 `df -i /run` 和 `/run/containerd` 下的文件数确认。
 完整变量与默认值见 [环境变量指南](environment-variables.md)，认证见 [Keycloak](../integrations/keycloak.md)，
 遥测见 [可观测性](../overview/Observability.md)，OpenCode 的原生工具与版本验证见 [运行时](../integrations/opencode-runtime.md)。

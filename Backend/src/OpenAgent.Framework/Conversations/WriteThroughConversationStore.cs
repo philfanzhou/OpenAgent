@@ -15,35 +15,18 @@ internal sealed class WriteThroughConversationStore(
     ICurrentUserContext currentUser,
     ILogger<WriteThroughConversationStore> logger) : IConversationStore
 {
-    public async Task<IReadOnlyList<ConversationMessage>> GetMessagesAsync(
-        string tenantId, string conversationId, int maxMessages, CancellationToken cancellationToken = default)
-    {
-        ConversationRecord? cached = await TryGetCachedAsync(tenantId, conversationId, cancellationToken).ConfigureAwait(false);
-        if (cached != null)
-        {
-            return cached.Messages.TakeLast(maxMessages).ToArray();
-        }
+    // A bounded read must not deserialize or populate the full history.
+    public Task<IReadOnlyList<ConversationMessage>> GetMessagesAsync(
+        string tenantId, string conversationId, int maxMessages, CancellationToken cancellationToken = default) =>
+        durable.GetMessagesAsync(tenantId, conversationId, maxMessages, cancellationToken);
 
-        IReadOnlyList<ConversationMessage> messages = await durable.GetMessagesAsync(
-            tenantId, conversationId, maxMessages, cancellationToken).ConfigureAwait(false);
-        await WarmAsync(tenantId, conversationId, cancellationToken).ConfigureAwait(false);
-        return messages;
-    }
+    public Task<IReadOnlyList<ConversationMessage>> GetMessagesPagedAsync(
+        string tenantId, string conversationId, int skip, int take, CancellationToken cancellationToken = default) =>
+        durable.GetMessagesPagedAsync(tenantId, conversationId, skip, take, cancellationToken);
 
-    public async Task<IReadOnlyList<ConversationMessage>> GetMessagesPagedAsync(
-        string tenantId, string conversationId, int skip, int take, CancellationToken cancellationToken = default)
-    {
-        ConversationRecord? cached = await TryGetCachedAsync(tenantId, conversationId, cancellationToken).ConfigureAwait(false);
-        if (cached != null)
-        {
-            return cached.Messages.Skip(Math.Max(0, skip)).Take(take).ToArray();
-        }
-
-        IReadOnlyList<ConversationMessage> messages = await durable.GetMessagesPagedAsync(
-            tenantId, conversationId, skip, take, cancellationToken).ConfigureAwait(false);
-        await WarmAsync(tenantId, conversationId, cancellationToken).ConfigureAwait(false);
-        return messages;
-    }
+    public Task<ConversationHeader?> GetHeaderAsync(
+        string tenantId, string conversationId, CancellationToken cancellationToken = default) =>
+        durable.GetHeaderAsync(tenantId, conversationId, cancellationToken);
 
     // Pre-admission routing must not deserialize a cached full conversation or warm history.
     public Task<ConversationMetadata?> GetMetadataAsync(
@@ -85,7 +68,9 @@ internal sealed class WriteThroughConversationStore(
             tenantId, conversationId, expectedVersion, messages, cancellationToken).ConfigureAwait(false);
         if (result.Success)
         {
-            await WarmAsync(tenantId, conversationId, cancellationToken).ConfigureAwait(false);
+            // The session still has to verify its lease before committing the terminal
+            // status. Drop the old copy now, even when that second write never happens.
+            await TryInvalidateAsync(tenantId, conversationId).ConfigureAwait(false);
         }
         return result;
     }
@@ -98,7 +83,18 @@ internal sealed class WriteThroughConversationStore(
             tenantId, conversationId, status, expectedVersion, cancellationToken).ConfigureAwait(false);
         if (updated)
         {
-            await WarmAsync(tenantId, conversationId, cancellationToken).ConfigureAwait(false);
+            await TryRefreshAsync(tenantId, conversationId, cancellationToken).ConfigureAwait(false);
+        }
+        return updated;
+    }
+
+    public async Task<bool> UpdateTitleAsync(
+        string tenantId, string conversationId, string title, CancellationToken cancellationToken = default)
+    {
+        bool updated = await durable.UpdateTitleAsync(tenantId, conversationId, title, cancellationToken).ConfigureAwait(false);
+        if (updated)
+        {
+            await TryRefreshAsync(tenantId, conversationId, cancellationToken).ConfigureAwait(false);
         }
         return updated;
     }
@@ -117,14 +113,7 @@ internal sealed class WriteThroughConversationStore(
         bool deleted = await durable.SoftDeleteAsync(tenantId, conversationId, cancellationToken).ConfigureAwait(false);
         if (deleted)
         {
-            try
-            {
-                await cache.RemoveAsync(tenantId, conversationId, cancellationToken).ConfigureAwait(false);
-            }
-            catch (Exception exception)
-            {
-                logger.LogWarning(exception, "Conversation cache invalidation failed for {ConversationId}", conversationId);
-            }
+            await TryInvalidateAsync(tenantId, conversationId).ConfigureAwait(false);
         }
         return deleted;
     }
@@ -139,17 +128,41 @@ internal sealed class WriteThroughConversationStore(
             tenantId, conversationId, summary, cancellationToken).ConfigureAwait(false);
         if (recorded)
         {
-            await WarmAsync(tenantId, conversationId, cancellationToken).ConfigureAwait(false);
+            await TryRefreshAsync(tenantId, conversationId, cancellationToken).ConfigureAwait(false);
         }
         return recorded;
     }
 
-    private async Task WarmAsync(string tenantId, string conversationId, CancellationToken cancellationToken)
+    private async Task TryRefreshAsync(string tenantId, string conversationId, CancellationToken cancellationToken)
     {
-        ConversationRecord? record = await durable.GetRecordAsync(tenantId, conversationId, cancellationToken).ConfigureAwait(false);
-        if (record != null)
+        // The mutation has already committed. A failed follow-up SELECT (including
+        // cancellation) must not make the caller retry that mutation.
+        try
         {
-            await TrySetCachedAsync(record, cancellationToken).ConfigureAwait(false);
+            ConversationRecord? record = await durable.GetRecordAsync(
+                tenantId, conversationId, cancellationToken).ConfigureAwait(false);
+            if (record != null)
+            {
+                await TrySetCachedAsync(record, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+        }
+        catch (Exception exception)
+        {
+            logger.LogWarning(exception, "Conversation cache refresh failed");
+        }
+        await TryInvalidateAsync(tenantId, conversationId).ConfigureAwait(false);
+    }
+
+    private async Task TryInvalidateAsync(string tenantId, string conversationId)
+    {
+        try
+        {
+            await cache.RemoveAsync(tenantId, conversationId, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            logger.LogWarning(exception, "Conversation cache invalidation failed");
         }
     }
 
@@ -163,22 +176,29 @@ internal sealed class WriteThroughConversationStore(
             return null;
         }
 
+        ConversationRecord? record;
         try
         {
-            ConversationRecord? record = await cache.GetAsync(tenantId, conversationId, cancellationToken).ConfigureAwait(false);
-            return record != null
-                && !record.IsDeletedByUser
-                && string.Equals(record.TenantId, tenantId, StringComparison.Ordinal)
-                && string.Equals(record.ConversationId, conversationId, StringComparison.Ordinal)
-                && string.Equals(record.UserId, currentUser.UserId, StringComparison.Ordinal)
-                    ? record
-                    : null;
+            record = await cache.GetAsync(tenantId, conversationId, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception exception)
         {
-            logger.LogWarning(exception, "Conversation cache read failed for {ConversationId}", conversationId);
+            logger.LogWarning(exception, "Conversation cache read failed");
             return null;
         }
+
+        if (record == null || record.IsDeletedByUser || record.TenantId != tenantId
+            || record.ConversationId != conversationId || record.UserId != currentUser.UserId
+            || record.Messages?.Count != record.MessageCount || record.ContextSummaries == null)
+        {
+            return null;
+        }
+
+        // A failed eviction or late refill can leave an older snapshot in Redis.
+        // Title and compaction writes do not increment the model history version.
+        ConversationHeader? header = await durable.GetHeaderAsync(
+            tenantId, conversationId, cancellationToken).ConfigureAwait(false);
+        return header == ConversationHeader.FromRecord(record) ? record : null;
     }
 
     private async Task TrySetCachedAsync(ConversationRecord record, CancellationToken cancellationToken)
@@ -189,7 +209,8 @@ internal sealed class WriteThroughConversationStore(
         }
         catch (Exception exception)
         {
-            logger.LogWarning(exception, "Conversation cache write failed for {ConversationId}", record.ConversationId);
+            logger.LogWarning(exception, "Conversation cache write failed");
+            await TryInvalidateAsync(record.TenantId, record.ConversationId).ConfigureAwait(false);
         }
     }
 }

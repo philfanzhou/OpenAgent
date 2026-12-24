@@ -31,6 +31,9 @@ public sealed class AgentAccessPolicy : IAgentAccessBoundary
     public bool RestrictServices { get; set; }
     public AgentAccessRule[] Services { get; set; } = [];
 
+    internal bool IsDelegated(System.Security.Claims.ClaimsPrincipal principal) =>
+        Enabled && !string.IsNullOrWhiteSpace(Audience) && principal.HasClaim("aud", Audience);
+
     public bool Allows(IAgentUserContext user, string agentId)
     {
         if (user.UserId.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase))

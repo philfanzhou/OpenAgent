@@ -40,18 +40,18 @@ Runtime 只引用 Contracts、Runtime.Acp 和官方 MCP SDK；Application 只引
 2. 平台把历史、平台自有工具、外部 MCP server 定义和 Skill 包准备成 RuntimeInvocation。历史加载、工具发现与各 feature 工厂互不依赖，并行执行后按注册顺序合并（EF 仓储均按调用创建独立 DbContext，天然并发安全）；工厂失败时已启动的任务进入统一释放路径。平台工具函数带本轮闭包；每次回调校验 Tool/Function 的 invoke 权限，沿用工具超时、独占/只读并发和结果字符预算。外部 MCP server 不再经平台代理连接（见"MCP 透传"），其凭据与限流由 harness 持有。MCP server 定义与 Runtime profile 的读取在单例仓储内有 30 秒 TTL 进程内缓存（含负结果），写入/删除即时失效，跨进程仍有最多 30 秒陈旧窗口。
 3. 驱动按复用键（会话归属 + 启动身份哈希）获取保活进程，未命中或已过期时才启动新的 `opencode acp` 进程并执行 initialize。进程拥有独立的主目录（HOME/XDG 状态目录与进程工作目录），跨轮次保活时保持 harness 缓存为热；ACP 会话 cwd 固定为该进程拥有的 `workspace` 子目录，同归属追问复用目录缓存。每轮将窗口内附件更新到该工作区 `uploads/`，供原生 read/bash 使用；目标目录和已有目标文件均拒绝符号链接，附件随进程工作区回收。平台自有工具经宿主共享 MCP 桥暴露：桥是宿主单例，Engine.Host 经 `MapRuntimeToolBridge` 把桥路由挂到主站已有端口（自闸门在用户上下文/准入中间件之前短路桥流量），没有独立监听站点；库/测试等无宿主挂载、或主站无可 loopback 直连的 http 绑定时，回退为自建 loopback 端点。每轮向共享桥注册本轮工具集并持有独立 256 bit 随机 bearer，身份不取自模型参数，整轮取消或租约释放后拒绝新请求。启用的 Skill 包在进程创建时复制到其工作区 `.opencode/skills/<name>`，拒绝包根目录及包内符号链接/reparse point；通过显式 `skills.paths` 交由 OpenCode 原生 skill 工具发现。
 4. 复用进程直接跳过启动与 initialize。平台历史检查点（存储版本 + 有效压缩代次）、工具 schema 与已提交的 harness 状态一致且对端支持 resume/close 时，执行 `session/resume` 续接同一原生 session，只发送本轮新增输入；否则执行 `session/new` 并传入完整平台历史。两条路径都携带本轮新 bearer 的 MCP 定义，cwd 为固定工作区，随后按需选模并 `session/prompt`。OpenCode 直接调用选定的模型，平台工具经 MCP 桥调用，外部 MCP 工具由 OpenCode 原生连接调用。平台不设置 OpenCode 的 `agent.steps`，Agent 不再有最大轮次上限；运行时长由整轮时限（`TurnTimeoutSeconds`）约束。
-5. 消费 session/update，合并工具增量、保留调用 ID、去除桥的显示名前缀，将正文、reasoning、工具结果和计划映射到 AgentStreamEvent。相同工具参数更新不重复发送；参数确有变化时沿同一个 ID 更新。
-6. ACP prompt 结束后关闭当前 ACP 句柄并排空其更新队列。驱动先吊销本轮工具 bearer，再将 usage 交给执行器观察，随后调用平台 `CommitAsync`；平台持有会话锁完成消息与状态保存，返回新检查点，驱动才将原生 session 标为可续接并归还进程。执行器完成幂等确认后发送 usage/done。保存失败、取消或中断均不复用该进程；失败路径仍保存部分正文、reasoning 与工具记录。
+5. 消费 session/update，合并工具增量、保留调用 ID、去除桥的显示名前缀，将正文、reasoning、工具结果和计划映射到 AgentStreamEvent。相同工具参数更新不重复发送；参数确有变化时沿同一个 ID 更新。`session_info_update` 携带的会话标题映射为 `TitleUpdated`，由平台在轮次提交时写入会话（见[会话标题](../modules/conversation.md#会话标题)）。
+6. ACP prompt 结束后关闭当前 ACP 句柄并排空其更新队列。驱动先吊销本轮工具 bearer，再将 usage 交给执行器观察，随后调用平台 `CommitAsync`；平台持有会话锁完成消息与状态保存，返回新检查点，驱动才将原生 session 标为可续接并归还进程。执行器完成幂等确认后发送 usage/done。平台提交失败、取消或中断时，进程不再复用，失败路径仍保存部分正文、reasoning 与工具记录。平台提交成功后，如果本地检查点因磁盘或权限错误写入失败，驱动记录告警（EventId 4508）并丢弃该原生会话。本轮仍正常结束，下轮用平台历史重建会话，无需重新发送请求。
 7. 取消发送 session/cancel 并等待原 prompt 结果；SDK 对不确认的进程执行有界回收。轮次结束后关闭本轮 ACP 会话、吊销本轮桥注册（共享端点保留给后续轮次）、释放本轮工具资源，保留平台会话数据。完整成功轮次的进程和工作区一起归还保活池；失败、取消、空闲到期、会话数或总量超限时，由 `OpenCodeProcessKeeper` 统一销毁进程：从未提交过的主目录整个回收，已提交的只保留原生数据库（`.state/data`）与工作区。
 
 OpenCode 的原生工具默认 `* = deny`，仅允许 `openagent_*` 平台桥工具；按 Agent 配置透传的外部 MCP server 按归一后的名称追加对应 `server_*` 放行，启用 Skill 时仅按本轮授权名称放行原生 `skill`，其余技能名称保持拒绝。宿主可通过 `OpenCode:AllowedNativeTools` 显式放行原生工具（如 `read`/`edit`/`write`，可带参数模式如 `bash[npm *]`），默认空保持全拒绝；放行即把对应主机读写/执行面直接交给 harness 进程（应用层授权，非 OS 沙箱），由宿主知情选择，白名单参与进程复用身份，改动后不复用旧权限进程。条目禁止花括号（OpenCode 在 JSON 解析前展开 `{file:...}`/`{env:...}` 宏），启动校验拒绝。底层及生产基础配置的 `AllowedNativeTools` 仍为空；开发配置保留原有显式授权 `read/edit/write/bash`，代码执行走 OpenCode 自身。生产需要代码执行时，必须在干净服务身份/受控执行环境中显式配置同样的所需权限，不能依赖 Runner 兜底。Client 不启用文件/终端回调，ACP 权限请求默认拒绝。桥路由挂载在主站端口上时，仅接受 loopback 远端（其余一律 404，不暴露路由存在性）与命中本轮注册的 bearer（未命中 401），公共认证与准入管线不感知桥流量。独立 Runner 沙箱已移除：平台不再提供 execute_code/workspace 文件工具/run_skill_script，代码执行完全依赖宿主放行的 OpenCode 原生工具。文件资产策略继续约束平台侧工具。这是应用层授权和进程环境隔离，**不是操作系统沙箱**；本轮不宣称解决恶意 harness 的主机访问问题，也不实现人工审批。
 
 ## MCP 透传
 
-- Agent 配置启用的外部 MCP server（租户注册表 `EnabledServerIds` 或内联 `Servers`）经租户过滤与逐 server 授权后，直接作为 ACP `session/new` 的 mcpServers 条目交给 OpenCode 原生连接。
+- 对当前 Agent 可用的外部 MCP server（租户注册表里通用或专属的条目；旧记录有绑定时沿用旧绑定，无绑定时通用，另有内联 `Servers` 存量兼容，见[资源归属](../modules/capabilities.md#资源归属mcp--skill)）经租户过滤与逐 server 授权后，直接作为 ACP `session/new` 的 mcpServers 条目交给 OpenCode 原生连接。
 - OpenCode 用服务器名拼工具名（`{server}_{tool}`）。`AcpSessionMcp` 归一名称并为同名服务器分配唯一后缀，ACP 注册与 `permission` 通配使用相同的名称和大小写。存量名称的处理见 [MCP 名称规则](mcp-server.md#名称规则)。
 - 聊天执行不再建立平台侧外部 MCP 客户端：McpClientPool、McpToolFactory、read_mcp_resource 与延迟加载（search_tools/DeferredToolInjector）已删除；平台桥只承载平台自有工具（文件、能力、`read_skill_file`）。OpenCode 自行读取 MCP 工具目录。设置页的短生命周期连接诊断仅握手和读取目录，不参与聊天（见 [MCP Server 集成](mcp-server.md#设置页连接测试)）。
-- 安全取舍必须知情：透传后外部 server 的凭据（当前配置仅 URL/类型，鉴权头为后续项）由 harness 进程直接持有，逐调用授权、超时与预算不再经过平台；harness 与 server 之间的网络路径也不再受平台管控。
+- 安全取舍必须知情：透传后外部 server 的凭据（可选 Bearer 或 X-API-Key）由 harness 进程直接持有，逐调用授权、超时与预算不再经过平台；harness 与 server 之间的网络路径也不再受平台管控。
 
 ## Skill 物化
 
@@ -73,13 +73,13 @@ Runtime 在独立设置页保存 ID、名称、Provider 和单轮时限，存入
 - ContextTokens 未配置时用 128000 作为驱动配置回退值；输出上限为上下文的四分之一且不超过 16384。实际模型限制应在平台模型 profile 中配置，不把回退值当作服务商能力。
 - 生成的模型定义按 Profile 的 Modality 写入 `modalities.input`（Multimodal 为 `text`+`image`，Text 为 `text`），输出恒为 `text`，与 Pi 的 models.json 一致。OpenCode 只把模型声明过的输入模态发给模型：不声明时 1.x 把自定义 provider 模型视为纯文本，会把内联图片块替换成 "does not support image input" 提示文字，平台侧的多模态开关因此失效；2.4.3 的默认能力已含图片，但声明仍需保留以兼容 1.x。 升级后沿用原有会话检查点和共享数据库路径。修改模型连接的 Modality 后，运行时会重启进程并从原有数据库续接会话。
 - 默认每轮使用该会话独占的 ACP 连接和独立的工具 bearer；原生 session 通过 `session/resume` 跨轮延续。OpenCode 进程与固定工作区按"会话归属 + 启动身份 + Skill 内容"（租户/用户/会话/Agent、可执行文件、模型端点/密钥/参数、指令、Runtime ID、完整外部 MCP 定义、原生工具策略与 Skill 内容哈希）在 `KeepAliveSeconds` 窗口内保活复用，追问轮次免付进程冷启动，且不跨会话归属共享进程。新建 session 时旧消息按 role/content 序列化为嵌入 JSON 资源，并附窗口内图片；续接时只传当前 query 及当前附件，历史由 harness 保留。平台会话主键与持久化事实源不变；已提交 session 的原生数据库、固定工作区与检查点保存在 `SessionStateRoot`，进程重建后可通过 `session/resume` 恢复；不依赖 `session/load` 重放。缺少有效状态、不支持 resume/close 或恢复被拒绝时使用平台历史重建，并输出脱敏降级日志。历史中的工具结果是上下文数据，不会自动重放执行。
-- usage_update.used 是上下文占用量，不是本轮计费 token。harness 上报 usage_update 时终态 Usage 事件携带上下文占用（prompt=total=used、completion=0），不拆分计费；未上报时 TokenUsage 保持 null，ModelId/TraceId 仍随终态返回，会话持久化记录不落 TokenUsage。
+- ACP 的 `usage_update` 提供当前上下文占用和窗口上限。终态事件、SSE `done.contextWindow` 和消息 `metadata.contextWindow` 保留最近一次有效的 `used`、`size` 及 `source=acp.usage_update`。未提供计费明细时 `usage` 保持空值。
 
 ## 配置与启动
 
 免 Docker 的本机启动、前端配置与数据生命周期见 [本机预览](../operations/local-preview.md)。
 
-开发机可用 `npm install -g @opencode/cli@2.4.3` 安装与 Engine 镜像一致的版本，再验证 `opencode --version`。首个执行轮次按以下顺序解析可执行文件（`OpenCode:Executable`，默认 `opencode`）：配置为路径且存在时直接使用；否则依次探测 PATH 目录直接命中、各 PATH 目录与 npm 默认全局根（`%APPDATA%\npm`）下的 npm 安装布局（`node_modules/@opencode/cli/bin` 及对应平台包，兼容旧版 `opencode-ai` 布局）；Windows 上仍找不到时经 `cmd.exe` 转发 `.cmd/.bat` shim 兜底，全部未命中时报 `DependencyUnavailable` 并附带安装指引。Linux/macOS 的 npm 启动器可直接执行，PATH 命中即可。Engine 镜像内嵌的 Linux 原生二进制版本由仓库根的 `Backend/opencode.version` 锁定，`scripts/build-images.sh` 与 Release 工作流读取该文件并经 `OPENCODE_VERSION` 构建参数传入。镜像按架构直接安装 `@opencode/cli-linux-arm64` 或 `@opencode/cli-linux-x64-baseline`；OpenCode 本体自包含、运行无需 Node/npm，镜像另含 python3 与 node 22（npm 不随镜像分发），供宿主放行的原生工具（如 `bash`）与脚本在容器内执行——这扩大的是容器内可执行面，不改变应用层授权的性质。镜像 label 记录 `io.openagent.opencode-version`，Engine 发布标签带 `-oc<版本>` 后缀。`latest` 仅保留给手动 `docker build` 的临时构建，构建脚本直接使用版本文件，临时验证可手工传入 `OPENCODE_VERSION` 构建参数；预览脚本仍支持其专用的临时覆盖变量。升级 OpenCode 时先修改版本文件，并以 `docker build --target runtime-tests` 通过真实进程回归后再发布。 `scripts/preview.sh up` 同样读取版本文件（允许 `OPENAGENT_OPENCODE_VERSION` 临时覆盖），先显式传入 `OPENCODE_VERSION` 构建，再以 `up --no-build` 启动，避免预览重新构建时回落到 latest。
+开发机可用 `npm install -g @opencode/cli@2.4.3` 安装与 Engine 镜像一致的版本，再验证 `opencode --version`。首个执行轮次按以下顺序解析可执行文件（`OpenCode:Executable`，默认 `opencode`）：配置为路径且存在时直接使用；否则依次探测 PATH 目录直接命中、各 PATH 目录与 npm 默认全局根（`%APPDATA%\npm`）下的 npm 安装布局（`node_modules/@opencode/cli/bin` 及对应平台包，兼容旧版 `opencode-ai` 布局）；Windows 上仍找不到时经 `cmd.exe` 转发 `.cmd/.bat` shim 兜底，全部未命中时报 `DependencyUnavailable` 并附带安装指引。Linux/macOS 的 npm 启动器可直接执行，PATH 命中即可。Engine 镜像内嵌的 Linux 原生二进制版本由仓库根的 `Backend/opencode.version` 锁定，`scripts/build-images.sh` 与 Release 工作流读取该文件并经 `OPENCODE_VERSION` 构建参数传入。镜像按架构直接安装 `@opencode/cli-linux-arm64` 或 `@opencode/cli-linux-x64-baseline`；OpenCode 本体自包含、运行无需 Node/npm，镜像另含 python3 与 node 22（npm 不随镜像分发），供宿主放行的原生工具（如 `bash`）与脚本在容器内执行——这扩大的是容器内可执行面，不改变应用层授权的性质。镜像 label 记录 `io.openagent.opencode-version`，Engine 与 Router 使用相同的平台版本标签。`latest` 仅保留给手动 `docker build` 的临时构建，构建脚本直接使用版本文件，临时验证可手工传入 `OPENCODE_VERSION` 构建参数；预览脚本仍支持其专用的临时覆盖变量。升级 OpenCode 时先修改版本文件，并以 `docker build --target runtime-tests` 通过真实进程回归后再发布。 `scripts/preview.sh up` 同样读取版本文件（允许 `OPENAGENT_OPENCODE_VERSION` 临时覆盖），先显式传入 `OPENCODE_VERSION` 构建，再以 `up --no-build` 启动，避免预览重新构建时回落到 latest。
 
 ```json
 {
@@ -129,6 +129,7 @@ Runtime 在独立设置页保存 ID、名称、Provider 和单轮时限，存入
 
 - 每轮使用 `session/resume` 重新连接 MCP 并轮换 bearer；空闲期旧凭证无效，不长期保留请求作用域或工具回调。该方案沿用现有 SDK，不新增工具代理、常驻事件消费者或分布式 session 服务。
 - 工具 schema、平台历史版本、旧有效压缩投影代次变化时重建原生 session。启动配置、Skill 内容或归属变化时换新进程/工作区。自定义上下文 Provider 仍使用完整历史的新会话路径。
+- OpenCode 2.x 的 `opencode/retry` 通知指示 `provider.transport` 时，同一模型步骤尚未输出正文可继续重试。正文已经通过 SSE 发出则以 `LlmConnectionFailed` 结束，保留失败轮次的已发片段，防止两次回答拼接。工具结果开始新的模型步骤。该行为依赖运行时提供重试通知。
 - 追加发生版本冲突重试或幂等去重时不签发续用检查点；平台落库失败、未确认取消或消费者中断时销毁进程。已提交成功后的清理错误不会把持久化记录重新写成失败。
 - 存储版本与检查点保存在受控原生状态目录中，跨进程恢复要求目录仍可访问；它不构成 Worker 分布式故障迁移或 fencing 协议。恢复不可用时从平台历史重建，不自动重放有副作用的工具。
 
@@ -136,7 +137,7 @@ Runtime 在独立设置页保存 ID、名称、Provider 和单轮时限，存入
 
 宿主将 `OpenCode__SharedSessionsPerProcess` 设为 `4` 可启用共享进程。默认值 `1` 使用独占模式。共享限于同租户、同用户、同 Agent 且启动配置与 Skill 内容一致的会话。配置了原生工具或外部 MCP 的请求，以及使用自定义上下文而无可提交检查点的请求，继续使用独占进程。每个会话使用自己的工作区、ACP session、检查点和按轮发放的工具凭据。
 
-`MaxSharedProcesses` 单独限制共享池内正在启动、运行、空闲和回收中的进程数，默认 4。满时先回收最久未用的空闲实例，其余请求等待名额并支持取消。一个共享身份同时使用一个共享实例；其并发轮次同时受 `SharedSessionsPerProcess` 和全局 `MaxConcurrentTurns` 限制。空闲进程受 `KeepAliveSeconds` 管理，Linux cgroup v2 达到可见有限额的 80% 时提前回收共享空闲进程。已运行轮次继续执行，达到累计轮次上限或发生失败的实例停止接收新轮次，待已有轮次退出后回收。进程级断连仍会影响该实例的全部会话。**配置 `MemoryLimitMegabytes > 0` 时共享池自动禁用**（见下节：进程级内存限额无法归因到单个任务，超限终止会连坐同进程的其他会话）；CPU 配额是限速性质的防干扰约束，与共享池兼容，不参与该判定。
+`MaxSharedProcesses` 单独限制共享池内正在启动、运行、空闲和回收中的进程数，默认 4。满时先回收最久未用的空闲实例，其余请求等待名额并支持取消。一个共享身份同时使用一个共享实例；其并发轮次同时受 `SharedSessionsPerProcess` 和全局 `MaxConcurrentTurns` 限制。空闲进程受 `KeepAliveSeconds` 管理，Linux cgroup v2 达到可见有限额的 80% 时提前回收共享空闲进程。达到累计轮次上限或轮次执行失败时，共享实例停止接收新轮次，待已有轮次退出后回收。平台提交成功后，单个会话的本地检查点写入失败只清理该原生会话和工作区，共享实例仍可接收追问，无需等待其他会话结束。进程级断连仍会影响该实例的全部会话。**配置 `MemoryLimitMegabytes > 0` 时共享池自动禁用**（见下节：进程级内存限额无法归因到单个任务，超限终止会连坐同进程的其他会话）；CPU 配额是限速性质的防干扰约束，与共享池兼容，不参与该判定。
 
 已提交的共享原生数据库存入 `SessionStateRoot/.shared`，每个会话的工作区和检查点仍在其原有的独立归属目录中。共享实例退出后，下一次使用同一数据卷可以恢复原生会话。新开启共享时，已有可用独占检查点的会话继续沿用原生状态。关闭共享、原生状态不可用或其他 Engine 正持有同一共享数据库时，可以使用独占进程和平台历史继续。会话检查点按既有保留期回收。共享实例启动时尝试清理共用数据库内已过期的原生记录；共享组的全部记录过期后，回收器可直接删除整个空闲数据库目录。
 
@@ -148,6 +149,8 @@ Runtime 在独立设置页保存 ID、名称、Provider 和单轮时限，存入
 - **内存限额**：`OpenCode__MemoryLimitMegabytes`（0=关）。写 `memory.max` 限制进程树总量；控制器每秒读 `memory.events`，发现 `oom_kill` 增量即终止整棵进程树并归因到当轮，错误码 `RuntimeMemoryLimitExceeded`（8204），用户文案"本次任务使用的内存超过上限，已停止"。轮次回执沿用 `state="failed"`，失败原因经 `MessageErrorMetadata.Code` 持久化（SSE error 事件与会话消息同文案）。
 - **整机内存压力准入**：`RuntimeAdmission__MemoryPressureHeadroomPercent`（默认 10）与 `MemoryPressureSamplingSeconds`（默认 2）。优先采样引擎自身 cgroup 的可见限额（与共享池回收同一口径），无限额时退回 `/proc/meminfo` 的 `MemAvailable`。可用余量低于阈值时新轮次进入排队等待（不 429、不终止在跑轮次），压力解除后自动放行；采样失败一律按无压力处理。
 
+**进程组回收**：工作进程退出后，控制器通过 `cgroup.events` 的 `populated` 判断本次创建的子组及其后代是否仍有进程。无法读取该字段时逐组检查 `cgroup.procs`。有残留时向该子组的 `cgroup.kill` 写入 `1`，随后从最深层开始删除空组。内核不支持终止操作、写入被拒绝或重试后仍无法删除时记录告警。
+
 **cgroup 可用性与降级**：写 cgroup 需要运维委托（systemd `Delegate=yes`，或容器 `--cgroupns=private` + 可写 `/sys/fs/cgroup`）。`OpenCode__CgroupRoot` 可显式指定委托根（绝对路径），未设置时按 `/proc/self/cgroup` 自动定位。委托根不存在或建组/写入被拒绝时，限额对当次进程启动降级关闭并记录一次 Warning（EventId 4506），不影响执行。非 Linux 平台一律关闭。部署要求见[部署指南](../operations/deployment.md#单任务-cpu内存资源隔离349)。
 
 **共享进程池与内存限额的互斥**：`memory.max` 是进程级约束，共享进程内多个会话共享同一限额，OOM 终止无法归因到单个任务且会连坐同进程的其他在跑轮次（其表现为既有"会话级隔离失败"路径：连接断开、可重试的 `DependencyUnavailable`，进程 drain 后回收）。因此 `MemoryLimitMegabytes > 0` 时同租户/用户/Agent 不再走共享池，改用独占进程——独占进程按会话归属创建，限额与轮次一一对应。若确需共享池，保持 `MemoryLimitMegabytes=0`，用 CPU 配额做防干扰保护并依赖 `MaxSessionsPerProcess` 控制会话/内存累积。
@@ -158,7 +161,7 @@ Runtime 在独立设置页保存 ID、名称、Provider 和单轮时限，存入
 
 MAF（Microsoft.Agents.AI 全系包）已移除；PlatformChatHistory 使用显式 Load/Persist 生命周期。模型推理与自动压缩均由 OpenCode 承担，平台无摘要模型客户端或手动压缩端点。压缩事件审计、OpenCode 1.19.3 原生导出适配、持久恢复和降级规则见 [会话文档](../modules/conversation.md#上下文压缩)。Microsoft.Extensions.AI 仅用于平台消息和工具抽象，不再创建 `IChatClient`。
 
-OpenCode 内部可能产生标题等辅助模型请求，本轮未采集其底层 HTTP 请求/响应到平台 LLM interaction 表，也不据此伪造 usage。
+OpenCode 内部可能产生标题等辅助模型请求，本轮未采集其底层 HTTP 请求/响应到平台 LLM interaction 表，也不据此伪造 usage。其中标题生成结果由平台消费并写入会话标题（见[会话标题](../modules/conversation.md#会话标题)）。
 
 Worker/分布式租约与 fencing、RunGrant、跨重启事件重放、人工审批、MCP server 鉴权头透传和其余服务商验收仍按任务清单单独推进。本轮没有部署或修改线上配置。需要回退时回退此平台接入 PR；独立 SDK PR 可继续保留。
 
@@ -180,7 +183,7 @@ dotnet test Backend/tests/OpenAgent.Runtime.Tests
 dotnet test Backend/tests/OpenAgent.Engine.Tests --filter FullyQualifiedName~OpenCodeSseTests
 ```
 
-测试启动临时 Kestrel 模型服务，使用假 key 与确定性响应，覆盖中文/历史、平台工具回喂、取消、错误脱敏，以及 HTTP/SSE → 会话保存 → 续聊。未设置变量时显式跳过真实进程场景，普通边界测试继续运行；不依赖 PostgreSQL/Redis/外部模型账户。
+测试启动临时 Kestrel 模型服务，使用假 key 与确定性响应，覆盖中文/历史、平台工具回喂、取消、错误脱敏，以及 HTTP/SSE → 会话保存 → 续聊。未设置变量时显式跳过真实进程场景，普通边界测试继续运行；不依赖 PostgreSQL/Redis/外部模型账户。`OpenCodeSseTests` 同时承载按权限、模型、Skill、MCP、RAG、文件、会话与组合分类的编号场景，分类运行、必测门禁与覆盖矩阵见 [场景回归测试](../operations/scenario-regression.md)。
 
 Linux 可通过 Dockerfile 的独立测试阶段复现相同链路：
 
@@ -240,7 +243,7 @@ Windows 原生运行必须使用独立服务账户、干净系统用户 profile 
 
 ### 回退
 
-需要立即关闭保活时设置 `KeepAliveSeconds=0`。出现兼容问题时停用受影响 Runtime/能力或回退相应 PR；不能把恢复个人 HOME、允许宿主技能继承作为安全回退；原生工具授权也不能代替多租户 OS 隔离。Skill 每轮复制增加磁盘开销，N03 需计入准备/清理成本。Skill 新进程首次复制与工作区回收仍需计入准备/清理成本。非 root 镜像的 Data Protection 卷权限迁移与旧镜像回退见[部署指南](../operations/deployment.md#opencode-服务身份与已有密钥卷)。既有 `WorkspaceRoot` 若权限过宽，应停机后由运维收紧为专属目录，不让应用自动更改未知宿主目录权限。
+需要立即关闭保活时设置 `KeepAliveSeconds=0`。出现兼容问题时停用受影响 Runtime/能力或回退相应 PR；不能把恢复个人 HOME、允许宿主技能继承作为安全回退；原生工具授权也不能代替多租户 OS 隔离。Skill 每轮复制增加磁盘开销，N03 需计入准备/清理成本。Skill 新进程首次复制与工作区回收仍需计入准备/清理成本。非 root 镜像的 Data Protection 卷权限迁移与旧镜像回退见[部署指南](../operations/deployment.md#证书数据卷与迁移)。既有 `WorkspaceRoot` 若权限过宽，应停机后由运维收紧为专属目录，不让应用自动更改未知宿主目录权限。
 
 ## 文件输入、交付与冷启动
 
@@ -272,13 +275,17 @@ dotnet test Backend/tests/OpenAgent.Engine.Tests --filter FullyQualifiedName~Ope
 | MaxQueuedTurns | 16 | Host 等待上限，0–4096；0 表示关闭排队并立即拒绝 |
 | MaxConcurrentPerTenant | 8 | 单租户活跃上限，1–Host 活跃上限；默认与 Host 相同，即不额外限制 |
 | MaxQueuedPerTenant | 16 | 单租户等待上限，0–Host 等待上限；默认与 Host 相同，单租户部署可以用满整个队列 |
+| MaxConcurrentPerUser | 2 | 同一租户内单账号的活跃轮次上限，至少 1 |
+| MaxQueuedPerUser | 4 | 同一租户内单账号的等待上限，0 表示该账号不排队 |
 | QueueTimeoutSeconds | 120 | 排队截止时间，1–3600 秒；不消耗执行时限 |
 | ExecutionTimeoutSeconds | 1800 | 从准入成功起到准备/执行/持久化结束的取消时限，1–86400 秒；与所选 Runtime 的时限取较小值 |
 | RetryAfterSeconds | 1 | 队列满/排队超时提示的重试间隔，1–3600 秒；不自动重试有副作用的轮次 |
 
 字段需成组调整，不能将租户限额设得高于 Host 上限；格式/范围错误在启动时失败。配置为 Host 局部、启动时固定，不提供分布式容量或热改现存队列。`OpenCode:MaxConcurrentTurns` 保留最后的活跃进程租约门，默认 8，与 Host 活跃上限相同；调低 `RuntimeAdmission:MaxConcurrentTurns` 时宜一并调低它，否则被接纳的请求还可能在驱动内等待。准入默认值只保证队列有界并在过载时给出信号，不按主机内存标定：本任务不改保活池与 `MaxKeptProcesses`（当前默认保活 300 秒、空闲上限 16），默认配置在 16 GB 主机上仍会因空闲进程占满内存而失败，见任务清单的 LT 记录。
 
-队列按进入顺序挑选符合租户活跃限额的最早请求；已饱和租户的等待项不会阻塞其他租户。同租户保持 FIFO，但这不是严格的租户轮转或跨 Host 调度。排队取消/超时立即移除等待项；取消与授予竞态通过单一锁串行化，并在准备前再次检查请求 token。活动轮次取消后必须先回收进程/工具、写回中止状态并释放会话锁，最后归还准入名额。排队中止不启动 OpenCode、不创建本轮消息或保存虚假的运行终态；已开始的用户取消/失败沿用部分结果持久化，执行截止导致的取消映射为 Failed 和 RuntimeExecutionTimeout。
+每个 Engine 进程按 `(TenantId, UserId)` 统计账号用量。执行和排队分别受进程、租户和账号三层上限约束。在没有其他负载且内存充足时，同一账号同时提交 8 个不同会话的请求，默认可执行 2 个、排队 4 个，其余 2 个收到 HTTP 429。
+
+调度等待队列时，按入队顺序放行同时满足租户和账号限额的请求。某账号已满时，同租户其他有空位的账号可以先执行。排队取消/超时立即移除等待项；取消与授予竞态通过单一锁串行化，并在准备前再次检查请求 token。活动轮次取消后必须先回收进程/工具、写回中止状态并释放会话锁，最后归还准入名额。排队中止不启动 OpenCode、不创建本轮消息或保存虚假的运行终态；已开始的用户取消/失败沿用部分结果持久化，执行截止导致的取消映射为 Failed 和 RuntimeExecutionTimeout。
 
 HTTP/SSE 行为见[执行协议](../modules/execution.md#执行编排)。**过载提示。** 队列满时 Engine 在流开始之前返回 HTTP 429，带 `Retry-After` 与问题详情（`errorCode` 8201、`retryAfterSeconds`），Router 原样透传；排队超时（8202）在流内以 `error` 加 `done{status:"error"}` 收尾，携带同一重试间隔。前端不把这两种情况当作执行故障：气泡用提示色显示「排队已满」或「排队等待超时」及可重试的说明，同时弹出提示条而不是错误；排队中的轮次显示「正在排队，请稍候…」。被 429 拒绝的请求在服务端不写入任何内容，用户的提问留在气泡里，可直接重试。`Retry-After` 只是提示，服务端与前端都不会自动重试。状态事件的 started 表示获准准备，不能当作模型首 token。Meter `OpenAgent.Admission` 已接入宿主现有 OpenTelemetry：`openagent_admission_active`、`openagent_admission_waiting`、`openagent_admission_rejected`、`openagent_admission_queue_duration` 与 `openagent_admission_execution_duration`，时长单位秒；无租户/会话标签，避免指标基数和身份泄漏。进程数/CPU/RSS 由容量夹具在测试进程及其子进程树采样，TTFT 从 HTTP 请求发出到首个正文事件，另保留原有 OpenCode 分段日志。
 

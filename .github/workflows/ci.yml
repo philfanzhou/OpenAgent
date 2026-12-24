@@ -26,35 +26,80 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
-      - name: Test image build and offline deployment commands
-        run: python3 scripts/test-deployment-scripts.py
-
-      - name: Test Compose deployment layout
-        run: python3 scripts/test-deployment-layout.py
-
       - name: Restore dependencies
         run: dotnet restore Backend/OpenAgent.sln
 
       - name: Build solution
         run: dotnet build Backend/OpenAgent.sln --configuration Release --no-restore --nologo
 
-      - name: Run tests
-        run: dotnet test Backend/OpenAgent.sln --configuration Release --no-build --no-restore --nologo --verbosity normal
+      # 默认套件逐测试项目运行并输出 TRX；scenario-summary 以必测模式核对进程内层的已有场景，
+      # 映射的用例缺失或未通过即失败。真实运行时场景在 opencode 门禁的镜像内运行，这里按设计跳过。
+      - name: Validate scenario coverage and report gates
+        run: |
+          sh scripts/test-scenarios.sh manifest
+          python3 scripts/test-scenario-summary.py
 
-  frontend:
-    # Keep the required check name while validating the artifact consumed by this repository.
-    name: Frontend build and test
+      - name: Run tests
+        run: sh scripts/test-scenarios.sh unit --no-build --require
+        env:
+          CONFIGURATION: Release
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-test-results
+          path: Backend/tests/OpenAgent.Engine.Tests/bin/scenario-results/unit
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Scenario summary
+        if: always() && hashFiles('Backend/tests/OpenAgent.Engine.Tests/bin/scenario-results/unit/summary.md') != ''
+        run: cat Backend/tests/OpenAgent.Engine.Tests/bin/scenario-results/unit/summary.md >> "$GITHUB_STEP_SUMMARY"
+
+  opencode:
+    # Release runs this same gate for version tags.
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/opencode.yml
+
+  deployment:
+    # main requires this historical check name until its protection rule is renamed.
+    name: ${{ (github.base_ref || github.ref_name) == 'main' && 'Frontend build and test' || 'Deployment configuration' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
-      - name: Verify pinned Chat preview image
+
+      - name: Check Docker Compose availability
+        run: docker compose version
+
+      - name: Test build and offline deployment commands with a Docker stub
+        run: python3 scripts/test-deployment-scripts.py
+
+      - name: Test Compose deployment layout
+        run: python3 scripts/test-deployment-layout.py
+
+      - name: Verify Chat preview
+        shell: bash
         env:
           OPENAGENT_REDIS_PASSWORD: preview-test
+          Authentication__Mode: Basic
         run: |
-          export OPENAGENT_CHAT_REF="$(cat deploy/openagent/chat-image)"
-          [[ "$OPENAGENT_CHAT_REF" =~ ^ghcr\.io/philfanzhou/openagent\.chat@sha256:[[:xdigit:]]{64}$ ]]
-          docker compose -f deploy/openagent/preview.compose.yml config --images | grep -Fx "$OPENAGENT_CHAT_REF"
-          docker run --detach --name chat --health-interval=1s --publish 127.0.0.1:8090:80 "$OPENAGENT_CHAT_REF"
+          image=ghcr.io/philfanzhou/openagent.chat
+          docker compose -f deploy/openagent/preview.compose.yml config --images | grep -Fx "$image:latest"
+          # Before Chat's first stable release, test a published preview on this runner only.
+          if ! docker pull "$image:latest" 2>&1 | tee pull.log; then
+            grep -Eq 'manifest unknown|not found' pull.log
+            tag=$(curl -fsSL 'https://api.github.com/repos/philfanzhou/OpenAgent.Chat/releases?per_page=1' | jq -er '.[0] | select(.prerelease) | .tag_name')
+            docker pull "$image:${tag#v}"
+            docker tag "$image:${tag#v}" "$image:latest"
+          fi
+          docker network create --internal openagent-preview-redis
+          docker compose -f deploy/openagent/preview.compose.yml run --pull never --detach --no-deps --service-ports --name chat chat
           timeout 40 bash -c 'until [[ $(docker inspect -f "{{.State.Health.Status}}" chat) == healthy ]]; do sleep 1; done'
+          curl -fsS http://127.0.0.1:8090/health/live | grep -Fx OK
+          curl -fsS -H 'X-OpenAgent-Request: 1' http://127.0.0.1:8090/auth/session | jq -e '.mode == "Basic" and .authenticated == false'
           curl -fsS http://127.0.0.1:8090/ | grep -F 'id="app"'

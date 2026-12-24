@@ -56,6 +56,15 @@ internal sealed class LocalFileObjectStore : IFileObjectStore
         return output.ToArray();
     }
 
+    public async Task<byte[]> ReadPrefixAsync(string objectKey, int limit, CancellationToken cancellationToken)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
+        await using FileStream input = new(Resolve(objectKey), FileMode.Open, FileAccess.Read, FileShare.Read, 65536, useAsync: true);
+        byte[] prefix = new byte[Math.Min(input.Length, limit)];
+        await input.ReadExactlyAsync(prefix, cancellationToken).ConfigureAwait(false);
+        return prefix;
+    }
+
     public async Task CopyToAsync(string objectKey, Stream destination, long maxBytes, CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(maxBytes);

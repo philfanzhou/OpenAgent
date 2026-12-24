@@ -202,6 +202,7 @@ public sealed class RuntimeBoundaryTests
                 Model = new LlmConfig { ModelId = "chosen", ApiKey = "key", Endpoint = "https://example.test/v1", ContextTokens = 100000 }
             }, new TurnContext { TenantId = "tenant", ConversationId = "c", UserId = "u", TraceId = "t" }, "", [new("user", "hello")], []);
             var launch = OpenCodeProcess.Create(new OpenCodeLaunchSpec("opencode", ["acp"]), request, ["read", "edit", "write"], root);
+            Assert.NotNull(launch.Environment);
             using JsonDocument config = JsonDocument.Parse(launch.Environment["OPENCODE_CONFIG_CONTENT"]);
             JsonElement permission = config.RootElement.GetProperty("permission");
             foreach (string tool in new[] { "read", "edit", "write" })
@@ -343,6 +344,8 @@ public sealed class RuntimeBoundaryTests
         Assert.Equal("结果", result.Content);
         Assert.Empty(mapper.Map(new ToolCallUpdate("id") { Status = "completed" }));
         Assert.Empty(mapper.Map(new UsageUpdate(100, 1000)));
+        Assert.Empty(mapper.Map(new UsageUpdate(80, 1000)));
+        Assert.True(mapper.ContextWindow is { Used: 80, Size: 1000 });
     }
 
     [Fact]
@@ -358,6 +361,24 @@ public sealed class RuntimeBoundaryTests
         }));
         Assert.Equal("echo", result.ToolName);
         Assert.Equal("tool output", result.Content);
+    }
+
+    [Fact]
+    public void Mapper_SessionInfoTitle_EmitsTitleUpdated()
+    {
+        // OpenCode 在后台生成标题后以 session_info_update 推送；此前这类更新被直接丢弃。
+        AcpEventMapper mapper = new("openagent_");
+        SessionNotification notification = AcpJson.Read<SessionNotification>(AcpJson.Parse(
+            """{"sessionId":"ses_1","update":{"sessionUpdate":"session_info_update","title":"Credential refresh tokens"}}"""));
+
+        AgentStreamEvent titled = Assert.Single(mapper.Map(notification.Update));
+
+        Assert.Equal(AgentStreamEventType.TitleUpdated, titled.Type);
+        Assert.Equal("Credential refresh tokens", titled.Title);
+        // 未带可用标题的会话信息更新不产生事件。
+        Assert.Empty(mapper.Map(new InfoUpdate()));
+        Assert.Empty(mapper.Map(new InfoUpdate { Title = Optional<string>.Null }));
+        Assert.Empty(mapper.Map(new InfoUpdate { Title = "   " }));
     }
 
     [Fact]

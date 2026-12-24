@@ -6,7 +6,7 @@ using OpenAgent.Framework.Persistence;
 namespace OpenAgent.Framework.Conversations;
 
 /// <summary>
-/// 读取切换至 ACP 前保存的大模型交互日志。
+/// 按租户、会话读取历史交互日志，按 (StartedAt, CallIndex) 升序分页。
 /// </summary>
 internal sealed class EfCoreLlmInteractionStore(
     IDbContextFactory<OpenAgentDbContext> contexts) : ILlmInteractionStore
