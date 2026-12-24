@@ -63,7 +63,7 @@ Authentication__ClientId=openagent-chat
 
 - `Authentication__Mode` 支持 Basic 与 JwtBearer。应用默认 Basic，当前部署示例显式选择 JWT；如改用 Basic，直接在共享 `.env` 设置 `Authentication__BasicPassword`，Production 下不能留空。
 - `Authentication__EnableApiKey=true` 时，Router 和 Engine 增加数据库中的第三方 Bearer API Key 认证，不访问 Keycloak；该开关与 `Authentication__Mode` 并存，不替换 Basic/JWT Bearer 方案。API Key 记录位于 `openagent.third_party_api_keys`。
-- 在 `deploy/openagent/chat/.env` 中填写 `OPENAGENT_CHAT_PUBLIC_ORIGIN=https://chat.example.com`，注册回调 `https://chat.example.com/auth/callback`。
+- 在 `deploy/openagent/chat/.env` 中填写 `OPENAGENT_CHAT_PUBLIC_ORIGIN=https://chat.example.com`，注册回调 `https://chat.example.com/auth/callback` 和退出返回地址 `https://chat.example.com/`。
 - `Authentication__Audience` 指定 API 的 JWT 受众。
 - 共享配置 `Authentication__Authority` 是浏览器使用的公开 Issuer 地址；`Authentication__MetadataAddress` 是 Engine/Router 访问 discovery 的服务端地址。
 - Engine 和 Router 固定解析认证 token 中的租户 claim，并在 Agent/管理接口缺少租户时拒绝请求，不提供关闭租户隔离的配置。
@@ -71,7 +71,7 @@ Authentication__ClientId=openagent-chat
 - 请确认发给 API 的 Access Token 包含登录名 `preferred_username` 或 `username`。只在 ID Token 或 UserInfo 中提供登录名时，Engine 无法读取。详见[用户登记与授权](../modules/security.md#平台用户角色与-agent-可见性)。
 - 邮箱由 Keycloak 用户资料维护，并通过 OIDC `email` scope 返回。
 
-退出后浏览器留在工作台登录页。Chat 清理本地会话、尝试撤销刷新令牌并暂停静默登录，不跳转到 Keycloak 退出页。下次手动登录时发送 `prompt=login`。
+退出登录会调用 Keycloak 的 OIDC end-session endpoint，并在下一次登录时发送 `prompt=login`，避免浏览器保留 Keycloak SSO 会话导致“退出后直接进入”。
 
 ## 认证边界
 
