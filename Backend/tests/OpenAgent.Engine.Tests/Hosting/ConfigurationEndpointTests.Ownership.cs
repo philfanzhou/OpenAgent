@@ -9,7 +9,8 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
-using Moq;
+using OpenAgent.Contracts.Files;
+using OpenAgent.Engine.Management.Skills;
 using OpenAgent.Contracts.Capabilities;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Models;
@@ -46,9 +47,11 @@ public partial class ConfigurationEndpointTests
         draft.Description = "changed";
         (await host.Client.PutAsJsonAsync(path + "/config", draft)).EnsureSuccessStatusCode();
         var stored = (await host.Agents.GetAsync("tenant-a", "alpha"))!.Config.Mcp.Servers;
-        Assert.Equal("https://example.test/b", stored[0].Url);
-        Assert.Equal("hidden", Assert.Single(stored[0].DisabledTools));
-        Assert.Empty(stored[1].DisabledTools);
+        // Agent 配置只修改选用列表，旧内联定义保留原顺序和各自的工具设置。
+        Assert.Equal("https://example.test/a", stored[0].Url);
+        Assert.Empty(stored[0].DisabledTools);
+        Assert.Equal("https://example.test/b", stored[1].Url);
+        Assert.Equal("hidden", Assert.Single(stored[1].DisabledTools));
     }
 
     [Fact]
@@ -66,6 +69,7 @@ public partial class ConfigurationEndpointTests
         draft.Url = "https://old.test/mcp";
         draft.AgentIds = null;
         Assert.Equal(HttpStatusCode.Conflict, (await host.Client.PutAsJsonAsync(path + "?createOnly=false", draft)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await host.Client.PutAsJsonAsync(path + "?expectedExists=true", draft)).StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, (await host.Client.PutAsJsonAsync($"{path}/agents?revision={draft.Revision}",
             new { agentIds = Array.Empty<string>() })).StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, (await host.Client.DeleteAsync($"{path}?revision={draft.Revision}")).StatusCode);
@@ -74,7 +78,7 @@ public partial class ConfigurationEndpointTests
         Assert.Equal("alpha", Assert.Single(current.AgentIds!));
         Assert.NotEqual(draft.Revision, current.Revision);
         current.Url = "https://new.test/mcp";
-        (await host.Client.PutAsJsonAsync(path + "?createOnly=false", current)).EnsureSuccessStatusCode();
+        (await host.Client.PutAsJsonAsync(path + "?expectedExists=true", current)).EnsureSuccessStatusCode();
         Assert.Equal(current.Url, (await host.Client.GetFromJsonAsync<McpServerConfig>(path))!.Url);
     }
 
@@ -206,24 +210,147 @@ public partial class ConfigurationEndpointTests
         assigned.EnsureSuccessStatusCode();
         Assert.Equal(["agent-a"], (await assigned.Content.ReadFromJsonAsync<McpServerConfig>())!.AgentIds);
 
-        using HttpResponseMessage shared = await host.Client.PutAsJsonAsync("/api/v1/admin/mcp/shared",
-            new McpServerConfig { Name = "shared", Url = "https://shared.test/mcp", AgentIds = ["agent-a", "agent-b"] });
-        shared.EnsureSuccessStatusCode();
-        Assert.Equal(["agent-a", "agent-b"], (await shared.Content.ReadFromJsonAsync<McpServerConfig>())!.AgentIds);
+        const string root = "/api/v1/admin/mcp";
+        const string path = root + "/tools";
+        // Agent 视图即使由拥有两个 Agent 权限的管理员打开，也不能借此修改另一 Agent。
+        Assert.Equal(HttpStatusCode.BadRequest, (await host.Client.PutAsJsonAsync(path + "/agents?agentId=agent-a",
+            new { agentIds = new[] { "agent-a", "agent-b" } })).StatusCode);
+        var takeover = new McpServerConfig { Name = "tools", Url = "https://other.test", AgentIds = ["agent-b"] };
+        Assert.Equal(HttpStatusCode.BadRequest, (await host.Client.PutAsJsonAsync(path + "?agentId=agent-a", takeover)).StatusCode);
+        Assert.Equal("tools", Assert.Single((await host.Client.GetFromJsonAsync<McpServerConfig[]>(root + "?agentId=agent-a"))!).Name);
+        Assert.Empty((await host.Client.GetFromJsonAsync<McpServerConfig[]>(root + "?agentId=agent-b"))!);
+        Assert.Equal(HttpStatusCode.NotFound, (await host.Client.GetAsync(path + "?agentId=agent-b")).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await host.Client.PutAsJsonAsync(path + "/agents?agentId=agent-b",
+            new { agentIds = Array.Empty<string>() })).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await host.Client.GetAsync(root + "?agentId=agent-a&agentId=agent-b")).StatusCode);
 
         host.Denied.Add("agent-a");
-
-        // agent-a 变为受限后：只归属它的 server 消失、读不到也改不了；共享的 server 仍可见但不带 agent-a。
-        using JsonDocument listed = JsonDocument.Parse(await host.Client.GetStringAsync("/api/v1/admin/mcp"));
-        Assert.Equal("shared", Assert.Single(listed.RootElement.EnumerateArray()).GetProperty("name").GetString());
-        Assert.Equal("agent-b", Assert.Single(listed.RootElement[0].GetProperty("agentIds").EnumerateArray()).GetString());
-        Assert.Equal(HttpStatusCode.NotFound, (await host.Client.GetAsync("/api/v1/admin/mcp/tools")).StatusCode);
-        using HttpResponseMessage unassign = await host.Client.PutAsJsonAsync("/api/v1/admin/mcp/tools/agents",
+        Assert.Empty((await host.Client.GetFromJsonAsync<McpServerConfig[]>(root))!);
+        Assert.Equal(HttpStatusCode.NotFound, (await host.Client.GetAsync(root + "?agentId=agent-a")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await host.Client.GetAsync(path)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await host.Client.GetAsync(path + "/tools")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await host.Client.PutAsJsonAsync(path, takeover)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await host.Client.PostAsJsonAsync(McpTestRoute, takeover)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await host.Client.DeleteAsync(path)).StatusCode);
+        using HttpResponseMessage unassign = await host.Client.PutAsJsonAsync(path + "/agents",
             new { agentIds = Array.Empty<string>() });
         Assert.Equal(HttpStatusCode.NotFound, unassign.StatusCode);
-        using HttpResponseMessage denied = await host.Client.PutAsJsonAsync("/api/v1/admin/mcp/shared/agents",
-            new { agentIds = new[] { "agent-a" } });
-        Assert.Equal(HttpStatusCode.BadRequest, denied.StatusCode);
+    }
+
+    [Fact]
+    public async Task McpRoutes_SharedBindingsOnlyExposeAccessibleOwnersAndProtectSharedDefinitions()
+    {
+        await using OwnershipHost host = await OwnershipHost.StartAsync();
+        foreach (string id in new[] { "alpha", "beta", "gamma" }) host.Agents.Seed("tenant-a", id);
+        const string root = "/api/v1/admin/mcp";
+        const string path = root + "/shared";
+        const string binding = path + "/agents";
+        var config = new McpServerConfig { Name = "shared", Url = "https://shared.test", AgentIds = ["beta", "alpha"] };
+        using var created = await host.Client.PutAsJsonAsync(path, config);
+        created.EnsureSuccessStatusCode();
+        var saved = await created.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.True(saved.GetProperty("canEditDefinition").GetBoolean());
+        Assert.Equal(["alpha", "beta"], saved.GetProperty("agentIds").Deserialize<List<string>>());
+        Assert.Empty((await host.Client.GetFromJsonAsync<McpServerConfig[]>(root + "?agentId=gamma"))!);
+        var scoped = (await host.Client.GetFromJsonAsync<McpServerConfig[]>(root + "?agentId=beta"))!;
+        Assert.Equal(["beta"], Assert.Single(scoped).AgentIds);
+        Assert.Equal(HttpStatusCode.BadRequest, (await host.Client.PutAsJsonAsync(path + "?agentId=beta", config)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await host.Client.DeleteAsync(path + "?agentId=alpha")).StatusCode);
+
+        host.Denied.Add("beta");
+        var partial = await host.Client.GetFromJsonAsync<JsonElement>(path);
+        Assert.Equal(["alpha"], partial.GetProperty("agentIds").Deserialize<List<string>>());
+        Assert.False(partial.GetProperty("canEditDefinition").GetBoolean());
+        Assert.DoesNotContain("beta", partial.GetRawText());
+        using var forged = await host.Client.PutAsJsonAsync(path,
+            new { name = "shared", url = "https://forged.test", agentIds = new[] { "alpha" }, canEditDefinition = true });
+        Assert.Equal(HttpStatusCode.Forbidden, forged.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await host.Client.DeleteAsync(path)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden,
+            (await host.Client.PutAsJsonAsync(binding, new { agentIds = Array.Empty<string>() })).StatusCode);
+        using var changed = await host.Client.PutAsJsonAsync(binding, new { agentIds = new[] { "gamma" } });
+        changed.EnsureSuccessStatusCode();
+        Assert.DoesNotContain("beta", await changed.Content.ReadAsStringAsync());
+        var visible = await changed.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(["gamma"], visible.GetProperty("agentIds").Deserialize<List<string>>());
+        Assert.False(visible.GetProperty("canEditDefinition").GetBoolean());
+        Assert.Equal(config.Url, visible.GetProperty("url").GetString());
+
+        using var removed = await host.Client.PutAsJsonAsync(binding + "?agentId=gamma", new { agentIds = Array.Empty<string>() });
+        Assert.Equal(HttpStatusCode.BadRequest, removed.StatusCode);
+        host.Denied.Clear();
+        Assert.Equal(["beta", "gamma"], (await host.Client.GetFromJsonAsync<McpServerConfig>(path))!.AgentIds);
+        using var generic = await host.Client.PutAsJsonAsync(binding, new { agentIds = Array.Empty<string>() });
+        Assert.Equal(HttpStatusCode.OK, generic.StatusCode);
+        Assert.Empty((await generic.Content.ReadFromJsonAsync<McpServerConfig>())!.AgentIds!);
+
+        // 全局明细可以一次改成其他名单，无需先设为通用。
+        (await host.Client.PutAsJsonAsync(binding, new { agentIds = new[] { "alpha", "gamma" } })).EnsureSuccessStatusCode();
+        config.AgentIds = ["beta"];
+        (await host.Client.PutAsJsonAsync(path, config)).EnsureSuccessStatusCode();
+        Assert.Equal(["beta"], (await host.Client.GetFromJsonAsync<McpServerConfig>(path))!.AgentIds);
+    }
+
+    [Fact]
+    public async Task AgentConfig_SaveDoesNotExposeOrAdoptForeignInlineMcp()
+    {
+        await using OwnershipHost host = await OwnershipHost.StartAsync();
+        host.Agents.Seed("tenant-a", "alpha", config => config.Mcp.Servers =
+        [
+            new() { Name = "foreign", Url = "https://foreign.test", TenantId = "tenant-b" },
+            new() { Name = "local", Url = "https://local.test", AgentIds = ["alpha", "beta"] }
+        ]);
+        const string path = "/api/v1/admin/agents/alpha";
+        var agent = (await host.Client.GetFromJsonAsync<AgentConfigEntity>(path))!;
+        Assert.Equal("local", Assert.Single(agent.Config.Mcp.Servers).Name);
+        Assert.Equal(["alpha"], agent.Config.Mcp.Servers.Single().AgentIds);
+        agent.Description = "updated";
+        using var response = await host.Client.PutAsJsonAsync(path + "/config", agent);
+        response.EnsureSuccessStatusCode();
+        Assert.DoesNotContain("foreign", await response.Content.ReadAsStringAsync());
+        var stored = (await host.Agents.GetAsync("tenant-a", "alpha"))!.Config.Mcp.Servers;
+        Assert.Equal("tenant-b", Assert.Single(stored, server => server.Name == "foreign").TenantId);
+        Assert.Equal("tenant-a", Assert.Single(stored, server => server.Name == "local").TenantId);
+        Assert.Equal(["alpha", "beta"], Assert.Single(stored, server => server.Name == "local").AgentIds);
+    }
+
+    [Fact]
+    public async Task AgentConfig_DoesNotLeakOrOverwriteIndependentMcpBindings()
+    {
+        await using OwnershipHost host = await OwnershipHost.StartAsync();
+        host.Agents.Seed("tenant-a", "alpha");
+        host.Agents.Seed("tenant-a", "beta", config => config.Mcp = new()
+        {
+            EnabledServerIds = ["PRIVATE", "legacy"],
+            Servers = [new() { Name = "private", Url = "https://private.test" },
+                new() { Name = "inline", Url = "https://standalone.test" }]
+        });
+        using var assigned = await host.Client.PutAsJsonAsync("/api/v1/admin/mcp/private",
+            new McpServerConfig { Name = "private", Url = "https://private.test", AgentIds = ["alpha"] });
+        assigned.EnsureSuccessStatusCode();
+        host.Denied.Add("alpha");
+        const string path = "/api/v1/admin/agents/beta";
+        var agent = (await host.Client.GetFromJsonAsync<AgentConfigEntity>(path))!;
+        Assert.Equal("inline", Assert.Single(agent.Config.Mcp.Servers).Name);
+        Assert.Equal(["legacy"], agent.Config.Mcp.EnabledServerIds);
+        using var saved = await host.Client.PutAsJsonAsync(path + "/config", agent);
+        saved.EnsureSuccessStatusCode();
+        Assert.DoesNotContain("private", await saved.Content.ReadAsStringAsync(), StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(2, (await host.Agents.GetAsync("tenant-a", "beta"))!.Config.Mcp.Servers.Count);
+        var current = (await host.Client.GetFromJsonAsync<AgentConfigEntity>(path))!;
+        current.Config.Mcp.EnabledServerIds.Add("forged");
+        Assert.Equal(HttpStatusCode.BadRequest, (await host.Client.PutAsJsonAsync(path + "/config", current)).StatusCode);
+        current.Config.Mcp.EnabledServerIds.Remove("forged");
+        current.Config.Mcp.EnabledServerIds.Add("PRIVATE");
+        Assert.Equal(HttpStatusCode.BadRequest, (await host.Client.PutAsJsonAsync(path + "/config", current)).StatusCode);
+        current.Config.Mcp.EnabledServerIds.Remove("PRIVATE");
+        current.Config.Mcp.Servers.Clear();
+        using var removed = await host.Client.PutAsJsonAsync(path + "/config", current);
+        removed.EnsureSuccessStatusCode();
+        var stored = (await host.Agents.GetAsync("tenant-a", "beta"))!.Config.Mcp;
+        // 省略或清空回传的内嵌定义也不会删除资源。
+        Assert.Equal(["private", "inline"], stored.Servers.Select(server => server.Name));
+        Assert.Equal(["PRIVATE", "legacy"], stored.EnabledServerIds);
     }
 
     [Fact]
@@ -239,15 +366,17 @@ public partial class ConfigurationEndpointTests
         var entity = await host.Client.GetFromJsonAsync<AgentConfigEntity>(url);
         var server = Assert.Single(entity!.Config.Mcp.Servers);
         Assert.Null(server.Token);
-        Assert.Equal("Authorization", server.TokenHeader);
+        Assert.Null(server.TokenHeader);
         Assert.Equal(new[] { "hidden" }, server.DisabledTools);
         server.DisabledTools = [];
         using var saved = await host.Client.PutAsJsonAsync(url + "/config", entity);
         saved.EnsureSuccessStatusCode();
         var stored = Assert.Single((await host.Agents.GetAsync("tenant-a", "alpha"))!.Config.Mcp.Servers);
         Assert.Equal("v1.fake", stored.Token);
+        Assert.Equal("Authorization", stored.TokenHeader);
         Assert.Equal(new[] { "hidden" }, stored.DisabledTools);
-        server.Url = "https://different.test/mcp";
+        entity = (await host.Client.GetFromJsonAsync<AgentConfigEntity>(url))!;
+        Assert.Single(entity.Config.Mcp.Servers).Url = "https://different.test/mcp";
         using var rejected = await host.Client.PutAsJsonAsync(url + "/config", entity);
         Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
     }
@@ -302,24 +431,10 @@ public partial class ConfigurationEndpointTests
     {
         await using OwnershipHost host = await OwnershipHost.StartAsync();
         host.Agents.Seed("tenant-a", "agent-a");
-        // 与真实实现一致：上传即写入目录，新 Skill 默认通用。
-        host.Packages.Setup(service => service.UploadAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
-                It.IsAny<string>(), It.IsAny<Stream>(), It.IsAny<CancellationToken>(), It.IsAny<SkillUploadScope>()))
-            .Returns(async (string tenantId, string _, string fileName, string _, Stream _, CancellationToken _, SkillUploadScope scope) =>
-            {
-                SkillInstanceConfig skill = new()
-                {
-                    Id = Path.GetFileNameWithoutExtension(fileName), Name = Path.GetFileNameWithoutExtension(fileName),
-                    TenantId = tenantId, Type = SkillTypes.AgentSkill, AgentIds = scope.AgentId is { } id ? [id] : [], IsClassified = true
-                };
-                await host.Skills.PublishAsync(skill);
-                return new SkillPackageUploadResult(skill);
-            });
-
-        using HttpResponseMessage owned = await host.UploadSkillAsync("lookup.zip", "agent-a");
+        using HttpResponseMessage owned = await host.UploadSkillAsync("lookup.md", "agent-a");
         owned.EnsureSuccessStatusCode();
         Assert.Equal(["agent-a"], (await owned.Content.ReadFromJsonAsync<SkillUploadResponse>())!.Skill!.AgentIds);
-        using HttpResponseMessage generic = await host.UploadSkillAsync("generic.zip");
+        using HttpResponseMessage generic = await host.UploadSkillAsync("generic.md");
         generic.EnsureSuccessStatusCode();
         Assert.Equal([], (await generic.Content.ReadFromJsonAsync<SkillUploadResponse>())!.Skill!.AgentIds);
 
@@ -346,7 +461,7 @@ public partial class ConfigurationEndpointTests
             new { agentIds = Array.Empty<string>() });
         Assert.Equal(HttpStatusCode.NotFound, invisible.StatusCode);
         // 归属里有无权限的 Agent 时不能上传给它。
-        using HttpResponseMessage deniedUpload = await host.UploadSkillAsync("denied.zip", "agent-a");
+        using HttpResponseMessage deniedUpload = await host.UploadSkillAsync("denied.md", "agent-a");
         Assert.Equal(HttpStatusCode.BadRequest, deniedUpload.StatusCode);
     }
 
@@ -443,7 +558,7 @@ public partial class ConfigurationEndpointTests
         internal InMemoryAgentConfigRepository Agents { get; } = new();
         internal InMemorySkillCatalogStore Skills { get; } = new();
         internal InMemoryLlmConfigRepository Llms { get; } = new();
-        internal Mock<ISkillPackageManagementService> Packages { get; } = new();
+        private readonly ScenarioObjectStore _objects = new(Path.Combine(Path.GetTempPath(), $"oa-skills-{Guid.NewGuid():N}"));
 
         internal static async Task<OwnershipHost> StartAsync()
         {
@@ -458,8 +573,8 @@ public partial class ConfigurationEndpointTests
             builder.Services.AddSingleton<ISkillCatalog>(host.Skills);
             builder.Services.AddSingleton(host.Llms);
             builder.Services.AddSingleton<ILlmConfigRepository>(host.Llms);
-            builder.Services.AddSingleton(host.Packages.Object);
-            builder.Services.AddSingleton<ISkillPackageManagementService>(host.Packages.Object);
+            builder.Services.AddSingleton<IFileObjectStore>(host._objects);
+            builder.Services.AddSingleton<ISkillPackageManagementService, SkillPackageManagementService>();
             InMemoryMcpConfigRepository mcp = new();
             builder.Services.AddSingleton(mcp);
             builder.Services.AddSingleton<IMcpConfigRepository>(mcp);
@@ -488,14 +603,18 @@ public partial class ConfigurationEndpointTests
             return host;
         }
 
-        internal async Task<HttpResponseMessage> UploadSkillAsync(string fileName, string? agentId = null)
+        internal async Task<HttpResponseMessage> UploadSkillAsync(
+            string fileName, string? agentId = null, string? status = null, string? currentVersion = null)
         {
             using MultipartFormDataContent form = new();
             if (agentId != null)
             {
                 form.Add(new StringContent(agentId), "agentId");
             }
-            form.Add(new StringContent("name: x\ndescription: x\n---\n# x"), "file", fileName);
+            if (status != null) form.Add(new StringContent(status), "status");
+            if (currentVersion != null) form.Add(new StringContent(currentVersion), "currentVersion");
+            string name = Path.GetFileNameWithoutExtension(fileName);
+            form.Add(new StringContent($"---\nname: {name}\ndescription: test\n---\n# Test"), "file", fileName);
             return await Client.PostAsync("/api/v1/admin/skills/packages", form);
         }
 
@@ -506,6 +625,7 @@ public partial class ConfigurationEndpointTests
             {
                 await _app.DisposeAsync();
             }
+            if (Directory.Exists(_objects.Root)) Directory.Delete(_objects.Root, recursive: true);
         }
     }
 
@@ -523,6 +643,12 @@ public partial class ConfigurationEndpointTests
 
         public Task<UserRolePage> ListUsersAsync(string tenantId, string? search, Guid? roleId, bool unassigned, int skip,
             int take, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        public Task<IReadOnlyList<UserRoleAssignment>> MatchUsersAsync(string tenantId, string login,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        public Task<RoleAccessWriteResult> DeleteUserAsync(string tenantId, Guid userId, long expectedRevision,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
 
         public Task<UserRoleSummary> SummarizeUsersAsync(string tenantId, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();

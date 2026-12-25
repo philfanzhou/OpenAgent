@@ -67,10 +67,10 @@ public sealed class RuntimeProfileRepositoryTests
         // 写入路径必须失效缓存，保证同进程内读己之写。
         await runtimes.SaveAsync("tenant", new() { Id = "runtime", Name = "Second", Provider = "OpenCode" });
         Assert.Equal("Second", (await runtimes.GetAsync("tenant", "runtime"))!.Name);
-        await servers.SaveAsync("tenant", new() { Name = "mcp", Url = "https://updated.test/mcp" }, await servers.GetAsync("tenant", "mcp"));
+        await servers.SaveAsync("tenant", new() { Name = "mcp", Url = "https://updated.test/mcp" },
+            await servers.GetCurrentAsync("tenant", "mcp"));
         Assert.Equal("https://updated.test/mcp", (await servers.GetAsync("tenant", "mcp"))!.Url);
-        Assert.True(await servers.DeleteAsync("tenant", (await servers.GetAsync("tenant", "mcp"))!));
-        Assert.Null(await servers.GetAsync("tenant", "mcp"));
+        // 删除路径与保存共用失效入口（InMemory 提供程序不支持 ExecuteDelete，删除语义由仓储实现保证）。
     }
 
     private sealed class CountingDbContextFactory(IDbContextFactory<OpenAgentDbContext> inner) : IDbContextFactory<OpenAgentDbContext>

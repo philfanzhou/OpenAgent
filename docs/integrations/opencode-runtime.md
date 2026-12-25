@@ -50,7 +50,7 @@ OpenCode 的原生工具默认 `* = deny`，仅允许 `openagent_*` 平台桥工
 
 ## MCP 透传
 
-- 对当前 Agent 可用的外部 MCP server（租户注册表里通用或专属的条目；旧记录有绑定时沿用旧绑定，无绑定时通用，另有内联 `Servers` 存量兼容，见[资源归属](../modules/capabilities.md#资源归属mcp--skill)）经租户过滤与逐 server 授权后，直接作为 ACP `session/new` 的 mcpServers 条目交给 OpenCode 原生连接。
+- 外部 MCP 服务先按租户、归属和 [Agent 资源选用](../modules/capabilities.md#agent-资源选用)过滤，再逐项授权。通过检查的服务作为 ACP `session/new` 的 `mcpServers` 条目交给 OpenCode 原生连接。
 - OpenCode 用服务器名拼工具名（`{server}_{tool}`）。`AcpSessionMcp` 归一名称并为同名服务器分配唯一后缀，ACP 注册与 `permission` 通配使用相同的名称和大小写。存量名称的处理见 [MCP 名称规则](mcp-server.md#名称规则)。
 - 聊天执行不再建立平台侧外部 MCP 客户端：McpClientPool、McpToolFactory、read_mcp_resource 与延迟加载（search_tools/DeferredToolInjector）已删除；平台桥只承载平台自有工具（文件、能力、`read_skill_file`）。OpenCode 自行读取 MCP 工具目录。设置页的短生命周期连接诊断仅握手和读取目录，不参与聊天（见 [MCP Server 集成](mcp-server.md#设置页连接测试)）。
 - 安全取舍必须知情：透传后外部 server 的凭据（可选 Bearer 或 X-API-Key）由 harness 进程直接持有，逐调用授权、超时与预算不再经过平台；harness 与 server 之间的网络路径也不再受平台管控。
@@ -130,7 +130,7 @@ Runtime 在独立设置页保存 ID、名称、Provider 和单轮时限，存入
 ### 会话复用边界
 
 - 每轮使用 `session/resume` 重新连接 MCP 并轮换 bearer；空闲期旧凭证无效，不长期保留请求作用域或工具回调。该方案沿用现有 SDK，不新增工具代理、常驻事件消费者或分布式 session 服务。
-- 工具 schema、平台历史版本、旧有效压缩投影代次变化时重建原生 session。启动配置、Skill 内容或归属变化时换新进程/工作区。自定义上下文 Provider 仍使用完整历史的新会话路径。
+- 工具 schema、平台历史版本、旧有效压缩投影代次变化时重建原生 session。启动配置、实际加载的 MCP 服务、Skill 名单或包内容变化时更换进程和工作区。自定义上下文 Provider 仍使用完整历史的新会话路径。
 - OpenCode 2.x 的 `opencode/retry` 通知指示 `provider.transport` 时，同一模型步骤尚未输出正文可继续重试。正文已经通过 SSE 发出则以 `LlmConnectionFailed` 结束，保留失败轮次的已发片段，防止两次回答拼接。工具结果开始新的模型步骤。该行为依赖运行时提供重试通知。
 - 追加发生版本冲突重试或幂等去重时不签发续用检查点；平台落库失败、未确认取消或消费者中断时销毁进程。已提交成功后的清理错误不会把持久化记录重新写成失败。
 - 存储版本与检查点保存在受控原生状态目录中，跨进程恢复要求目录仍可访问；它不构成 Worker 分布式故障迁移或 fencing 协议。恢复不可用时从平台历史重建，不自动重放有副作用的工具。

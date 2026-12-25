@@ -9,7 +9,7 @@ public interface IMcpConfigRepository
     Task<IReadOnlyList<McpServerConfig>> ListAsync(string tenantId, CancellationToken cancellationToken = default);
     Task<bool> SetToolAsync(string tenantId, McpServerConfig expected, string name, bool enabled, CancellationToken cancellationToken)
         => Task.FromResult(false);
-    // Null expects a new name. Updates must match the authorized definition, except for independent tool toggles.
-    Task SaveAsync(string tenantId, McpServerConfig server, McpServerConfig? expected, CancellationToken cancellationToken = default);
+    // Compare against the same definition that passed the ownership check. A null snapshot means create only.
+    Task<bool> SaveAsync(string tenantId, McpServerConfig server, McpServerConfig? expected, CancellationToken cancellationToken = default);
     Task<bool> DeleteAsync(string tenantId, McpServerConfig expected, CancellationToken cancellationToken = default);
 }

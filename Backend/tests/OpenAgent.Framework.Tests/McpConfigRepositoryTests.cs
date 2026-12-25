@@ -25,28 +25,11 @@ public sealed class McpConfigRepositoryTests : SaveChangesInterceptor, IDbContex
     }
 
     [Fact]
-    public async Task StaleProfileCannotRestoreRemovedOwnersOrRecreateADeletedServer()
-    {
-        var repo = new McpConfigRepository(this);
-        var server = new McpServerConfig { Name = "docs", AgentIds = ["a", "b"] };
-        await repo.SaveAsync("tenant", server, null);
-        var stale = await repo.GetCurrentAsync("tenant", "docs");
-        server.AgentIds = ["a"];
-        await repo.SaveAsync("tenant", server, stale);
-        await Assert.ThrowsAsync<ResourceConflictException>(() => repo.SaveAsync("tenant", stale!, stale));
-        Assert.Equal("a", Assert.Single((await repo.GetCurrentAsync("tenant", "docs"))!.AgentIds!));
-        await Assert.ThrowsAsync<ResourceConflictException>(() => repo.DeleteAsync("tenant", stale!));
-        Assert.True(await repo.DeleteAsync("tenant", server));
-        await Assert.ThrowsAsync<ResourceConflictException>(() => repo.SaveAsync("tenant", server, server));
-        Assert.Null(await repo.GetCurrentAsync("tenant", "docs"));
-    }
-
-    [Fact]
     public async Task ProfileSavePreservesConcurrentToolPolicy()
     {
         var repo = new McpConfigRepository(this);
         var server = new McpServerConfig { Name = "docs", Url = "https://example.test/mcp" };
-        await repo.SaveAsync("tenant", server, null);
+        Assert.True(await repo.SaveAsync("tenant", server, null));
         var expected = await repo.GetCurrentAsync("tenant", "docs");
         beforeSave = async () =>
         {
@@ -59,9 +42,35 @@ public sealed class McpConfigRepositoryTests : SaveChangesInterceptor, IDbContex
             await db.SaveChangesAsync();
         };
         server.ProtocolVersion = "2025-06-18";
-        await repo.SaveAsync("tenant", server, expected);
+        Assert.True(await repo.SaveAsync("tenant", server, expected));
         var saved = await repo.GetCurrentAsync("tenant", "docs");
         Assert.Equal("2025-06-18", saved!.ProtocolVersion);
         Assert.Equal("search", Assert.Single(saved.DisabledTools));
+    }
+
+    [Fact]
+    public async Task ReassignmentInvalidatesConcurrentDefinitionToolAndDeleteRequests()
+    {
+        var repo = new McpConfigRepository(this);
+        var server = new McpServerConfig { Name = "docs", Url = "https://example.test/mcp", AgentIds = [] };
+        Assert.True(await repo.SaveAsync("tenant", server, null));
+        var stale = (await repo.GetCurrentAsync("tenant", "docs"))!;
+        beforeSave = async () =>
+        {
+            var claimed = (await repo.GetCurrentAsync("tenant", "docs"))!;
+            claimed.AgentIds = ["agent-b"];
+            Assert.True(await repo.SaveAsync("tenant", claimed, stale));
+        };
+
+        server.AgentIds = ["agent-a"];
+        Assert.False(await repo.SaveAsync("tenant", server, stale));
+        Assert.False(await repo.SaveAsync("tenant", server, null));
+        Assert.False(await repo.SaveAsync("tenant", server, stale));
+        Assert.False(await repo.SetToolAsync("tenant", stale, "search", false, default));
+        Assert.False(await repo.DeleteAsync("tenant", stale));
+        var saved = (await repo.GetCurrentAsync("tenant", "docs"))!;
+        Assert.Equal(["agent-b"], saved.AgentIds);
+        Assert.True(await repo.DeleteAsync("tenant", saved));
+        Assert.False(await repo.SaveAsync("tenant", server, saved));
     }
 }

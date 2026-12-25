@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Conversation;
+using OpenAgent.Contracts.Skills;
 using Xunit;
 
 namespace OpenAgent.Engine.Tests.Hosting;
@@ -239,7 +240,7 @@ public sealed partial class OpenCodeSseTests
         AssertCompleted(await host.StreamAsync(member, "skill-revoked", "SKILL-08 first"), host);
         Assert.Contains(ScenarioSkills.ReportSkill, raw[0], StringComparison.Ordinal);
 
-        Assert.True(await host.World.Skills.DeleteAsync(ScenarioWorld.TenantA, published.Id));
+        Assert.True(await host.World.Skills.DeleteAsync(ScenarioWorld.TenantA, published.Id, SkillRevision.From(published)));
         AssertCompleted(await host.StreamAsync(member, "skill-revoked", "SKILL-08 second"), host);
 
         // 撤销后的追问：Skill 不再进入运行时，配套的 read_skill_file 工具一并消失，历史消息保持不变。
@@ -291,7 +292,7 @@ public sealed partial class OpenCodeSseTests
         Assert.Equal(ConversationStatus.Failed, host.FindRecord(ScenarioWorld.TenantB, "skill-foreign-key")!.Status);
         Assert.Empty(model.Requests);
         // 改为 tenant-b 自己上传的同内容包：按（租户、对象键、哈希）独立物化，不复用 tenant-a 的缓存条目。
-        Assert.True(await host.World.Skills.DeleteAsync(ScenarioWorld.TenantB, foreign.Id));
+        Assert.True(await host.World.Skills.DeleteAsync(ScenarioWorld.TenantB, foreign.Id, SkillRevision.From(foreign)));
         await ScenarioSkills.UploadAsync(host, ScenarioWorld.TenantB, "author-b", ScenarioSkills.ReportPackage());
         int readsBefore = host.World.Objects.TotalReads;
         AssertCompleted(await host.StreamAsync(bob, "skill-own-package", "SKILL-07 own"), host);

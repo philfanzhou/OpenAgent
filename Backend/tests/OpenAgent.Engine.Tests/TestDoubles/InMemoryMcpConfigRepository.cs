@@ -16,32 +16,18 @@ internal sealed class InMemoryMcpConfigRepository : IMcpConfigRepository
         Task.FromResult(_servers.GetValueOrDefault((tenantId, id)));
 
     public Task<IReadOnlyList<McpServerConfig>> ListAsync(string tenantId, CancellationToken cancellationToken = default) =>
-        Task.FromResult<IReadOnlyList<McpServerConfig>>(_servers.Values
-            .Where(server => server.TenantId == tenantId || string.IsNullOrEmpty(server.TenantId))
+        Task.FromResult<IReadOnlyList<McpServerConfig>>(_servers
+            .Where(entry => entry.Key.TenantId == tenantId)
+            .Select(entry => entry.Value)
             .OrderBy(server => server.Name, StringComparer.Ordinal)
             .ToArray());
 
-    public Task<bool> SetToolAsync(string tenantId, McpServerConfig expected, string name, bool enabled, CancellationToken cancellationToken)
+    public Task<bool> SaveAsync(string tenantId, McpServerConfig server, McpServerConfig? expected, CancellationToken cancellationToken = default)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        if (!_servers.TryGetValue((tenantId, expected.Name), out var server) || server.Revision.GetValueOrDefault() != expected.Revision.GetValueOrDefault()
-            || server.Url != expected.Url
-            || server.Type != expected.Type || server.ProtocolVersion != expected.ProtocolVersion)
-            return Task.FromResult(false);
-        HashSet<string> disabled = new(server.DisabledTools, StringComparer.Ordinal);
-        if (enabled) disabled.Remove(name);
-        else disabled.Add(name);
-        server.DisabledTools = disabled.Order(StringComparer.Ordinal).ToArray();
-        return Task.FromResult(true);
-    }
-
-    public Task SaveAsync(string tenantId, McpServerConfig server, McpServerConfig? expected, CancellationToken cancellationToken = default)
-    {
-        if (_servers.GetValueOrDefault((tenantId, server.Name)) != expected) throw new ResourceConflictException();
-        server.DisabledTools = expected?.DisabledTools ?? [];
+        if (_servers.GetValueOrDefault((tenantId, server.Name)) != expected) return Task.FromResult(false);
         server.TenantId = tenantId;
         _servers[(tenantId, server.Name)] = server;
-        return Task.CompletedTask;
+        return Task.FromResult(true);
     }
 
     public Task<bool> DeleteAsync(string tenantId, McpServerConfig expected, CancellationToken cancellationToken = default) =>

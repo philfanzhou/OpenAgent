@@ -18,6 +18,12 @@ Browser -> OpenAgent.Chat -> OpenAgent.Router -> Engine or third-party Agent Pro
 - 深浅主题和响应式布局。
 - 每条 assistant 响应展示模型与 input/output/total Token；右侧 Inspector 展示当前会话累计。
 
+在「Agent 配置 → 资源选用」中，Skill、MCP 和 RAG 分组展示。新建 Agent 首次保存后即可添加资源。打开对应类别的选择弹窗，按关键词搜索、翻页并勾选，也可以移除已选项。保存前可逐项点「撤销」，或点「查看变更」核对增减项。
+
+点击「移除」或「移除全部」会弹窗列出受影响的资源，确认后立即从当前表格隐藏。可以在「查看变更」中撤销，关闭编辑器放弃草稿时也会恢复原清单。只有点击「保存配置」才会一起提交基础信息与三类选用名单，成功后只增加一次 Agent 配置版本。
+
+选用只影响当前 Agent。旧配置中自动选用的类别在首次手动修改后改用明确的名单。资源本身的可用范围在对应目录维护，详见[Agent 资源选用](capabilities.md#agent-资源选用)。Skill 目录另支持按发布状态筛选和变更状态，见 [Skill](capabilities.md#skill)。
+
 执行时间线的工具与审批步骤在 SSE 的 `step` 及历史 `turns[].steps[]` 中可携带 `durationMilliseconds`。Engine 用单调时钟测量从首次观察到调用或审批请求，到收到对应结果之间的间隔。审批耗时包含人工等待时间，步骤可能重叠，不能相加作为轮次总时长。旧记录、计划快照、缺少配对事件或结果不明时不展示耗时。若首次收到的 ACP 工具事件已完成或失败，仍展示工具和结果，补发的调用信息不启动计时。
 
 右栏分开展示当前上下文快照、已上报的消耗和缺失轮次的正文估算。实报按轮次追溯键去重，缺失时使用消息 ID。旧记录中无法区分的上下文占用不计入实报。窗口上限取同轮快照，切换模型不会重算旧轮。
@@ -28,9 +34,9 @@ Browser -> OpenAgent.Chat -> OpenAgent.Router -> Engine or third-party Agent Pro
 
 ## 设置页的并发编辑
 
-Chat 对 MCP 和 RAG 的单项 PUT 请求传入查询参数 `createOnly`。新建传 `true`，编辑传 `false`。编辑时在请求体中带回打开编辑器时的 `revision`。新建时同名资源已存在，或编辑时资源已删除、被替换或版本已变化，服务端返回 409。RAG 按存储 Agent 和实例 ID 定位。删除 MCP、删除 RAG 和设置 MCP 归属通过查询参数 `revision` 校验版本。工具开关和试用带回发现工具时收到的 MCP 版本，防止误操作同名的新服务。
+MCP 新建传 `expectedExists=false`，编辑传 `expectedExists=true`。RAG 新建传 `createOnly=true`，编辑传 `createOnly=false`，并沿用来源 Agent 的 `If-Match` 校验。编辑时在请求体中带回打开编辑器时的 `revision`。新建时同名资源已存在，或编辑时资源已删除、被替换或版本已变化，服务端返回 409。RAG 按存储 Agent 和实例 ID 定位。删除 MCP、删除 RAG 和设置 MCP 归属通过查询参数 `revision` 校验版本。工具试用带回发现工具时收到的 MCP 版本，防止误操作同名的新服务。
 
-版本保存在现有配置 JSON 中，由服务端生成。无版本的历史记录读取时返回全零 GUID，首次保存时分配新版本。读取不会触发回写。旧客户端省略 `createOnly` 的 PUT 仍沿用原来的新增或更新行为，未传版本的删除和归属请求也保留原行为。建议先升级后端，再升级 Chat。
+版本保存在现有配置 JSON 中，由服务端生成。无版本的历史记录读取时返回全零 GUID，首次保存时分配新版本。读取不会触发回写。旧客户端省略上述写入条件的 PUT 仍沿用原来的新增或更新行为，未传版本的删除和归属请求也保留原行为。建议先升级后端，再升级 Chat。
 
 编辑 MCP、RAG 或 Skill 正文且未调整归属时，Chat 省略 `agentIds`，保留服务端当前归属。显式清空归属会提交空数组。遇到并发写入冲突时，刷新后核对最新配置再保存。RAG 地址不变时，编辑名称或轮换 API Key 会保留原密钥引用。已配置密钥的 RAG 更换地址时需重新提供密钥或新的密钥引用。
 

@@ -14,6 +14,9 @@ namespace OpenAgent.Engine.Host.Endpoints.Admin.Skills;
 
 internal static class SkillManagementEndpoints
 {
+    internal sealed record StatusRequest(SkillPublishStatus? Status, string? CurrentVersion);
+    internal sealed record BindingRequest(string[]? AgentIds, string? CurrentVersion);
+
     private const string GenericMediaType = "application/octet-stream";
     private const string AdminSkillsTag = "Admin Skills";
 
@@ -29,6 +32,10 @@ internal static class SkillManagementEndpoints
 
         group.MapPut("/skills/{skillId}/agents", SetSkillAgentsAsync)
             .WithName("SetSkillAgents")
+            .WithTags(AdminSkillsTag);
+
+        group.MapPut("/skills/{skillId}/status", SetSkillStatusAsync)
+            .WithName("SetSkillStatus")
             .WithTags(AdminSkillsTag);
 
         group.MapGet("/skills/{skillId}/source", ReadSkillSourceAsync)
@@ -72,13 +79,15 @@ internal static class SkillManagementEndpoints
         CancellationToken cancellationToken)
     {
         AccessScope scope = await AgentAccess.ScopeAsync(context, ownership, roles, cancellationToken).ConfigureAwait(false);
-        return TypedResults.Ok(await ownership.ListSkillsAsync(RequireTenant(context), scope, cancellationToken)
+        if (!AgentAccess.TrySelectAgent(context, scope, out var candidates))
+            return TypedResults.Problem(AgentProblemDetails.NotFound("指定的 Agent 不存在或不可用。", context));
+        return TypedResults.Ok(await ownership.ListSkillsAsync(RequireTenant(context), candidates, cancellationToken)
             .ConfigureAwait(false));
     }
 
     private static async Task<Results<Ok<SkillInstanceConfig>, ProblemHttpResult>> SetSkillAgentsAsync(
         string skillId,
-        [FromBody] AgentOwnershipRequest request,
+        [FromBody] BindingRequest request,
         [FromServices] ResourceOwnership ownership,
         [FromServices] IRoleAccessStore roles,
         HttpContext context,
@@ -88,12 +97,32 @@ internal static class SkillManagementEndpoints
         {
             AccessScope scope = await AgentAccess.ScopeAsync(context, ownership, roles, cancellationToken).ConfigureAwait(false);
             SkillInstanceConfig? skill = await ownership.SetSkillAgentsAsync(
-                RequireTenant(context), skillId, request.AgentIds, scope, cancellationToken).ConfigureAwait(false);
+                RequireTenant(context), skillId, request.AgentIds, scope, cancellationToken, request.CurrentVersion).ConfigureAwait(false);
             return skill == null ? SkillNotFound(context, skillId) : TypedResults.Ok(skill);
         }
-        catch (ResourceConflictException exception)
+        catch (ResourceOwnershipException exception)
         {
-            return TypedResults.Problem(AgentProblemDetails.Conflict(exception.Message, context));
+            return OwnershipProblem(exception, context);
+        }
+    }
+
+    private static async Task<Results<Ok<SkillInstanceConfig>, ProblemHttpResult>> SetSkillStatusAsync(
+        string skillId,
+        [FromBody] StatusRequest request,
+        [FromServices] ResourceOwnership ownership,
+        [FromServices] IRoleAccessStore roles,
+        HttpContext context,
+        CancellationToken cancellationToken)
+    {
+        if (request.Status is not { } status || !Enum.IsDefined(status)) return InvalidStatus(context);
+        if (string.IsNullOrWhiteSpace(request.CurrentVersion))
+            return TypedResults.Problem(AgentProblemDetails.Invalid("请提供当前 Skill 版本。", context));
+        try
+        {
+            var scope = await AgentAccess.ScopeAsync(context, ownership, roles, cancellationToken).ConfigureAwait(false);
+            var skill = await ownership.SetSkillStatusAsync(RequireTenant(context), skillId, status,
+                request.CurrentVersion, scope, cancellationToken).ConfigureAwait(false);
+            return skill == null ? SkillNotFound(context, skillId) : TypedResults.Ok(skill);
         }
         catch (ResourceOwnershipException exception)
         {
@@ -109,15 +138,17 @@ internal static class SkillManagementEndpoints
         string skillId,
         CancellationToken cancellationToken)
     {
-        if (await FindVisibleSkillAsync(ownership, roles, context, skillId, cancellationToken).ConfigureAwait(false) == null)
-            return SkillNotFound(context, skillId);
-        string? markdown = await packages.ReadMarkdownAsync(
-            RequireTenant(context),
-            skillId,
-            cancellationToken).ConfigureAwait(false);
-        return markdown == null
-            ? SkillNotFound(context, skillId)
-            : TypedResults.Ok(new SkillMarkdownResponse { Markdown = markdown });
+        var skill = await FindVisibleSkillAsync(ownership, roles, context, skillId, cancellationToken).ConfigureAwait(false);
+        if (skill == null) return SkillNotFound(context, skillId);
+        string? markdown = await packages.ReadMarkdownAsync(RequireTenant(context), skill, cancellationToken).ConfigureAwait(false);
+        return markdown == null ? SkillNotFound(context, skillId) : TypedResults.Ok(new SkillMarkdownResponse
+        {
+            Markdown = markdown,
+            Status = skill.Status,
+            CurrentVersion = skill.CurrentVersion,
+            AgentIds = skill.AgentIds ?? [],
+            CanEditDefinition = skill.CanEditDefinition == true
+        });
     }
 
     private static async Task<Results<Ok<SkillInstanceConfig>, ProblemHttpResult>> UpdateSkillSourceAsync(
@@ -132,8 +163,11 @@ internal static class SkillManagementEndpoints
         AccessScope scope = await AgentAccess.ScopeAsync(context, ownership, roles, cancellationToken).ConfigureAwait(false);
         try
         {
-            var authorized = await ownership.RequireRemovableSkillAsync(RequireTenant(context), skillId, scope, cancellationToken).ConfigureAwait(false);
-            if (authorized == null) return SkillNotFound(context, skillId);
+            if (request.Status is { } status && !Enum.IsDefined(status)) return InvalidStatus(context);
+            var previous = await ownership.RequireRemovableSkillAsync(
+                RequireTenant(context), skillId, scope, cancellationToken).ConfigureAwait(false);
+            if (previous == null) return SkillNotFound(context, skillId);
+            SkillCatalogStore.CheckVersion(previous, request.CurrentVersion);
             SkillInstanceConfig? skill = await packages.UpdateMarkdownAsync(
                 RequireTenant(context),
                 context.GetAgentRequest().User.UserId,
@@ -141,15 +175,10 @@ internal static class SkillManagementEndpoints
                 request.Markdown,
                 cancellationToken,
                 request.AgentIds == null ? null : OwnershipRules.Merge(request.AgentIds, null, scope),
-                authorized.CatalogUpdatedAt).ConfigureAwait(false);
-            if (skill == null)
-                return SkillNotFound(context, skillId);
-            var saved = await ownership.GetSkillAsync(RequireTenant(context), skillId, scope, cancellationToken).ConfigureAwait(false);
-            return saved == null ? SkillNotFound(context, skillId) : TypedResults.Ok(saved);
-        }
-        catch (ResourceConflictException exception)
-        {
-            return TypedResults.Problem(AgentProblemDetails.Conflict(exception.Message, context));
+                request.Status,
+                SkillRevision.From(previous)).ConfigureAwait(false);
+            return skill == null ? SkillNotFound(context, skillId)
+                : TypedResults.Ok(skill.ForViewer(skill.AgentIds ?? previous.AgentIds ?? [], scope.Accessible));
         }
         catch (ResourceOwnershipException exception)
         {
@@ -186,6 +215,7 @@ internal static class SkillManagementEndpoints
                 "A multipart .zip or .md Skill file is required.", context));
 
         IFormCollection form = await context.Request.ReadFormAsync(cancellationToken).ConfigureAwait(false);
+        if (!TryReadStatus(form, out var status)) return InvalidStatus(context);
         IFormFile? file = form.Files.GetFile("file");
         if (file == null)
             return TypedResults.Problem(AgentProblemDetails.Invalid(
@@ -212,8 +242,9 @@ internal static class SkillManagementEndpoints
                 stream,
                 cancellationToken,
                 new SkillUploadScope(scope.Accessible, agentId,
-                    form.ContainsKey("agentIds") ? form["agentIds"].Where(id => !string.IsNullOrWhiteSpace(id)).Select(id => id!).ToArray() : null)).ConfigureAwait(false);
-            SkillInstanceConfig skill = result.Skill;
+                    form.ContainsKey("agentIds") ? form["agentIds"].Where(id => !string.IsNullOrWhiteSpace(id)).Select(id => id!).ToArray() : null,
+                    status, form["currentVersion"].FirstOrDefault())).ConfigureAwait(false);
+            var skill = result.Skill.ForViewer(result.Skill.AgentIds ?? [], scope.Accessible);
             return TypedResults.Ok(new SkillUploadResponse
             {
                 Skill = skill,
@@ -242,19 +273,17 @@ internal static class SkillManagementEndpoints
         try
         {
             AccessScope scope = await AgentAccess.ScopeAsync(context, ownership, roles, cancellationToken).ConfigureAwait(false);
-            if (await ownership.RequireRemovableSkillAsync(tenantId, skillId, scope, cancellationToken).ConfigureAwait(false) == null)
-                return SkillNotFound(context, skillId);
+            var previous = await ownership.RequireRemovableSkillAsync(tenantId, skillId, scope, cancellationToken).ConfigureAwait(false);
+            if (previous == null) return SkillNotFound(context, skillId);
+            return await packages.DeleteCatalogAsync(
+                tenantId, skillId, SkillRevision.From(previous), cancellationToken).ConfigureAwait(false)
+                ? TypedResults.NoContent()
+                : SkillNotFound(context, skillId);
         }
         catch (ResourceOwnershipException exception)
         {
             return OwnershipProblem(exception, context);
         }
-        return await packages.DeleteCatalogAsync(
-            tenantId,
-            skillId,
-            cancellationToken).ConfigureAwait(false)
-            ? TypedResults.NoContent()
-            : SkillNotFound(context, skillId);
     }
 
     // 为指定 Agent 安装：Skill 进入租户目录并归属该 Agent，不再写进 Agent 配置的内嵌实例。
@@ -272,6 +301,7 @@ internal static class SkillManagementEndpoints
                 "A multipart .zip or .md Skill file is required.", context));
 
         IFormCollection form = await context.Request.ReadFormAsync(cancellationToken).ConfigureAwait(false);
+        if (!TryReadStatus(form, out var status)) return InvalidStatus(context);
         IFormFile? file = form.Files.GetFile("file");
         if (file == null)
             return TypedResults.Problem(AgentProblemDetails.Invalid(
@@ -302,8 +332,9 @@ internal static class SkillManagementEndpoints
                 string.IsNullOrWhiteSpace(file.ContentType) ? GenericMediaType : file.ContentType,
                 stream,
                 cancellationToken,
-                new SkillUploadScope(scope.Accessible, agentId)).ConfigureAwait(false);
-            SkillInstanceConfig skill = result.Skill;
+                new SkillUploadScope(scope.Accessible, agentId, Status: status,
+                    CurrentVersion: form["currentVersion"].FirstOrDefault())).ConfigureAwait(false);
+            var skill = result.Skill.ForViewer(result.Skill.AgentIds ?? [], scope.Accessible);
             AgentConfigEntity? agent = await configuration.GetAgentAsync(agentId, tenantId, cancellationToken)
                 .ConfigureAwait(false);
             return TypedResults.Ok(new SkillInstallResponse
@@ -323,7 +354,7 @@ internal static class SkillManagementEndpoints
         }
     }
 
-    // 解除 Agent 对目录 Skill 的归属（最后一个归属需通过归属接口显式恢复通用）；存量内嵌实例仍走原有删除路径。
+    // 解除 Agent 对目录 Skill 的归属（最后一个归属时变为未归类）；存量内嵌实例仍走原有删除路径。
     private static async Task<Results<NoContent, ProblemHttpResult>> DeleteAgentSkillAsync(
         [FromServices] ISkillPackageManagementService packages,
         [FromServices] ResourceOwnership ownership,
@@ -343,8 +374,7 @@ internal static class SkillManagementEndpoints
                 .ConfigureAwait(false);
             if (skill != null)
             {
-                if (skill.AgentIds == null || !skill.AgentIds.Contains(agentId))
-                    return SkillNotFound(context, skillId);
+                if (skill.AgentIds == null || !skill.AgentIds.Contains(agentId)) return SkillNotFound(context, skillId);
                 List<string> remaining = skill.AgentIds.Where(id => id != agentId).ToList();
                 if (remaining.Count == 0)
                 {
@@ -354,15 +384,12 @@ internal static class SkillManagementEndpoints
                         "删除最后一个归属会将 Skill 设为通用。请在归属设置中明确调整可用范围。", context));
                 }
                 SkillInstanceConfig? updated = await ownership.SetSkillAgentsAsync(
-                    tenantId, skillId, remaining, scope, cancellationToken).ConfigureAwait(false);
+                    tenantId, skillId, remaining, scope, cancellationToken,
+                    skill.CurrentVersion).ConfigureAwait(false);
                 return updated == null
                     ? SkillNotFound(context, skillId)
                     : TypedResults.NoContent();
             }
-        }
-        catch (ResourceConflictException exception)
-        {
-            return TypedResults.Problem(AgentProblemDetails.Conflict(exception.Message, context));
         }
         catch (ResourceOwnershipException exception)
         {
@@ -397,10 +424,26 @@ internal static class SkillManagementEndpoints
         return await ownership.GetSkillAsync(RequireTenant(context), skillId, scope, cancellationToken).ConfigureAwait(false);
     }
 
+    private static bool TryReadStatus(IFormCollection form, out SkillPublishStatus? status)
+    {
+        status = null;
+        if (!form.TryGetValue("status", out var values)) return true;
+        if (values.Count != 1 || !int.TryParse(values[0], out int value) || !Enum.IsDefined((SkillPublishStatus)value))
+            return false;
+        status = (SkillPublishStatus)value;
+        return true;
+    }
+
+    private static ProblemHttpResult InvalidStatus(HttpContext context) =>
+        TypedResults.Problem(AgentProblemDetails.Invalid("Skill 发布状态只能是草稿、待审核或已发布。", context));
+
     private static ProblemHttpResult OwnershipProblem(ResourceOwnershipException exception, HttpContext context) =>
-        exception.Forbidden
-            ? TypedResults.Problem(AgentProblemDetails.PermissionDenied(exception.Message, context))
-            : TypedResults.Problem(AgentProblemDetails.Invalid(exception.Message, context));
+        TypedResults.Problem(exception switch
+        {
+            { Conflict: true } => AgentProblemDetails.Conflict(exception.Message, context),
+            { Forbidden: true } => AgentProblemDetails.PermissionDenied(exception.Message, context),
+            _ => AgentProblemDetails.Invalid(exception.Message, context)
+        });
 
     private static ProblemHttpResult SkillNotFound(HttpContext context, string skillId) =>
         TypedResults.Problem(AgentProblemDetails.NotFound($"Skill '{skillId}' was not found.", context));

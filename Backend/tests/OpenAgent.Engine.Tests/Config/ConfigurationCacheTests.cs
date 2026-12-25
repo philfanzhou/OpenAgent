@@ -48,6 +48,44 @@ public class ConfigurationCacheTests
     }
 
     [Fact]
+    public async Task GetConfigAsync_CacheHit_UsesCurrentSelectionsAndRechecksRagScope()
+    {
+        var redis = new FakeRedisConnectionProvider();
+        var cached = CreateEntity("cached");
+        cached.Config.Rag.Enabled = true;
+        cached.Config.Rag.EnabledRagInstanceIds = ["legacy"];
+        redis.SetString(ConfigurationService.BuildCacheKey("agent", "tenant-a", "support"),
+            System.Text.Json.JsonSerializer.Serialize(cached));
+
+        var target = CreateEntity("current");
+        var source = CreateEntity("shared");
+        source.AgentId = "source";
+        var resource = new RagInstanceConfig { Id = "docs", AgentIds = ["support"], ApiKey = "v1.encrypted" };
+        source.Config.Rag.Instances.Add(resource);
+        target.Config.Mcp.SelectedServerIds = [];
+        target.Config.Skills.SelectedSkillIds = ["chosen"];
+        target.Config.Rag.SelectedInstanceKeys = [resource.SelectionKey(source.AgentId)];
+        var provider = CreateStore(redis, new MultiTenantRepository(target, source));
+
+        var runtime = (await provider.GetConfigAsync("support", "tenant-a"))!;
+        Assert.Equal("cached", runtime.Instructions);
+        Assert.Empty(runtime.Mcp.SelectedServerIds!);
+        Assert.Equal(["chosen"], runtime.Skills.SelectedSkillIds);
+        Assert.Equal("docs", Assert.Single(runtime.Rag.Instances).Id);
+        Assert.Empty(target.Config.Rag.Instances);
+        Assert.Equal("v1.encrypted", resource.ApiKey);
+
+        resource.AgentIds = ["other"];
+        Assert.False((await provider.GetConfigAsync("support", "tenant-a"))!.Rag.Enabled);
+        resource.AgentIds = [];
+        target.Config.Rag.SelectedInstanceKeys = [];
+        var empty = (await provider.GetConfigAsync("support", "tenant-a"))!.Rag;
+        Assert.False(empty.Enabled);
+        Assert.Empty(empty.Instances);
+        Assert.Empty(empty.EnabledRagInstanceIds);
+    }
+
+    [Fact]
     public async Task SaveAsync_CommitsPostgreSqlThenRefreshesRedisImmediately()
     {
         var redis = new FakeRedisConnectionProvider();

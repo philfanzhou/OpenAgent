@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using OpenAgent.Contracts.Configuration;
+using OpenAgent.Contracts.Skills;
 using OpenAgent.Framework.Configuration;
 using OpenAgent.Framework.Skills;
 using Xunit;
@@ -39,9 +40,9 @@ public sealed class CatalogConcurrencyTests
             Assert.True(await other.DeleteAsync(tenant, (await other.GetCurrentAsync(tenant, "docs"))!));
             var replacement = Profile();
             await other.SaveAsync(tenant, replacement, null);
-            await Assert.ThrowsAsync<ResourceConflictException>(() => writer.SaveAsync(tenant, Profile(), stale));
+            Assert.False(await writer.SaveAsync(tenant, Profile(), stale));
             Assert.False(await writer.SetToolAsync(tenant, stale, "search", false, default));
-            await Assert.ThrowsAsync<ResourceConflictException>(() => writer.DeleteAsync(tenant, stale));
+            Assert.False(await writer.DeleteAsync(tenant, stale));
             var latest = (await writer.GetCurrentAsync(tenant, "docs"))!;
             Assert.Equal(replacement.Revision, latest.Revision);
             Assert.Empty(latest.DisabledTools);
@@ -64,22 +65,24 @@ public sealed class CatalogConcurrencyTests
         const string id = "demo";
         try
         {
-            await repository.UpsertAsync(new() { TenantId = tenant, Id = id, AgentIds = ["a", "b"] });
+            Assert.True(await repository.SaveAsync(new() { TenantId = tenant, Id = id, AgentIds = ["a", "b"] }, null));
             var stale = (await repository.GetAsync(tenant, id))!;
             var updated = (await repository.GetAsync(tenant, id))!;
             updated.AgentIds = ["a"];
-            await repository.UpsertAsync(updated);
+            updated.CurrentVersion = "2";
+            Assert.True(await repository.SaveAsync(updated, SkillRevision.From(stale)));
             stale.Description = "late";
-            await Assert.ThrowsAsync<ResourceConflictException>(() => repository.UpsertAsync(stale));
+            Assert.False(await repository.SaveAsync(stale, SkillRevision.From(stale)));
             var latest = (await repository.GetAsync(tenant, id))!;
             Assert.Equal("a", Assert.Single(latest.AgentIds!));
-            await repository.DeleteAsync(tenant, id);
-            await Assert.ThrowsAsync<ResourceConflictException>(() => repository.UpsertAsync(latest));
+            Assert.True(await repository.DeleteAsync(tenant, id, SkillRevision.From(latest)));
+            Assert.False(await repository.SaveAsync(latest, SkillRevision.From(latest)));
             Assert.Null(await repository.GetAsync(tenant, id));
         }
         finally
         {
-            await repository.DeleteAsync(tenant, id);
+            if (await repository.GetAsync(tenant, id) is { } current)
+                await repository.DeleteAsync(tenant, id, SkillRevision.From(current));
         }
     }
 }

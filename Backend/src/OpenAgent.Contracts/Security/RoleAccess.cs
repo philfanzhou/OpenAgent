@@ -53,6 +53,10 @@ public interface IRoleAccessStore
     Task<UserRolePage> ListUsersAsync(string tenantId, string? search, Guid? roleId, bool unassigned, int skip,
         int take, CancellationToken cancellationToken = default);
 
+    /// <summary>Up to two signed-in candidates for explicit assignment by id. A profile label alone cannot grant a role.</summary>
+    Task<IReadOnlyList<UserRoleAssignment>> MatchUsersAsync(string tenantId, string login,
+        CancellationToken cancellationToken = default);
+
     Task<UserRoleSummary> SummarizeUsersAsync(string tenantId, CancellationToken cancellationToken = default);
 
     Task<IReadOnlyList<AccessRole>> ListRolesAsync(string tenantId, CancellationToken cancellationToken = default);
@@ -63,6 +67,9 @@ public interface IRoleAccessStore
     Task<AccessRole?> CreateRoleAsync(string tenantId, string name, CancellationToken cancellationToken = default);
 
     Task<RoleAccessWriteResult> SetUserRoleAsync(string tenantId, Guid userId, Guid? roleId, long expectedRevision,
+        CancellationToken cancellationToken = default);
+
+    Task<RoleAccessWriteResult> DeleteUserAsync(string tenantId, Guid userId, long expectedRevision,
         CancellationToken cancellationToken = default);
 
     /// <summary>Pre-assigns a role to a login that has not signed in yet; Conflict when the login is already listed.</summary>

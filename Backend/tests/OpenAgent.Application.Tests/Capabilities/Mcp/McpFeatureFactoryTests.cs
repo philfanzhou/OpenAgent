@@ -120,6 +120,15 @@ public sealed class McpFeatureFactoryTests
     }
 
     [Fact]
+    public async Task CreateAsync_DifferentOwnersWithCaseVariants_DoNotMaskTheAvailableService()
+    {
+        var repository = new StubRepository(Server("Docs", ["other"]), Server("docs", [AgentId]));
+        var factory = CreateFactory(new AllowAllAgentAuthorizationService(), repository);
+        var feature = await factory.CreateAsync(AgentId, new AgentConfig(), User, default);
+        Assert.Equal("docs", Assert.Single(feature.McpServers).Name);
+    }
+
+    [Fact]
     public async Task CreateAsync_LegacyDirectory_OnlyUnboundResourcesBecomeGeneric()
     {
         var agents = new Moq.Mock<IAgentConfigRepository>();
@@ -178,6 +187,76 @@ public sealed class McpFeatureFactoryTests
         Assert.Equal(["generic", "inline"], feature.McpServers.Select(server => server.Name));
     }
 
+    [Fact]
+    public async Task CreateAsync_ExplicitAndLegacySharedServersOnlyReachListedAgentsAndInlineCopiesCannotOverrideThem()
+    {
+        var agents = new Mock<IAgentConfigRepository>();
+        agents.Setup(a => a.ListAsync("tenant-1", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { AgentId, "other" }.Select(id => new OpenAgent.Contracts.Models.AgentConfigEntity
+            {
+                AgentId = id, Config = new AgentConfig { Mcp = new() { EnabledServerIds = ["legacy"] } }
+            }).ToArray());
+        var repository = new StubRepository(Server("private", ["other"]),
+            Server("shared", [AgentId, "other"]), Server("legacy", null));
+        var factory = new McpFeatureFactory(new AllowAllAgentAuthorizationService(), repository, agents.Object);
+        AgentConfig config = new()
+        {
+            Mcp = new()
+            {
+                Servers = [Server("PRIVATE", null), Server("SHARED", null), Server("LEGACY", null),
+                    Server("restricted", ["other"]), Server("standalone", null)]
+            }
+        };
+
+        var first = await factory.CreateAsync(AgentId, config, User, default);
+        var second = await factory.CreateAsync("other", new AgentConfig(), User, default);
+        var outsider = await factory.CreateAsync("outsider", config, User, default);
+
+        Assert.Equal(["shared", "legacy", "standalone"], first.McpServers.Select(item => item.Name));
+        Assert.Equal(["private", "shared", "legacy"], second.McpServers.Select(item => item.Name));
+        Assert.Equal("standalone", Assert.Single(outsider.McpServers).Name);
+    }
+
+    [Fact]
+    public async Task CreateAsync_ExplicitSelectionLimitsAvailableServersWithoutChangingLegacyOwnership()
+    {
+        var foreign = Server("foreign", []);
+        foreign.TenantId = "other";
+        var skipped = Server("skipped", []);
+        skipped.TokenHeader = "Authorization";
+        var repository = new StubRepository(Server("generic", []), Server("shared", [AgentId, "other"]),
+            Server("private", ["other"]), Server("legacy", null), Server("unbound", null), foreign, skipped);
+        var config = new AgentConfig
+        {
+            Mcp = new()
+            {
+                EnabledServerIds = ["legacy"],
+                SelectedServerIds = ["GENERIC", "generic", "shared", "private", "unbound", "standalone", "restricted", "foreign"],
+                Servers = [Server("PRIVATE", null), Server("standalone", null), Server("restricted", ["other"]), foreign]
+            }
+        };
+        var factory = CreateFactory(new AllowAllAgentAuthorizationService(), repository);
+        var feature = await factory.CreateAsync(AgentId, config, User, default);
+        Assert.Equal(["generic", "shared", "standalone"], feature.McpServers.Select(server => server.Name));
+        Assert.Equal(["legacy"], config.Mcp.EnabledServerIds);
+
+        config.Mcp.SelectedServerIds = ["LEGACY"];
+        Assert.Equal("legacy", Assert.Single((await factory.CreateAsync(AgentId, config, User, default)).McpServers).Name);
+        config.Mcp.SelectedServerIds = [];
+        Assert.Empty((await factory.CreateAsync(AgentId, config, User, default)).McpServers);
+    }
+
+    [Fact]
+    public async Task CreateAsync_SelectedMcpStillRequiresCallersAuthorization()
+    {
+        var factory = CreateFactory(new DenyMcpAuthorizationService(), new StubRepository(Server("generic", [])));
+        var config = new AgentConfig
+        {
+            Mcp = new() { SelectedServerIds = ["generic", "local"], Servers = [Server("local", null)] }
+        };
+        Assert.Empty((await factory.CreateAsync(AgentId, config, User, default)).McpServers);
+    }
+
     private static McpServerConfig Server(string name, List<string>? agentIds) => new()
     {
         Name = name,
@@ -234,7 +313,7 @@ public sealed class McpFeatureFactoryTests
         public Task<IReadOnlyList<McpServerConfig>> ListAsync(string tenantId, CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<McpServerConfig>>(_servers);
 
-        public Task SaveAsync(string tenantId, McpServerConfig server, McpServerConfig? expected, CancellationToken cancellationToken = default) =>
+        public Task<bool> SaveAsync(string tenantId, McpServerConfig server, McpServerConfig? expected, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 
         public Task<bool> DeleteAsync(string tenantId, McpServerConfig expected, CancellationToken cancellationToken = default) =>

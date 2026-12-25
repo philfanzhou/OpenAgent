@@ -77,8 +77,36 @@ public sealed class RoleAccessStoreTests
         await database.Store.RegisterUserAsync(tenant, identity, "", "alice@example.com", "Alice Smith");
         await database.Store.RegisterUserAsync(tenant, identity, "");
 
-        Assert.Equal(original with { Username = "alice", Email = "alice@example.com" },
+        Assert.Equal(original with { Username = "alice", Email = "alice@example.com", Revision = original.Revision + 3 },
             Assert.Single(await database.ListSignedInUsersAsync(tenant)));
+    }
+
+    [RoleDatabaseTheory]
+    [InlineData("alice", "alice.new@corp.com", "alice@corp.com")]
+    [InlineData("alice-new", "alice@corp.com", "alice")]
+    public async Task ProfileChangeAfterLookup_RejectsStaleGrantAndDelete(string newLogin, string newEmail, string lookup)
+    {
+        await using RoleDatabase database = new();
+        string tenant = database.NewTenant();
+        await database.Store.RegisterUserAsync(tenant, new(Issuer, "sub-owner"), "owner");
+        SsoIdentity original = new(Issuer, "sub-a");
+        SsoIdentity replacement = new(Issuer, "sub-b");
+        await database.Store.RegisterUserAsync(tenant, original, "alice", "alice@corp.com");
+        var candidate = Assert.Single(await database.Store.MatchUsersAsync(tenant, lookup));
+
+        await database.Store.RegisterUserAsync(tenant, original, newLogin, newEmail);
+        await database.Store.RegisterUserAsync(tenant, replacement, "alice", "alice@corp.com");
+        var latest = Assert.Single(await database.Store.MatchUsersAsync(tenant, lookup));
+        Assert.Equal(replacement.Subject, latest.Subject);
+        Assert.Equal(RoleAccessWriteResult.Conflict,
+            await database.Store.SetUserRoleAsync(tenant, candidate.Id, AccessRole.AdminId, candidate.Revision));
+        Assert.Equal(RoleAccessWriteResult.Conflict,
+            await database.Store.DeleteUserAsync(tenant, candidate.Id, candidate.Revision));
+        Assert.Null(await database.Store.GetAssignedRoleAsync(tenant, original));
+        Assert.Null(await database.Store.GetAssignedRoleAsync(tenant, replacement));
+        await database.Store.RegisterUserAsync(tenant, original, newLogin, newEmail);
+        Assert.Equal(candidate.Revision + 1,
+            (await database.ListSignedInUsersAsync(tenant)).Single(user => user.Id == candidate.Id).Revision);
     }
 
     [RoleDatabaseFact]
@@ -163,6 +191,130 @@ public sealed class RoleAccessStoreTests
         Assert.Equal(RoleAccessWriteResult.Conflict, await database.Store.CreateInvitationAsync(tenant, "zhangsan", role));
         Assert.Equal(RoleAccessWriteResult.Conflict, await database.Store.CreateInvitationAsync(tenant, "ZHANGSAN@Corp.com", role));
         Assert.Equal(RoleAccessWriteResult.Saved, await database.Store.CreateInvitationAsync(tenant, "zhangsan.wu", role));
+    }
+
+    [RoleDatabaseFact]
+    public async Task MatchUsersAsync_ExactTenantCandidates_DoNotGrantAmbiguousNamesOrMatchPartialIds()
+    {
+        await using RoleDatabase database = new("owner");
+        string tenant = database.NewTenant();
+        Guid role = await database.CreateRoleAsync(tenant, "finance");
+        SsoIdentity alice = new(Issuer, "sub-a");
+        await database.Store.RegisterUserAsync(tenant, alice, "Alice", "Alice+work@corp.com");
+        await database.Store.RegisterUserAsync(tenant, new(Issuer, "sub-b"), "Alice2");
+        await database.Store.RegisterUserAsync(database.NewTenant(), new(Issuer, "sub-c"), "alice", "alice+work@corp.com");
+
+        var match = Assert.Single(await database.Store.MatchUsersAsync(tenant, "  ALICE  "));
+        Assert.Equal(alice.Subject, match.Subject);
+        Assert.Equal(match, Assert.Single(await database.Store.MatchUsersAsync(tenant, "alice+work@corp.COM")));
+        Assert.Empty(await database.Store.MatchUsersAsync(tenant, "Ali"));
+        Assert.Empty(await database.Store.MatchUsersAsync(tenant, "sub-a"));
+        await database.Store.RegisterUserAsync(tenant, new("other", "sub-a"), "Alice", "alice+work@corp.com");
+        Assert.Equal(2, (await database.Store.MatchUsersAsync(tenant, "alice")).Count);
+        Assert.Equal(2, (await database.Store.MatchUsersAsync(tenant, "alice+work@corp.com")).Count);
+        Assert.Equal(RoleAccessWriteResult.Conflict, await database.Store.CreateInvitationAsync(tenant, "alice", role));
+        Assert.All(await database.ListSignedInUsersAsync(tenant), user => Assert.Null(user.RoleId));
+        Assert.Empty(await database.ListPreAssignmentsAsync(tenant));
+    }
+
+    [RoleDatabaseFact]
+    public async Task AdministratorPreAssignment_CanBeCreatedOrEdited_RequiresLoginOrVerifiedEmail()
+    {
+        await using RoleDatabase database = new();
+        string tenant = database.NewTenant();
+        await database.Store.RegisterUserAsync(tenant, new(Issuer, "sub-owner"), "owner");
+        Guid role = await database.CreateRoleAsync(tenant, "finance");
+        Assert.Equal(RoleAccessWriteResult.Saved,
+            await database.Store.CreateInvitationAsync(tenant, "alice@corp.com", AccessRole.AdminId));
+        Assert.Equal(RoleAccessWriteResult.Saved, await database.Store.CreateInvitationAsync(tenant, "bob", role));
+        var bob = Assert.Single(await database.ListPreAssignmentsAsync(tenant, "bob"));
+        Assert.Equal(RoleAccessWriteResult.Saved, await database.Store.SetInvitationRoleAsync(tenant, bob.Id, AccessRole.AdminId));
+
+        Assert.Null(await database.Store.RegisterUserAsync(tenant, new(Issuer, "sub-mimic"), "ALICE@corp.com"));
+        Assert.Null(await database.Store.RegisterUserAsync(tenant, new(Issuer, "sub-display"), "", displayName: "bob"));
+        var candidate = Assert.Single(await database.Store.MatchUsersAsync(tenant, "alice@corp.com"));
+        Assert.Equal("sub-mimic", candidate.Subject);
+        Assert.Null(candidate.Email);
+        Assert.Null(candidate.RoleId);
+        Assert.Equal(2, (await database.ListPreAssignmentsAsync(tenant)).Count);
+        Assert.Equal(AccessRole.AdminId,
+            (await database.Store.RegisterUserAsync(tenant, new(Issuer, "sub-alice"), "alice", "Alice@corp.com"))?.Id);
+        Assert.Equal(AccessRole.AdminId,
+            (await database.Store.RegisterUserAsync(tenant, new(Issuer, "sub-bob"), "Bob"))?.Id);
+        Assert.Empty(await database.ListPreAssignmentsAsync(tenant));
+        Assert.Equal(2, (await database.Store.MatchUsersAsync(tenant, "alice@corp.com")).Count);
+    }
+
+    [RoleDatabaseFact]
+    public async Task DeleteUserAsync_ProtectsLastSignedInAdminAndRevision_AndAllowsHandoffWithoutRegrant()
+    {
+        await using RoleDatabase database = new();
+        string tenant = database.NewTenant();
+        SsoIdentity owner = new(Issuer, "sub-owner");
+        await database.Store.RegisterUserAsync(tenant, owner, "owner");
+        UserRoleAssignment initial = Assert.Single(await database.ListSignedInUsersAsync(tenant));
+        await database.Store.CreateInvitationAsync(tenant, "next", AccessRole.AdminId);
+        Assert.Equal(RoleAccessWriteResult.LastAdministrator, await database.Store.DeleteUserAsync(tenant, initial.Id, initial.Revision));
+        await database.Store.RegisterUserAsync(tenant, new(Issuer, "sub-next"), "next");
+        Assert.Equal(RoleAccessWriteResult.NotFound,
+            await database.Store.DeleteUserAsync(database.NewTenant(), initial.Id, initial.Revision));
+        Assert.Equal(RoleAccessWriteResult.Conflict,
+            await database.Store.DeleteUserAsync(tenant, initial.Id, initial.Revision + 1));
+        Assert.Equal("owner", await database.Store.GetInitialAdministratorAsync(tenant, default));
+        Assert.Equal(RoleAccessWriteResult.Saved, await database.Store.DeleteUserAsync(tenant, initial.Id, initial.Revision));
+        Assert.Null(await database.Store.GetInitialAdministratorAsync(tenant, default));
+        Assert.Null(await database.Store.GetAssignedRoleAsync(tenant, owner));
+        Assert.Equal("next", Assert.Single(await database.ListSignedInUsersAsync(tenant)).Username);
+        Assert.Null(await database.Store.RegisterUserAsync(tenant, owner, "owner"));
+        var rejoined = Assert.Single(await database.ListSignedInUsersAsync(tenant, "owner"));
+        Assert.NotEqual(initial.Id, rejoined.Id);
+        Assert.Equal(RoleAccessWriteResult.Saved, await database.Store.DeleteUserAsync(tenant, rejoined.Id, rejoined.Revision));
+    }
+
+    [RoleDatabaseFact]
+    public async Task DeleteUserAsync_SecondInvitationByVerifiedEmail_CannotRegrantAfterRemoval()
+    {
+        await using RoleDatabase database = new();
+        string tenant = database.NewTenant();
+        await database.Store.RegisterUserAsync(tenant, new(Issuer, "sub-owner"), "owner");
+        Guid finance = await database.CreateRoleAsync(tenant, "finance");
+        await database.Store.CreateInvitationAsync(tenant, "alice", finance);
+        await database.Store.CreateInvitationAsync(tenant, "alice@corp.com", AccessRole.AdminId);
+        SsoIdentity identity = new(Issuer, "sub-alice");
+        Assert.Equal(finance, (await database.Store.RegisterUserAsync(tenant, identity, "alice", "alice@corp.com"))?.Id);
+        var user = Assert.Single(await database.ListSignedInUsersAsync(tenant, "alice"));
+        Assert.Empty(await database.ListPreAssignmentsAsync(tenant));
+        Assert.Equal(RoleAccessWriteResult.Saved, await database.Store.DeleteUserAsync(tenant, user.Id, user.Revision));
+        Assert.Null(await database.Store.RegisterUserAsync(tenant, identity, "alice", "alice@corp.com"));
+    }
+
+    [RoleDatabaseFact]
+    public async Task ConcurrentRegistrationAndInvitation_NeverLeavePendingAssignmentForRegisteredUser()
+    {
+        await using RoleDatabase database = new();
+        string tenant = database.NewTenant();
+        await database.Store.RegisterUserAsync(tenant, new(Issuer, "sub-owner"), "owner");
+        var invite = database.Store.CreateInvitationAsync(tenant, "alice", AccessRole.AdminId);
+        var register = database.Store.RegisterUserAsync(tenant, new(Issuer, "sub-alice"), "alice");
+        await Task.WhenAll(invite, register);
+        Assert.Contains(await invite, new[] { RoleAccessWriteResult.Saved, RoleAccessWriteResult.Conflict });
+        Assert.Equal(await invite == RoleAccessWriteResult.Saved, (await register)?.IsAdministrator == true);
+        Assert.Empty(await database.ListPreAssignmentsAsync(tenant));
+    }
+
+    [RoleDatabaseFact]
+    public async Task DeleteUserAsync_ConcurrentAdminRemovals_LeaveOneAdministrator()
+    {
+        await using RoleDatabase database = new();
+        string tenant = database.NewTenant();
+        await database.Store.RegisterUserAsync(tenant, new(Issuer, "sub-owner"), "owner");
+        await database.Store.CreateInvitationAsync(tenant, "other", AccessRole.AdminId);
+        await database.Store.RegisterUserAsync(tenant, new(Issuer, "sub-other"), "other");
+        var users = await database.ListSignedInUsersAsync(tenant);
+        var results = await Task.WhenAll(users.Select(user => database.Store.DeleteUserAsync(tenant, user.Id, user.Revision)));
+        Assert.Contains(RoleAccessWriteResult.Saved, results);
+        Assert.Contains(RoleAccessWriteResult.LastAdministrator, results);
+        Assert.Equal(AccessRole.AdminId, Assert.Single(await database.ListSignedInUsersAsync(tenant)).RoleId);
     }
 
     [RoleDatabaseFact]
