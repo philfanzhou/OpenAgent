@@ -144,10 +144,10 @@ cmd_up() {
   flock -u 9
 
   echo "==> 构建并启动预览 '$slug' (engine=$engine_port router=$router_port chat=$chat_port)"
-  docker compose -f "$COMPOSE_FILE" --env-file deploy/openagent/.env.preview --env-file "$PREVIEW_DIR/$slug.env" \
-    -p "openagent-preview-$slug" build --build-arg "OPENCODE_VERSION=$opencode_version"
-  docker compose -f "$COMPOSE_FILE" --env-file deploy/openagent/.env.preview --env-file "$PREVIEW_DIR/$slug.env" \
-    -p "openagent-preview-$slug" up -d --no-build
+  local compose=(docker compose -f "$COMPOSE_FILE" --env-file deploy/openagent/.env.preview --env-file "$PREVIEW_DIR/$slug.env" -p "openagent-preview-$slug")
+  docker image inspect ghcr.io/philfanzhou/openagent.chat:latest >/dev/null 2>&1 || "${compose[@]}" pull chat
+  "${compose[@]}" build --build-arg "OPENCODE_VERSION=$opencode_version"
+  "${compose[@]}" up -d --no-build --pull never
 
   local i
   for i in $(seq 1 90); do

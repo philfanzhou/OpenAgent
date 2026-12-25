@@ -359,7 +359,7 @@ public partial class ConfigurationEndpointTests
             string tenantId, SsoIdentity? identity, string[] agentIds, CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<string>>(agentIds.Where(denied.Contains).ToArray());
 
-        public Task<AccessRole?> RegisterUserAsync(string tenantId, SsoIdentity identity, string username, string? email = null,
+        public Task<AccessRole?> RegisterUserAsync(string tenantId, SsoIdentity identity, string username, string? email = null, string? displayName = null,
             CancellationToken cancellationToken = default) => throw new NotSupportedException();
 
         public Task<AccessRole?> GetAssignedRoleAsync(string tenantId, SsoIdentity identity,

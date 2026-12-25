@@ -89,8 +89,8 @@ internal static class EndpointExtensions
             SsoIdentity? identity = user.IsAuthenticated ? user.PlatformIdentity : null;
             string tenant = Endpoints.AgentEndpointRequestMapper.RequireTenant(context);
             AccessRole? assigned = identity == null ? null : await roles.RegisterUserAsync(
-                tenant, identity, RoleAccessIdentity.DisplayName(context.User, identity),
-                RoleAccessIdentity.VerifiedEmail(context.User), cancellationToken).ConfigureAwait(false);
+                tenant, identity, RoleAccessIdentity.LoginName(context.User, identity),
+                RoleAccessIdentity.VerifiedEmail(context.User), user.Username, cancellationToken).ConfigureAwait(false);
             return TypedResults.Ok(new MeResponse
             {
                 CanManageSettings = assigned?.IsAdministrator == true,

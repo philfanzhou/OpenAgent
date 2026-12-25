@@ -42,6 +42,63 @@ public sealed class RoleAccessStoreTests
     }
 
     [RoleDatabaseFact]
+    public async Task ProfileName_LabelsFirstLoginWithoutGrantingAdminOrConsumingInvitations()
+    {
+        await using RoleDatabase database = new("owner");
+        string tenant = database.NewTenant();
+        SsoIdentity identity = new(Issuer, Guid.NewGuid().ToString());
+        Guid role = await database.CreateRoleAsync(tenant, "finance");
+        await database.Store.CreateInvitationAsync(tenant, "owner", role);
+        await database.Store.CreateInvitationAsync(tenant, identity.Subject, role);
+
+        Assert.Null(await database.Store.RegisterUserAsync(tenant, identity, "", displayName: "owner"));
+
+        var account = Assert.Single(await database.ListSignedInUsersAsync(tenant));
+        Assert.Equal("owner", account.Username);
+        Assert.Equal(identity.Subject, account.Subject);
+        Assert.Null(account.RoleId);
+        Assert.Equal(2, (await database.ListPreAssignmentsAsync(tenant)).Count);
+    }
+
+    [RoleDatabaseFact]
+    public async Task Registration_RepairsSubjectLabelAndPreservesLoginOnSparseTokens()
+    {
+        await using RoleDatabase database = new();
+        string tenant = database.NewTenant();
+        SsoIdentity identity = new(Issuer, Guid.NewGuid().ToString());
+        await database.Store.RegisterUserAsync(tenant, identity, "");
+        var original = Assert.Single(await database.ListSignedInUsersAsync(tenant));
+        Assert.Equal(identity.Subject, original.Username);
+        Assert.Equal(AccessRole.AdminId, original.RoleId);
+
+        await database.Store.RegisterUserAsync(tenant, identity, "", displayName: "Alice Smith");
+        Assert.Equal("Alice Smith", await database.Store.GetInitialAdministratorAsync(tenant, default));
+        await database.Store.RegisterUserAsync(tenant, identity, "alice", displayName: "Alice Smith");
+        await database.Store.RegisterUserAsync(tenant, identity, "", "alice@example.com", "Alice Smith");
+        await database.Store.RegisterUserAsync(tenant, identity, "");
+
+        Assert.Equal(original with { Username = "alice", Email = "alice@example.com" },
+            Assert.Single(await database.ListSignedInUsersAsync(tenant)));
+    }
+
+    [RoleDatabaseFact]
+    public async Task VerifiedEmailWithoutLogin_CanLabelAccountAndClaimEmailInvitation()
+    {
+        await using RoleDatabase database = new("alice@example.com");
+        string tenant = database.NewTenant();
+        SsoIdentity identity = new(Issuer, Guid.NewGuid().ToString());
+        Guid role = await database.CreateRoleAsync(tenant, "finance");
+        await database.Store.CreateInvitationAsync(tenant, "alice@example.com", role);
+
+        var assigned = await database.Store.RegisterUserAsync(tenant, identity, "", "alice@example.com");
+
+        Assert.Equal(role, assigned?.Id);
+        Assert.Equal("alice@example.com", Assert.Single(await database.ListSignedInUsersAsync(tenant)).Username);
+        await database.Store.RegisterUserAsync(tenant, identity, "", "new@example.com");
+        Assert.Equal("new@example.com", Assert.Single(await database.ListSignedInUsersAsync(tenant)).Username);
+    }
+
+    [RoleDatabaseFact]
     public async Task RegisterUserAsync_ConcurrentFirstLogins_AssignsOneAdministratorPerTenant()
     {
         await using RoleDatabase database = new();

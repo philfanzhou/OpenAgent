@@ -1,21 +1,46 @@
 using System.Security.Cryptography;
 using System.Text;
+using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Runtime;
 using OpenAgent.Contracts.Security;
-using OpenAgent.Runtime.OpenCode;
 using Xunit;
 
 namespace OpenAgent.Runtime.Tests;
 
-public sealed class OpenCodeWorkspaceFilesTests : IDisposable
+public sealed class WorkspaceFilesTests : IDisposable
 {
     private readonly string _home = Path.Combine(Path.GetTempPath(), "workspace-files-" + Guid.NewGuid().ToString("N"));
     private string _root => Path.Combine(_home, "workspace");
 
     [Fact]
+    public async Task PrepareAsync_AttachmentsAreAvailableWhenPlatformBindsTheFileLease()
+    {
+        byte[] image = [1, 2, 3];
+        byte[] text = "text"u8.ToArray();
+        await using MemoryStream lease = new();
+        RuntimeInvocation invocation = new(new AgentRuntimeProfile { AgentId = "agent", Config = new(), Model = new() },
+            new TurnContext { TenantId = "tenant", UserId = "user", TraceId = "trace" }, "",
+            [new("user", "first", [new("image/jpeg; name=photo", image)]),
+                new("user", "second", [new("text/plain", text)])], [])
+        {
+            PrepareFilesAsync = async (workspace, ct) =>
+            {
+                Assert.Empty(workspace.EnumerateOutputPaths());
+                Assert.Equal(image, await File.ReadAllBytesAsync(Path.Combine(_root, "uploads", "attachment-1.jpg"), ct));
+                Assert.Equal(text, await File.ReadAllBytesAsync(Path.Combine(_root, "uploads", "attachment-2.bin"), ct));
+                return new RuntimeFilePreparation([], lease);
+            }
+        };
+
+        _ = new WorkspaceFiles(_root);
+        RuntimeFilePreparation? prepared = await WorkspaceFiles.PrepareAsync(_root, invocation, default);
+        Assert.Same(lease, prepared?.Lease);
+    }
+
+    [Fact]
     public async Task SnapshotAsync_IsIndependentOfSubsequentSourceChangesAndDeletesTemporaryCopy()
     {
-        OpenCodeWorkspaceFiles workspace = new(_root);
+        WorkspaceFiles workspace = new(_root);
         string path = Path.Combine(_root, "outputs", "分析.bin");
         byte[] original = [0, 255, 128, 10];
         await File.WriteAllBytesAsync(path, original);
@@ -39,7 +64,7 @@ public sealed class OpenCodeWorkspaceFilesTests : IDisposable
     [InlineData("outputs/data:stream")]
     public async Task SnapshotAsync_RejectsPathsOutsideOutputs(string path)
     {
-        await Assert.ThrowsAsync<AgentException>(() => new OpenCodeWorkspaceFiles(_root).SnapshotAsync(path, 100, default));
+        await Assert.ThrowsAsync<AgentException>(() => new WorkspaceFiles(_root).SnapshotAsync(path, 100, default));
     }
 
     [Theory]
@@ -47,7 +72,7 @@ public sealed class OpenCodeWorkspaceFilesTests : IDisposable
     [InlineData(101)]
     public async Task SnapshotAsync_RejectsEmptyOrOversizedFilesWithoutLeavingSnapshots(int length)
     {
-        OpenCodeWorkspaceFiles workspace = new(_root);
+        WorkspaceFiles workspace = new(_root);
         await File.WriteAllBytesAsync(Path.Combine(_root, "outputs/data"), new byte[length]);
         await Assert.ThrowsAsync<AgentException>(() => workspace.SnapshotAsync("outputs/data", 100, default));
         Assert.Empty(Directory.EnumerateFiles(Path.Combine(_home, ".file-exchange")));
@@ -59,7 +84,7 @@ public sealed class OpenCodeWorkspaceFilesTests : IDisposable
     [InlineData("fifo")]
     public async Task SnapshotAsync_RejectsLinksAndSpecialFilesWithoutBlocking(string kind)
     {
-        OpenCodeWorkspaceFiles workspace = new(_root);
+        WorkspaceFiles workspace = new(_root);
         string external = Path.Combine(_home, "external");
         await File.WriteAllTextAsync(external, "external");
         string target = Path.Combine(_root, "outputs/data");
@@ -92,7 +117,7 @@ public sealed class OpenCodeWorkspaceFilesTests : IDisposable
     {
         byte[] data = [0, 255, 128, 10, 13, 0];
         RuntimeFile file = CreateFile("first", name, mediaType, data);
-        OpenCodeWorkspaceFiles workspace = new(_root);
+        WorkspaceFiles workspace = new(_root);
         RuntimeWorkspaceFile first = await RestoreInputAsync(workspace, file, data, CancellationToken.None);
         Assert.Equal($"inputs/first/{name}", first.RelativePath);
         string path = Path.Combine(_root, first.RelativePath);
@@ -101,7 +126,7 @@ public sealed class OpenCodeWorkspaceFilesTests : IDisposable
         Assert.Equal(first, await RestoreInputAsync(workspace, file, data, CancellationToken.None));
         Assert.Equal(data, await File.ReadAllBytesAsync(path));
         Directory.Delete(_root, true);
-        OpenCodeWorkspaceFiles rebuilt = new(_root);
+        WorkspaceFiles rebuilt = new(_root);
         Assert.Equal(first, await RestoreInputAsync(rebuilt, file, data, CancellationToken.None));
         Assert.Equal(data, await File.ReadAllBytesAsync(path));
     }
@@ -109,7 +134,7 @@ public sealed class OpenCodeWorkspaceFilesTests : IDisposable
     [Fact]
     public async Task ImportAsync_SameNamesRemainSeparateAndUnsafeNameCannotEscape()
     {
-        OpenCodeWorkspaceFiles workspace = new(_root);
+        WorkspaceFiles workspace = new(_root);
         byte[] data = Encoding.UTF8.GetBytes("original");
         RuntimeWorkspaceFile first = await RestoreInputAsync(workspace, CreateFile("a", "同名.xlsx", "application/octet-stream", data), data, default);
         RuntimeWorkspaceFile second = await RestoreInputAsync(workspace, CreateFile("b", "同名.xlsx", "application/octet-stream", data), data, default);
@@ -125,7 +150,7 @@ public sealed class OpenCodeWorkspaceFilesTests : IDisposable
     [InlineData("a\\b")]
     public async Task ImportAsync_RejectsUnsafeAssetId(string id)
     {
-        await Assert.ThrowsAsync<AgentException>(() => RestoreInputAsync(new OpenCodeWorkspaceFiles(_root),
+        await Assert.ThrowsAsync<AgentException>(() => RestoreInputAsync(new WorkspaceFiles(_root),
             CreateFile(id, "x", "text/plain", [1]), new byte[] { 1 }, default));
     }
 
@@ -137,7 +162,7 @@ public sealed class OpenCodeWorkspaceFilesTests : IDisposable
             return;
         }
         byte[] data = [1, 2];
-        OpenCodeWorkspaceFiles workspace = new(_root);
+        WorkspaceFiles workspace = new(_root);
         RuntimeWorkspaceFile imported = await RestoreInputAsync(workspace, CreateFile("a", "input.bin", "application/octet-stream", data), data, default);
         string outside = Path.Combine(_root, "external.bin");
         await File.WriteAllTextAsync(outside, "external");
@@ -151,7 +176,7 @@ public sealed class OpenCodeWorkspaceFilesTests : IDisposable
     [Fact]
     public async Task ImportAsync_CorruptBytesNeverBecomeAnInput()
     {
-        OpenCodeWorkspaceFiles workspace = new(_root);
+        WorkspaceFiles workspace = new(_root);
         await Assert.ThrowsAsync<AgentException>(() => RestoreInputAsync(workspace, CreateFile("a", "input.bin", "application/octet-stream", [1]), new byte[] { 2 }, default));
         Assert.False(File.Exists(Path.Combine(_root, "inputs/a/input.bin")));
     }
@@ -159,7 +184,7 @@ public sealed class OpenCodeWorkspaceFilesTests : IDisposable
     [Fact]
     public async Task RestoreAsync_NestedOutputUsesExistingNativeToolDirectory()
     {
-        OpenCodeWorkspaceFiles workspace = new(_root);
+        WorkspaceFiles workspace = new(_root);
         string directory = Path.Combine(_root, "outputs", "reports");
         Directory.CreateDirectory(directory);
         if (!OperatingSystem.IsWindows())
@@ -178,7 +203,7 @@ public sealed class OpenCodeWorkspaceFilesTests : IDisposable
     }
 
     private static Task<RuntimeWorkspaceFile> RestoreInputAsync(
-        OpenCodeWorkspaceFiles workspace, RuntimeFile file, ReadOnlyMemory<byte> bytes, CancellationToken ct) =>
+        WorkspaceFiles workspace, RuntimeFile file, ReadOnlyMemory<byte> bytes, CancellationToken ct) =>
         workspace.RestoreAsync(file, null, (output, token) => output.WriteAsync(bytes, token).AsTask(), ct);
 
     private static RuntimeFile CreateFile(string id, string name, string mediaType, byte[] data) =>

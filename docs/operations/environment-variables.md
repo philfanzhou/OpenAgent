@@ -257,20 +257,21 @@ Redis 行为细节见 [Redis 集成](../overview/DataOwnership.md#redis-键与�
 
 | 变量 | 默认 | 作用 |
 |---|---|---|
-| `OPENAGENT_ALLOW_INSECURE_TLS` | `false` | 部署逃生门：跳过 LLM、S3、MCP、RAG、OIDC 回调等出站请求的 TLS 证书校验。仅自签证书受控场景使用，生产优先安装内部 CA |
+| `OPENAGENT_ALLOW_INSECURE_TLS` | `false` | 正式与预览 Compose 共用此开关。设为 `true` 会跳过 Engine、Router 和 Chat 服务端的出站证书校验，涉及 LLM、S3、MCP、RAG 及 Chat 访问的 OIDC、Router 和上下文服务。浏览器仍校验证书。仅限受控环境临时使用，生产请安装内部 CA |
 | `Secrets__{tenantId}__{name}` | 无 | 租户密钥的配置引用形式（`Backend/src/OpenAgent.Engine/Config/ConfigurationSecretResolver.cs`） |
 
 ## 6. Compose 部署配置
 
-应用的共享 `.env` 位于 `deploy/openagent/`；Engine / Router 专用配置在其子目录，Nginx 配置在 `deploy/nginx/`。
+应用的共享 `.env` 位于 `deploy/openagent/`；Engine / Router / Chat 专用配置在各自的子目录，Nginx 配置在 `deploy/nginx/`。
 不再使用顶层 `.env` 或数据库/S3的 `OPENAGENT_*` 别名，各文件直接填写原生变量。
 项目/网络/镜像名称固定，可选项均注释；加载过程见 [部署指南](deployment.md)。
 
 | 位置 | 主要配置 |
 |---|---|
-| `deploy/openagent/.env` | Production、Redis、Chat 公开来源和客户端、JWT/Keycloak、Issuer/discovery、Audience；可选 Basic、API Key、CORS、OTLP 与服务版本 |
+| `deploy/openagent/.env` | Production、Redis、客户端 ID、JWT/Keycloak、Issuer/discovery、Audience；可选 Basic、API Key、CORS、OTLP 与服务版本 |
 | `deploy/openagent/engine/.env` | 完整数据库连接串、迁移开关、S3 地址与凭据、文件资产、心跳；可选 bucket/region、分享基地址、Node TLS |
 | `deploy/openagent/router/.env` | Engine 内部地址、意图识别超时；可选 Intern-Decision 密钥 |
+| `deploy/openagent/chat/.env` | 浏览器访问 Chat 使用的完整 HTTPS 源，以及可选的 OIDC 客户端密钥、作用域、退出提示和响应签发方校验配置 |
 | `deploy/nginx/.env` | server name、入口端口、请求体上限、证书目录、维护模式目录 |
 
 只有 Nginx 文件由脚本做证书预检时 source；应用文件仅由 Compose 解析，连接串的分号不经过 shell 执行。
@@ -281,22 +282,13 @@ Redis 行为细节见 [Redis 集成](../overview/DataOwnership.md#redis-键与�
 
 ## 7. 前端连接
 
-正式部署只编辑 `deploy/openagent/.env`。Chat 使用 8080 端口，Nginx 宿主机端口仍由 `deploy/nginx/.env` 中的 `OPENAGENT_CHAT_PORT` 指定。Compose 只向 Chat 传入所需变量，不传后端密码或连接字符串。浏览器通过 `GET /auth/session` 获取登录方式。
+Chat 使用 8080 端口，Nginx 宿主机端口仍由 `deploy/nginx/.env` 中的 `OPENAGENT_CHAT_PORT` 指定。Compose 只向 Chat 传入所需变量，不传后端密码或连接字符串。浏览器通过 `GET /auth/session` 获取登录方式。
 
 ### Chat 环境变量迁移清单
 
-从 OpenAgent.Chat #89 和 OpenAgent #428 升级时，原 Chat 文件中默认启用的 6 项配置缩减为共享文件中 2 项（JwtBearer）或 1 项（Basic）。按需覆盖 Router 地址、Scopes 和机密客户端密钥。先准备配套镜像，再同步更新配置并重建容器。
-
-| 原 Chat 配置 | 正式部署配置 |
-|---|---|
-| `PORT` | 移除，容器固定监听 8080 |
-| `PUBLIC_ORIGIN` | `OPENAGENT_CHAT_PUBLIC_ORIGIN`，必填，与浏览器来源一致 |
-| `ROUTER_URL` | `OPENAGENT_CHAT_ROUTER_URL`，默认 `http://router:5001`，可指定网关前缀 |
-| `DEV_BASIC` | 复用后端 `Authentication__Mode`，支持 Basic 和 JwtBearer |
-| `OIDC_ISSUER` | 复用后端 `Authentication__Authority` |
-| `OIDC_CLIENT_ID` | `OPENAGENT_CHAT_OIDC_CLIENT_ID`，仅 JwtBearer 必填 |
-| `OIDC_CLIENT_SECRET` | `OPENAGENT_CHAT_OIDC_CLIENT_SECRET`，仅机密客户端填写 |
-| `OIDC_SCOPES` | `OPENAGENT_CHAT_OIDC_SCOPES`，Compose 默认 `openid profile email organization` |
+1. 在共享 `deploy/openagent/.env` 中设置 `Authentication__Mode`。JwtBearer 模式复用 `Authentication__Authority`，将旧 Chat 客户端 ID 迁到 `Authentication__ClientId`。
+2. 将 `OPENAGENT_CHAT_PUBLIC_ORIGIN` 移到 `deploy/openagent/chat/.env`，与浏览器的 HTTPS 来源一致，包含非默认端口。
+3. 从共享文件删除所有旧的 `OPENAGENT_CHAT_*`，避免将私有变量传给 Engine 和 Router。主 Compose 固定连接 `http://router:5001`，使用公开客户端和 PKCE，默认启用一次静默登录。
 
 独立开发保留 Chat 仓库的 `.env.local`。独立运行时使用 `OPENAGENT_CHAT_AUTH_MODE` 和 `OPENAGENT_CHAT_OIDC_ISSUER`，本地证书使用 `OPENAGENT_CHAT_TLS_CERT` 与 `OPENAGENT_CHAT_TLS_KEY`。
 

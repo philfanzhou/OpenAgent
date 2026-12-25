@@ -42,8 +42,9 @@ public interface IRoleAccessStore
         Task.FromResult<string?>(null);
 
     /// <summary>Registers a verified login and returns its current platform role in the same transaction.</summary>
-    Task<AccessRole?> RegisterUserAsync(string tenantId, SsoIdentity identity, string username, string? email = null,
-        CancellationToken cancellationToken = default);
+    /// <remarks>Only username and verified email may match assignments. Display name is for presentation only.</remarks>
+    Task<AccessRole?> RegisterUserAsync(string tenantId, SsoIdentity identity, string username,
+        string? email = null, string? displayName = null, CancellationToken cancellationToken = default);
 
     Task<AccessRole?> GetAssignedRoleAsync(string tenantId, SsoIdentity identity,
         CancellationToken cancellationToken = default);

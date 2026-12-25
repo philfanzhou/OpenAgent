@@ -66,6 +66,24 @@ public class JwtBearerAuthenticationTests
         Assert.Equal(new SsoIdentity(Issuer, "user-1"), user.SsoIdentity);
     }
 
+    [Theory]
+    [InlineData("alice", "alias", "Alice Smith", "alice", "alice")]
+    [InlineData(" ", "alias", "Alice Smith", "alias", "alias")]
+    [InlineData("", "", "Alice Smith", "", "Alice Smith")]
+    [InlineData("", "", " ", "", null)]
+    public async Task Registration_SeparatesLoginFromProfileName(
+        string preferred, string username, string name, string login, string? display)
+    {
+        using ServiceProvider provider = CreateProvider();
+        Claim[] claims = [new("preferred_username", preferred), new("username", username), new("name", name)];
+        ClaimsPrincipal principal = await AuthenticatePrincipalAsync(provider, claims);
+        var user = await AuthenticateRoleUserAsync(provider, claims);
+
+        Assert.Equal(login, RoleAccessIdentity.LoginName(principal, user.SsoIdentity!));
+        Assert.Equal(display, user.Username);
+        Assert.Equal("user-1", user.UserId);
+    }
+
     [Fact]
     public async Task BearerGrantsAreDiscardedAndOnlyAssignedPlatformRoleReachesExecution()
     {

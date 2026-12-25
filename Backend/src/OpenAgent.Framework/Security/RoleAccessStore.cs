@@ -29,7 +29,7 @@ internal sealed class RoleAccessStore(IDbContextFactory<OpenAgentDbContext> cont
     }
 
     public async Task<AccessRole?> RegisterUserAsync(
-        string tenantId, SsoIdentity identity, string username, string? email = null,
+        string tenantId, SsoIdentity identity, string username, string? email = null, string? displayName = null,
         CancellationToken cancellationToken = default)
     {
         await using OpenAgentDbContext database = await contexts.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
@@ -37,13 +37,15 @@ internal sealed class RoleAccessStore(IDbContextFactory<OpenAgentDbContext> cont
             .BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
         bool eligible = _initialUsername.Length == 0
             || string.Equals(username, _initialUsername, StringComparison.Ordinal);
-        if (string.IsNullOrWhiteSpace(username)) username = identity.Subject;
+        // Profile-only values may label an account, but cannot claim a login-based invitation.
+        bool hasLogin = !string.IsNullOrWhiteSpace(username);
+        string label = hasLogin ? username : displayName ?? email ?? identity.Subject;
         // Repeated /me calls need no tenant-wide write lock when registration is already complete.
-        string login = NormalizeLogin(username);
+        string? login = hasLogin ? NormalizeLogin(username) : null;
         string? address = email == null ? null : NormalizeLogin(email);
         bool unchanged = await database.SsoUserRoles.AnyAsync(account => account.TenantId == tenantId
             && account.Issuer == identity.Issuer && account.Subject == identity.Subject
-            && account.Username == username && (email == null || account.Email == email)
+            && account.Username == label && (email == null || account.Email == email)
             && database.AccessRoles.Any(role => role.TenantId == tenantId && role.Id == AdminId)
             && !database.SsoUserInvitations.Any(item => item.TenantId == tenantId
                 && (item.NormalizedLogin == login || item.NormalizedLogin == address)), cancellationToken).ConfigureAwait(false);
@@ -56,11 +58,16 @@ internal sealed class RoleAccessStore(IDbContextFactory<OpenAgentDbContext> cont
         await LockTenantAsync(database, tenantId, cancellationToken).ConfigureAwait(false);
         await database.Database.ExecuteSqlInterpolatedAsync($"""
             INSERT INTO openagent.sso_user_roles ("TenantId", "Id", "Issuer", "Subject", "Username", "Email", "Revision")
-            VALUES ({tenantId}, {Guid.NewGuid()}, {identity.Issuer}, {identity.Subject}, {username}, {email}, 0)
+            VALUES ({tenantId}, {Guid.NewGuid()}, {identity.Issuer}, {identity.Subject}, {label}, {email}, 0)
             ON CONFLICT ("TenantId", "Issuer", "Subject") DO UPDATE
-            SET "Username" = EXCLUDED."Username",
+            SET "Username" = CASE
+                    WHEN {hasLogin} OR sso_user_roles."Username" = sso_user_roles."Subject" THEN EXCLUDED."Username"
+                    WHEN sso_user_roles."Username" = sso_user_roles."Email"
+                        THEN COALESCE(EXCLUDED."Email", sso_user_roles."Username")
+                    ELSE sso_user_roles."Username" END,
                 "Email" = COALESCE(EXCLUDED."Email", sso_user_roles."Email")
-            WHERE sso_user_roles."Username" IS DISTINCT FROM EXCLUDED."Username"
+            WHERE (({hasLogin} OR sso_user_roles."Username" = sso_user_roles."Subject")
+                    AND sso_user_roles."Username" IS DISTINCT FROM EXCLUDED."Username")
                 OR (EXCLUDED."Email" IS NOT NULL AND sso_user_roles."Email" IS DISTINCT FROM EXCLUDED."Email")
             """, cancellationToken).ConfigureAwait(false);
         await ApplyInvitationAsync(database, tenantId, identity, username, email, cancellationToken).ConfigureAwait(false);
@@ -117,11 +124,14 @@ internal sealed class RoleAccessStore(IDbContextFactory<OpenAgentDbContext> cont
         OpenAgentDbContext database, string tenantId, SsoIdentity identity, string username, string? email,
         CancellationToken cancellationToken)
     {
-        List<string> logins = [NormalizeLogin(username)];
+        List<string> logins = [];
+        if (!string.IsNullOrWhiteSpace(username)) logins.Add(NormalizeLogin(username));
         if (email is not null)
         {
             logins.Add(NormalizeLogin(email));
         }
+
+        if (logins.Count == 0) return;
 
         for (int attempt = 0; attempt < 3; attempt++)
         {
