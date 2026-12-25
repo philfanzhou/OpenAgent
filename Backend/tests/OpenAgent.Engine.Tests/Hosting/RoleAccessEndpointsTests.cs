@@ -151,13 +151,59 @@ public sealed class RoleAccessEndpointsTests : IAsyncDisposable
 
         using HttpResponseMessage created = await _client.PostAsJsonAsync($"{Base}/invitations", new { login = "wangwu", roleId = Finance });
         using HttpResponseMessage listed = await _client.GetAsync($"{Base}/users");
+        using HttpResponseMessage matched = await _client.GetAsync($"{Base}/users/match?login=alice");
+        using HttpResponseMessage deleted = await _client.DeleteAsync($"{Base}/users/{Guid.NewGuid()}?revision=0");
 
         await AssertForbiddenAsync(created, AgentErrorCode.PermissionDenied);
         await AssertForbiddenAsync(listed, AgentErrorCode.PermissionDenied);
+        await AssertForbiddenAsync(matched, AgentErrorCode.PermissionDenied);
+        await AssertForbiddenAsync(deleted, AgentErrorCode.PermissionDenied);
         _store.Verify(store => store.CreateInvitationAsync(
             It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
         _store.Verify(store => store.ListUsersAsync(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<Guid?>(),
             It.IsAny<bool>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task MatchUsers_UsesExactLoginInCurrentTenant()
+    {
+        UserRoleAssignment user = new(Guid.NewGuid(), "wangwu", "w+u@example.com", Finance, 3, false, "issuer", "sub");
+        _store.Setup(store => store.MatchUsersAsync("tenant-1", "w+u@example.com", It.IsAny<CancellationToken>()))
+            .ReturnsAsync([user]);
+        UserRoleAssignment[]? matches = await _client.GetFromJsonAsync<UserRoleAssignment[]>(
+            $"{Base}/users/match?login=%20w%2Bu%40example.com%20");
+        Assert.Equal(user, Assert.Single(matches!));
+    }
+
+    [Theory]
+    [InlineData("users/match")]
+    [InlineData("users/match?login=alice%20smith")]
+    public async Task MatchUsers_InvalidLogin_Returns400(string path)
+    {
+        using HttpResponseMessage response = await _client.GetAsync($"{Base}/{path}");
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Theory]
+    [InlineData(RoleAccessWriteResult.Saved, HttpStatusCode.NoContent)]
+    [InlineData(RoleAccessWriteResult.NotFound, HttpStatusCode.NotFound)]
+    [InlineData(RoleAccessWriteResult.Conflict, HttpStatusCode.Conflict)]
+    public async Task DeleteUser_UsesRevisionAndAuthenticatedTenant(RoleAccessWriteResult result, HttpStatusCode status)
+    {
+        Guid id = Guid.NewGuid();
+        _store.Setup(store => store.DeleteUserAsync("tenant-1", id, 3, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(result);
+        using HttpResponseMessage response = await _client.DeleteAsync($"{Base}/users/{id}?revision=3");
+        Assert.Equal(status, response.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("?revision=-1")]
+    public async Task DeleteUser_RequiresRevision(string query)
+    {
+        using HttpResponseMessage response = await _client.DeleteAsync($"{Base}/users/{Guid.NewGuid()}{query}");
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
 
     [Fact]

@@ -1,6 +1,5 @@
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
-using OpenAgent.Contracts.Capabilities;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Models;
 using OpenAgent.Contracts.Security;
@@ -46,23 +45,24 @@ internal static class AgentConfigurationEndpoints
 
     private static async Task<Results<Ok<AgentConfigEntity>, ProblemHttpResult>> GetAgentAsync(
         string agentId,
-        [FromServices] ConfigurationService configuration,
+        [FromServices] IAgentConfigRepository agents,
         [FromServices] IRoleAccessStore roles,
         HttpContext context,
         CancellationToken cancellationToken)
     {
         string tenantId = RequireTenant(context);
-        AgentConfigEntity? entity = await configuration
-            .GetAgentAsync(agentId, tenantId, cancellationToken)
+        AgentConfigEntity? entity = await agents
+            .GetAsync(tenantId, agentId, cancellationToken)
             .ConfigureAwait(false);
         // 无权限的 Agent 与不存在同样返回 404，不泄露其配置。
         if (entity == null || await IsDeniedAsync(roles, context, tenantId, agentId, cancellationToken).ConfigureAwait(false))
             return AgentNotFound(context, agentId);
-        return TypedResults.Ok(ConfigurationRedactor.Redact(entity));
+        return TypedResults.Ok(await RedactAsync(entity, context, cancellationToken).ConfigureAwait(false));
     }
 
     private static async Task<Results<Ok<AgentConfigEntity>, ProblemHttpResult>> SaveAgentAsync(
-        [FromServices] ISkillCatalog skillCatalog,
+        [FromServices] IAgentConfigRepository agents,
+        [FromServices] ResourceOwnership ownership,
         [FromServices] ConfigurationService configuration,
         [FromServices] IRoleAccessStore roles,
         string agentId,
@@ -71,8 +71,8 @@ internal static class AgentConfigurationEndpoints
         CancellationToken cancellationToken)
     {
         string tenantId = RequireTenant(context);
-        AgentConfigEntity? existing = await configuration
-            .GetAgentAsync(agentId, tenantId, cancellationToken)
+        AgentConfigEntity? existing = await agents
+            .GetAsync(tenantId, agentId, cancellationToken)
             .ConfigureAwait(false);
         if (existing != null
             && await IsDeniedAsync(roles, context, tenantId, agentId, cancellationToken).ConfigureAwait(false))
@@ -80,8 +80,55 @@ internal static class AgentConfigurationEndpoints
         if (!string.IsNullOrWhiteSpace(entity.TenantId)
             && !string.Equals(entity.TenantId, tenantId, StringComparison.Ordinal))
             return AgentAccess.Forbidden(context);
+        if (!Enum.IsDefined(entity.Status))
+            return TypedResults.Problem(AgentProblemDetails.Invalid("发布状态只能是草稿、待审核或已发布。", context));
         if (entity.Config.Mcp.Servers.Any(item => item.Token != null || item.TokenHeader != null))
             return TypedResults.Problem(AgentProblemDetails.Invalid("请在 MCP 配置中管理 Token。", context));
+        // 保留资源定义时必须按读取它们的版本写入，旧客户端省略版本也不能覆盖并发修改。
+        var expected = context.Request.Headers.IfMatch.FirstOrDefault();
+        if (string.IsNullOrWhiteSpace(expected)) expected = entity.CurrentVersion;
+        if (!string.IsNullOrWhiteSpace(expected) && expected != existing?.CurrentVersion)
+            return VersionConflict(context);
+        // 选用清单只能引用当前 Agent 可用的资源，不允许通过整体保存改写资源定义或旧归属。
+        var prior = existing?.Config;
+        var visible = existing == null ? new AgentConfigEntity { TenantId = tenantId, AgentId = agentId }
+            : ConfigurationRedactor.Redact(existing);
+        var submitted = entity.Config;
+        var view = visible.Config;
+        view.Mcp.SelectedServerIds = Normalize(submitted.Mcp.SelectedServerIds, existing == null, StringComparer.OrdinalIgnoreCase);
+        view.Skills.SelectedSkillIds = Normalize(submitted.Skills.SelectedSkillIds, existing == null, StringComparer.OrdinalIgnoreCase);
+        view.Rag.SelectedInstanceKeys = Normalize(submitted.Rag.SelectedInstanceKeys, existing == null, StringComparer.Ordinal);
+        if (!await ownership.FilterAgentResourcesAsync(visible, cancellationToken).ConfigureAwait(false))
+            return TypedResults.Problem(AgentProblemDetails.Invalid("所选资源已不存在或不在当前 Agent 的可用范围内，请刷新后重试。", context));
+
+        static (string Name, string Url) Key(McpServerConfig server) => (server.Name, server.Url);
+        if (submitted.Mcp.EnabledServerIds.Except(view.Mcp.EnabledServerIds, StringComparer.OrdinalIgnoreCase).Any()
+            || submitted.Mcp.Servers.Select(Key).Except(view.Mcp.Servers.Select(Key)).Any()
+            || submitted.Skills.EnabledSkills.Except(view.Skills.EnabledSkills, StringComparer.OrdinalIgnoreCase).Any()
+            || submitted.Skills.Instances.Select(item => item.Id)
+                .Except(view.Skills.Instances.Select(item => item.Id), StringComparer.OrdinalIgnoreCase).Any())
+            return TypedResults.Problem(AgentProblemDetails.Invalid("请在对应的资源配置中修改定义和可用范围。", context));
+
+        // 旧客户端或未编辑的类别可能不传字段。保留已存选用，只有显式 [] 才清空。
+        submitted.Mcp = new McpConfig
+        {
+            SelectedServerIds = view.Mcp.SelectedServerIds ?? prior?.Mcp.SelectedServerIds,
+            EnabledServerIds = prior?.Mcp.EnabledServerIds ?? [],
+            Servers = prior?.Mcp.Servers ?? []
+        };
+        submitted.Skills = new SkillsConfig
+        {
+            SelectedSkillIds = view.Skills.SelectedSkillIds ?? prior?.Skills.SelectedSkillIds,
+            EnabledSkills = prior?.Skills.EnabledSkills ?? [],
+            Instances = prior?.Skills.Instances ?? []
+        };
+        submitted.Rag = new RagConfig
+        {
+            SelectedInstanceKeys = view.Rag.SelectedInstanceKeys ?? prior?.Rag.SelectedInstanceKeys,
+            Enabled = prior?.Rag.Enabled ?? false,
+            EnabledRagInstanceIds = prior?.Rag.EnabledRagInstanceIds ?? [],
+            Instances = prior?.Rag.Instances ?? []
+        };
         entity.TenantId = tenantId;
         entity.Config.TenantId = tenantId;
         // OpenCode 内嵌模型的密钥在响应中已脱敏：保存时空值/掩码不覆盖已存密钥。
@@ -113,41 +160,31 @@ internal static class AgentConfigurationEndpoints
                         $"请选择当前租户的生图连接，连接 '{binding.ProfileId}' 不可用。", context));
             }
         }
-        foreach (SkillInstanceConfig skill in entity.Config.Skills.Instances)
-        {
-            if (!string.IsNullOrWhiteSpace(skill.TenantId)
-                && !string.Equals(skill.TenantId, tenantId, StringComparison.Ordinal))
-                return AgentAccess.Forbidden(context);
-            skill.TenantId = tenantId;
-        }
-        foreach (string skillId in entity.Config.Skills.EnabledSkills)
-        {
-            bool isEmbedded = entity.Config.Skills.Instances.Any(skill =>
-                string.Equals(skill.Id, skillId, StringComparison.OrdinalIgnoreCase)
-                || string.Equals(skill.Name, skillId, StringComparison.OrdinalIgnoreCase));
-            if (isEmbedded)
-                continue;
-
-            SkillInstanceConfig? packageSkill = await skillCatalog.GetAsync(
-                tenantId,
-                skillId,
-                cancellationToken).ConfigureAwait(false);
-            if (packageSkill == null)
-                return TypedResults.Problem(AgentProblemDetails.Invalid(
-                    $"Skill '{skillId}' is not available to this tenant.", context));
-        }
-        // 独立的 RAG 资源只允许通过资源明细修改，避免 Agent 表单回写过期授权。
-        entity.Config.Rag.Instances = existing?.Config.Rag.Instances ?? [];
         AgentConfigEntity? saved = await configuration.SaveAgentAsync(
             agentId,
             tenantId,
             entity,
-            context.Request.Headers.IfMatch.FirstOrDefault() ?? entity.CurrentVersion,
+            existing?.CurrentVersion,
             cancellationToken).ConfigureAwait(false);
         return saved == null
-            ? TypedResults.Problem(AgentProblemDetails.Conflict(
-                "The agent configuration changed concurrently. Retry with a fresh If-Match version.", context))
-            : TypedResults.Ok(ConfigurationRedactor.Redact(saved));
+            ? VersionConflict(context)
+            : TypedResults.Ok(await RedactAsync(saved, context, cancellationToken).ConfigureAwait(false));
+    }
+
+    private static ProblemHttpResult VersionConflict(HttpContext context) =>
+        TypedResults.Problem(AgentProblemDetails.Conflict(
+            "The agent configuration changed concurrently. Retry with a fresh If-Match version.", context));
+
+    private static List<string>? Normalize(List<string>? selected, bool creating, StringComparer comparer) =>
+        selected == null ? (creating ? [] : null) : [.. selected.Distinct(comparer)];
+
+    private static async Task<AgentConfigEntity> RedactAsync(
+        AgentConfigEntity entity, HttpContext context, CancellationToken cancellationToken)
+    {
+        var response = ConfigurationRedactor.Redact(entity);
+        await context.RequestServices.GetRequiredService<ResourceOwnership>()
+            .FilterAgentResourcesAsync(response, cancellationToken).ConfigureAwait(false);
+        return response;
     }
 
     // 默认模型连接必须存在于本租户；引用悬空只可能来自直接调用 API，执行时会回落到内嵌模型。

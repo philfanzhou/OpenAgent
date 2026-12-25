@@ -271,6 +271,8 @@ internal static class AgentMessageAdapter
             ? new ConversationMessageMetadata()
             : new ConversationMessageMetadata
             {
+                ContextWindow = message.Metadata.ContextWindow,
+                LlmProfileId = message.Metadata.LlmProfileId,
                 Reasoning = message.Metadata.Reasoning,
                 ExecutionStatus = message.Metadata.ExecutionStatus,
                 Error = message.Metadata.Error,

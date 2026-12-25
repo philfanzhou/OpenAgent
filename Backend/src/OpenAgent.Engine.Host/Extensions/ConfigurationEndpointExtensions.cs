@@ -72,6 +72,8 @@ internal static class ConfigurationEndpointExtensions
     {
         string tenantId = RequireTenant(context);
         AccessScope scope = await AgentAccess.ScopeAsync(context, ownership, roles, cancellationToken).ConfigureAwait(false);
+        if (!AgentAccess.TrySelectAgent(context, scope, out var candidates))
+            return AgentNotFound(context, context.Request.Query["agentId"].ToString());
         List<AgentRagInstance> instances = [];
         foreach (AgentConfigEntity entity in await agentConfigs.ListAsync(tenantId, cancellationToken).ConfigureAwait(false))
         {
@@ -79,11 +81,15 @@ internal static class ConfigurationEndpointExtensions
             foreach (var instance in entity.Config.Rag.Instances)
             {
                 var owners = instance.AgentIds ?? [entity.AgentId];
-                if (!OwnershipRules.IsVisible(owners, scope.Accessible)) continue;
+                if (!OwnershipRules.IsVisible(owners, candidates.Accessible)) continue;
                 var visible = ConfigurationRedactor.RedactRag(instance);
-                visible.AgentIds = [.. OwnershipRules.VisibleOwners(owners, scope.Accessible)];
+                if (instance.AgentIds == null && !entity.Config.Rag.Enabled)
+                    visible.Enabled = false;
+                visible.AgentIds = [.. OwnershipRules.VisibleOwners(owners, candidates.Accessible)];
                 // 可调用共享资源，但不泄露无权管理的存储 Agent。
-                instances.Add(new AgentRagInstance(canEditSource ? entity.AgentId : string.Empty, visible));
+                instances.Add(new AgentRagInstance(canEditSource ? entity.AgentId : string.Empty, visible,
+                    canEditSource && owners.All(scope.Accessible.Contains) ? entity.CurrentVersion : null,
+                    instance.SelectionKey(entity.AgentId)));
             }
         }
         return TypedResults.Ok<IReadOnlyList<AgentRagInstance>>(instances);
@@ -114,6 +120,7 @@ internal static class ConfigurationEndpointExtensions
         string id,
         [FromQuery] string agentId,
         [FromBody] RagInstanceConfig instance,
+        [FromQuery] bool? createOnly,
         [FromServices] ConfigurationService configuration,
         [FromServices] ResourceOwnership ownership,
         [FromServices] IRoleAccessStore roles,
@@ -133,16 +140,30 @@ internal static class ConfigurationEndpointExtensions
             string.Equals(item.Id, id, StringComparison.OrdinalIgnoreCase));
         if (current?.AgentIds?.Any(owner => !scope.Accessible.Contains(owner)) == true)
             return AgentAccess.Forbidden(context);
+        if (!ResourceOwnership.MatchesWrite(createOnly, instance.Revision, current != null, current?.Revision))
+            return TypedResults.Problem(AgentProblemDetails.Conflict("数据源已发生变化，请刷新后重试。", context));
+        instance.Revision = Guid.NewGuid();
         instance.AgentIds ??= current?.AgentIds ?? (current == null ? [] : [agentId]);
         if (instance.AgentIds.Any(owner => !scope.Accessible.Contains(owner)))
             return TypedResults.Problem(AgentProblemDetails.Invalid("请选择可管理的 Agent。", context));
         instance.AgentIds = instance.AgentIds.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList();
-        if (current != null && (string.IsNullOrWhiteSpace(instance.ApiKey)
-            || instance.ApiKey.StartsWith("***", StringComparison.Ordinal)))
+        if (current != null)
         {
-            instance.ApiKey = current.ApiKey;
-            if (string.IsNullOrWhiteSpace(instance.ApiKeySecretRef))
-                instance.ApiKeySecretRef = current.ApiKeySecretRef;
+            bool keepKey = string.IsNullOrWhiteSpace(instance.ApiKey) || instance.ApiKey.StartsWith("***", StringComparison.Ordinal);
+            bool keepReference = string.IsNullOrWhiteSpace(instance.ApiKeySecretRef) || instance.ApiKeySecretRef == current.ApiKeySecretRef;
+            if (current.ApiEndpoint == instance.ApiEndpoint)
+            {
+                // Preserve both fields on ordinary edits, including when a new inline key is supplied.
+                if (keepKey) instance.ApiKey = current.ApiKey;
+                if (keepReference) instance.ApiKeySecretRef = current.ApiKeySecretRef;
+            }
+            else
+            {
+                if (keepKey && keepReference && (!string.IsNullOrWhiteSpace(current.ApiKey) || !string.IsNullOrWhiteSpace(current.ApiKeySecretRef)))
+                    return TypedResults.Problem(AgentProblemDetails.Invalid("更换数据源地址时请提供新的密钥或密钥引用。", context));
+                if (keepKey) instance.ApiKey = string.Empty;
+                if (keepReference) instance.ApiKeySecretRef = string.Empty;
+            }
         }
         int index = existing.Config.Rag.Instances.FindIndex(item =>
             string.Equals(item.Id, id, StringComparison.OrdinalIgnoreCase));
@@ -161,6 +182,7 @@ internal static class ConfigurationEndpointExtensions
     private static async Task<Results<NoContent, ProblemHttpResult>> DeleteRagAsync(
         string id,
         [FromQuery] string agentId,
+        [FromQuery] Guid? revision,
         [FromServices] ConfigurationService configuration,
         [FromServices] ResourceOwnership ownership,
         [FromServices] IRoleAccessStore roles,
@@ -178,6 +200,9 @@ internal static class ConfigurationEndpointExtensions
         if (existing.Config.Rag.Instances.Any(item => string.Equals(item.Id, id, StringComparison.OrdinalIgnoreCase)
             && item.AgentIds?.Any(owner => !scope.Accessible.Contains(owner)) == true))
             return AgentAccess.Forbidden(context);
+        if (revision != null && existing.Config.Rag.Instances.Any(item => string.Equals(item.Id, id, StringComparison.OrdinalIgnoreCase)
+            && item.Revision.GetValueOrDefault() != revision))
+            return TypedResults.Problem(AgentProblemDetails.Conflict("数据源已发生变化，请刷新后重试。", context));
         int removed = existing.Config.Rag.Instances.RemoveAll(item =>
             string.Equals(item.Id, id, StringComparison.OrdinalIgnoreCase));
         if (removed == 0)

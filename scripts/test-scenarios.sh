@@ -5,8 +5,11 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 ENGINE_TESTS="$ROOT/Backend/tests/OpenAgent.Engine.Tests/OpenAgent.Engine.Tests.csproj"
-TARGET="${1:-all}"
-[ $# -gt 0 ] && shift
+TARGET=all
+case "${1:-}" in
+  ""|--*) ;;
+  *) TARGET="$1"; shift ;;
+esac
 
 BUILD=1
 REQUIRE="${OPENAGENT_REQUIRE_SCENARIOS:-0}"
@@ -16,7 +19,9 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --no-build) BUILD=0 ;;
         --require) REQUIRE=1 ;;
-        --results) RESULTS="$2"; shift ;;
+        --results)
+            case "${2:-}" in ""|--*) echo "--results requires a directory" >&2; exit 2 ;; esac
+            RESULTS="$2"; shift ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
     shift

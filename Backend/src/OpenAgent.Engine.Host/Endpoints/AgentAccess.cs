@@ -28,6 +28,16 @@ internal static class AgentAccess
         return agents.Where(a => !excluded.Contains(a.AgentId)).ToArray();
     }
 
+    // 资源管理页按用户可管理范围列出目录，Agent 选用窗口进一步限制到当前 Agent。
+    internal static bool TrySelectAgent(HttpContext context, AccessScope scope, out AccessScope selected)
+    {
+        selected = scope;
+        if (!context.Request.Query.TryGetValue("agentId", out var values)) return true;
+        if (values.Count != 1 || values[0] is not { } id || !scope.Accessible.Contains(id)) return false;
+        selected = scope with { Accessible = new HashSet<string>(StringComparer.Ordinal) { id } };
+        return true;
+    }
+
     /// <summary>当前请求的用户在租户内可见的 Agent 范围。</summary>
     internal static async Task<AccessScope> ScopeAsync(
         HttpContext context,

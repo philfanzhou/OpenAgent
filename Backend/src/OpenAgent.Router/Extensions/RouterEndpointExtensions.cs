@@ -148,10 +148,12 @@ public static class RouterEndpointExtensions
         RouteGroupBuilder roleAccess = app.MapGroup("/api/v1/admin/role-access").WithTags("Agent Role Access");
         roleAccess.MapGet("/configuration", ForwardAuthenticatedAsync);
         roleAccess.MapGet("/users", ForwardAuthenticatedAsync);
+        roleAccess.MapGet("/users/match", ForwardAuthenticatedAsync);
         roleAccess.MapGet("/users/summary", ForwardAuthenticatedAsync);
         roleAccess.MapPost("/roles", ForwardAuthenticatedAsync);
         roleAccess.MapPost("/invitations", ForwardAuthenticatedAsync);
         roleAccess.MapPut("/users/{userId:guid}", ForwardAuthenticatedAsync);
+        roleAccess.MapDelete("/users/{userId:guid}", ForwardAuthenticatedAsync);
         roleAccess.MapPut("/invitations/{invitationId:guid}", ForwardAuthenticatedAsync);
         roleAccess.MapDelete("/invitations/{invitationId:guid}", ForwardAuthenticatedAsync);
         roleAccess.MapPut("/agents/{agentId}", ForwardAuthenticatedAsync);

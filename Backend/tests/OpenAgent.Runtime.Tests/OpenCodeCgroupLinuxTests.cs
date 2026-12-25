@@ -18,7 +18,7 @@ namespace OpenAgent.Runtime.Tests;
 public sealed class OpenCodeCgroupLinuxTests
 {
     [OpenCodeCgroupFact(requireKill: true)]
-    public void Dispose_OnlyNestedGroupHasProcess_KillsItAndRemovesSubtree()
+    public async Task Dispose_OnlyNestedGroupHasProcess_KillsItAndRemovesSubtree()
     {
         string unified = File.ReadLines("/proc/self/cgroup")
             .First(line => line.StartsWith("0::/", StringComparison.Ordinal));
@@ -30,6 +30,7 @@ public sealed class OpenCodeCgroupLinuxTests
             var options = new OpenCodeOptions { CpuQuotaCores = 1, CgroupRoot = root };
             var controller = OpenCodeCgroupController.TryCreate(options, sleeper.Id, null, NullLogger.Instance);
             Assert.NotNull(controller);
+            Task exited = sleeper.WaitForExitAsync();
             using (controller)
             {
                 string child = Directory.CreateDirectory(Path.Combine(controller.Directory, "tools")).FullName;
@@ -38,12 +39,13 @@ public sealed class OpenCodeCgroupLinuxTests
                 Assert.False(sleeper.HasExited);
             }
 
-            Assert.True(sleeper.WaitForExit(5000));
+            await exited.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.False(Directory.Exists(controller.Directory));
         }
         finally
         {
             if (!sleeper.HasExited) sleeper.Kill();
+            await sleeper.WaitForExitAsync();
         }
     }
 

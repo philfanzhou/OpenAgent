@@ -17,6 +17,7 @@ namespace OpenAgent.Engine.Tests.Hosting;
 /// （Permissions / Models / Skills / Mcp / Rag / Files / Conversations / Combined），覆盖矩阵见
 /// docs/operations/scenario-regression.md。
 /// </summary>
+[Collection("OpenCode scenarios")]
 public sealed partial class OpenCodeSseTests
 {
     [OpenCodeAndPiFact]
@@ -193,3 +194,6 @@ public sealed partial class OpenCodeSseTests
         }
     }
 }
+
+[CollectionDefinition("OpenCode scenarios", DisableParallelization = true)]
+public sealed class OpenCodeScenarioCollection;

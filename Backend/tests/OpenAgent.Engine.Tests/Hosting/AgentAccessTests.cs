@@ -56,6 +56,26 @@ public class AgentAccessTests
     }
 
     [Fact]
+    public async Task DirectTenant_MissingClientIdOnlyBlocksDirectJwt()
+    {
+        var config = new ConfigurationBuilder().AddConfiguration(Config).AddInMemoryCollection(
+            new Dictionary<string, string?> { ["AgentAccess:DirectTenant"] = "org", ["Authentication:ClientId"] = "" }).Build();
+        var services = new ServiceCollection().AddLogging();
+        services.Configure<AgentAuthenticationOptions>(config.GetSection("Authentication"));
+        services.AddAgentAuthentication(config);
+        using var provider = services.BuildServiceProvider();
+        var options = provider.GetRequiredService<IOptions<AgentAuthenticationOptions>>();
+        Assert.Equal(AgentAuthenticationMode.JwtBearer, options.Value.Mode);
+        var middleware = new AgentAccessMiddleware(_ => Task.CompletedTask, provider.GetRequiredService<AgentAccessPolicy>(),
+            options, NullLogger<AgentAccessMiddleware>.Instance);
+        var http = new DefaultHttpContext();
+        http.User = new(new ClaimsIdentity([new Claim("aud", "interactive"), new Claim("iss", Issuer)], "Bearer"));
+        await middleware.InvokeAsync(http);
+        Assert.Equal(403, http.Response.StatusCode);
+        Assert.Null(TenantIdentityResolver.ResolveClaimsOnly(http.User));
+    }
+
+    [Fact]
     public async Task DirectTenant_UsesOnlyConfiguredScopes()
     {
         var http = new DefaultHttpContext();

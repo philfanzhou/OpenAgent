@@ -320,7 +320,9 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
                     {
                         streamedContent = false;
                     }
-                    else if (item.Type == AgentStreamEventType.Content && !string.IsNullOrEmpty(item.Content))
+                    else if (item.Type == AgentStreamEventType.ToolCall
+                        || (item.Type is AgentStreamEventType.Content or AgentStreamEventType.Reasoning
+                            && !string.IsNullOrEmpty(item.Content)))
                     {
                         streamedContent = true;
                     }

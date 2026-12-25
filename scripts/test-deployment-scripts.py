@@ -7,6 +7,7 @@ import socket
 import ssl
 import subprocess
 import tempfile
+import textwrap
 import time
 import unittest
 import urllib.error
@@ -20,6 +21,38 @@ REAL_DOCKER = shutil.which('docker')
 def clean_environment():
     return {key: value for key, value in os.environ.items()
             if not key.startswith(('OPENAGENT_', 'COMPOSE_', 'PREVIEW_'))}
+
+
+class ReleaseGuardTests(unittest.TestCase):
+    def test_only_confirmed_absence_or_same_commit_permits_publication(self):
+        workflow = (ROOT / '.github/workflows/release.yml').read_text()
+        script = workflow.split('id: images', 1)[1].split('run: |', 1)[1].split('\n  gate:', 1)[0]
+        stubs = """
+curl() { [[ "$STATUS" != timeout ]] || return 28; printf '%s' "$STATUS"; }
+docker() {
+    case "$RESULT" in
+        missing) echo "ERROR: $4: not found" >&2; return 1 ;;
+        denied) echo "ERROR: access denied" >&2; return 1 ;;
+        timeout) return 28 ;;
+        unknown) echo "ERROR: host not found" >&2; return 1 ;;
+        *) printf '{"config":{"Labels":{"org.opencontainers.image.revision":"%s"}}}' "$RESULT" ;;
+    esac
+}
+"""
+        for status, result, permitted in [
+            ('404', 'missing', True), ('404', 'same', True), ('404', 'other', False),
+            ('404', 'denied', False), ('404', 'timeout', False), ('404', 'unknown', False),
+            ('200', 'missing', False), ('403', 'missing', False), ('500', 'missing', False),
+            ('timeout', 'missing', False),
+        ]:
+            with self.subTest(status=status, result=result):
+                env = dict(PATH=os.environ['PATH'], STATUS=status, RESULT=result,
+                           GITHUB_REF_NAME='v1.2.3', GITHUB_REPOSITORY_OWNER='Example',
+                           GITHUB_SHA='same', GITHUB_OUTPUT=os.devnull,
+                           CHAT_REF='ghcr.io/example/chat@sha256:' + 'a' * 64)
+                run = subprocess.run(['bash', '-eo', 'pipefail', '-c', stubs + textwrap.dedent(script)],
+                                     env=env, capture_output=True, text=True)
+                self.assertEqual(run.returncode == 0, permitted, run.stdout + run.stderr)
 
 
 class DeploymentFixture(unittest.TestCase):
@@ -75,6 +108,8 @@ import json, os, sys
 args = sys.argv[1:]
 with open(os.environ['DOCKER_TEST_LOG'], 'a') as stream:
     stream.write(json.dumps(args) + '\\n')
+if args[:2] == ['image', 'inspect']:
+    print('ghcr.io/philfanzhou/openagent.chat@sha256:' + 'a' * 64)
 if args[:2] == ['network', 'inspect']:
     if os.environ.get('MISSING_NETWORK'): sys.exit(1)
     print(os.environ.get('NETWORK_OWNER', 'openagent-nginx/openagent'))
@@ -205,6 +240,8 @@ if args[0] == 'compose':
         self.assertEqual({call[call.index('--tag') + 1] for call in builds}, {engine_image, router_image})
         self.assertIn(['image', 'inspect', chat_image], calls)
         self.assertFalse(any(call[0] in ('pull', 'tag') for call in calls))
+        self.assertEqual((self.tmp / 'image exports/openagent-chat.digest').read_text().strip(),
+                         'ghcr.io/philfanzhou/openagent.chat@sha256:' + 'a' * 64)
         for call in builds:
             self.assertTrue((self.checkout / call[call.index('--file') + 1]).is_file())
         self.assertEqual(calls[-1][3:], [engine_image, router_image, chat_image])
