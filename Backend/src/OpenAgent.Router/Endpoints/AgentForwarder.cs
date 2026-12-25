@@ -15,7 +15,7 @@ internal sealed class AgentForwarder(
     IEndpointHealthTracker healthTracker,
     IConfiguration configuration) : IAgentForwarder, IDisposable
 {
-    // 同步 /chat 的整体超时。判卷、整卷分析等结构化任务很容易超过旧的硬编码 100 秒；
+    // 同步聊天转发的空闲超时。判卷、整卷分析等结构化任务很容易超过旧的硬编码 100 秒；
     // 与流式空闲超时一样可配置，默认值保持原有行为。
     internal static ForwarderRequestConfig CreateRequestConfig(IConfiguration configuration) => new()
     {

@@ -245,6 +245,8 @@ Redis 行为细节见 [Redis 集成](../overview/DataOwnership.md#redis-键与�
 | 变量 | 默认 | 作用 |
 |---|---|---|
 | `RouterSettings__Routing__EngineEndpoint` | `http://localhost:5208`（Compose `http://engine:5208`） | 静态兜底的 Engine 地址 |
+| `RouterSettings__Routing__RequestTimeoutSeconds` | `100` | 同步聊天转发空闲超时（秒），最小 16，独立于执行器的整轮时限 |
+| `RouterSettings__Routing__StreamingIdleTimeoutSeconds` | `120` | 流式聊天转发空闲超时（秒），最小 16 |
 | `RouterSettings__Routing__WorkflowEndpoint` | `http://localhost:5003` | workflow 意图路由目标 |
 | `RouterSettings__Caching__MaxRequestBodyBytes` / `__MaxResponseBodyBytes` | `1048576` / `4194304` | 幂等/查询缓存体上限 |
 | `RouterSettings__Caching__IdempotencyTtlSeconds` / `__IdempotencyPendingTtlSeconds` / `__QueryTtlSeconds` | `86400` / `120` / `300` | 缓存 TTL |
