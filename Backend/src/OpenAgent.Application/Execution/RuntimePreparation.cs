@@ -144,8 +144,10 @@ internal sealed class RuntimePreparation(
                     // 每次调用重新查授权，避免 tools/list 之后权限变化仍沿用旧授权。
                     await authorization.EnsureAuthorizedAsync(profile.AgentId, AgentResourceType.Tool, function.Name, "invoke", user, token).ConfigureAwait(false);
                     await authorization.EnsureAuthorizedAsync(profile.AgentId, AgentResourceType.Function, function.Name, "invoke", user, token).ConfigureAwait(false);
-                    if (approvalPolicy is not null && approvals is not null)
+                    if (approvalPolicy is not null)
                     {
+                        if (approvals is null)
+                            return ToolResult.Error("Tool approval is unavailable.", "approval_unavailable").Content;
                         return await InvokeWithApprovalAsync(
                             function, arguments, approvalPolicy, scope, turn, user, approvals, policy, token).ConfigureAwait(false);
                     }
@@ -295,9 +297,25 @@ internal sealed class RuntimePreparation(
         object? result = await function.InvokeAsync(
             new AIFunctionArguments(arguments.ToDictionary(item => item.Key, item => item.Value)) { Services = services },
             token).ConfigureAwait(false);
-        bool isError = result is ToolResult { IsError: true };
         string rendered = ToolResultText.Render(result) ?? string.Empty;
+        // 平台工具经隔离层返回的已经是 ToolResult.Error 的 JSON 信封。
+        bool isError = result is ToolResult { IsError: true } || IsErrorEnvelope(rendered);
         await approvals.ReportExecutionAsync(turn.TenantId, approval.ApprovalId, !isError, isError ? rendered : null, token).ConfigureAwait(false);
         return rendered;
+    }
+
+    private static bool IsErrorEnvelope(string rendered)
+    {
+        if (!rendered.StartsWith('{')) return false;
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(rendered);
+            return document.RootElement.TryGetProperty("error", out var error)
+                && error.ValueKind == JsonValueKind.String && document.RootElement.TryGetProperty("code", out _);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 }

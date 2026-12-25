@@ -2,6 +2,8 @@ using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Models;
+using OpenAgent.Contracts.Requests;
+using OpenAgent.Contracts.Security;
 using OpenAgent.Engine.Config;
 using OpenAgent.Engine.Host.Endpoints;
 using OpenAgent.Engine.Host.Middleware;
@@ -73,18 +75,27 @@ internal static class LlmConfigurationEndpoints
         if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(profile.Name)
             || string.IsNullOrWhiteSpace(profile.Endpoint)
             || string.IsNullOrWhiteSpace(profile.ModelId)
-            || profile.ContextTokens <= 0
+            || profile.ContextTokens < 0 || (!profile.Format.IsImageGeneration() && profile.ContextTokens == 0)
             || !Enum.IsDefined(profile.Modality) || !Enum.IsDefined(profile.Format))
         {
             return TypedResults.Problem(AgentProblemDetails.Invalid(
-                "LLM requires id, name, endpoint, modelId and a positive contextTokens value.", context));
+                "LLM requires id, name, endpoint and modelId. Chat models require a positive contextTokens value.", context));
         }
+        if (profile.Format == ApiFormat.OpenAIImages && !OpenAIImagesEndpoint.TryGetBaseUrl(profile.Endpoint, out _))
+            return InvalidImageEndpoint(context);
 
         profile.Id = id;
-        LlmProviderProfile saved = await configuration
-            .SaveLlmAsync(profile, RequireTenant(context), cancellationToken)
-            .ConfigureAwait(false);
-        return TypedResults.Ok(ConfigurationRedactor.RedactLlm(saved));
+        try
+        {
+            LlmProviderProfile saved = await configuration
+                .SaveLlmAsync(profile, RequireTenant(context), cancellationToken)
+                .ConfigureAwait(false);
+            return TypedResults.Ok(ConfigurationRedactor.RedactLlm(saved));
+        }
+        catch (AgentException error) when (error.ErrorCode == AgentErrorCode.InvalidRequest)
+        {
+            return TypedResults.Problem(AgentProblemDetails.Invalid(error.Message, context));
+        }
     }
 
     private static async Task<Results<NoContent, ProblemHttpResult>> DeleteModelAsync(
@@ -106,8 +117,7 @@ internal static class LlmConfigurationEndpoints
         CancellationToken cancellationToken)
     {
         if (!string.IsNullOrWhiteSpace(profile.Id)
-            && (string.IsNullOrWhiteSpace(profile.ApiKey)
-                || profile.ApiKey.StartsWith("***", StringComparison.Ordinal)))
+            && ConfigurationService.IsKeyPlaceholder(profile.ApiKey))
         {
             LlmProviderProfile? stored = await configuration.GetAsync(
                 RequireTenant(context),
@@ -115,6 +125,8 @@ internal static class LlmConfigurationEndpoints
                 cancellationToken).ConfigureAwait(false);
             if (stored != null)
             {
+                if (!ConfigurationService.CanReuseLlmKey(stored, profile))
+                    return TypedResults.Problem(AgentProblemDetails.Invalid(ConfigurationService.EndpointKeyError, context));
                 profile.ApiKey = stored.ApiKey;
             }
         }
@@ -133,7 +145,14 @@ internal static class LlmConfigurationEndpoints
         try
         {
             string endpoint = profile.Endpoint.TrimEnd('/');
-            if (!endpoint.EndsWith("/models", StringComparison.OrdinalIgnoreCase))
+            if (profile.Format == ApiFormat.OpenAIImages)
+            {
+                if (!OpenAIImagesEndpoint.TryGetBaseUrl(profile.Endpoint, out string? baseUrl))
+                    return InvalidImageEndpoint(context);
+                // 探测只列出模型，不触发收费生图。
+                endpoint = baseUrl + "/models";
+            }
+            else if (!endpoint.EndsWith("/models", StringComparison.OrdinalIgnoreCase))
                 endpoint += "/models";
             using HttpRequestMessage httpRequest = new(HttpMethod.Get, endpoint);
             if (!string.IsNullOrWhiteSpace(profile.ApiKey) && !profile.ApiKey.StartsWith("***", StringComparison.Ordinal))
@@ -179,6 +198,10 @@ internal static class LlmConfigurationEndpoints
             });
         }
     }
+
+    private static ProblemHttpResult InvalidImageEndpoint(HttpContext context) =>
+        TypedResults.Problem(AgentProblemDetails.Invalid(
+            "请填写 HTTP(S) 图片生成服务地址，不要包含用户信息、查询参数或片段。", context));
 
     private static ProblemHttpResult LlmProfileNotFound(HttpContext context, string id) =>
         TypedResults.Problem(AgentProblemDetails.NotFound($"LLM profile '{id}' was not found.", context));

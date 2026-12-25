@@ -34,11 +34,12 @@ internal static class ConfigurationRedactor
     {
         if (config.Model is not { } model)
         {
-            return new OpenCodeConfig { DefaultLlmProfileId = config.DefaultLlmProfileId };
+            return new OpenCodeConfig { DefaultLlmProfileId = config.DefaultLlmProfileId, ImageModels = config.ImageModels };
         }
         return new OpenCodeConfig
         {
             DefaultLlmProfileId = config.DefaultLlmProfileId,
+            ImageModels = config.ImageModels,
             Model = new OpenCodeModelConfig
             {
                 ModelId = model.ModelId,

@@ -8,6 +8,7 @@
 | Pi ACP 运行时 | 租户启用方式、临时工作区与历史续聊 | [pi-runtime.md](pi-runtime.md) |
 | 原生压缩 | 上下文窗口快照与 SSE 示例 | [压缩事件](../modules/conversation.md#原生压缩与上下文窗口) |
 | ACP SDK | 单包 C# 协议、Client/Agent、进程、八阶段与验证 | [acp-dotnet-sdk](acp-dotnet-sdk/README.md) |
+| 文生图 | OpenAI 兼容连接、Agent 绑定、审批与附件交付 | [image-generation](image-generation.md) |
 | LLM Provider | 大模型推理（OpenAI/Azure OpenAI/Anthropic） | [llm-provider](llm-provider.md) |
 | 配置目录 / Matrix 接入边界 | 当前 Engine 配置读取与运行前解析；Matrix 为后续可替换来源 | [matrix](matrix.md) |
 | Agent Provider | Router 意图识别与第三方 Agent 服务接入 | [agent-provider.md](./agent-provider.md) |

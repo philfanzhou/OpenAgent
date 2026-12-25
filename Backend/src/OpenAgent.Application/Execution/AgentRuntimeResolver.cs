@@ -137,6 +137,10 @@ internal sealed class AgentRuntimeResolver(
 
     private static void Validate(string agentId, LlmConfig model)
     {
+        if (model.Format.IsImageGeneration())
+        {
+            throw new AgentException(AgentErrorCode.InvalidRequest, "图片生成连接不能用于聊天，请选择聊天模型。");
+        }
         if (string.IsNullOrWhiteSpace(model.ModelId))
         {
             throw new InvalidOperationException($"LLM model id is empty for agent '{agentId}'.");

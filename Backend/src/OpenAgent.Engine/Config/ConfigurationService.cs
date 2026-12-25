@@ -4,6 +4,8 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Models;
+using OpenAgent.Contracts.Requests;
+using OpenAgent.Contracts.Security;
 using OpenAgent.Engine.Abstractions;
 using OpenAgent.Engine.Observability;
 using StackExchange.Redis;
@@ -224,11 +226,13 @@ public sealed class ConfigurationService : IAgentConfigProvider, ILlmConfigProvi
             .GetAsync(tenantId, profile.Id, cancellationToken).ConfigureAwait(false);
         LlmProviderProfile toPersist = CopyProfile(profile);
         toPersist.TenantId = tenantId;
-        bool retainExisting = existing != null && (string.IsNullOrWhiteSpace(toPersist.ApiKey)
-            || toPersist.ApiKey.StartsWith("***", StringComparison.Ordinal));
-        if (retainExisting)
-            toPersist.ApiKey = existing!.ApiKey;
-        else if (!string.IsNullOrWhiteSpace(toPersist.ApiKey))
+        if (IsKeyPlaceholder(toPersist.ApiKey))
+        {
+            if (existing != null && !CanReuseLlmKey(existing, toPersist))
+                throw new AgentException(AgentErrorCode.InvalidRequest, EndpointKeyError);
+            toPersist.ApiKey = existing?.ApiKey ?? string.Empty;
+        }
+        else
             toPersist.ApiKey = await _secrets
                 .ProtectAsync(tenantId, toPersist.ApiKey, cancellationToken).ConfigureAwait(false);
 
@@ -237,6 +241,24 @@ public sealed class ConfigurationService : IAgentConfigProvider, ILlmConfigProvi
         await WriteCacheAsync(BuildCacheKey("llm", tenantId, toPersist.Id), saved).ConfigureAwait(false);
         return await ResolveLlmSecretAsync(saved, tenantId, cancellationToken).ConfigureAwait(false);
     }
+
+    internal const string EndpointKeyError = "模型服务地址已更改，请重新填写 API 密钥。";
+
+    internal static bool IsKeyPlaceholder(string? key) =>
+        string.IsNullOrWhiteSpace(key) || key.StartsWith("***", StringComparison.Ordinal);
+
+    internal static bool CanReuseLlmKey(LlmProviderProfile stored, LlmProviderProfile requested) =>
+        CanReuseModelKey(stored.ApiKey, stored.Endpoint, requested.Endpoint)
+        || (stored.Format == ApiFormat.OpenAIImages && requested.Format == ApiFormat.OpenAIImages
+            && OpenAIImagesEndpoint.TryGetBaseUrl(stored.Endpoint, out string? existing)
+            && OpenAIImagesEndpoint.TryGetBaseUrl(requested.Endpoint, out string? proposed)
+            && string.Equals(existing, proposed, StringComparison.Ordinal));
+
+    // 仅忽略基地址末尾的斜杠。共享网关上的不同路径也可能对应不同服务。
+    internal static bool CanReuseModelKey(string? key, string? stored, string? requested) =>
+        string.IsNullOrWhiteSpace(key)
+        || (!string.IsNullOrWhiteSpace(stored)
+            && string.Equals(stored.TrimEnd('/'), requested?.TrimEnd('/'), StringComparison.Ordinal));
 
     private async Task ProtectAgentSecretsAsync(
         AgentConfigEntity entity,

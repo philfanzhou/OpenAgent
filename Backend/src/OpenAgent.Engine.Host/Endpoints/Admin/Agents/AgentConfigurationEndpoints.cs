@@ -133,14 +133,35 @@ internal static class AgentConfigurationEndpoints
         entity.Config.TenantId = tenantId;
         // OpenCode 内嵌模型的密钥在响应中已脱敏：保存时空值/掩码不覆盖已存密钥。
         if (entity.Config.OpenCode.Model is { } openCodeModel
-            && existing?.Config.OpenCode.Model is { } storedModel
-            && string.IsNullOrWhiteSpace(openCodeModel.ApiKey))
+            && ConfigurationService.IsKeyPlaceholder(openCodeModel.ApiKey))
         {
-            openCodeModel.ApiKey = storedModel.ApiKey;
+            var stored = existing?.Config.OpenCode.Model;
+            if (stored != null && !ConfigurationService.CanReuseModelKey(stored.ApiKey, stored.Endpoint, openCodeModel.Endpoint))
+                return TypedResults.Problem(AgentProblemDetails.Invalid(ConfigurationService.EndpointKeyError, context));
+            openCodeModel.ApiKey = stored?.ApiKey ?? string.Empty;
         }
         if (await ValidateDefaultModelAsync(entity, configuration, tenantId, context, cancellationToken).ConfigureAwait(false)
             is { } problem)
             return problem;
+        // 旧客户端更新其他字段时可能不回传此项。显式 [] 才解除所有生图绑定。
+        if (entity.Config.OpenCode.ImageModels is not { } bindings)
+        {
+            entity.Config.OpenCode.ImageModels = existing?.Config.OpenCode.ImageModels;
+        }
+        else
+        {
+            if (!ImageModelBinding.AreValid(bindings))
+                return TypedResults.Problem(AgentProblemDetails.Invalid(
+                    "生图连接和尺寸不可为空或重复，每项最多 16 个。尺寸格式为宽x高，单边不超过 4096。", context));
+            foreach (ImageModelBinding binding in bindings)
+            {
+                LlmProviderProfile? image = await configuration.GetAsync(tenantId, binding.ProfileId, cancellationToken)
+                    .ConfigureAwait(false);
+                if (image == null || image.TenantId != tenantId || !image.Format.IsImageGeneration())
+                    return TypedResults.Problem(AgentProblemDetails.Invalid(
+                        $"请选择当前租户的生图连接，连接 '{binding.ProfileId}' 不可用。", context));
+            }
+        }
         AgentConfigEntity? saved = await configuration.SaveAgentAsync(
             agentId,
             tenantId,
@@ -176,6 +197,9 @@ internal static class AgentConfigurationEndpoints
         HttpContext context,
         CancellationToken cancellationToken)
     {
+        if (entity.Config.OpenCode.Model?.Format.IsImageGeneration() == true)
+            return TypedResults.Problem(AgentProblemDetails.Invalid(
+                "图片生成连接不能用作内嵌聊天模型。", context));
         string? profileId = entity.Config.OpenCode.DefaultLlmProfileId;
         if (string.IsNullOrWhiteSpace(profileId))
         {
@@ -184,9 +208,11 @@ internal static class AgentConfigurationEndpoints
         }
         LlmProviderProfile? profile = await configuration.GetAsync(tenantId, profileId, cancellationToken)
             .ConfigureAwait(false);
-        return profile == null
-            ? TypedResults.Problem(AgentProblemDetails.Invalid(
-                $"Default model profile '{profileId}' was not found.", context))
+        if (profile == null)
+            return TypedResults.Problem(AgentProblemDetails.Invalid(
+                $"Default model profile '{profileId}' was not found.", context));
+        return profile.Format.IsImageGeneration()
+            ? TypedResults.Problem(AgentProblemDetails.Invalid("图片生成连接不能用作默认聊天模型。", context))
             : null;
     }
 
