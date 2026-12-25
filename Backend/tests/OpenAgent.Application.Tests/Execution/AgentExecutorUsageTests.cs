@@ -22,6 +22,34 @@ namespace OpenAgent.Application.Tests.Runtime;
 
 public class AgentExecutorUsageTests
 {
+    [Fact]
+    public async Task ExecuteAsync_WithoutConversationId_ReturnsTheGeneratedConversationId()
+    {
+        // 同步调用方不传 conversationId 时，执行器会新建会话；若不回传，调用方就永远
+        // 无法续聊、查历史或停止——只能像以前那样靠"调完对比列表"去猜 ID。
+        var driver = new ScriptedRuntimeDriver([Content("ok")]);
+        await using TestRuntime runtime = CreateRuntime(driver);
+
+        AgentResponse response = await runtime.Executor.ExecuteAsync(
+            CreateRequest(null), User, CancellationToken.None);
+
+        Assert.False(string.IsNullOrWhiteSpace(response.ConversationId));
+        ConversationRecord record = (await runtime.Store.GetRecordAsync("tenant-1", response.ConversationId!))!;
+        Assert.Contains(record.Messages, message => message.Role == "assistant" && message.Content == "ok");
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_WithConversationId_EchoesItBack()
+    {
+        var driver = new ScriptedRuntimeDriver([Content("ok")]);
+        await using TestRuntime runtime = CreateRuntime(driver);
+
+        AgentResponse response = await runtime.Executor.ExecuteAsync(
+            CreateRequest("given-conversation"), User, CancellationToken.None);
+
+        Assert.Equal("given-conversation", response.ConversationId);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -289,13 +317,13 @@ public class AgentExecutorUsageTests
         TenantId = "tenant-1"
     };
 
-    private static AgentRequest CreateRequest(string conversationId) => new()
+    private static AgentRequest CreateRequest(string? conversationId) => new()
     {
         Query = "hello",
         AgentId = "test-agent",
         LlmProfileId = "test-model",
         ConversationId = conversationId,
-        TraceId = $"trace-{conversationId}"
+        TraceId = $"trace-{conversationId ?? "new"}"
     };
 
     private static TokenUsage CreateUsage() => new()

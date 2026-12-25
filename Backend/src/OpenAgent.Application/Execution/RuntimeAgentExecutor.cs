@@ -60,8 +60,11 @@ public sealed class RuntimeAgentExecutor
     {
         StringBuilder content = new();
         AgentStreamEvent? usage = null;
+        // 未在请求里指定时，执行器会新建会话；终态事件回传的 ID 需透给调用方以便续聊。
+        string? conversationId = request.ConversationId;
         await foreach (AgentStreamEvent item in ExecuteEventsAsync(request, user, "sync", cancellationToken).ConfigureAwait(false))
         {
+            if (!string.IsNullOrEmpty(item.ConversationId)) conversationId = item.ConversationId;
             if (item.Type == AgentStreamEventType.Content)
             {
                 content.Append(item.Content);
@@ -77,6 +80,7 @@ public sealed class RuntimeAgentExecutor
             TokenUsage = usage?.Usage,
             ModelId = usage?.ModelId,
             TraceId = usage?.TraceId,
+            ConversationId = conversationId,
             Success = true
         };
     }
@@ -271,7 +275,12 @@ public sealed class RuntimeAgentExecutor
                 }
                 if (item.Type == AgentStreamEventType.Usage)
                 {
-                    terminal = item;
+                    // 驱动层的终态事件不知道平台会话；统一补上，保证同步调用方总能拿到会话 ID。
+                    terminal = item.ConversationId is null
+                        ? new AgentStreamEvent { Type = item.Type, Step = item.Step, Status = item.Status, Content = item.Content,
+                            ModelId = item.ModelId, TraceId = item.TraceId, Usage = item.Usage, ContextWindow = item.ContextWindow,
+                            Runtime = item.Runtime, Compaction = item.Compaction, ConversationId = turn.ConversationId }
+                        : item;
                 }
                 else
                 {
@@ -311,6 +320,7 @@ public sealed class RuntimeAgentExecutor
                 Type = AgentStreamEventType.Usage,
                 ModelId = profile.Model.ModelId,
                 TraceId = turn.TraceId,
+                ConversationId = turn.ConversationId,
                 Usage = usage
             };
         }
