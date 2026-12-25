@@ -57,17 +57,24 @@ jobs:
           CHAT_REF: ${{ vars.OPENAGENT_CHAT_REF }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "::error::Release already exists"
-            exit 1
-          fi
-          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          status="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+            --header "Authorization: Bearer $GH_TOKEN" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME")"
+          case "$status" in
+            404) ;;
+            200) echo "::error::Release already exists"; exit 1 ;;
+            *) echo "::error::Release lookup failed (HTTP $status)"; exit 1 ;;
+          esac
+          owner="$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
           for service in engine router; do
             image="ghcr.io/$owner/openagent-$service:${GITHUB_REF_NAME#v}"
-            if docker buildx imagetools inspect "$image" >/dev/null 2>&1; then
+            if details="$(docker buildx imagetools inspect "$image" 2>&1)"; then
               # A retry after a partial publication may only reuse this commit.
               revision="$(docker buildx imagetools inspect "$image" --format '{{json .Image}}' | jq -r '.config.Labels["org.opencontainers.image.revision"]')"
               [[ "$revision" == "$GITHUB_SHA" ]] || { echo "::error::Version already used by another commit"; exit 1; }
+            elif [[ "$details" != "ERROR: $image: not found" && "$details" != "ERROR: manifest unknown: manifest unknown" ]]; then
+              echo "::error::Cannot verify whether $image already exists"
+              exit 1
             fi
           done
           chat="${CHAT_REF:-ghcr.io/philfanzhou/openagent.chat:latest}"

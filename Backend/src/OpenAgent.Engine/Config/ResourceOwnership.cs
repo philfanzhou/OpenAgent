@@ -69,14 +69,13 @@ internal sealed class ResourceOwnership(
         McpServerConfig server,
         AccessScope scope,
         CancellationToken cancellationToken,
-        IAgentSecretResolver? secrets = null)
+        IAgentSecretResolver? secrets = null,
+        bool? createOnly = null)
     {
-        (McpServerConfig Server, IReadOnlyList<string>? Owners)? found = await FindMcpAsync(
-            tenantId, server.Name, scope, cancellationToken).ConfigureAwait(false);
-        if (found == null && await mcp.GetAsync(tenantId, server.Name, cancellationToken).ConfigureAwait(false) != null)
-        {
-            return null;
-        }
+        var stored = await mcp.GetCurrentAsync(tenantId, server.Name, cancellationToken).ConfigureAwait(false);
+        var found = await ResolveMcpOwnershipAsync(tenantId, stored, scope, cancellationToken).ConfigureAwait(false);
+        if (stored != null && found == null) return null;
+        if (createOnly is bool create && create == (found != null)) throw new ResourceConflictException();
         if (PrepareToken(server, found?.Server) is { } issue)
             throw new ResourceOwnershipException(issue);
         if (server.TokenHeader != null)
@@ -97,7 +96,7 @@ internal sealed class ResourceOwnership(
             server.IsClassified = true;
         }
         server.TenantId = tenantId;
-        await mcp.SaveAsync(tenantId, server, cancellationToken).ConfigureAwait(false);
+        await mcp.SaveAsync(tenantId, server, found?.Server, cancellationToken).ConfigureAwait(false);
         return Response(server, server.AgentIds ?? found?.Owners, scope);
     }
 
@@ -115,10 +114,10 @@ internal sealed class ResourceOwnership(
         {
             return null;
         }
-        // GetAsync 返回带读缓存的共享实例，必须克隆后再改写。
+        // 保留授权时的原始定义供写入时校验。
         McpServerConfig updated = Clone(entry.Server);
         Apply(updated, OwnershipRules.Merge(agentIds, entry.Owners, scope));
-        await mcp.SaveAsync(tenantId, updated, cancellationToken).ConfigureAwait(false);
+        await mcp.SaveAsync(tenantId, updated, entry.Server, cancellationToken).ConfigureAwait(false);
         return Response(updated, updated.AgentIds, scope);
     }
 
@@ -228,7 +227,13 @@ internal sealed class ResourceOwnership(
         AccessScope scope,
         CancellationToken cancellationToken)
     {
-        McpServerConfig? stored = await mcp.GetAsync(tenantId, id, cancellationToken).ConfigureAwait(false);
+        var stored = await mcp.GetCurrentAsync(tenantId, id, cancellationToken).ConfigureAwait(false);
+        return await ResolveMcpOwnershipAsync(tenantId, stored, scope, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<(McpServerConfig Server, IReadOnlyList<string>? Owners)?> ResolveMcpOwnershipAsync(
+        string tenantId, McpServerConfig? stored, AccessScope scope, CancellationToken cancellationToken)
+    {
         if (stored == null
             || (!string.IsNullOrEmpty(stored.TenantId)
                 && !string.Equals(stored.TenantId, tenantId, StringComparison.Ordinal)))

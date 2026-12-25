@@ -54,9 +54,8 @@ public partial class ConfigurationEndpointTests
         var resolver = new ConfigurationSecretResolver(new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build());
         await using var admin = await McpAdminHost.StartAsync(services => services.AddSingleton<IAgentSecretResolver>(resolver));
         McpServerConfig? stored = null;
-        admin.Repository.Setup(r => r.SaveAsync("tenant-a", It.IsAny<McpServerConfig>(), It.IsAny<CancellationToken>()))
-            .Callback<string, McpServerConfig, CancellationToken>((_, config, _) => stored = config).Returns(Task.CompletedTask);
-        admin.Repository.Setup(r => r.GetAsync("tenant-a", "docs", It.IsAny<CancellationToken>())).ReturnsAsync(() => stored);
+        admin.Repository.Setup(r => r.SaveAsync("tenant-a", It.IsAny<McpServerConfig>(), It.IsAny<McpServerConfig?>(), It.IsAny<CancellationToken>()))
+            .Callback<string, McpServerConfig, McpServerConfig?, CancellationToken>((_, config, _, _) => stored = config).Returns(Task.CompletedTask);
         admin.Repository.Setup(r => r.GetCurrentAsync("tenant-a", "docs", It.IsAny<CancellationToken>())).ReturnsAsync(() => stored);
         const string path = "/api/v1/admin/mcp/docs";
         var config = new McpServerConfig { Name = "docs", Url = server.Url(), TokenHeader = header, Token = "demo-token" };
@@ -76,9 +75,8 @@ public partial class ConfigurationEndpointTests
         redacted.TokenHeader = "None";
         Assert.True((await admin.Client.PutAsJsonAsync(path, redacted)).IsSuccessStatusCode);
         Assert.Null(stored.Token);
-        admin.Repository.Verify(r => r.GetAsync("tenant-a", "docs", It.IsAny<CancellationToken>()), Times.AtLeastOnce);
-        admin.Repository.Verify(r => r.GetCurrentAsync("tenant-a", "docs", It.IsAny<CancellationToken>()), Times.Exactly(2));
-        admin.Repository.Verify(r => r.SaveAsync("tenant-a", It.IsAny<McpServerConfig>(), It.IsAny<CancellationToken>()), Times.Exactly(3));
+        admin.Repository.Verify(r => r.GetCurrentAsync("tenant-a", "docs", It.IsAny<CancellationToken>()), Times.Exactly(6));
+        admin.Repository.Verify(r => r.SaveAsync("tenant-a", It.IsAny<McpServerConfig>(), It.IsAny<McpServerConfig?>(), It.IsAny<CancellationToken>()), Times.Exactly(3));
     }
 
     [Theory]
@@ -309,7 +307,7 @@ public partial class ConfigurationEndpointTests
     public async Task McpSave_AcceptsNamesEveryHarnessKeepsUnchanged(string name)
     {
         await using McpAdminHost admin = await McpAdminHost.StartAsync();
-        admin.Repository.Setup(repository => repository.SaveAsync("tenant-a", It.IsAny<McpServerConfig>(), It.IsAny<CancellationToken>()))
+        admin.Repository.Setup(repository => repository.SaveAsync("tenant-a", It.IsAny<McpServerConfig>(), It.IsAny<McpServerConfig?>(), It.IsAny<CancellationToken>()))
             .Returns(Task.CompletedTask);
 
         McpServerConfig saved = await admin.SaveAsync(name);
@@ -317,9 +315,9 @@ public partial class ConfigurationEndpointTests
         Assert.Equal(name, saved.Name);
         Assert.Equal([], saved.AgentIds);
         admin.Repository.Verify(repository => repository.SaveAsync("tenant-a",
-            It.Is<McpServerConfig>(server => server.Name == name && server.Url == "https://example.test/mcp"), It.IsAny<CancellationToken>()), Times.Once);
-        // 保存前先确认 server 是否已存在及其归属：新 server 没有旧绑定，只多出两次读取。
-        admin.Repository.Verify(repository => repository.GetAsync("tenant-a", name, It.IsAny<CancellationToken>()), Times.Exactly(2));
+            It.Is<McpServerConfig>(server => server.Name == name && server.Url == "https://example.test/mcp"), null, It.IsAny<CancellationToken>()), Times.Once);
+        // 保存前先确认 server 是否已存在及其归属：新 server 没有旧绑定，只需读取一次。
+        admin.Repository.Verify(repository => repository.GetCurrentAsync("tenant-a", name, It.IsAny<CancellationToken>()), Times.Once);
         admin.Repository.Verify(repository => repository.ListAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
@@ -475,7 +473,7 @@ public partial class ConfigurationEndpointTests
             builder.Logging.ClearProviders();
             var repository = new Mock<IMcpConfigRepository>(MockBehavior.Strict);
             // 归属读写先读取已存定义与目录；只测试连接时这些调用不会发生。
-            repository.Setup(value => value.GetAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            repository.Setup(value => value.GetCurrentAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
                 .ReturnsAsync((string _, string _, CancellationToken _) => (McpServerConfig?)null);
             repository.Setup(value => value.ListAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
                 .ReturnsAsync((string _, CancellationToken _) => (IReadOnlyList<McpServerConfig>)[]);

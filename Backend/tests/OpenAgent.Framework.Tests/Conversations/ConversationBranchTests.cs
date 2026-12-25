@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
+using OpenAgent.Contracts.Approvals;
 using OpenAgent.Contracts.Conversation;
 using OpenAgent.Contracts.Security;
 using OpenAgent.Framework.Entities;
@@ -104,6 +105,26 @@ public sealed class ConversationBranchTests
         Assert.Equal(expected, string.Join(',', copy.Messages.Select(m => m.Content)));
         Assert.All(copy.Messages, m => { Assert.Null(m.ToolCallId); Assert.Null(m.TraceId); });
         Assert.Equal(6, (await Store(new()).GetRecordAsync("tenant", "source"))!.Messages.Count);
+    }
+
+    [Theory]
+    [InlineData(ToolApprovalState.Pending, ToolApprovalExecutionState.NotExecuted, true)]
+    [InlineData(ToolApprovalState.Approved, ToolApprovalExecutionState.NotExecuted, false)]
+    [InlineData(ToolApprovalState.Approved, ToolApprovalExecutionState.Executed, true)]
+    public async Task ExpirationOnlySettlesPendingApprovals(ToolApprovalState state, ToolApprovalExecutionState execution, bool allowed)
+    {
+        await Seed();
+        await using var db = factory.CreateDbContext();
+        db.ToolApprovals.Add(new ToolApprovalEntity
+        {
+            ApprovalId = "old", TenantId = "tenant", UserId = "owner", ConversationId = "source",
+            TurnId = "turn", ToolName = "example", CallId = "test", State = (int)state, Execution = (int)execution,
+            CreatedAt = DateTimeOffset.UtcNow.AddHours(-2), ExpiresAt = DateTimeOffset.UtcNow.AddHours(-1)
+        });
+        await db.SaveChangesAsync();
+        var result = await Branches().CreateAsync("tenant", "source", new("m5", "regenerate", Guid.NewGuid()));
+        Assert.Equal(allowed, result.Created);
+        if (!allowed) Assert.Equal("unconfirmed", result.Error);
     }
 
     [Fact]

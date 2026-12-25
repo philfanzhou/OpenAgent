@@ -62,8 +62,8 @@ internal sealed class EfConversationBranchStore(
 
         await using var db = await contexts.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         if (await db.ToolApprovals.AnyAsync(a => a.TenantId == tenantId && a.UserId == current.UserId
-                && a.ConversationId == conversationId && a.ExpiresAt > DateTimeOffset.UtcNow
-                && (a.State == (int)ToolApprovalState.Pending
+                && a.ConversationId == conversationId
+                && ((a.State == (int)ToolApprovalState.Pending && a.ExpiresAt > DateTimeOffset.UtcNow)
                     || (a.State == (int)ToolApprovalState.Approved && a.Execution == (int)ToolApprovalExecutionState.NotExecuted)),
                 cancellationToken).ConfigureAwait(false)) return new(Error: "unconfirmed");
 

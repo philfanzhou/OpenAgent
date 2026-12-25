@@ -34,7 +34,7 @@ git push origin v0.1.0-rc.1
 
 推送后 Release 工作流依次执行：
 
-1. 校验版本号。
+1. 校验版本号并检查同名 Release 和镜像。已有 Release 或镜像指向其他提交时停止。查询超时、鉴权失败或无法确认镜像是否存在时也停止。仅部分镜像已发布时，可从同一提交重试。
 2. OpenCode 真实进程回归门禁（Engine 镜像的 `runtime-tests` 目标）。
 3. 推送 Engine 和 Router 镜像到 GHCR。Chat 由独立仓库构建，部署包记录配套的镜像摘要。
 4. 打包 Compose 部署包。

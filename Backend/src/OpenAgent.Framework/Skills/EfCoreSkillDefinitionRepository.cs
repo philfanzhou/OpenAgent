@@ -59,10 +59,23 @@ internal sealed class EfCoreSkillDefinitionRepository(
         await using OpenAgentDbContext database = await contexts
             .CreateDbContextAsync(cancellationToken)
             .ConfigureAwait(false);
+        string payload = JsonSerializer.Serialize(skill, JsonOptions);
+        if (skill.CatalogUpdatedAt is { } expected)
+        {
+            // Never insert a deleted Skill or overwrite a change made during object storage I/O.
+            var now = DateTimeOffset.UtcNow;
+            int changed = await database.SkillDefinitions
+                .Where(item => item.TenantId == skill.TenantId && item.SkillId == skill.Id
+                    && item.Type == SkillTypes.AgentSkill && item.UpdatedAt == expected)
+                .ExecuteUpdateAsync(set => set.SetProperty(item => item.DefinitionJson, payload)
+                    .SetProperty(item => item.SourceType, skill.SourceType)
+                    .SetProperty(item => item.UpdatedAt, now), cancellationToken).ConfigureAwait(false);
+            if (changed != 1) throw new ResourceConflictException();
+            return;
+        }
         SkillDefinitionEntity? entity = await database.SkillDefinitions.FindAsync(
             [skill.TenantId, skill.Id, SkillTypes.AgentSkill],
             cancellationToken).ConfigureAwait(false);
-        string payload = JsonSerializer.Serialize(skill, JsonOptions);
         if (entity == null)
         {
             database.SkillDefinitions.Add(new SkillDefinitionEntity
@@ -108,6 +121,7 @@ internal sealed class EfCoreSkillDefinitionRepository(
             entity.DefinitionJson,
             JsonOptions) ?? throw new InvalidOperationException(
                 $"Skill definition '{entity.SkillId}' is invalid.");
+        skill.CatalogUpdatedAt = entity.UpdatedAt;
         skill.TenantId = entity.TenantId;
         skill.Id = entity.SkillId;
         skill.Type = entity.Type;

@@ -37,7 +37,8 @@ public interface ISkillPackageManagementService
         string skillId,
         string markdown,
         CancellationToken cancellationToken,
-        IReadOnlyList<string>? agentIds = null);
+        IReadOnlyList<string>? agentIds = null,
+        DateTimeOffset? expectedUpdatedAt = null);
 
     Task<bool> DeleteCatalogAsync(
         string tenantId,

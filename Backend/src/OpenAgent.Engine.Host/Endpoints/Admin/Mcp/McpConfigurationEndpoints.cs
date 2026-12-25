@@ -75,6 +75,7 @@ internal static class McpConfigurationEndpoints
     private static async Task<Results<Ok<McpServerConfig>, ProblemHttpResult>> SaveMcpAsync(
         string id,
         [FromBody] McpServerConfig server,
+        [FromQuery] bool? createOnly,
         [FromServices] ResourceOwnership ownership,
         [FromServices] IRoleAccessStore roles,
         HttpContext context,
@@ -94,11 +95,15 @@ internal static class McpConfigurationEndpoints
             AccessScope scope = await AgentAccess.ScopeAsync(context, ownership, roles, cancellationToken).ConfigureAwait(false);
             McpServerConfig? saved = await ownership
                 .SaveMcpAsync(RequireTenant(context), server, scope, cancellationToken,
-                    context.RequestServices.GetService<IAgentSecretResolver>()).ConfigureAwait(false);
+                    context.RequestServices.GetService<IAgentSecretResolver>(), createOnly).ConfigureAwait(false);
             // 已存在但对当前用户不可见的 server 与不存在同样返回 404。
             return saved == null
                 ? McpServerNotFound(context, id)
                 : TypedResults.Ok(ConfigurationRedactor.RedactMcpServer(saved));
+        }
+        catch (ResourceConflictException exception)
+        {
+            return TypedResults.Problem(AgentProblemDetails.Conflict(exception.Message, context));
         }
         catch (ResourceOwnershipException exception)
         {
@@ -122,6 +127,10 @@ internal static class McpConfigurationEndpoints
             return saved == null
                 ? McpServerNotFound(context, id)
                 : TypedResults.Ok(ConfigurationRedactor.RedactMcpServer(saved));
+        }
+        catch (ResourceConflictException exception)
+        {
+            return TypedResults.Problem(AgentProblemDetails.Conflict(exception.Message, context));
         }
         catch (ResourceOwnershipException exception)
         {

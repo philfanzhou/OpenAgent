@@ -102,7 +102,7 @@ public enum ModelModality
 
 public class McpConfig
 {
-    public List<string> EnabledServerIds { get; set; } = new();
+    public List<string> EnabledServerIds { get; set => field = value ?? []; } = [];
 
     [JsonConverter(typeof(McpServersConverter))]
     // Compatibility payload for configurations written before MCP profiles
@@ -230,6 +230,9 @@ public class RagConfig
 
 public class SkillInstanceConfig
 {
+    // Optimistic concurrency for catalog edits. Never accept this value from request JSON.
+    [JsonIgnore]
+    public DateTimeOffset? CatalogUpdatedAt { get; set; }
     public string TenantId { get; set; } = string.Empty;
     [JsonPropertyName("skillId")]
     public string Id { get; set; } = string.Empty;
@@ -273,6 +276,6 @@ public static class SkillSourceTypes
 
 public class SkillsConfig
 {
-    public List<string> EnabledSkills { get; set; } = new();
+    public List<string> EnabledSkills { get; set => field = value ?? []; } = [];
     public List<SkillInstanceConfig> Instances { get; set; } = new();
 }

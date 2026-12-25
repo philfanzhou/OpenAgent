@@ -296,7 +296,8 @@ internal sealed class SkillPackageManagementService(
         string skillId,
         string markdown,
         CancellationToken cancellationToken,
-        IReadOnlyList<string>? agentIds = null)
+        IReadOnlyList<string>? agentIds = null,
+        DateTimeOffset? expectedUpdatedAt = null)
     {
         if (skillCatalog == null) return null;
         SkillInstanceConfig? skill = await skillCatalog.GetAsync(
@@ -306,6 +307,7 @@ internal sealed class SkillPackageManagementService(
         if (skill == null || string.IsNullOrWhiteSpace(skill.ObjectKey)) return null;
         FileObjectTenantScope.EnsureTenantSharedSkillKey(skill.ObjectKey, tenantId);
 
+        if (expectedUpdatedAt != null && skill.CatalogUpdatedAt != expectedUpdatedAt) throw new ResourceConflictException();
         byte[] markdownBytes = System.Text.Encoding.UTF8.GetBytes(markdown);
         AgentSkillPackageMetadata markdownMetadata = AgentSkillPackageArchive.InspectMarkdown(
             markdownBytes, cancellationToken);
@@ -338,6 +340,7 @@ internal sealed class SkillPackageManagementService(
             tenantId, userId, "text/markdown", merged, cancellationToken).ConfigureAwait(false);
         var updated = new SkillInstanceConfig
         {
+            CatalogUpdatedAt = skill.CatalogUpdatedAt,
             Id = skill.Id,
             TenantId = skill.TenantId,
             Name = skill.Name,

@@ -91,6 +91,10 @@ internal static class SkillManagementEndpoints
                 RequireTenant(context), skillId, request.AgentIds, scope, cancellationToken).ConfigureAwait(false);
             return skill == null ? SkillNotFound(context, skillId) : TypedResults.Ok(skill);
         }
+        catch (ResourceConflictException exception)
+        {
+            return TypedResults.Problem(AgentProblemDetails.Conflict(exception.Message, context));
+        }
         catch (ResourceOwnershipException exception)
         {
             return OwnershipProblem(exception, context);
@@ -128,19 +132,24 @@ internal static class SkillManagementEndpoints
         AccessScope scope = await AgentAccess.ScopeAsync(context, ownership, roles, cancellationToken).ConfigureAwait(false);
         try
         {
-            if (await ownership.RequireRemovableSkillAsync(RequireTenant(context), skillId, scope, cancellationToken).ConfigureAwait(false) == null)
-                return SkillNotFound(context, skillId);
+            var authorized = await ownership.RequireRemovableSkillAsync(RequireTenant(context), skillId, scope, cancellationToken).ConfigureAwait(false);
+            if (authorized == null) return SkillNotFound(context, skillId);
             SkillInstanceConfig? skill = await packages.UpdateMarkdownAsync(
                 RequireTenant(context),
                 context.GetAgentRequest().User.UserId,
                 skillId,
                 request.Markdown,
                 cancellationToken,
-                request.AgentIds == null ? null : OwnershipRules.Merge(request.AgentIds, null, scope)).ConfigureAwait(false);
+                request.AgentIds == null ? null : OwnershipRules.Merge(request.AgentIds, null, scope),
+                authorized.CatalogUpdatedAt).ConfigureAwait(false);
             if (skill == null)
                 return SkillNotFound(context, skillId);
             var saved = await ownership.GetSkillAsync(RequireTenant(context), skillId, scope, cancellationToken).ConfigureAwait(false);
             return saved == null ? SkillNotFound(context, skillId) : TypedResults.Ok(saved);
+        }
+        catch (ResourceConflictException exception)
+        {
+            return TypedResults.Problem(AgentProblemDetails.Conflict(exception.Message, context));
         }
         catch (ResourceOwnershipException exception)
         {
@@ -346,6 +355,10 @@ internal static class SkillManagementEndpoints
                     ? SkillNotFound(context, skillId)
                     : TypedResults.NoContent();
             }
+        }
+        catch (ResourceConflictException exception)
+        {
+            return TypedResults.Problem(AgentProblemDetails.Conflict(exception.Message, context));
         }
         catch (ResourceOwnershipException exception)
         {

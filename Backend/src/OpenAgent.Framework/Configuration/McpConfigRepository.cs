@@ -54,11 +54,12 @@ internal sealed class McpConfigRepository(IDbContextFactory<OpenAgentDbContext> 
         return changed == 1;
     }
 
-    public async Task SaveAsync(string tenantId, McpServerConfig server, CancellationToken cancellationToken = default)
+    public async Task SaveAsync(string tenantId, McpServerConfig server, McpServerConfig? expected, CancellationToken cancellationToken = default)
     {
         await using OpenAgentDbContext context = await contexts.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         McpConfigurationEntity? entity = await context.McpConfigurations
             .SingleOrDefaultAsync(item => item.TenantId == tenantId && item.Name == server.Name, cancellationToken).ConfigureAwait(false);
+        if ((entity is null) != (expected is null)) throw new ResourceConflictException();
         if (entity is null)
         {
             entity = new McpConfigurationEntity { TenantId = tenantId, Name = server.Name };
@@ -68,8 +69,14 @@ internal sealed class McpConfigRepository(IDbContextFactory<OpenAgentDbContext> 
         for (int attempt = 0; ; attempt++)
         {
             // Preserve the stored policy on edits, including after a concurrent toggle.
-            if (context.Entry(entity).State != EntityState.Added)
-                server.DisabledTools = JsonSerializer.Deserialize<McpServerConfig>(entity.DefinitionJson)!.DisabledTools;
+            if (expected != null)
+            {
+                var current = JsonSerializer.Deserialize<McpServerConfig>(entity.DefinitionJson)!;
+                server.DisabledTools = current.DisabledTools;
+                current.DisabledTools = expected.DisabledTools;
+                if (JsonSerializer.Serialize(current) != JsonSerializer.Serialize(expected))
+                    throw new ResourceConflictException();
+            }
             entity.DefinitionJson = JsonSerializer.Serialize(server);
             try
             {
@@ -79,7 +86,15 @@ internal sealed class McpConfigRepository(IDbContextFactory<OpenAgentDbContext> 
             catch (DbUpdateConcurrencyException) when (attempt == 0)
             {
                 await context.Entry(entity).ReloadAsync(cancellationToken).ConfigureAwait(false);
-                if (context.Entry(entity).State == EntityState.Detached) throw;
+                if (context.Entry(entity).State == EntityState.Detached) throw new ResourceConflictException();
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                throw new ResourceConflictException();
+            }
+            catch (DbUpdateException ex) when (ex.InnerException is Npgsql.PostgresException { SqlState: Npgsql.PostgresErrorCodes.UniqueViolation })
+            {
+                throw new ResourceConflictException();
             }
         }
         _cache.Invalidate(tenantId, server.Name);

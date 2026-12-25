@@ -34,8 +34,10 @@ internal sealed class InMemoryMcpConfigRepository : IMcpConfigRepository
         return Task.FromResult(true);
     }
 
-    public Task SaveAsync(string tenantId, McpServerConfig server, CancellationToken cancellationToken = default)
+    public Task SaveAsync(string tenantId, McpServerConfig server, McpServerConfig? expected, CancellationToken cancellationToken = default)
     {
+        if (_servers.GetValueOrDefault((tenantId, server.Name)) != expected) throw new ResourceConflictException();
+        server.DisabledTools = expected?.DisabledTools ?? [];
         server.TenantId = tenantId;
         _servers[(tenantId, server.Name)] = server;
         return Task.CompletedTask;

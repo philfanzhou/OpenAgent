@@ -234,7 +234,7 @@ public sealed class McpFeatureFactoryTests
         public Task<IReadOnlyList<McpServerConfig>> ListAsync(string tenantId, CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<McpServerConfig>>(_servers);
 
-        public Task SaveAsync(string tenantId, McpServerConfig server, CancellationToken cancellationToken = default) =>
+        public Task SaveAsync(string tenantId, McpServerConfig server, McpServerConfig? expected, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 
         public Task<bool> DeleteAsync(string tenantId, string id, CancellationToken cancellationToken = default) =>

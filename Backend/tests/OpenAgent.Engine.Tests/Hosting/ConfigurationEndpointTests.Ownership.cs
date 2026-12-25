@@ -30,6 +30,57 @@ namespace OpenAgent.Engine.Tests.Hosting;
 public partial class ConfigurationEndpointTests
 {
     [Fact]
+    public async Task ConditionalMcpEditCannotReviveDeletedServer()
+    {
+        await using OwnershipHost host = await OwnershipHost.StartAsync();
+        host.Agents.Seed("tenant-a", "agent-a");
+        const string path = "/api/v1/admin/mcp/tools";
+        var profile = new { name = "tools", url = "https://tools.test/mcp", agentIds = new[] { "agent-a" } };
+        (await host.Client.PutAsJsonAsync(path + "?createOnly=true", profile)).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Conflict, (await host.Client.PutAsJsonAsync(path + "?createOnly=true", profile)).StatusCode);
+        (await host.Client.DeleteAsync(path)).EnsureSuccessStatusCode();
+        var edit = await host.Client.PutAsJsonAsync(path + "?createOnly=false", new { profile.name, profile.url });
+        Assert.Equal(HttpStatusCode.Conflict, edit.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await host.Client.GetAsync(path)).StatusCode);
+    }
+
+    [Fact]
+    public async Task RagNameCollisionAndEndpointChangeCannotReuseSecret()
+    {
+        await using OwnershipHost host = await OwnershipHost.StartAsync();
+        host.Agents.Seed("tenant-a", "agent-a", config => config.Rag.Instances.Add(new RagInstanceConfig
+        {
+            Id = "existing", AgentIds = ["agent-a"], ApiEndpoint = "https://first.example.test", ApiKeySecretRef = "config-ref"
+        }));
+        const string path = "/api/v1/admin/rag/existing?agentId=agent-a";
+        var draft = new { id = "existing", name = "demo", agentIds = Array.Empty<string>(), apiEndpoint = "https://second.example.test" };
+        Assert.Equal(HttpStatusCode.Conflict, (await host.Client.PutAsJsonAsync(path + "&createOnly=true", draft)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await host.Client.PutAsJsonAsync(path + "&createOnly=false", draft)).StatusCode);
+        var saved = Assert.Single((await host.Agents.GetAsync("tenant-a", "agent-a"))!.Config.Rag.Instances);
+        Assert.Equal("config-ref", saved.ApiKeySecretRef);
+        Assert.Equal("https://first.example.test", saved.ApiEndpoint);
+        Assert.Equal("agent-a", Assert.Single(saved.AgentIds!));
+    }
+
+    [Fact]
+    public async Task NullLegacyListsDoNotBlockOtherAgents()
+    {
+        var agents = new InMemoryAgentConfigRepository();
+        var configuration = new ConfigurationService(agents, new InMemoryLlmConfigRepository(), new FakeRedisConnectionProvider { IsAvailable = false },
+            Options.Create(new AgentConfigSourceOptions()), new ConfigurationSecretResolver(new ConfigurationBuilder().Build()),
+            NullLogger<ConfigurationService>.Instance);
+        agents.Seed("tenant-a", "good", c => c.Mcp.EnabledServerIds.Add("private"));
+        agents.Seed("tenant-a", "legacy", c =>
+        {
+            c.Mcp = JsonSerializer.Deserialize<McpConfig>("""{"EnabledServerIds":null}""")!;
+            c.Skills = JsonSerializer.Deserialize<SkillsConfig>("""{"EnabledSkills":null}""")!;
+        });
+        Assert.NotNull(await configuration.GetConfigAsync("good", "tenant-a"));
+        var bindings = await LegacyBindings.LoadAsync(agents, "tenant-a", default);
+        Assert.Equal("good", Assert.Single(bindings.McpOwners("private")));
+    }
+
+    [Fact]
     public async Task McpRoutes_NewServerIsGenericAndInvisibleServersStayInvisible()
     {
         await using OwnershipHost host = await OwnershipHost.StartAsync();

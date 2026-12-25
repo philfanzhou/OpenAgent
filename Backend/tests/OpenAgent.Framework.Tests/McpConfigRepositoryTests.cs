@@ -25,11 +25,30 @@ public sealed class McpConfigRepositoryTests : SaveChangesInterceptor, IDbContex
     }
 
     [Fact]
+    public async Task StaleProfileCannotRestoreRemovedOwnersOrRecreateADeletedServer()
+    {
+        var repo = new McpConfigRepository(this);
+        var server = new McpServerConfig { Name = "docs", AgentIds = ["a", "b"] };
+        await repo.SaveAsync("tenant", server, null);
+        var stale = await repo.GetCurrentAsync("tenant", "docs");
+        server.AgentIds = ["a"];
+        await repo.SaveAsync("tenant", server, stale);
+        await Assert.ThrowsAsync<ResourceConflictException>(() => repo.SaveAsync("tenant", stale!, stale));
+        Assert.Equal("a", Assert.Single((await repo.GetCurrentAsync("tenant", "docs"))!.AgentIds!));
+        await using var db = CreateDbContext();
+        db.McpConfigurations.Remove(await db.McpConfigurations.SingleAsync());
+        await db.SaveChangesAsync();
+        await Assert.ThrowsAsync<ResourceConflictException>(() => repo.SaveAsync("tenant", server, server));
+        Assert.Null(await repo.GetCurrentAsync("tenant", "docs"));
+    }
+
+    [Fact]
     public async Task ProfileSavePreservesConcurrentToolPolicy()
     {
         var repo = new McpConfigRepository(this);
         var server = new McpServerConfig { Name = "docs", Url = "https://example.test/mcp" };
-        await repo.SaveAsync("tenant", server);
+        await repo.SaveAsync("tenant", server, null);
+        var expected = await repo.GetCurrentAsync("tenant", "docs");
         beforeSave = async () =>
         {
             // Simulate the independent tool update between profile read and write.
@@ -41,7 +60,7 @@ public sealed class McpConfigRepositoryTests : SaveChangesInterceptor, IDbContex
             await db.SaveChangesAsync();
         };
         server.ProtocolVersion = "2025-06-18";
-        await repo.SaveAsync("tenant", server);
+        await repo.SaveAsync("tenant", server, expected);
         var saved = await repo.GetCurrentAsync("tenant", "docs");
         Assert.Equal("2025-06-18", saved!.ProtocolVersion);
         Assert.Equal("search", Assert.Single(saved.DisabledTools));

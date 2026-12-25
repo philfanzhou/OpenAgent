@@ -26,6 +26,12 @@ Browser -> OpenAgent.Chat -> OpenAgent.Router -> Engine or third-party Agent Pro
 
 浏览器使用同源相对路径。Chat 服务端向固定上游转发请求，Router 聚合可见 Agent 并支持自动意图路由。
 
+## 设置页的并发编辑
+
+Chat 对 MCP 和 RAG 的单项 PUT 请求传入查询参数 `createOnly`。新建传 `true`，编辑传 `false`。新建时同名资源已存在，或编辑时资源已删除，服务端返回 409。RAG 按存储 Agent 和实例 ID 定位。旧客户端省略参数时仍沿用原来的新增或更新行为，建议先升级后端。
+
+编辑 MCP、RAG 或 Skill 正文且未调整归属时，Chat 省略 `agentIds`，保留服务端当前归属。显式清空归属会提交空数组。遇到并发写入冲突时，刷新后核对最新配置再保存。已配置密钥的 RAG 更换地址时需重新提供密钥或新的密钥引用。
+
 ## Router 接口
 
 除已有的聊天、附件、Agent 目录和会话列表接口外，Router 还透传：

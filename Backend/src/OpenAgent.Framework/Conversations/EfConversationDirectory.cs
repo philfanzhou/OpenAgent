@@ -70,14 +70,15 @@ internal sealed class EfConversationDirectory(
                 || await db.ChatTasks.AnyAsync(task => task.TenantId == tenantId && task.UserId == current.UserId
                     && task.ConversationId == id && task.EndedAt == null && task.StartedAt >= cutoff, cancellationToken)
                     .ConfigureAwait(false)) return new(id, "running");
-            row.Status = (int)ConversationStatus.Failed;
         }
 
         row.ManualTitle = change.Title?.Trim() ?? row.ManualTitle;
         row.Favorite = change.Favorite ?? row.Favorite;
         row.Pinned = change.Pinned ?? row.Pinned;
         row.Archived = change.Archived ?? row.Archived;
-        row.UpdatedAt = DateTimeOffset.UtcNow;
+        // A directory edit cannot settle a run or restart its recovery window.
+        if (row.Status != (int)ConversationStatus.Running || change.Delete)
+            row.UpdatedAt = DateTimeOffset.UtcNow;
         if (change.Delete)
         {
             row.IsDeletedByUser = true;
