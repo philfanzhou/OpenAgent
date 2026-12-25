@@ -58,6 +58,7 @@ public static class RuntimeServiceExtensions
                 && options.AllowedNativeTools.All(tool => !tool.Contains('{') && !tool.Contains('}')),
                 "Invalid OpenCode runtime configuration.")
             .ValidateOnStart();
+        services.TryAddSingleton<IAccountMemory, AccountMemory>();
         services.TryAddSingleton<IConversationTurnJournal, ConversationTurnJournal>();
         services.TryAddSingleton<RuntimeToolBridge>();
         services.TryAddSingleton<OpenCodeProcessKeeper>();

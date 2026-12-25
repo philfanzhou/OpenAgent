@@ -1,3 +1,4 @@
+using Moq;
 using OpenAgent.Capabilities.Tests.TestDoubles;
 using OpenAgent.Contracts.Capabilities;
 using Microsoft.Extensions.AI;
@@ -87,6 +88,23 @@ public class AgentExecutorUsageTests
         Assert.Equal("OpenCode", assistant.Metadata?.Extensions?["runtimeProvider"]);
         Assert.Equal("saved-runtime", assistant.Metadata?.Extensions?["runtimeProfileId"]);
         Assert.Equal("1.2.3", assistant.Metadata?.Extensions?["runtimeAgentVersion"]);
+    }
+
+    [Fact]
+    public async Task AccountMemory_AppliesAcrossSessionsOnlyAsUserInput()
+    {
+        var driver = new ScriptedRuntimeDriver([Content("ok")]);
+        var memory = new Mock<IAccountMemory>();
+        memory.Setup(m => m.ReadAsync(User.TenantId!, User.UserId, It.IsAny<CancellationToken>())).ReturnsAsync("brief");
+        await using TestRuntime runtime = CreateRuntime(driver, configure: services => services.AddSingleton(memory.Object));
+        foreach (string id in new[] { "first", "second" })
+        {
+            await using var scope = runtime.CreateScope();
+            await scope.ServiceProvider.GetRequiredService<RuntimeAgentExecutor>().ExecuteAsync(CreateRequest(id), User, default);
+            RuntimeInvocation invocation = driver.Invocations.Last();
+            Assert.Contains("brief", invocation.Messages.Last().Content);
+            Assert.DoesNotContain("brief", invocation.Instructions);
+        }
     }
 
     [Fact]
