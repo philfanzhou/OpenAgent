@@ -6,7 +6,8 @@ using OpenAgent.Contracts.Requests;
 namespace OpenAgent.Engine.Host.Streaming;
 
 /// <summary>Project only accepted conversation streams. Index outages must not repeat or fail chat execution.</summary>
-internal sealed class ChatTaskTracker(IChatTaskStore store, ILogger<ChatTaskTracker> logger)
+internal sealed class ChatTaskTracker(IChatTaskStore store, ILogger<ChatTaskTracker> logger,
+    ConversationRunRegistry runs, IChatTaskSignals? signals = null)
 {
     internal async IAsyncEnumerable<AgentStreamEvent> TrackAsync(
         ChatTaskKey key, AgentRequest request, IAsyncEnumerable<AgentStreamEvent> events,
@@ -18,6 +19,8 @@ internal sealed class ChatTaskTracker(IChatTaskStore store, ILogger<ChatTaskTrac
             SingleReader = true, SingleWriter = true, FullMode = BoundedChannelFullMode.DropOldest
         });
         HashSet<string> waiting = new(StringComparer.Ordinal);
+        using var lifetime = new CancellationTokenSource();
+        Task? watch = null;
         Task? projection = null;
         string terminal = "cancelled";
         try
@@ -48,6 +51,7 @@ internal sealed class ChatTaskTracker(IChatTaskStore store, ILogger<ChatTaskTrac
                     if (length > 0 && char.IsHighSurrogate(query[length - 1])) length--;
                     var task = new ChatTaskStart(key, DateTimeOffset.UtcNow, query[..length].Replace('\0', ' '),
                         item.ResolvedAgentId ?? request.AgentId ?? "default", request.TraceId);
+                    watch = signals?.WatchAsync(key, () => runs.StopExact(key), ct, lifetime.Token);
                     projection = ProjectAsync(task, item.Status == "queued" ? "queued" : "running");
                 }
                 else if (item.Type == AgentStreamEventType.ExecutionStatus
@@ -63,7 +67,23 @@ internal sealed class ChatTaskTracker(IChatTaskStore store, ILogger<ChatTaskTrac
         finally
         {
             changes.Writer.TryComplete();
-            if (projection != null) await projection.ConfigureAwait(false);
+            try
+            {
+                if (projection != null) await projection.ConfigureAwait(false);
+            }
+            finally
+            {
+                lifetime.Cancel();
+                if (watch != null)
+                {
+                    try { await watch.ConfigureAwait(false); }
+                    catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+                    catch (Exception error)
+                    {
+                        logger.LogWarning("Task signals unavailable ({ErrorType}).", error.GetType().Name);
+                    }
+                }
+            }
         }
 
         async Task ProjectAsync(ChatTaskStart task, string initial)

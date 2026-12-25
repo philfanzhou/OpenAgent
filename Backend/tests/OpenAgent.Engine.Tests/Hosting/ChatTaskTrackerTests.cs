@@ -19,7 +19,8 @@ public sealed class ChatTaskTrackerTests
         store.SetupSequence(s => s.StartAsync(It.Is<ChatTaskStart>(t => t.AgentId == "bound"),
                 "running", It.IsAny<CancellationToken>()))
             .ThrowsAsync(new IOException()).Returns(unblock.Task);
-        var tracker = new ChatTaskTracker(store.Object, NullLogger<ChatTaskTracker>.Instance);
+        await using var runs = new ConversationRunRegistry(Mock.Of<Microsoft.Extensions.DependencyInjection.IServiceScopeFactory>());
+        var tracker = new ChatTaskTracker(store.Object, NullLogger<ChatTaskTracker>.Instance, runs);
         await using var stream = tracker.TrackAsync(Key, new AgentRequest { Query = "ok" },
             Events(true), default).GetAsyncEnumerator();
         try
@@ -36,11 +37,31 @@ public sealed class ChatTaskTrackerTests
         store.Verify(s => s.UpdateAsync(Key, "completed", null, true, It.IsAny<CancellationToken>()), Times.Once);
     }
 
+    [Theory]
+    [InlineData("not_found", ChatTaskSignal.Stopping, 404)]
+    [InlineData("finished", ChatTaskSignal.Stopping, 200)]
+    [InlineData("running", ChatTaskSignal.Missing, 409)]
+    [InlineData("running", ChatTaskSignal.Unavailable, 503)]
+    [InlineData("running", ChatTaskSignal.Stopping, 200)]
+    public async Task StopExact_RequestsRemoteStopOnlyForOwnedActiveRows(string status, ChatTaskSignal signal, int expected)
+    {
+        var store = new Mock<IChatTaskStore>();
+        store.Setup(s => s.GetStopStatusAsync(Key, default)).ReturnsAsync(status);
+        var signals = new Mock<IChatTaskSignals>();
+        signals.Setup(s => s.RequestStopAsync(Key, default)).ReturnsAsync(signal);
+        await using var runs = new ConversationRunRegistry(Mock.Of<Microsoft.Extensions.DependencyInjection.IServiceScopeFactory>());
+        var result = await OpenAgent.Engine.Host.Endpoints.Conversations.ChatTaskEndpoints.StopExactAsync(
+            Key, store.Object, runs, default, signals.Object);
+        Assert.Equal(expected, ((Microsoft.AspNetCore.Http.IStatusCodeHttpResult)result).StatusCode);
+        signals.Verify(s => s.RequestStopAsync(Key, default), status == "running" ? Times.Once() : Times.Never());
+    }
+
     [Fact]
     public async Task InvalidQuery_DoesNotMaskValidationOrCreateTask()
     {
         var store = new Mock<IChatTaskStore>();
-        var tracker = new ChatTaskTracker(store.Object, NullLogger<ChatTaskTracker>.Instance);
+        await using var runs = new ConversationRunRegistry(Mock.Of<Microsoft.Extensions.DependencyInjection.IServiceScopeFactory>());
+        var tracker = new ChatTaskTracker(store.Object, NullLogger<ChatTaskTracker>.Instance, runs);
         await using var stream = tracker.TrackAsync(Key, new AgentRequest { Query = null! },
             Events(false), default).GetAsyncEnumerator();
         await Assert.ThrowsAsync<ArgumentException>(() => stream.MoveNextAsync().AsTask());
