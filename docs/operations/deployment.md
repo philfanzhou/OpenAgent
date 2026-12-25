@@ -197,3 +197,15 @@ docker compose -f deploy/infrastructure/docker-compose.yml --profile storage up 
 
 完整变量与默认值见 [环境变量指南](environment-variables.md)，认证见 [Keycloak](../integrations/keycloak.md)，
 遥测见 [可观测性](../overview/Observability.md)，OpenCode 的原生工具与版本验证见 [运行时](../integrations/opencode-runtime.md)。
+
+## 可选的单机定时会话
+
+在一台 Linux 调度机使用 systemd 模板和 curl 7.82+，通过 HTTPS 调用现有聊天 API。每个实例使用独立的低权限服务账号，建议只执行只读任务。不要使用个人登录令牌。
+
+以 daily 为例，将 `deploy/openagent/systemd/openagent-chat@.*` 放到 `/etc/systemd/system/`。在仅 root 可读的 `/etc/openagent/schedules/` 准备以下文件（权限 0600）。
+
+- `daily.env` 写入 `OPENAGENT_CHAT_URL=https://实际域名/api/v1/agent/chat`。
+- `daily.header` 写入一行该部署支持的服务认证请求头。
+- `daily.json` 写入 `{"message":"汇总昨日数据","context":{"agentId":"default"}}`。按服务账号的授权替换 agentId。受限服务账号不能传 clientType 等保留字段。模板请求跳过 Router 查询缓存，每次新建会话。响应正文不进日志，需要查看结果时请授予服务账号会话读取权限。
+
+运行 `systemctl daemon-reload` 和 `systemctl enable --now openagent-chat@daily.timer`。默认上海时间每天 9 点，同名服务未结束时跳过，停机错过多次恢复后最多补一次。用 `systemctl edit openagent-chat@daily.timer` 覆盖时间，在 [Timer] 下先写空的 `OnCalendar=` 再写新规则。用 `journalctl -u openagent-chat@daily.service` 排查，用 `systemctl disable --now openagent-chat@daily.timer` 停止后续触发。失败不自动重试，超时后先查执行结果。此方案不提供跨主机去重。
