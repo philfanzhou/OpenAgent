@@ -85,6 +85,7 @@ jobs:
       - name: Verify Chat preview
         shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
           OPENAGENT_REDIS_PASSWORD: preview-test
           Authentication__Mode: Basic
         run: |
@@ -93,7 +94,7 @@ jobs:
           # Before Chat's first stable release, test a published preview on this runner only.
           if ! docker pull "$image:latest" 2>&1 | tee pull.log; then
             grep -Eq 'manifest unknown|not found' pull.log
-            tag=$(curl -fsSL 'https://api.github.com/repos/philfanzhou/OpenAgent.Chat/releases?per_page=1' | jq -er '.[0] | select(.prerelease) | .tag_name')
+            tag=$(gh api 'repos/philfanzhou/OpenAgent.Chat/releases?per_page=1' | jq -er '.[0] | select(.prerelease) | .tag_name')
             docker pull "$image:${tag#v}"
             docker tag "$image:${tag#v}" "$image:latest"
           fi
