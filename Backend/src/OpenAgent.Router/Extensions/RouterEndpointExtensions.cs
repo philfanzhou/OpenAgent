@@ -140,11 +140,13 @@ public static class RouterEndpointExtensions
         app.MapDelete("/api/v1/agent/files/shares/{shareId}", ForwardAuthenticatedAsync)
             .WithName("RouterRevokeFileShare").WithTags("Files");
         app.MapGet(IFileShareService.RoutePrefix + "/{token:guid}", (
-            HttpContext context, IHttpForwarder forwarder, IAgentUserContext userContext,
+            string token, HttpContext context, IHttpForwarder forwarder,
             IRouteTable routeTable, ILogger<Program> logger) =>
-            GatewayProxyHandler.HandleAsync(context, forwarder, userContext, routeTable, logger,
-                httpClient, requestConfig, requireAuthentication: false))
+            GatewayProxyHandler.DownloadShareAsync(
+                token, context, forwarder, routeTable, logger, httpClient, requestConfig))
+            .AllowAnonymous()
             .WithName("RouterDownloadFileShare").WithTags("Files");
+
         RouteGroupBuilder roleAccess = app.MapGroup("/api/v1/admin/role-access").WithTags("Agent Role Access");
         roleAccess.MapGet("/configuration", ForwardAuthenticatedAsync);
         roleAccess.MapGet("/users", ForwardAuthenticatedAsync);

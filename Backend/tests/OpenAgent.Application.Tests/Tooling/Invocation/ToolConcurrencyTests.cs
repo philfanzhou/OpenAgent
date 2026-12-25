@@ -44,24 +44,17 @@ public class ToolConcurrencyTests
     [Fact]
     public async Task ReadOnlyTools_WithoutGate_MayOverlap()
     {
-        var tracker = new OverlapTracker();
+        var tracker = new OverlapTracker(waitForPair: true);
         AITool first = IsolatedToolFunction.Wrap(
-            new RecordingTool("read_a", tracker, TimeSpan.FromMilliseconds(150)),
+            new RecordingTool("read_a", tracker, TimeSpan.Zero),
             concurrency: ToolConcurrency.ReadOnly);
         AITool second = IsolatedToolFunction.Wrap(
-            new RecordingTool("read_b", tracker, TimeSpan.FromMilliseconds(150)),
+            new RecordingTool("read_b", tracker, TimeSpan.Zero),
             concurrency: ToolConcurrency.ReadOnly);
 
-        var stopwatch = Stopwatch.StartNew();
-        await Task.WhenAll(
-            InvokeAsync(first),
-            InvokeAsync(second));
-        stopwatch.Stop();
+        await Task.WhenAll(InvokeAsync(first), InvokeAsync(second));
 
-        // 重叠执行时总耗时明显小于两次串行延迟之和（留足 CI 抖动余量）。
-        Assert.True(
-            tracker.Overlapped,
-            $"read-only calls should overlap (took {stopwatch.ElapsedMilliseconds}ms)");
+        Assert.True(tracker.Overlapped, "read-only calls should overlap");
     }
 
     [Fact]
@@ -138,7 +131,7 @@ public class ToolConcurrencyTests
     /// <summary>暴露两个 ReadOnly 探针工具，记录执行区间供重叠断言。</summary>
     private sealed class ProbingCapabilitySource : ICapabilitySource
     {
-        public OverlapTracker Tracker { get; } = new();
+        public OverlapTracker Tracker { get; } = new(waitForPair: true);
 
         public Task<IReadOnlyList<CapabilityDefinition>> DiscoverAsync(
             string agentId,
@@ -156,7 +149,7 @@ public class ToolConcurrencyTests
                     "test/probe_read_a",
                     async (_, _) =>
                     {
-                        await Tracker.RunAsync("probe_read_a", TimeSpan.FromMilliseconds(200));
+                        await Tracker.RunAsync("probe_read_a", TimeSpan.Zero);
                         return "a";
                     },
                     Concurrency: ToolConcurrency.ReadOnly),
@@ -168,7 +161,7 @@ public class ToolConcurrencyTests
                     "test/probe_read_b",
                     async (_, _) =>
                     {
-                        await Tracker.RunAsync("probe_read_b", TimeSpan.FromMilliseconds(200));
+                        await Tracker.RunAsync("probe_read_b", TimeSpan.Zero);
                         return "b";
                     },
                     Concurrency: ToolConcurrency.ReadOnly)
@@ -182,8 +175,10 @@ public class ToolConcurrencyTests
             .InvokeAsync(new AIFunctionArguments(), CancellationToken.None));
 
     /// <summary>记录进入/退出时刻，判定两次调用区间是否重叠。</summary>
-    private sealed class OverlapTracker
+    private sealed class OverlapTracker(bool waitForPair = false)
     {
+        private readonly TaskCompletionSource _bothEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _entered;
         private readonly object _lock = new();
         private readonly List<(string Name, long Entered, long Exited)> _calls = [];
 
@@ -226,7 +221,16 @@ public class ToolConcurrencyTests
             long entered = Stopwatch.GetTimestamp();
             try
             {
-                await Task.Delay(delay);
+                if (waitForPair)
+                {
+                    // 两次读调用均进入后才允许退出，避免首次 JIT 或调度延迟消耗重叠窗口。
+                    if (Interlocked.Increment(ref _entered) == 2) _bothEntered.TrySetResult();
+                    await _bothEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                }
+                else
+                {
+                    await Task.Delay(delay);
+                }
             }
             finally
             {

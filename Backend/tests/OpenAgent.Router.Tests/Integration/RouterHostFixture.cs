@@ -238,6 +238,14 @@ public sealed class TestEngineHost(
         });
         application.MapGet("/api/v1/share/0123456789abcdef0123456789abcdef", () =>
             revoked ? Results.NotFound() : Results.Ok());
+        application.MapDelete("/api/v1/agent/files/shares/share-1", () => Results.NoContent());
+        application.MapGet("/api/v1/share/12345678123456781234567812345678", (HttpContext context) =>
+        {
+            if (context.Request.QueryString.HasValue || context.Request.Headers.ContainsKey("Authorization")
+                || context.Request.Headers.ContainsKey("Cookie") || context.Request.Headers.ContainsKey("X-Conversation-Id"))
+                return Results.BadRequest();
+            return Results.File(DownloadBytes, "application/octet-stream", "shared.bin");
+        });
         application.MapGet("/api/v1/agent/files/file-1/download", async context =>
         {
             context.Response.ContentType = "application/octet-stream";

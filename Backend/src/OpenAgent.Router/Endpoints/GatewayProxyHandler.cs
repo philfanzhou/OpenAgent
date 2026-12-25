@@ -1,4 +1,5 @@
 using System.Text.Json;
+using OpenAgent.Contracts.Files;
 using OpenAgent.Contracts.Requests;
 using OpenAgent.Contracts.Security;
 using OpenAgent.Engine.Hosting.Errors;
@@ -18,22 +19,20 @@ internal static class GatewayProxyHandler
         ILogger logger,
         HttpMessageInvoker httpClient,
         ForwarderRequestConfig requestConfig,
-        string? conversationQueryPath = null,
-        bool requireAuthentication = true)
+        string? conversationQueryPath = null)
     {
-        if (requireAuthentication && (userContext == null || !userContext.IsAuthenticated))
+        if (userContext == null || !userContext.IsAuthenticated)
         {
             return TypedResults.Problem(AgentProblemDetails.AuthenticationRequired(
                 "Authentication is required.", context));
         }
 
-        string? tenantId = userContext.IsAuthenticated ? userContext.TenantId : null;
+        string? tenantId = userContext.TenantId;
         string? headerId = context.Request.Headers["X-Conversation-Id"].FirstOrDefault();
         // StopTask binds conversationId from the query. Route to the same run even with a stale UI header.
         string? taskConversation = context.Request.RouteValues.ContainsKey("turnId")
             ? context.Request.Query["conversationId"].FirstOrDefault() : null;
-        string? conversationId = userContext.IsAuthenticated
-            ? context.Request.RouteValues["conversationId"]?.ToString() ?? taskConversation ?? headerId : null;
+        string? conversationId = context.Request.RouteValues["conversationId"]?.ToString() ?? taskConversation ?? headerId;
         string? targetEndpoint = null;
         if (routeTable is CompositeRouteTable { Discovery: { } discovery }
             && !string.IsNullOrWhiteSpace(tenantId) && !string.IsNullOrWhiteSpace(conversationId)
@@ -60,6 +59,33 @@ internal static class GatewayProxyHandler
         }
 
         string pathAndQuery = conversationQueryPath ?? $"{context.Request.Path}{context.Request.QueryString}";
+        return await ForwardAsync(context, forwarder, logger, httpClient, requestConfig, targetEndpoint,
+            pathAndQuery, userContext, conversationQueryPath is not null).ConfigureAwait(false);
+    }
+
+    // Only this fixed GET route accepts a token instead of a user identity.
+    internal static Task<IResult> DownloadShareAsync(
+        string token, HttpContext context, IHttpForwarder forwarder, IRouteTable routeTable,
+        ILogger logger, HttpMessageInvoker httpClient, ForwarderRequestConfig requestConfig)
+    {
+        if (!Guid.TryParseExact(token, "N", out _))
+            return Task.FromResult<IResult>(Results.NotFound());
+
+        string? endpoint = routeTable.GetTargetEndpoint("chat");
+        if (string.IsNullOrWhiteSpace(endpoint))
+            return Task.FromResult(ServiceUnavailable(context, "no-engine-available", "NoEngineAvailable",
+                "No Engine is available to serve this request.", IFileShareService.RoutePrefix));
+
+        return ForwardAsync(context, forwarder, logger, httpClient, requestConfig, endpoint,
+            $"{IFileShareService.RoutePrefix}/{token}", userContext: null, forceGet: true);
+    }
+
+    private static async Task<IResult> ForwardAsync(
+        HttpContext context, IHttpForwarder forwarder, ILogger logger,
+        HttpMessageInvoker httpClient, ForwarderRequestConfig requestConfig,
+        string targetEndpoint, string pathAndQuery, IAgentUserContext? userContext, bool forceGet)
+    {
+        bool shareDownload = userContext is null;
         string targetUrl = $"{targetEndpoint.TrimEnd('/')}{pathAndQuery}";
         string traceId = AgentProblemDetails.ResolveTraceId(context);
         ForwarderError error;
@@ -72,11 +98,16 @@ internal static class GatewayProxyHandler
                 requestConfig,
                 (_, proxyRequest) =>
                 {
-                    if (conversationQueryPath is not null)
+                    if (forceGet)
                     {
                         proxyRequest.Method = HttpMethod.Get;
                     }
-                    return ForwardingContextBuilder.ApplyAsync(proxyRequest, new Uri(targetUrl), traceId);
+                    if (shareDownload)
+                    {
+                        proxyRequest.Headers.Clear();
+                    }
+                    return ForwardingContextBuilder.ApplyAsync(proxyRequest, new Uri(targetUrl), traceId,
+                        propagateBaggage: !shareDownload);
                 }).ConfigureAwait(false);
         }
         catch
@@ -94,29 +125,29 @@ internal static class GatewayProxyHandler
         context.RequestServices.GetService<IEndpointHealthTracker>()?.ReportFailure(targetEndpoint);
         RouterLog.DownstreamQuarantined(logger, targetEndpoint);
 
-        bool isShare = context.Request.Path.StartsWithSegments(OpenAgent.Contracts.Files.IFileShareService.RoutePrefix);
+        string logPath = shareDownload ? IFileShareService.RoutePrefix : context.Request.Path.ToString();
         RouterLog.ForwardingFailed(
             logger,
-            isShare ? null : context.GetForwarderErrorFeature()?.Exception,
+            shareDownload ? null : context.GetForwarderErrorFeature()?.Exception,
             error,
-            isShare ? "/api/v1/share/[redacted]" : context.Request.Path,
+            logPath,
             targetEndpoint,
-            isShare ? "[redacted]" : targetUrl,
-            userContext.UserId,
-            tenantId,
+            shareDownload ? "[redacted]" : targetUrl,
+            userContext?.UserId ?? "anonymous",
+            userContext?.TenantId,
             traceId);
         RouterMeter.RecordForwardingFailure("other", error.ToString());
         return ServiceUnavailable(context, "forwarding-failed", "ForwardingFailed",
-            $"Forwarding to the Engine failed ({error}).");
+            $"Forwarding to the Engine failed ({error}).", shareDownload ? logPath : null);
     }
 
-    private static IResult ServiceUnavailable(HttpContext context, string type, string title, string detail) =>
+    private static IResult ServiceUnavailable(HttpContext context, string type, string title, string detail, string? instance = null) =>
         TypedResults.Problem(AgentProblemDetails.Create(
             $"{AgentProblemDetails.TypePrefix}/{type}",
             title,
             StatusCodes.Status503ServiceUnavailable,
             detail,
-            context.Request.Path,
+            instance ?? context.Request.Path,
             AgentProblemDetails.ResolveTraceId(context),
             ("errorCode", (int)AgentErrorCode.DependencyUnavailable)));
 }

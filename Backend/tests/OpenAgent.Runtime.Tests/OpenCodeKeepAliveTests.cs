@@ -14,6 +14,32 @@ namespace OpenAgent.Runtime.Tests;
 [Collection(RealOpenCodeCollection.Name)]
 public sealed class OpenCodeKeepAliveTests
 {
+    [Theory]
+    [InlineData("WorkspaceRoot")]
+    [InlineData("SessionStateRoot")]
+    public async Task RunAsync_InvalidStorageRoot_ReportsSettingWithoutExposingPath(string option)
+    {
+        string file = Path.GetTempFileName();
+        try
+        {
+            await using RuntimeFixture runtime = new("http://127.0.0.1:1", settings =>
+            {
+                settings["OpenCode:Executable"] = "opencode";
+                settings["OpenCode:" + option] = file;
+            });
+            AgentException error = await Assert.ThrowsAsync<AgentException>(() =>
+                runtime.CollectAsync(runtime.Request with { HistoryCheckpoint = "checkpoint" }));
+
+            Assert.Equal(AgentErrorCode.ConfigurationError, error.ErrorCode);
+            Assert.Contains("OpenCode:" + option, error.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain(file, error.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            File.Delete(file);
+        }
+    }
+
     [OpenCodeTheory]
     [InlineData("missing")]
     [InlineData("rejected")]
