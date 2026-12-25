@@ -42,10 +42,14 @@ public static class ApplicationBuilderExtensions
         }
 
         if (options.EnableJwtAuth)
-        {
             app.UseAuthentication();
+
+        // 授权策略会解析租户和查询角色，异常同样需要映射为统一的 ProblemDetails。
+        if (app.ApplicationServices.GetService<Errors.AgentExceptionMapper>() != null)
+            app.UseAgentErrorHandling();
+
+        if (options.EnableJwtAuth)
             app.UseAuthorization();
-        }
 
         if (options.EnableHealthChecks && app is IEndpointRouteBuilder endpoints)
         {

@@ -52,7 +52,7 @@ internal sealed class IdempotencyMiddleware(
             return;
         }
 
-        if (!snapshot.IsJson || snapshot.Digest.Length == 0)
+        if (snapshot.Digest.Length == 0)
         {
             await next(context).ConfigureAwait(false);
             return;

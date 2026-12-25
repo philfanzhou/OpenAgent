@@ -4,7 +4,16 @@ internal sealed class ConversationEntity
 {
     public required string ConversationId { get; init; }
     public required string TenantId { get; init; }
-    public required string UserId { get; init; }
+    public required string UserId
+    {
+        get;
+        init
+        {
+            field = value;
+            PartitionId = OwnerPartition.Read(value);
+        }
+    }
+    public string? PartitionId { get; private set; }
     public int Type { get; init; }
     public string? AgentId { get; set; }
     public string? TraceId { get; set; }

@@ -58,7 +58,7 @@ public sealed class WorkspaceContractTests
         Assert.Equal("test", me.GetProperty("userId").GetString());
         Assert.Equal("test", me.GetProperty("username").GetString());
         Assert.Equal(Tenant, me.GetProperty("tenantId").GetString());
-        Assert.Equal(JsonValueKind.Array, me.GetProperty("roles").ValueKind);
+        Assert.Equal(canManage ? "Admin" : "Reader", Assert.Single(me.GetProperty("roles").EnumerateArray()).GetString());
         Assert.Equal(JsonValueKind.Array, me.GetProperty("groups").ValueKind);
         Assert.Equal(JsonValueKind.Array, me.GetProperty("audience").ValueKind);
         Assert.Equal(canManage, me.GetProperty("canManageSettings").GetBoolean());
@@ -105,11 +105,13 @@ public sealed class WorkspaceContractTests
         });
 
         var roles = new Mock<IRoleAccessStore>(MockBehavior.Strict);
-        roles.Setup(store => store.RegisterSsoUserAsync(Tenant, new SsoIdentity("urn:openagent:basic", "test"),
-            "test", null, It.IsAny<CancellationToken>())).ReturnsAsync(canManage);
+        SsoIdentity basic = new("urn:openagent:basic", "test");
+        AccessRole role = canManage ? new(AccessRole.AdminId, "Admin") : new(Guid.NewGuid(), "Reader");
+        roles.Setup(store => store.RegisterUserAsync(Tenant, basic, "test", null, "test", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(role);
         roles.Setup(store => store.GetInitialAdministratorAsync(Tenant, It.IsAny<CancellationToken>()))
             .ReturnsAsync("admin");
-        roles.Setup(store => store.FindDeniedAgentsAsync(Tenant, null, It.IsAny<string[]>(), It.IsAny<CancellationToken>()))
+        roles.Setup(store => store.FindDeniedAgentsAsync(Tenant, basic, It.IsAny<string[]>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync([]);
         builder.Services.AddSingleton(roles.Object);
 

@@ -11,6 +11,7 @@ namespace OpenAgent.Runtime.OpenCode;
 /// <summary>Shares a process only within one trusted launch identity. Each lease owns one turn slot.</summary>
 internal sealed class OpenCodeSharedProcessKeeper : IAsyncDisposable
 {
+    private readonly IMemoryLoadSource? _memory;
     private readonly OpenCodeOptions _options;
     private readonly ILogger<OpenCodeSharedProcessKeeper> _logger;
     private readonly object _gate = new();
@@ -20,9 +21,10 @@ internal sealed class OpenCodeSharedProcessKeeper : IAsyncDisposable
     private TaskCompletionSource _changed = NewSignal();
     private bool _disposed;
 
-    public OpenCodeSharedProcessKeeper(IOptions<OpenCodeOptions> options, ILogger<OpenCodeSharedProcessKeeper> logger)
+    public OpenCodeSharedProcessKeeper(IOptions<OpenCodeOptions> options, ILogger<OpenCodeSharedProcessKeeper> logger, IMemoryLoadSource? memory = null)
     {
         _options = options.Value;
+        _memory = memory;
         _logger = logger;
         _sweep = _options.SharedSessionsPerProcess > 1 && _options.KeepAliveSeconds > 0
             ? SweepAsync() : Task.CompletedTask;
@@ -48,7 +50,7 @@ internal sealed class OpenCodeSharedProcessKeeper : IAsyncDisposable
         while (true)
         {
             ct.ThrowIfCancellationRequested();
-            bool pressure = OpenCodeMemoryPressure.IsHigh();
+            bool pressure = _memory?.ShouldReclaimIdle() == true;
             Entry? acquired = null;
             Task changed;
             lock (_gate)
@@ -131,6 +133,7 @@ internal sealed class OpenCodeSharedProcessKeeper : IAsyncDisposable
         OpenCodeWorkspace.CreatePrivateDirectory(Path.GetDirectoryName(home)!);
         FileStream owner = await OpenCodeOwnerLease.AcquireAsync(home, startup.Token).ConfigureAwait(false);
         OpenCodeSessionState? databaseLease = null;
+        OpenCodeCgroupController? group = null;
         AcpProcess? process = null;
         AcpClient? client = null;
         OpenCodeAgentProcess? agent = null;
@@ -139,18 +142,18 @@ internal sealed class OpenCodeSharedProcessKeeper : IAsyncDisposable
         {
             databaseLease = OpenCodeSessionState.TryAcquire(home);
             if (databaseLease is null) return null;
-            (process, client, InitializeResponse initialized) = await OpenCodeProcess.StartAsync(
+            (process, client, InitializeResponse initialized, group) = await OpenCodeProcess.StartAsync(
                 OpenCodeProcess.Create(launch, invocation, _options.AllowedNativeTools, home), new()
                 {
                     RequestTimeout = TimeSpan.FromSeconds(_options.RequestTimeoutSeconds),
                     MaxSessions = _options.SharedSessionsPerProcess,
                     IsolateSessionFailures = true
-                }, _logger, startup.Token).ConfigureAwait(false);
+                }, _options, _logger, startup.Token).ConfigureAwait(false);
             agent = new OpenCodeAgentProcess(process, client, initialized, string.Empty, home)
             {
                 // 共享进程下内存限额不可归因单任务：OpenCodeRuntime 在 MemoryLimitMegabytes>0 时不走共享池，
                 // 此处仅 CPU 限速（防干扰性目的，按进程限已足够）会生效。
-                Cgroup = OpenCodeCgroupController.TryCreate(_options, process.Id, process.Kill, _logger)
+                Cgroup = group
             };
             if (!agent.CanResumeSession) return null;
             using CancellationTokenSource prune = CancellationTokenSource.CreateLinkedTokenSource(startup.Token);
@@ -171,7 +174,7 @@ internal sealed class OpenCodeSharedProcessKeeper : IAsyncDisposable
                 try
                 {
                     await OpenCodeProcess.StopAsync(client, process, _logger).ConfigureAwait(false);
-                    agent?.Cgroup?.Dispose();
+                    group?.Dispose();
                 }
                 finally
                 {
@@ -268,7 +271,7 @@ internal sealed class OpenCodeSharedProcessKeeper : IAsyncDisposable
             while (await timer.WaitForNextTickAsync(_stopping.Token).ConfigureAwait(false))
             {
                 DateTimeOffset now = DateTimeOffset.UtcNow;
-                bool pressure = OpenCodeMemoryPressure.IsHigh();
+                bool pressure = _memory?.ShouldReclaimIdle() == true;
                 lock (_gate)
                 {
                     foreach (Entry entry in _entries.Values)

@@ -36,30 +36,27 @@ internal sealed class AgentForwarder(
         string? action,
         CancellationToken cancellationToken)
     {
-        bool isStreaming = action is "sse" or "stream";
+        string? streamAction = ChatAction.StreamingName(action);
         long forwardingStarted = Stopwatch.GetTimestamp();
         IAgentUserContext userContext = context.RequestServices
             .GetRequiredService<IAgentUserContext>();
+        if (userContext.Claims.ContainsKey("oa.agent") && provider is not OpenAgentEngineProvider)
+        {
+            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return;
+        }
         string? tenantId = userContext.TenantId;
-        string? conversationId = context.Features.Get<AgentRoutingFeature>()?.ConversationId
+        AgentRoutingFeature? routing = context.Features.Get<AgentRoutingFeature>();
+        string? conversationId = routing?.ConversationId
             ?? context.Request.Headers["X-Conversation-Id"].FirstOrDefault();
         string traceId = AgentProblemDetails.ResolveTraceId(context);
 
-        AgentForwardingTarget? target = await provider.ResolveForwardingAsync(
-            action,
-            tenantId,
-            conversationId,
-            cancellationToken).ConfigureAwait(false);
+        AgentForwardingTarget? target = provider is OpenAgentEngineProvider engine && routing?.EngineId is { } engineId
+            ? await engine.ResolveForwardingAsync(action, tenantId, conversationId, engineId, cancellationToken).ConfigureAwait(false)
+            : await provider.ResolveForwardingAsync(action, tenantId, conversationId, cancellationToken).ConfigureAwait(false);
         if (target == null)
         {
-            RouterMeter.RecordForward(action, succeeded: false);
-            if (isStreaming)
-            {
-                RouterMeter.RecordSseCompletion(
-                    action,
-                    Stopwatch.GetElapsedTime(forwardingStarted),
-                    succeeded: false);
-            }
+            RecordOutcome(succeeded: false);
             await AgentProblemDetails.WriteAsync(
                 context,
                 RouterProblem.From(new AgentRoutingException(
@@ -69,7 +66,7 @@ internal sealed class AgentForwarder(
             return;
         }
 
-        ForwarderRequestConfig requestConfig = isStreaming
+        ForwarderRequestConfig requestConfig = streamAction != null
             ? _streamingRequestConfig
             : DefaultRequestConfig;
         ForwarderError error;
@@ -98,14 +95,7 @@ internal sealed class AgentForwarder(
                 action,
                 target.RequestUri.ToString(),
                 traceId);
-            RouterMeter.RecordForward(action, succeeded: false);
-            if (isStreaming)
-            {
-                RouterMeter.RecordSseCompletion(
-                    action,
-                    Stopwatch.GetElapsedTime(forwardingStarted),
-                    succeeded: false);
-            }
+            RecordOutcome(succeeded: false);
             throw;
         }
         RouterLog.ProviderForwardingResponse(
@@ -122,14 +112,7 @@ internal sealed class AgentForwarder(
         {
             return;
         }
-        RouterMeter.RecordForward(action, succeeded);
-        if (isStreaming)
-        {
-            RouterMeter.RecordSseCompletion(
-                action,
-                Stopwatch.GetElapsedTime(forwardingStarted),
-                succeeded);
-        }
+        RecordOutcome(succeeded);
         if (succeeded)
         {
             if (context.Response.StatusCode is 502 or 503 or 504)
@@ -155,6 +138,16 @@ internal sealed class AgentForwarder(
             logger,
             cancellationToken).ConfigureAwait(false);
         await result.ExecuteAsync(context).ConfigureAwait(false);
+
+        void RecordOutcome(bool succeeded)
+        {
+            RouterMeter.RecordForward(action, succeeded);
+            if (streamAction != null)
+            {
+                RouterMeter.RecordSseCompletion(
+                    streamAction, Stopwatch.GetElapsedTime(forwardingStarted), succeeded);
+            }
+        }
     }
 
     public void Dispose() => _httpClient.Dispose();

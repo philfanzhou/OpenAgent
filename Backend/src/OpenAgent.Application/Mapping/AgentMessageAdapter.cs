@@ -271,6 +271,8 @@ internal static class AgentMessageAdapter
             ? new ConversationMessageMetadata()
             : new ConversationMessageMetadata
             {
+                ContextWindow = message.Metadata.ContextWindow,
+                LlmProfileId = message.Metadata.LlmProfileId,
                 Reasoning = message.Metadata.Reasoning,
                 ExecutionStatus = message.Metadata.ExecutionStatus,
                 Error = message.Metadata.Error,
@@ -378,11 +380,10 @@ internal static class AgentMessageAdapter
             : textOnlyModel && IsImageFile(file.MediaType)
                 // 文本模式连接收到图片：如实告知"图片没有发给模型"，而不是引导模型
                 // 用工具兜底——否则模型会自我脑补"我不支持图像输入"并保存文件让用户下载。
-                ? "The image content was not sent to the model because the current model connection is configured as text-only. Do not claim to have seen it. If the user needs the model to analyze this image, suggest switching to a multimodal model connection."
+                ? "Image was not sent to the model (text-only). Do not claim to see it. Suggest a multimodal model for visual analysis."
                 : IsTextFile(file.MediaType)
-                    ? $"Use the read_file tool with fileId=\"{file.FileId}\" when you need to inspect it."
-                    : $"Use a file-aware analysis tool with fileId=\"{file.FileId}\" when you need to inspect it.";
-        instruction += $" If an external MCP tool requires a file URL, use create_file_transfer_url with fileId=\"{file.FileId}\" immediately before calling that tool; if you instead share that URL with the user as a download link, tell them when it expires.";
+                    ? "Use read_file with this fileId."
+                    : "Use a file-aware analysis tool with this fileId.";
         chatMessage.Contents.Add(new TextContent(
             $"{descriptor}. {(inlineContent == null ? "Content is not included in this message. " : string.Empty)}"
             + instruction));

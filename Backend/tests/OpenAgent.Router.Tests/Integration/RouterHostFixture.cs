@@ -62,7 +62,10 @@ internal sealed class RouterApplicationFactory(
     }
 }
 
-public sealed class TestEngineHost(string responseName, bool sendHeartbeats = false) : IAsyncDisposable
+public sealed class TestEngineHost(
+    string responseName,
+    bool sendHeartbeats = false,
+    Func<string, bool>? conversationExists = null) : IAsyncDisposable
 {
     private static readonly byte[] DownloadBytes = [0x00, 0x01, 0x7f, 0x80, 0xfe, 0xff];
     private readonly TaskCompletionSource<bool> _sseCanceled = new(
@@ -92,6 +95,8 @@ public sealed class TestEngineHost(string responseName, bool sendHeartbeats = fa
 
     public string? UploadedContentType { get; private set; }
 
+    public string? CreatedConversationBody { get; private set; }
+
     public byte[]? UploadedBytes { get; private set; }
 
     public static ReadOnlyMemory<byte> ExpectedDownloadBytes => DownloadBytes;
@@ -107,6 +112,11 @@ public sealed class TestEngineHost(string responseName, bool sendHeartbeats = fa
         WebApplication application = builder.Build();
 
         application.MapGet("/ready", () => Results.Ok());
+        application.MapGet("/api/v1/agent/models", (HttpContext context) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            return Results.Json(new { models = new[] { new { id = "example", name = "Example", modelId = "model", contextTokens = 8192 } } });
+        });
         application.MapGet("/api/v1/agent/agents", (HttpContext context) =>
         {
             LastCatalogTenantId = context.Request.Headers["X-Tenant-Id"].FirstOrDefault();
@@ -172,31 +182,45 @@ public sealed class TestEngineHost(string responseName, bool sendHeartbeats = fa
                 retryAfterSeconds = 1,
             }, context.RequestAborted);
         });
-        // Accept either verb downstream so that method restrictions are tested at the Router.
-        string[] workspaceRoutes =
-        [
-            "me", "models", "runtimes", "health-report", "tasks", "tasks/{turnId}/stop",
-            "conversation-directory", "conversations/{id}/branches", "conversations/{id}/approvals/{**path}",
-            "files/catalog/{fileId}/content", "files/{fileId}/reference"
-        ];
-        foreach (string route in workspaceRoutes)
+        // Accept any downstream method under an isolated prefix. Only the Router can reject the verb.
+        application.Map("/workspace", branch => branch.Run(async context =>
         {
-            application.MapMethods("/api/v1/agent/" + route, [HttpMethods.Get, HttpMethods.Post], async context =>
+            HttpRequest request = context.Request;
+            using var reader = new StreamReader(request.Body);
+            string body = await reader.ReadToEndAsync(context.RequestAborted).ConfigureAwait(false);
+            await context.Response.WriteAsJsonAsync(new
             {
-                HttpRequest request = context.Request;
-                using var reader = new StreamReader(request.Body);
-                string body = await reader.ReadToEndAsync(context.RequestAborted).ConfigureAwait(false);
-                await context.Response.WriteAsJsonAsync(new
-                {
-                    method = request.Method,
-                    path = request.Path.Value + request.QueryString.Value,
-                    hasCredentials = request.Headers.Authorization.ToString().StartsWith("Basic ", StringComparison.Ordinal),
-                    body
-                }, context.RequestAborted).ConfigureAwait(false);
-            });
-        }
+                method = request.Method,
+                path = request.Path.Value + request.QueryString.Value,
+                hasCredentials = request.Headers.Authorization.ToString().StartsWith("Basic ", StringComparison.Ordinal),
+                body
+            }, context.RequestAborted).ConfigureAwait(false);
+        }));
         application.MapGet("/api/v1/admin/llm", () => Results.NoContent());
+        application.MapMethods("/api/v1/agent/conversations/{id}/approvals/{**path}",
+            ["GET", "POST"], () => Results.NoContent());
+        application.MapGet("/api/v1/agent/provider/conversations/{id}", (string id) =>
+            conversationExists?.Invoke(id) == true ? Results.NoContent() : Results.NotFound());
+        application.MapPost("/api/v1/agent/tasks/{turnId}/stop", (string conversationId) => Results.Text(responseName));
+        application.MapPost("/api/v1/agent/conversations/{id}/cancel", () => Results.Text(responseName));
+        application.MapGet("/api/v1/agent/conversations/{id}/stream", () => Results.Text(responseName));
         application.MapGet("/api/v1/agent/conversations", () => Results.Json(Array.Empty<object>()));
+        application.MapPost("/api/v1/agent/conversations", async context =>
+        {
+            using StreamReader reader = new(context.Request.Body);
+            CreatedConversationBody = await reader.ReadToEndAsync(context.RequestAborted).ConfigureAwait(false);
+            context.Response.StatusCode = StatusCodes.Status201Created;
+            context.Response.ContentType = "application/json";
+            await context.Response.WriteAsJsonAsync(new
+            {
+                conversationId = "created-1",
+                tenantId = "tenant-1",
+                userId = "user-1",
+                agentId = "agent-1",
+                status = 0,
+                title = "from engine"
+            }, context.RequestAborted).ConfigureAwait(false);
+        });
         application.MapPost("/api/v1/agent/files", async context =>
         {
             IFormCollection form = await context.Request.ReadFormAsync(

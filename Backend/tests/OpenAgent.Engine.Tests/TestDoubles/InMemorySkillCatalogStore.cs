@@ -1,5 +1,7 @@
+using System.Collections.Concurrent;
+using OpenAgent.Contracts.Skills;
 using System.Text.Json;
-using OpenAgent.Contracts.Capabilities;
+using OpenAgent.Engine.Config;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Engine.Abstractions;
 
@@ -9,9 +11,9 @@ namespace OpenAgent.Engine.Tests.TestDoubles;
 /// 内存 Skill 目录。与 PostgreSQL 实现一致，每次读取都返回独立副本，调用方改写读取结果
 /// 不会影响已保存的定义。
 /// </summary>
-internal sealed class InMemorySkillCatalogStore : ISkillCatalogStore
+internal sealed class InMemorySkillCatalogStore : ISkillCatalogStore, ISkillDefinitionRepository
 {
-    private readonly Dictionary<(string TenantId, string SkillId), SkillInstanceConfig> _skills = [];
+    private readonly ConcurrentDictionary<(string TenantId, string SkillId), SkillInstanceConfig> _skills = [];
 
     internal void Seed(SkillInstanceConfig skill) => _skills[(skill.TenantId, skill.Id)] = skill;
 
@@ -30,17 +32,37 @@ internal sealed class InMemorySkillCatalogStore : ISkillCatalogStore
         CancellationToken cancellationToken = default) =>
         Task.FromResult(_skills.TryGetValue((tenantId, skillId), out SkillInstanceConfig? skill) ? Clone(skill) : null);
 
-    public Task PublishAsync(SkillInstanceConfig skill, CancellationToken cancellationToken = default)
+    internal List<SkillInstanceConfig> Published { get; } = [];
+
+    public Task PublishAsync(SkillInstanceConfig skill, SkillRevision? expected = null,
+        CancellationToken cancellationToken = default) =>
+        new SkillCatalogStore(this).PublishAsync(skill, expected, cancellationToken);
+
+    public Task<bool> SaveAsync(SkillInstanceConfig skill, SkillRevision? expected, CancellationToken cancellationToken = default)
     {
-        skill.TenantId ??= string.Empty;
-        _skills[(skill.TenantId, skill.Id)] = Clone(skill);
-        return Task.CompletedTask;
+        var key = (skill.TenantId, skill.Id);
+        lock (_skills)
+        {
+            if (SkillRevision.From(_skills.GetValueOrDefault(key)) != expected) return Task.FromResult(false);
+            _skills[key] = Clone(skill);
+            Published.Add(skill);
+            return Task.FromResult(true);
+        }
     }
 
-    public Task RemoveAsync(string tenantId, string skillId, CancellationToken cancellationToken = default)
+    public Task RemoveAsync(string tenantId, string skillId, SkillRevision expected,
+        CancellationToken cancellationToken = default) =>
+        new SkillCatalogStore(this).RemoveAsync(tenantId, skillId, expected, cancellationToken);
+
+    public Task<bool> DeleteAsync(string tenantId, string skillId, SkillRevision expected,
+        CancellationToken cancellationToken = default)
     {
-        _skills.Remove((tenantId, skillId));
-        return Task.CompletedTask;
+        var key = (tenantId, skillId);
+        lock (_skills)
+        {
+            return Task.FromResult(SkillRevision.From(_skills.GetValueOrDefault(key)) == expected
+                && _skills.TryRemove(key, out _));
+        }
     }
 
     private static SkillInstanceConfig Clone(SkillInstanceConfig skill) =>

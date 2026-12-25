@@ -8,4 +8,5 @@ internal enum ConversationAffinityState
 
 internal sealed record ConversationProviderAffinity(
     string ProviderId,
-    ConversationAffinityState State);
+    ConversationAffinityState State,
+    string? EngineId = null);

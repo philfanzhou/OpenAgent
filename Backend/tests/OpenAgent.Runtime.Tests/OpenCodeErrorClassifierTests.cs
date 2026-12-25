@@ -1,6 +1,7 @@
 using System.Text.Json;
 using OpenAgent.Contracts.Requests;
 using OpenAgent.Contracts.Security;
+using OpenAgent.Runtime.Acp.Protocol;
 using OpenAgent.Runtime.Acp.Rpc;
 using OpenAgent.Runtime.OpenCode;
 using Xunit;
@@ -15,6 +16,32 @@ namespace OpenAgent.Runtime.Tests;
 /// </summary>
 public sealed class OpenCodeErrorClassifierTests
 {
+    [Theory]
+    [InlineData("provider.transport", false, false)]
+    [InlineData("provider.transport", true, true)]
+    [InlineData("provider.http", true, false)]
+    public void ClassifyRetry_StopsTransportRetryOnlyAfterContent(string type, bool delivered, bool stop)
+    {
+        InfoUpdate info = new()
+        {
+            Meta = JsonSerializer.SerializeToElement(new Dictionary<string, object>
+            {
+                ["opencode/retry"] = new { attempt = 2, error = new { type, message = "remote-secret" } }
+            })
+        };
+        AgentException? failure = OpenCodeErrorClassifier.ClassifyRetry(info, delivered);
+
+        if (!stop)
+        {
+            Assert.Null(failure);
+            return;
+        }
+        Assert.NotNull(failure);
+        Assert.Equal(AgentErrorCode.LlmConnectionFailed, failure.ErrorCode);
+        Assert.DoesNotContain("remote-secret", failure.ToString());
+        Assert.Equal("provider-stream-interrupted", failure.Details);
+    }
+
     [Theory]
     // 实测：OpenAI 形态 JSON body（含脱敏 Key 片段）
     [InlineData("Internal error: Incorrect API key provided: sk-probe***")]
