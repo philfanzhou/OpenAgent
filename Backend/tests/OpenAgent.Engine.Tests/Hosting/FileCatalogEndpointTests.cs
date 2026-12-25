@@ -29,7 +29,7 @@ public sealed class FileCatalogEndpointTests
         FileAsset asset = new()
         {
             FileId = "f", TenantId = tenant, OwnerUserId = user, Source = FileAssetSource.UserUpload,
-            FileName = "report.txt", MediaType = "text/plain", Length = 1024 * 1024, Sha256 = "sha",
+            FileName = "report.txt", MediaType = "text/plain", Length = 2, Sha256 = "sha",
             ObjectKey = $"root/tenants/{FileObjectTenantScope.CreatePartition(tenant)}/file",
             CreatedAt = DateTimeOffset.UtcNow, State = ready ? FileAssetState.Ready : FileAssetState.Failed
         };
@@ -39,8 +39,10 @@ public sealed class FileCatalogEndpointTests
         files.Setup(f => f.GetAsync("f", It.IsAny<FileAssetScope>(), It.IsAny<CancellationToken>())).ReturnsAsync(asset);
         files.Setup(f => f.ReadPreviewAsync(asset.ObjectKey, It.IsAny<FileAssetScope>(), 512 * 1024, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new byte[] { 1 });
-        files.Setup(f => f.ReadObjectAsync(asset.ObjectKey, It.IsAny<FileAssetScope>(), It.IsAny<CancellationToken>(), null))
-            .ReturnsAsync(new byte[] { 1, 2 });
+        files.Setup(f => f.CopyObjectToAsync(asset.ObjectKey, It.IsAny<FileAssetScope>(), It.IsAny<Stream>(),
+                It.IsAny<CancellationToken>(), asset.Length))
+            .Returns((string _, FileAssetScope _, Stream destination, CancellationToken ct, long? _) =>
+                destination.WriteAsync(new byte[] { 1, 2 }, ct).AsTask());
         catalog.Setup(c => c.OwnsConversationAsync(It.Is<FileAssetScope>(s =>
             s.UserId == "u" && s.TenantId == "t" && s.ConversationId == "b"), It.IsAny<CancellationToken>())).ReturnsAsync(true);
         files.Setup(f => f.EnsureReferencesAsync(It.IsAny<IReadOnlyList<string>>(), It.IsAny<FileAssetScope>(),

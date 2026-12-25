@@ -1,5 +1,6 @@
 using OpenAgent.Capabilities.Tests.TestDoubles;
 using Microsoft.Extensions.Options;
+using OpenAgent.Contracts.Requests;
 using OpenAgent.Contracts.Files;
 using OpenAgent.Contracts.Security;
 using OpenAgent.Capabilities.Files.Services;
@@ -381,14 +382,64 @@ public class FileShareServiceTests
             Scope(),
             new FileShareRequest(),
             CancellationToken.None);
-        FileShareRedemption? redemption = await harness.Service.RedeemAsync(
+        FileDownload? redemption = await harness.Service.RedeemAsync(
             TokenFromUrl(link.Url),
             CancellationToken.None);
 
         Assert.NotNull(redemption);
         Assert.Equal(asset.FileName, redemption!.FileName);
         Assert.Equal(asset.MediaType, redemption.MediaType);
-        Assert.Equal("# Report", System.Text.Encoding.UTF8.GetString(redemption.Data));
+        Assert.Equal(0, objects.ReadCount);
+        await using var output = new MemoryStream();
+        await redemption.CopyToAsync(output, CancellationToken.None);
+        Assert.Equal("# Report", System.Text.Encoding.UTF8.GetString(output.ToArray()));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => redemption.CopyToAsync(output, CancellationToken.None));
+        Assert.Equal(1, objects.ReadCount);
+    }
+
+    [Theory]
+    [InlineData(8, 9)]
+    [InlineData(2048, 1025)]
+    public async Task RedeemAsync_ExceedingSnapshotOrConfiguredLimit_ConsumesSingleUseWithoutLeakingObjectKey(
+        long recordedLength, int actualLength)
+    {
+        var repository = new RecordingFileAssetRepository();
+        FileAsset asset = CreateAsset(length: recordedLength);
+        repository.Assets[asset.FileId] = asset;
+        var objects = new RecordingFileObjectStore { Content = new byte[actualLength] };
+        Harness harness = CreateHarness(repository, objects);
+        FileShareLink link = await harness.Service.CreateAsync(
+            asset.FileId, Scope(), new FileShareRequest { Mode = FileShareMode.SingleUse }, default);
+        string token = TokenFromUrl(link.Url);
+        FileDownload download = Assert.IsType<FileDownload>(await harness.Service.RedeemAsync(token, default));
+
+        await using var output = new MemoryStream();
+        var error = await Assert.ThrowsAsync<AgentException>(() => download.CopyToAsync(output, default));
+        Assert.Equal(AgentErrorCode.InvalidRequest, error.ErrorCode);
+        Assert.DoesNotContain(asset.ObjectKey, error.Message);
+        Assert.Equal(0, output.Length);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => download.CopyToAsync(output, default));
+        Assert.Null(await harness.Service.RedeemAsync(token, default));
+    }
+
+    [Fact]
+    public async Task RedeemAsync_CancellationDoesNotRestoreSingleUse()
+    {
+        var repository = new RecordingFileAssetRepository();
+        FileAsset asset = CreateAsset();
+        repository.Assets[asset.FileId] = asset;
+        Harness harness = CreateHarness(repository, new RecordingFileObjectStore { Content = [1, 2, 3] });
+        FileShareLink link = await harness.Service.CreateAsync(
+            asset.FileId, Scope(), new FileShareRequest { Mode = FileShareMode.SingleUse }, default);
+        string token = TokenFromUrl(link.Url);
+
+        FileDownload download = Assert.IsType<FileDownload>(await harness.Service.RedeemAsync(token, default));
+        Assert.Null(await harness.Service.RedeemAsync(token, default));
+        await using var output = new MemoryStream();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            download.CopyToAsync(output, new CancellationToken(canceled: true)));
+        Assert.Equal(0, output.Length);
+        Assert.Null(await harness.Service.RedeemAsync(token, default));
     }
 
     [Fact]
@@ -475,18 +526,17 @@ public class FileShareServiceTests
     {
         RecordingFileObjectStore effectiveObjects = objects ?? new RecordingFileObjectStore();
         RecordingFileShareRepository shares = new();
+        var fileOptions = Options.Create(new FileAssetOptions
+        {
+            Enabled = true,
+            MaxFileSizeBytes = 1024,
+            MaxFunctionReadBytes = 128
+        });
         IFileShareService service = new FileShareService(
-            new FileAssetService(
-                repository,
-                effectiveObjects,
-                Options.Create(new FileAssetOptions
-                {
-                    Enabled = true,
-                    MaxFileSizeBytes = 1024,
-                    MaxFunctionReadBytes = 128
-                })),
+            new FileAssetService(repository, effectiveObjects, fileOptions),
             shares,
             effectiveObjects,
+            fileOptions,
             Options.Create(options ?? new FileShareOptions()));
         return new Harness(service, shares);
     }
@@ -494,14 +544,15 @@ public class FileShareServiceTests
     private static FileAsset CreateAsset(
         FileAssetState state = FileAssetState.Ready,
         string fileId = "file-a",
-        string ownerUserId = "user-a") => new()
+        string ownerUserId = "user-a",
+        long length = 8) => new()
     {
         FileId = fileId,
         TenantId = "tenant-a",
         OwnerUserId = ownerUserId,
         FileName = "report.md",
         MediaType = "text/markdown",
-        Length = 8,
+        Length = length,
         Sha256 = "sha",
         ObjectKey = $"files/tenants/{FileObjectTenantScope.CreatePartition("tenant-a")}/users/{ownerUserId}/{fileId}",
         Source = FileAssetSource.UserUpload,
