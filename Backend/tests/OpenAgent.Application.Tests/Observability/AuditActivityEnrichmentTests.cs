@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.Json;
 using System.Collections.Concurrent;
 using OpenAgent.Application.Execution;
 using OpenAgent.Application.Observability;
@@ -52,9 +53,63 @@ public class AuditActivityEnrichmentTests
     }
 
     [Fact]
-    public void Publish_WithoutActivity_ReturnsFalse()
+    public void Publish_WithoutCurrentActivity_StillCarriesIdentityAndContentOnAnExportedSpan()
     {
-        // 无监听器时 Activity.Current 为 null——静默返回，不拖垮聊天。
+        // 回归（线上实证）：HTTP 请求 span 缺失时 Activity.Current 为 null。旧实现在这种
+        // 情况下静默丢弃整轮对话——审计台只剩工具 span，用户提问与模型回答永远到不了
+        // 审计链路，引擎日志反复出现
+        // "OTLP trace export is configured but the conversation turn audit identity could not be attached to a span."。
+        // 审计内容必须不依赖"碰巧有当前 Activity"：没有时就自建回合 span 承载。
+        ConcurrentQueue<Activity> stopped = new();
+        using ActivityListener listener = new()
+        {
+            ShouldListenTo = source => source.Name == "OpenAgent.Engine",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            ActivityStopped = span =>
+            {
+                if (Equals(span.GetTagItem(AuditAttributeNames.TraceId), "trace-no-current")) stopped.Enqueue(span);
+            },
+        };
+        ActivitySource.AddActivityListener(listener);
+        Activity? previous = Activity.Current;
+        Activity.Current = null;
+        try
+        {
+            using (AuditActivityEnrichment.BeginTurn())
+            {
+                TurnContext turn = new()
+                {
+                    TenantId = "tenant-1",
+                    UserId = "u-1",
+                    ConversationId = "conv-no-current",
+                    TraceId = "trace-no-current",
+                    AgentId = "cs-bot",
+                    ConversationType = ConversationType.User
+                };
+
+                Assert.True(AuditActivityEnrichment.Publish(turn, "sinzoli"));
+                AuditActivityEnrichment.PublishContent("FA近半年有哪些产品出现过 EOS 失效？", "MPQ70244FSGRHE 等 3 个");
+            }
+        }
+        finally
+        {
+            Activity.Current = previous;
+        }
+
+        Activity span = Assert.Single(stopped);
+        Assert.Equal("conv-no-current", span.GetTagItem(AuditAttributeNames.ConversationId));
+        Assert.Equal("u-1", span.GetTagItem(AuditAttributeNames.UserId));
+        Assert.Equal("cs-bot", span.GetTagItem(AuditAttributeNames.AgentId));
+        Assert.Equal("sinzoli", span.GetTagItem("openagent.username"));
+        Assert.Equal("FA近半年有哪些产品出现过 EOS 失效？", span.GetTagItem("langfuse.observation.input"));
+        Assert.Equal("MPQ70244FSGRHE 等 3 个", span.GetTagItem("langfuse.observation.output"));
+    }
+
+    [Fact]
+    public void Publish_WithoutListenerAndWithoutCurrentActivity_ReturnsFalseAndDropsNothingLoudly()
+    {
+        // 完全未开启追踪的部署：没有监听器，自建 span 也会是 null。此时返回 false
+        // 让调用方照旧上报"缺失身份"告警，并且不得抛出异常拖垮聊天。
         TurnContext turn = new()
         {
             TenantId = "tenant-1",
@@ -65,6 +120,7 @@ public class AuditActivityEnrichmentTests
         };
         Assert.False(AuditActivityEnrichment.Publish(turn, "sinzoli"));
         AuditActivityEnrichment.PublishContent("q", "a");
+        Assert.Null(Activity.Current);
     }
 
     [Fact]
@@ -157,6 +213,90 @@ public class AuditActivityEnrichmentTests
         Assert.NotNull(input);
         Assert.True(input.Length < 9000);
         Assert.Contains("审计截断", input);
+    }
+
+    [Fact]
+    public void ToolCallArguments_ThatAreObjects_AreSerializedAsJson_NotDotNetTypeNames()
+    {
+        // 回归：运行时以 object 传参，字典直接 ToString() 只会导出
+        // "System.Collections.Generic.Dictionary`2[System.String,System.Object]"，
+        // 审计台因此无法看到工具实际收到了什么参数。
+        ConcurrentQueue<Activity> stopped = new();
+        using ActivityListener listener = new()
+        {
+            ShouldListenTo = source => source.Name == "OpenAgent.Engine",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            ActivityStopped = span =>
+            {
+                if (Equals(span.GetTagItem(AuditAttributeNames.TraceId), "trace-tool-object-args")) stopped.Enqueue(span);
+            },
+        };
+        ActivitySource.AddActivityListener(listener);
+
+        TurnContext turnContext = new()
+        {
+            TenantId = "tenant-1",
+            UserId = "u",
+            TraceId = "trace-tool-object-args",
+            ConversationType = ConversationType.User
+        };
+        Dictionary<string, object?> arguments = new()
+        {
+            ["query"] = "FA近半年 EOS 失效",
+            ["limit"] = 5,
+            ["includeArchived"] = false,
+        };
+        var call = new AgentStreamEvent
+        {
+            Type = AgentStreamEventType.ToolCall, ToolCallId = "obj-1", ToolName = "search", ToolArguments = arguments
+        };
+        using (ToolAuditTrail audit = new(turnContext, null))
+        {
+            audit.Observe(call);
+        }
+
+        string? input = Assert.Single(stopped).GetTagItem("langfuse.observation.input") as string;
+        Assert.NotNull(input);
+        Assert.DoesNotContain("System.Collections.Generic", input);
+        using JsonDocument parsed = JsonDocument.Parse(input);
+        Assert.Equal("FA近半年 EOS 失效", parsed.RootElement.GetProperty("query").GetString());
+        Assert.Equal(5, parsed.RootElement.GetProperty("limit").GetInt32());
+        Assert.False(parsed.RootElement.GetProperty("includeArchived").GetBoolean());
+    }
+
+    [Fact]
+    public void ToolCallArguments_ThatArePlainStrings_ArePassedThroughUnchanged()
+    {
+        // 字串参数本就是可读文本，不应被二次加引号包成 JSON 字符串字面量。
+        ConcurrentQueue<Activity> stopped = new();
+        using ActivityListener listener = new()
+        {
+            ShouldListenTo = source => source.Name == "OpenAgent.Engine",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            ActivityStopped = span =>
+            {
+                if (Equals(span.GetTagItem(AuditAttributeNames.TraceId), "trace-tool-string-args")) stopped.Enqueue(span);
+            },
+        };
+        ActivitySource.AddActivityListener(listener);
+
+        TurnContext turnContext = new()
+        {
+            TenantId = "tenant-1",
+            UserId = "u",
+            TraceId = "trace-tool-string-args",
+            ConversationType = ConversationType.User
+        };
+        var call = new AgentStreamEvent
+        {
+            Type = AgentStreamEventType.ToolCall, ToolCallId = "str-1", ToolName = "echo", ToolArguments = "raw text"
+        };
+        using (ToolAuditTrail audit = new(turnContext, null))
+        {
+            audit.Observe(call);
+        }
+
+        Assert.Equal("raw text", Assert.Single(stopped).GetTagItem("langfuse.observation.input") as string);
     }
 
     [Fact]

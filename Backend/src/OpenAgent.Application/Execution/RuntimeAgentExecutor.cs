@@ -119,6 +119,25 @@ public sealed class RuntimeAgentExecutor
         {
             throw new AgentException(AgentErrorCode.MissingRequiredField, "Query is required.");
         }
+        using Activity? auditTurn = AuditActivityEnrichment.BeginTurn();
+        await foreach (var item in ExecuteTurnAsync(request, user, measurement, cancellationToken).ConfigureAwait(false))
+        {
+            try
+            {
+                yield return item;
+            }
+            finally
+            {
+                // 再次 MoveNext / Dispose 时会恢复消费者的执行上下文。继续轮次前重新挂上自建 span。
+                if (auditTurn is not null) Activity.Current = auditTurn;
+            }
+        }
+    }
+
+    private async IAsyncEnumerable<AgentStreamEvent> ExecuteTurnAsync(
+        AgentRequest request, IAgentUserContext user, EngineMeter.EngineExecutionMeasurement measurement,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
         string agentId = await _conversations.ResolveAsync(request, user, cancellationToken).ConfigureAwait(false) ?? "default";
         TurnContext turn = new()
         {
