@@ -59,7 +59,7 @@ public sealed record ToolApprovalRequest(
 /// <summary>等待决策的结果：状态与最新记录快照。</summary>
 public sealed record ToolApprovalOutcome(ToolApprovalState State, ToolApprovalRecord Record);
 
-/// <summary>决策端点结果：Applied=false 表示记录已非 Pending（重复点击/迟到决策），不触发二次执行。</summary>
+/// <summary>Applied=false 表示本次未写入决策。</summary>
 public sealed record ToolApprovalDecision(ToolApprovalRecord Approval, bool Applied);
 
 /// <summary>
@@ -90,7 +90,7 @@ public interface IToolApprovalStore
         string? error,
         CancellationToken cancellationToken = default);
 
-    /// <summary>启动恢复：把所有残留 Pending 标为 Timeout（进程内等待随重启丢失，新一轮会重新请求审批）。</summary>
+    /// <summary>收尾已过期或超出执行窗口的待审批记录。</summary>
     Task<int> MarkInterruptedAsync(CancellationToken cancellationToken = default);
 }
 
@@ -109,13 +109,13 @@ public interface IToolApprovalService
     /// <summary>批准后的执行结果回写（Executed/Failed + 错误摘要）。</summary>
     Task ReportExecutionAsync(string tenantId, string approvalId, bool succeeded, string? error, CancellationToken cancellationToken = default);
 
-    /// <summary>用户决策；记录不存在返回 null，已终态返回 Applied=false。</summary>
+    /// <summary>记录不存在返回 null，已终态或无本地等待者时返回 Applied=false。</summary>
     Task<ToolApprovalDecision?> DecideAsync(string tenantId, string approvalId, bool approved, string decidedBy, CancellationToken cancellationToken = default);
 
     Task<ToolApprovalRecord?> GetAsync(string tenantId, string approvalId, CancellationToken cancellationToken = default);
 
     Task<IReadOnlyList<ToolApprovalRecord>> ListAsync(string tenantId, string conversationId, CancellationToken cancellationToken = default);
 
-    /// <summary>启动恢复：残留 Pending → Timeout，返回收敛数量。</summary>
+    /// <summary>返回本次清理的过期审批数量。</summary>
     Task<int> SweepInterruptedAsync(CancellationToken cancellationToken = default);
 }

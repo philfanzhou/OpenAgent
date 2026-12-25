@@ -22,7 +22,6 @@ using OpenAgent.Engine.Host.Endpoints.Files;
 using OpenAgent.Engine.Host.Middleware;
 using OpenAgent.Framework.ObjectStorage;
 using OpenAgent.Runtime;
-using OpenAgent.Runtime.OpenCode;
 using OpenAgent.Runtime.Tests;
 using Xunit;
 using Xunit.Abstractions;
@@ -112,7 +111,7 @@ public sealed class OpenCodeFileExchangeTests(ITestOutputHelper output)
             string workspace = Directory.CreateTempSubdirectory("openagent-archive-").FullName;
             try
             {
-                RuntimeFilePreparation prepared = await invocation.PrepareFilesAsync!(new OpenCodeWorkspaceFiles(workspace), cancellationToken);
+                RuntimeFilePreparation prepared = await invocation.PrepareFilesAsync!(new WorkspaceFiles(workspace), cancellationToken);
                 await using IAsyncDisposable lease = prepared.Lease;
                 string outputs = Directory.CreateDirectory(Path.Combine(workspace, "outputs")).FullName;
                 await File.WriteAllBytesAsync(Path.Combine(outputs, "result.bin"), new byte[] { 1, 2, 3 }, cancellationToken);

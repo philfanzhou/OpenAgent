@@ -1,14 +1,18 @@
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Options;
 using OpenAgent.Contracts.Conversation;
+using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Files;
 using OpenAgent.Contracts.Runtime;
+using OpenAgent.Contracts.Requests;
 using OpenAgent.Contracts.Security;
 using OpenAgent.Engine.Host.Endpoints;
 using OpenAgent.Engine.Host.Middleware;
 using OpenAgent.Engine.Host.Streaming;
 using OpenAgent.Engine.Hosting.Errors;
+using OpenAgent.Engine.Hosting.Security;
 
 namespace OpenAgent.Engine.Host.Endpoints.Conversations;
 
@@ -21,6 +25,10 @@ internal static class ConversationEndpoints
         group.MapDirectory();
         group.MapGet("/conversations", ListAsync)
             .WithName("ListConversations")
+            .WithTags(ConversationTag);
+
+        group.MapPost("/conversations", CreateAsync)
+            .WithName("CreateConversation")
             .WithTags(ConversationTag);
 
         group.MapGet("/conversations/search", SearchAsync)
@@ -65,6 +73,68 @@ internal static class ConversationEndpoints
             skip,
             take,
             cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// 显式创建空会话。会话归属当前用户，Agent 必须存在且当前身份可用；
+    /// 委托/服务身份只能为自己绑定的 Agent 建会话（与续聊的归属检查一致）。
+    /// </summary>
+    private static async Task<Results<Created<ConversationRecord>, ProblemHttpResult>> CreateAsync(
+        [FromBody] CreateConversationRequest? request,
+        [FromServices] IConversationStore store,
+        [FromServices] IAgentConfigProvider configProvider,
+        [FromServices] IRoleAccessStore roles,
+        [FromServices] IOptions<ConversationStoreOptions> options,
+        HttpContext context,
+        CancellationToken cancellationToken = default)
+    {
+        IAgentUserContext user = context.GetAgentRequest().User;
+        string tenantId = AgentEndpointRequestMapper.RequireTenant(context);
+
+        string? agentId = string.IsNullOrWhiteSpace(request?.AgentId)
+            ? context.Request.Headers["X-Agent-Id"].FirstOrDefault()
+            : request.AgentId.Trim();
+        // 委托/服务身份已经绑定 Agent：未显式指定时沿用绑定的 Agent，不能创建归属其它 Agent 的会话（防探测，沿用 404）。
+        if (user.Claims.TryGetValue("oa.agent", out string? bound))
+        {
+            if (string.IsNullOrWhiteSpace(agentId)) agentId = bound;
+            if (!string.Equals(agentId, bound, StringComparison.Ordinal))
+                return TypedResults.Problem(AgentProblemDetails.NotFound("Conversation was not found.", context));
+        }
+        if (string.IsNullOrWhiteSpace(agentId))
+            return TypedResults.Problem(AgentProblemDetails.Invalid("agentId is required", context));
+
+        IReadOnlyList<AgentSummary> agents = await configProvider.ListAgentsAsync(tenantId, cancellationToken).ConfigureAwait(false);
+        IAgentAccessBoundary? boundary = context.RequestServices.GetService<IAgentAccessBoundary>();
+        bool usable = agents.Any(agent => string.Equals(agent.AgentId, agentId, StringComparison.Ordinal))
+            && (boundary == null || boundary.Allows(user, agentId))
+            && (await roles.FindDeniedAgentsAsync(tenantId, user.PlatformIdentity, [agentId], cancellationToken)
+                .ConfigureAwait(false)).Count == 0;
+        if (!usable)
+            return TypedResults.Problem(AgentProblemDetails.NotFound("Agent was not found.", context));
+
+        string? title = request?.Title?.Trim();
+        int titleLength = options.Value.TitleTruncateLength;
+        if (!string.IsNullOrEmpty(title) && title.Length > titleLength)
+            title = title[..titleLength];
+
+        ConversationRecord record = new()
+        {
+            ConversationId = Guid.NewGuid().ToString(),
+            TenantId = tenantId,
+            UserId = user.UserId ?? "anonymous",
+            Type = ConversationType.User,
+            AgentId = agentId,
+            TraceId = context.GetAgentRequest().TraceId,
+            Status = ConversationStatus.Completed,
+            Version = 1,
+            MessageCount = 0,
+            Title = string.IsNullOrEmpty(title) ? null : title,
+            Messages = []
+        };
+        if (!await store.CreateAsync(record, cancellationToken).ConfigureAwait(false))
+            return TypedResults.Problem(AgentProblemDetails.Conflict("Conversation already exists.", context));
+        return TypedResults.Created($"/api/v1/agent/conversations/{record.ConversationId}", record);
     }
 
     private static async Task<Results<Ok<IReadOnlyList<ConversationRecord>>, ProblemHttpResult>> SearchAsync(
@@ -123,7 +193,7 @@ internal static class ConversationEndpoints
         CancellationToken cancellationToken = default,
         [FromServices] IConversationTurnJournal? journal = null)
     {
-        var access = await FindOwnedAsync(queryService, runs, context, conversationId, cancellationToken)
+        var access = await FindOwnedAsync(queryService, runs, context, conversationId, cancellationToken, includeHistory: true)
             .ConfigureAwait(false);
         if (access.Failure != null)
             return access.Failure;
@@ -196,7 +266,7 @@ internal static class ConversationEndpoints
 
         if (run.Completion.IsCompleted)
         {
-            var finalized = await FindOwnedAsync(queryService, runs, context, conversationId, cancellationToken)
+            var finalized = await FindOwnedAsync(queryService, runs, context, conversationId, cancellationToken, includeHistory: true)
                 .ConfigureAwait(false);
             if (finalized.Failure != null) return finalized.Failure;
             if (finalized.Run == null) return TypedResults.Ok(WithTurns(finalized.Record!, false));
@@ -287,34 +357,52 @@ internal static class ConversationEndpoints
         ConversationRunRegistry runs,
         HttpContext context,
         string conversationId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool includeHistory = false)
     {
         string tenantId = AgentEndpointRequestMapper.RequireTenant(context);
+
+        async Task<(ConversationHeader? Header, ConversationRecord? Record)> ReadAsync()
+        {
+            if (!includeHistory)
+            {
+                return (await queryService.GetHeaderAsync(tenantId, conversationId, cancellationToken)
+                    .ConfigureAwait(false), null);
+            }
+
+            ConversationRecord? history = await queryService.GetRecordAsync(
+                tenantId, conversationId, cancellationToken).ConfigureAwait(false);
+            return (ConversationHeader.FromRecord(history), history);
+        }
+
         ConversationRun? observedRun = runs.Find(tenantId, conversationId);
-        ConversationRecord? record = await queryService.GetRecordAsync(
-            tenantId, conversationId, cancellationToken).ConfigureAwait(false);
+        var (header, record) = await ReadAsync().ConfigureAwait(false);
         ConversationRun? run = runs.Find(tenantId, conversationId);
         if (observedRun != null && run == null)
         {
-            record = await queryService.GetRecordAsync(tenantId, conversationId, cancellationToken)
-                .ConfigureAwait(false);
+            (header, record) = await ReadAsync().ConfigureAwait(false);
         }
-        if ((record == null && run == null)
-            || record is { IsDeletedByUser: true }
-            || (record != null && record.Type != ConversationType.User)
+        if ((header == null && run == null)
+            || (header != null && header.ConversationId != conversationId)
+            || header is { IsDeletedByUser: true }
+            || (header != null && header.Type != ConversationType.User)
             || (run != null && run.Request.ConversationType != ConversationType.User))
         {
             return (null, null, TypedResults.NotFound());
         }
 
         string userId = context.GetAgentRequest().User.UserId;
-        if ((record != null
-                && (!string.Equals(record.TenantId, tenantId, StringComparison.Ordinal)
-                    || !string.Equals(record.UserId, userId, StringComparison.Ordinal)))
+        if ((header != null
+                && (!string.Equals(header.TenantId, tenantId, StringComparison.Ordinal)
+                    || !string.Equals(header.UserId, userId, StringComparison.Ordinal)))
             || (run != null
                 && (!string.Equals(run.User.TenantId, tenantId, StringComparison.Ordinal)
                     || !string.Equals(run.User.UserId, userId, StringComparison.Ordinal))))
         {
+            if (context.GetAgentRequest().User.Claims.ContainsKey("oa.agent")
+                || header?.UserId.StartsWith("oa1_", StringComparison.Ordinal) == true
+                || run?.User.UserId.StartsWith("oa1_", StringComparison.Ordinal) == true)
+                return (null, null, TypedResults.NotFound());
             return (null, null, TypedResults.Forbid());
         }
 
@@ -331,11 +419,11 @@ internal static class ConversationEndpoints
         CancellationToken cancellationToken = default)
     {
         string tenantId = AgentEndpointRequestMapper.RequireTenant(context);
-        ConversationRecord? record = await queryService.GetRecordAsync(
+        ConversationHeader? record = await queryService.GetHeaderAsync(
             tenantId,
             conversationId,
             cancellationToken).ConfigureAwait(false);
-        if (record == null || record.IsDeletedByUser || record.Type != ConversationType.User)
+        if (record == null || record.ConversationId != conversationId || record.IsDeletedByUser || record.Type != ConversationType.User)
             return TypedResults.NotFound();
 
         string userId = context.GetAgentRequest().User.UserId;

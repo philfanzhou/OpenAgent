@@ -1,8 +1,10 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Mvc;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Security;
 using OpenAgent.Engine.Hosting.Errors;
+using OpenAgent.Engine.Host.Security;
 
 namespace OpenAgent.Engine.Host.Endpoints.Admin.Roles;
 
@@ -11,19 +13,21 @@ internal static class RoleAccessEndpoints
     private const int PageSize = 25;
     private const string InvitationGone =
         "The pre-assignment no longer exists because it was removed or the user has signed in since.";
+    private const string InvalidLogin = "Enter a login name or email address of up to 256 characters without spaces.";
 
     internal static void MapRoleAccessEndpoints(this IEndpointRouteBuilder endpoints)
     {
         RouteGroupBuilder group = endpoints.MapGroup("/api/v1/admin/role-access")
-            .RequireAuthorization().WithTags("Agent Role Access")
-            .AddEndpointFilter<RoleAccessAdminFilter>();
+            .RequireAuthorization(PlatformAdminPolicy.Name).WithTags("Agent Role Access");
 
         group.MapGet("/configuration", GetConfigurationAsync);
         group.MapGet("/users", GetUsersAsync);
+        group.MapGet("/users/match", MatchUsersAsync);
         group.MapGet("/users/summary", GetUserSummaryAsync);
         group.MapPost("/roles", CreateRoleAsync);
         group.MapPost("/invitations", CreateInvitationAsync);
         group.MapPut("/users/{userId:guid}", SetUserRoleAsync);
+        group.MapDelete("/users/{userId:guid}", DeleteUserAsync);
         group.MapPut("/invitations/{invitationId:guid}", SetInvitationRoleAsync);
         group.MapDelete("/invitations/{invitationId:guid}", DeleteInvitationAsync);
         group.MapPut("/agents/{agentId}", SavePolicyAsync);
@@ -85,17 +89,38 @@ internal static class RoleAccessEndpoints
         return WriteResult(result, context);
     }
 
+    private static async Task<IResult> DeleteUserAsync(
+        Guid userId, [FromQuery] long? revision, [FromServices] IRoleAccessStore store,
+        HttpContext context, CancellationToken cancellationToken)
+    {
+        if (revision is not >= 0)
+        {
+            return TypedResults.Problem(AgentProblemDetails.Invalid("A valid revision is required.", context));
+        }
+        RoleAccessWriteResult result = await store.DeleteUserAsync(AgentEndpointRequestMapper.RequireTenant(context),
+            userId, revision.Value, cancellationToken).ConfigureAwait(false);
+        return WriteResult(result, context);
+    }
+
+    private static bool ValidLogin([NotNullWhen(true)] string? login) =>
+        login is { Length: > 0 and <= 256 } && !login.Any(char.IsWhiteSpace) && !login.Any(char.IsControl);
+
+    private static async Task<IResult> MatchUsersAsync(
+        [FromQuery] string? login, [FromServices] IRoleAccessStore store,
+        HttpContext context, CancellationToken cancellationToken)
+    {
+        login = login?.Trim();
+        if (!ValidLogin(login)) return TypedResults.Problem(AgentProblemDetails.Invalid(InvalidLogin, context));
+        return TypedResults.Ok(await store.MatchUsersAsync(AgentEndpointRequestMapper.RequireTenant(context),
+            login, cancellationToken).ConfigureAwait(false));
+    }
+
     private static async Task<IResult> CreateInvitationAsync(
         CreateInvitation request, [FromServices] IRoleAccessStore store,
         HttpContext context, CancellationToken cancellationToken)
     {
         string? login = request.Login?.Trim();
-        if (string.IsNullOrWhiteSpace(login) || login.Length > 256 || login.Any(char.IsWhiteSpace)
-            || login.Any(char.IsControl))
-        {
-            return TypedResults.Problem(AgentProblemDetails.Invalid(
-                "Enter a login name or email address of up to 256 characters without spaces.", context));
-        }
+        if (!ValidLogin(login)) return TypedResults.Problem(AgentProblemDetails.Invalid(InvalidLogin, context));
         if (request.RoleId is not { } roleId)
         {
             return TypedResults.Problem(AgentProblemDetails.Invalid("Select the role to assign at first sign-in.", context));
@@ -164,6 +189,8 @@ internal static class RoleAccessEndpoints
             "The user or Agent was not found in this tenant.", context)),
         RoleAccessWriteResult.InvalidRole => TypedResults.Problem(AgentProblemDetails.Invalid(
             "Select a role belonging to this tenant.", context)),
+        RoleAccessWriteResult.LastAdministrator => TypedResults.Problem(statusCode: StatusCodes.Status409Conflict,
+            title: "LastAdministrator", detail: "每个租户至少保留一名管理员，请先为其他用户分配 Admin。"),
         _ => TypedResults.Problem(AgentProblemDetails.Conflict(
             "Role access changed concurrently. Refresh before saving again.", context))
     };

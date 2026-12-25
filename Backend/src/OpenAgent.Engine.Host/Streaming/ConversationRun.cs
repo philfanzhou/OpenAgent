@@ -48,6 +48,11 @@ internal sealed class ConversationRun
         _producer = producer;
         _finalized = finalized;
         _executionCancellation = CancellationTokenSource.CreateLinkedTokenSource(hostShutdown);
+        if (User.Claims.TryGetValue("oa.expires", out string? expiry) && long.TryParse(expiry, out long seconds))
+        {
+            TimeSpan left = DateTimeOffset.FromUnixTimeSeconds(seconds) - StartedAt;
+            _executionCancellation.CancelAfter(left > TimeSpan.Zero ? left : TimeSpan.Zero);
+        }
     }
 
     internal AgentRequest Request { get; }
@@ -265,6 +270,7 @@ internal sealed class ConversationRun
     private static AgentRequest CloneRequest(AgentRequest request) => new()
     {
         Query = request.Query,
+        ScopeId = request.ScopeId,
         AgentId = request.AgentId,
         LlmProfileId = request.LlmProfileId,
         RuntimeId = request.RuntimeId,
@@ -286,6 +292,8 @@ internal sealed class ConversationRun
         Email = user.Email,
         TenantId = user.TenantId,
         SsoIdentity = user.SsoIdentity,
+        IsApiKey = user.IsApiKey,
+        VerifiedBasicIdentity = user.VerifiedBasicIdentity,
         Groups = user.Groups.ToArray(),
         Roles = user.Roles.ToArray(),
         Claims = new Dictionary<string, string>(user.Claims, StringComparer.Ordinal),

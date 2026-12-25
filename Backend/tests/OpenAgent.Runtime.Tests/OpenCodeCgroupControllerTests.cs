@@ -26,14 +26,24 @@ public sealed class OpenCodeCgroupControllerTests
 
         public bool DirectoryExists(string path) => Directories.Contains(path);
         public bool TryCreateDirectory(string path) => Directories.Add(path);
+        public string[] GetDescendants(string path) => Directories
+            .Where(dir => dir.StartsWith(path + Path.DirectorySeparatorChar, StringComparison.Ordinal)).ToArray();
         public string? TryRead(string path) => Files.TryGetValue(path, out string? value) ? value : null;
         public bool TryWrite(string path, string content)
         {
             if (DeniedWrites.Contains(path)) return false;
             Files[path] = content;
+            if (Path.GetFileName(path) == "cgroup.kill" && content == "1")
+            {
+                string group = path[..path.LastIndexOf(Path.DirectorySeparatorChar)];
+                foreach (string dir in GetDescendants(group).Append(group))
+                    Files[Path.Combine(dir, "cgroup.procs")] = "";
+            }
             return true;
         }
-        public bool TryDeleteDirectory(string path) => Directories.Remove(path);
+        public bool TryDeleteDirectory(string path) =>
+            GetDescendants(path).Length == 0 && string.IsNullOrWhiteSpace(TryRead(Path.Combine(path, "cgroup.procs")))
+            && Directories.Remove(path);
     }
 
     private static OpenCodeOptions Options(double cpu = 2, int memoryMb = 256, string? root = null) => new()
@@ -80,6 +90,7 @@ public sealed class OpenCodeCgroupControllerTests
     {
         public bool DirectoryExists(string path) => inner.DirectoryExists(path);
         public bool TryCreateDirectory(string path) => false;
+        public string[] GetDescendants(string path) => inner.GetDescendants(path);
         public string? TryRead(string path) => inner.TryRead(path);
         public bool TryWrite(string path, string content) => inner.TryWrite(path, content);
         public bool TryDeleteDirectory(string path) => inner.TryDeleteDirectory(path);
@@ -109,7 +120,59 @@ public sealed class OpenCodeCgroupControllerTests
 
         controller!.Dispose();
 
+        Assert.Equal("1", fs.Files[Path.Combine(controller.Directory, "cgroup.kill")]);
         Assert.False(fs.DirectoryExists(controller.Directory));
+    }
+
+    [Fact]
+    public void TryWrite_RepeatedIOException_ReturnsFalse()
+    {
+        string missing = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"), "cgroup.kill");
+        Assert.False(new OpenCodeCgroupFs().TryWrite(missing, "1"));
+    }
+
+    [Theory]
+    [InlineData("frozen 0\npopulated 1\n", true)]
+    [InlineData("populated 0\nfrozen 0\n", false)]
+    [InlineData(null, true)]
+    public void Dispose_NestedGroups_ReapsOnlyTheOwnedSubtree(string? events, bool populated)
+    {
+        const string root = "/sys/fs/cgroup/engine";
+        FakeCgroupFs fs = new(root, 1000, 0);
+        var controller = OpenCodeCgroupController.TryCreate(Options(root: root), 1234, null, NullLogger.Instance, fs)!;
+        string group = controller.Directory;
+        string child = Path.Combine(group, "tools");
+        string leaf = Path.Combine(child, ".worker");
+        string sibling = group + "-other";
+        fs.Directories.UnionWith([child, leaf, sibling]);
+        fs.Files[Path.Combine(group, "cgroup.procs")] = "";
+        if (events != null) fs.Files[Path.Combine(group, "cgroup.events")] = events;
+        fs.Files[Path.Combine(leaf, "cgroup.procs")] = populated ? "5678\n" : "";
+        fs.Files[Path.Combine(sibling, "cgroup.procs")] = "9000\n";
+
+        controller.Dispose();
+
+        Assert.Equal(populated ? "1" : null, fs.TryRead(Path.Combine(group, "cgroup.kill")));
+        Assert.False(fs.DirectoryExists(leaf));
+        Assert.False(fs.DirectoryExists(child));
+        Assert.False(fs.DirectoryExists(group));
+        Assert.True(fs.DirectoryExists(root));
+        Assert.True(fs.DirectoryExists(sibling));
+        Assert.Equal("9000\n", fs.TryRead(Path.Combine(sibling, "cgroup.procs")));
+    }
+
+    [Fact]
+    public void Dispose_KillDenied_LeavesLiveGroupIntact()
+    {
+        const string root = "/sys/fs/cgroup/engine";
+        FakeCgroupFs fs = new(root, 1000, 0);
+        var controller = OpenCodeCgroupController.TryCreate(Options(root: root), 1234, null, NullLogger.Instance, fs)!;
+        fs.DeniedWrites.Add(Path.Combine(controller.Directory, "cgroup.kill"));
+
+        controller.Dispose();
+
+        Assert.True(fs.DirectoryExists(controller.Directory));
+        Assert.Equal("1234", fs.TryRead(Path.Combine(controller.Directory, "cgroup.procs")));
     }
 
     [Fact]
@@ -122,6 +185,7 @@ public sealed class OpenCodeCgroupControllerTests
         Assert.NotNull(controller);
 
         fs.Files[Path.Combine(controller!.Directory, "memory.events")] = "low 0\noom 1\noom_kill 1\n";
+        Assert.True(controller.OomKilled);
         controller.SweepOnce();
 
         Assert.True(controller.OomKilled);

@@ -1,5 +1,4 @@
 using Microsoft.Extensions.Options;
-using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Conversation;
 using OpenAgent.Contracts.Requests;
 using OpenAgent.Contracts.Security;
@@ -24,8 +23,6 @@ internal sealed class ConversationSessionStore
         _store = store;
         _options = options.Value;
     }
-
-    internal IConversationStore Store => _store;
 
     internal async Task<ConversationSession> OpenAsync(
         ConversationContext context,
@@ -52,18 +49,24 @@ internal sealed class ConversationSessionStore
             }
         }
 
-        EnsureOwnership(context, record);
+        EnsureOwnership(context, ConversationHeader.FromRecord(record));
 
+        return BuildSession(record);
+    }
+
+    internal static ConversationSession BuildSession(ConversationRecord record)
+    {
+        ContextSummary? latest = ResolveSummary(record);
         return new ConversationSession(
             record.Version,
             record.MessageCount + 1,
-            ResolveModelHistory(record),
-            ResolveSummary(record)?.CompressionId ?? string.Empty);
+            BuildModelHistory(record, latest),
+            latest?.CompressionId ?? string.Empty);
     }
 
-    internal static IReadOnlyList<ConversationMessage> ResolveModelHistory(ConversationRecord record)
+    private static IReadOnlyList<ConversationMessage> BuildModelHistory(
+        ConversationRecord record, ContextSummary? latest)
     {
-        ContextSummary? latest = ResolveSummary(record);
         if (latest == null)
         {
             return record.Messages.AsReadOnly();
@@ -131,7 +134,7 @@ internal sealed class ConversationSessionStore
         foreach (ContextSummary summary in summaries)
         {
             EnsureLockHeld(context, lockHandle);
-            ConversationRecord? record = await _store.GetRecordAsync(
+            ConversationHeader? record = await _store.GetHeaderAsync(
                 context.TenantId!, context.ConversationId!, cancellationToken).ConfigureAwait(false);
             EnsureOwnership(context, record);
             EnsureLockHeld(context, lockHandle);
@@ -155,7 +158,7 @@ internal sealed class ConversationSessionStore
             return null;
         }
         EnsureLockHeld(context, lockHandle);
-        ConversationRecord? record = await _store.GetRecordAsync(
+        ConversationHeader? record = await _store.GetHeaderAsync(
             context.TenantId!, context.ConversationId!, cancellationToken).ConfigureAwait(false);
         EnsureOwnership(context, record);
         bool consistent = true;
@@ -226,7 +229,7 @@ internal sealed class ConversationSessionStore
     /// 写入运行时生成的会话标题。与 SaveAsync 不同，它不推进乐观锁版本：
     /// 标题不是模型历史，递增 Version 会让本轮刚产出的历史检查点失效。
     /// </summary>
-    internal async Task UpdateTitleAsync(
+    internal async Task<bool> UpdateTitleAsync(
         ConversationContext context,
         IConversationLockHandle? lockHandle,
         string title,
@@ -234,10 +237,10 @@ internal sealed class ConversationSessionStore
     {
         if (!context.IsValid)
         {
-            return;
+            return false;
         }
         EnsureLockHeld(context, lockHandle);
-        await _store.UpdateTitleAsync(
+        return await _store.UpdateTitleAsync(
             context.TenantId!,
             context.ConversationId!,
             title,
@@ -254,7 +257,7 @@ internal sealed class ConversationSessionStore
         }
     }
 
-    private static void EnsureOwnership(ConversationContext context, ConversationRecord? record)
+    private static void EnsureOwnership(ConversationContext context, ConversationHeader? record)
     {
         if (record is null
             || record.IsDeletedByUser
@@ -274,34 +277,34 @@ internal sealed class ConversationSessionStore
         int sequence,
         string role,
         string content,
-        string? toolCallId = null,
-        string? toolName = null,
         ConversationMessageMetadata? metadata = null,
         IReadOnlyList<string>? fileIds = null,
-        TokenUsage? tokenUsage = null,
-        string? modelId = null,
-        string? traceId = null) => new()
+        string? modelId = null) => new()
     {
         MessageId = Guid.NewGuid().ToString("N"),
         Sequence = sequence,
         Role = role,
         Content = content,
-        ToolCallId = toolCallId,
-        ToolName = toolName,
         Timestamp = DateTimeOffset.UtcNow,
-        TraceId = traceId,
         Metadata = metadata,
         FileIds = fileIds ?? Array.Empty<string>(),
-        TokenUsage = tokenUsage,
         ModelId = modelId
     };
+
+    internal string? TruncateTitle(string? title)
+    {
+        if (string.IsNullOrEmpty(title)) return null;
+        int limit = Math.Clamp(_options.TitleTruncateLength, 1, 512);
+        if (title.Length <= limit) return title;
+        if (char.IsHighSurrogate(title[limit - 1])) limit--;
+        return limit == 0 ? null : title[..limit];
+    }
 
     private ConversationRecord CreateRecord(
         ConversationContext context,
         string resolvedAgentId,
         string input)
     {
-        int titleLength = _options.TitleTruncateLength;
         return new ConversationRecord
         {
             ConversationId = context.ConversationId!,
@@ -313,9 +316,7 @@ internal sealed class ConversationSessionStore
             Status = ConversationStatus.Running,
             Version = 1,
             MessageCount = 0,
-            Title = string.IsNullOrEmpty(input)
-                ? null
-                : input.Length <= titleLength ? input : input[..titleLength],
+            Title = TruncateTitle(input),
             Messages = []
         };
     }
@@ -326,7 +327,7 @@ internal sealed class ConversationSessionStore
         IReadOnlyList<ConversationMessage> messages,
         CancellationToken cancellationToken)
     {
-        ConversationRecord? current = await _store.GetRecordAsync(
+        ConversationHeader? current = await _store.GetHeaderAsync(
             context.TenantId!,
             context.ConversationId!,
             cancellationToken).ConfigureAwait(false);

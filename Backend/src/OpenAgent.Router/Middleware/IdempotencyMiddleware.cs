@@ -14,6 +14,12 @@ internal sealed class IdempotencyMiddleware(
     internal const string DailyTask = "X-OpenAgent-Daily-Task";
     private const int MaxIdempotencyKeyLength = 256;
 
+    // Service and delegated identities use oa.context. Their daily claims must still go
+    // through shared admission, but ordinary requests keep bypassing both caches.
+    internal static bool AppliesTo(HttpContext context) =>
+        context.Request.Path.StartsWithSegments("/api/v1/agent/chat")
+        && (!context.Items.ContainsKey("oa.context") || context.Request.Headers.ContainsKey(DailyTask));
+
     public async Task InvokeAsync(
         HttpContext context,
         IAgentUserContext userContext,
@@ -46,7 +52,7 @@ internal sealed class IdempotencyMiddleware(
             await WriteProblemAsync(
                 context,
                 StatusCodes.Status400BadRequest,
-                "The Idempotency-Key header exceeds 256 characters.").ConfigureAwait(false);
+                daily ? "The daily task name exceeds 256 characters." : "The Idempotency-Key header exceeds 256 characters.").ConfigureAwait(false);
             return;
         }
 
@@ -62,7 +68,7 @@ internal sealed class IdempotencyMiddleware(
             return;
         }
 
-        if (!snapshot.IsJson || snapshot.Digest.Length == 0)
+        if (snapshot.Digest.Length == 0)
         {
             if (daily) { await WriteProblemAsync(context, 400, "Daily tasks require JSON."); return; }
             await next(context).ConfigureAwait(false);

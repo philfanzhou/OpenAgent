@@ -3,7 +3,6 @@ using OpenAgent.Engine.Hosting;
 using OpenAgent.Router;
 using OpenAgent.Router.Security;
 using OpenAgent.Router.Middleware;
-using System.Security.Claims;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -22,37 +21,19 @@ builder.Services.AddAgentHost(builder.Configuration, options =>
     options.AdditionalTraceSources = ["YARP.ReverseProxy"];
 });
 
-builder.Services.AddHttpContextAccessor();
-builder.Services.AddHttpClient("ThirdPartyApiKeyEngine");
+builder.Services.AddHttpClient(EngineApiKeyIdentityResolver.ClientName);
+builder.Services.AddHttpClient("PlatformRoles", client => client.Timeout = TimeSpan.FromSeconds(5)).ConfigurePrimaryHttpMessageHandler(
+    () => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
+builder.Services.AddScoped<EngineRoleReader>();
 builder.Services.AddScoped<IThirdPartyApiKeyIdentityResolver, EngineApiKeyIdentityResolver>();
 builder.Services.AddAuthorization();
 
-// IAgentUserContext is populated by JwtUserContextMiddleware (registered below in the pipeline).
-// The DI factory retrieves the context that the middleware stored in HttpContext.Items.
 builder.Services.AddScoped<IAgentUserContext>(sp =>
-{
-    var httpContext = sp.GetRequiredService<IHttpContextAccessor>().HttpContext;
-    if (httpContext?.Items.TryGetValue("AgentUserContext", out var ctx) == true && ctx is IAgentUserContext userContext)
-    {
-        return userContext;
-    }
-
-    // Fallback for requests that bypass the middleware (e.g., health checks)
-    return new AgentUserContext
-    {
-        UserId = "anonymous",
-        TenantId = null,
-        Groups = new List<string>(),
-        Roles = new List<string>(),
-        Claims = new Dictionary<string, string>(),
-        Audience = new List<string> { "router" },
-        IsAuthenticated = false
-    };
-});
+    sp.GetRequiredService<IHttpContextAccessor>().HttpContext?.Features.Get<IAgentUserContext>()
+    ?? throw new InvalidOperationException("Router user middleware has not run."));
 
 builder.Services.AddRouterRuntime(builder.Configuration);
-builder.Services.AddSingleton<IAgentVisibilityService, AgentVisibilityService>();
-builder.Services.AddSingleton<IAgentAccessControl, AgentAccessControl>();
+builder.Services.AddSingleton<IAgentAccessControl, AgentVisibilityService>();
 builder.Services.AddAgentErrorHandling();
 
 builder.Services.AddHttpForwarder();
@@ -65,12 +46,12 @@ builder.Services.AddHealthChecks()
 var app = builder.Build();
 
 app.UseAgentHost(builder.Configuration);
-app.UseAgentErrorHandling();
+app.UseMiddleware<OpenAgent.Engine.Hosting.Security.AgentAccessMiddleware>();
 app.UseMiddleware<JwtUserContextMiddleware>();
 app.UseWhen(RateLimitingMiddleware.AppliesTo,
     branch => branch.UseMiddleware<RateLimitingMiddleware>());
 app.UseWhen(
-    context => context.Request.Path.StartsWithSegments("/api/v1/agent/chat"),
+    IdempotencyMiddleware.AppliesTo,
     branch =>
     {
         branch.UseMiddleware<IdempotencyMiddleware>();

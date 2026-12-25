@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "OpenAgent dev 部署向导：生成共享、Engine、Router、Nginx 配置；分项填写数据库和 Redis，支持本机连通性探测",
+  "description": "OpenAgent dev 部署向导：生成共享、Engine、Router、Chat、Nginx 配置；分项填写数据库和 Redis，支持本机连通性探测",
   "engines": {
     "node": ">=20"
   },

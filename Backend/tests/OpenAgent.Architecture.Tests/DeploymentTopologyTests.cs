@@ -50,6 +50,7 @@ public class DeploymentTopologyTests
     [InlineData("openagent")]
     [InlineData("openagent/engine")]
     [InlineData("openagent/router")]
+    [InlineData("openagent/chat")]
     [InlineData("nginx")]
     public void ServiceEnvExamples_UseLiteralValues(string directory)
     {

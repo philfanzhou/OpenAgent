@@ -14,7 +14,6 @@ internal sealed class UserProfileCapabilitySource : ICapabilitySource
         + "This function takes no arguments and cannot query another user.";
     private const string ParametersJsonSchema =
         """{"type":"object","properties":{},"additionalProperties":false}""";
-    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     public Task<IReadOnlyList<CapabilityDefinition>> DiscoverAsync(
         string agentId,
@@ -38,35 +37,13 @@ internal sealed class UserProfileCapabilitySource : ICapabilitySource
         return Task.FromResult(definitions);
     }
 
-    private static string SerializeProfile(IAgentUserContext user)
+    private static string SerializeProfile(IAgentUserContext user) => JsonSerializer.Serialize(new
     {
-        UserProfile profile = new()
-        {
-            Username = ReadClaim(
-                user.Claims,
-                "preferred_username",
-                "username",
-                "name",
-                ClaimTypes.Name),
-            Email = ReadClaim(user.Claims, "email", ClaimTypes.Email),
-            TenantId = user.TenantId
-        };
-        return JsonSerializer.Serialize(profile, JsonOptions);
-    }
+        username = ReadClaim(user.Claims, "preferred_username", "username", "name", ClaimTypes.Name),
+        email = ReadClaim(user.Claims, "email", ClaimTypes.Email),
+        tenantId = user.TenantId
+    });
 
-    private static string? ReadClaim(
-        IReadOnlyDictionary<string, string> claims,
-        params string[] claimTypes)
-    {
-        foreach (string claimType in claimTypes)
-        {
-            if (claims.TryGetValue(claimType, out string? value)
-                && !string.IsNullOrWhiteSpace(value))
-            {
-                return value;
-            }
-        }
-
-        return null;
-    }
+    private static string? ReadClaim(IReadOnlyDictionary<string, string> claims, params string[] keys) =>
+        keys.Select(key => claims.GetValueOrDefault(key)).FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
 }

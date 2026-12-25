@@ -132,8 +132,8 @@ Redis 行为细节见 [Redis 集成](../overview/DataOwnership.md#redis-键与�
 
 | 变量 | 默认 | 作用 / 缺失影响 |
 |---|---|---|
-| `OPENAGENT_INITIAL_ADMIN_USERNAME` | Engine 专用，默认留空 | 可指定初始管理员登录名，非空即关闭首登自动授权。详见[管理员初始化](../modules/security.md#sso-用户角色与-agent-可见性) |
-| `Authorization__Mode` | 代码 `AllowAll`；Engine.Host 生产 json `Claims`、Development json `AllowAll` | `Claims`：拒绝未认证、`Admin` 角色全通、按 scope/permissions 匹配；`AllowAll`：全放行。见 [权限文档](../modules/security.md) |
+| `OPENAGENT_INITIAL_ADMIN_USERNAME` | Engine 专用，默认留空 | 可指定初始管理员登录名，非空即关闭首登自动授权。详见[管理员初始化](../modules/security.md#平台用户角色与-agent-可见性) |
+| `Authorization__Mode` | 已移除 | Engine 统一执行平台授权。旧值 `Claims`、`Platform` 和 `AllowAll` 均不再切换策略，可以删除该环境变量。见 [权限文档](../modules/security.md) |
 
 已认证用户访问 `/api/v1/agent`、`/api/v1/admin` 必须携带 `tenant_id`（或 `tid`）claim，缺失即 403；与 `X-Tenant-Id` 头冲突也 403。
 
@@ -179,13 +179,15 @@ Redis 行为细节见 [Redis 集成](../overview/DataOwnership.md#redis-键与�
 | `RuntimeAdmission__MaxQueuedTurns` | `16`（0..4096） | 整个进程的等待队列上限，超出立即返回 429；0 表示不排队 |
 | `RuntimeAdmission__MaxConcurrentPerTenant` | `8`（1..进程上限） | 单个租户同时执行的轮次上限；多租户部署可调低以保证公平 |
 | `RuntimeAdmission__MaxQueuedPerTenant` | `16`（0..进程队列上限） | 单个租户的等待队列上限 |
+| `RuntimeAdmission__MaxConcurrentPerUser` | `2`（≥1） | 同租户内单账号同时执行的轮次上限 |
+| `RuntimeAdmission__MaxQueuedPerUser` | `4`（≥0） | 同租户内单账号等待上限，0 表示不排队 |
 | `RuntimeAdmission__QueueTimeoutSeconds` | `120`（1..3600） | 排队最长等待时间，超时按错误收尾 |
 | `RuntimeAdmission__ExecutionTimeoutSeconds` | `1800`（1..86400） | 从获准执行到持久化结束的时限，与所选 Runtime 的时限取较小值 |
 | `RuntimeAdmission__RetryAfterSeconds` | `1`（1..3600） | 429 与排队超时提示的重试间隔（秒）；不自动重试 |
 | `RuntimeAdmission__MemoryPressureHeadroomPercent` | `10`（1..50） | #349 整机内存压力阈值（可用余量百分比）：低于时新轮次排队等待（不 429、不终止在跑），压力解除自动放行；优先采样引擎 cgroup，兜底 /proc/meminfo |
 | `RuntimeAdmission__MemoryPressureSamplingSeconds` | `2`（1..60） | #349 内存压力采样的缓存秒数 |
 
-两级上限需成组调整：租户限额不能高于进程限额，否则启动校验失败。
+租户限额高于进程限额会导致启动校验失败。账号限额与前两级共同生效，各 Engine 进程独立计数。
 
 
 ### 5.7 文件资产 / 对象存储（Engine）
@@ -223,10 +225,9 @@ Redis 行为细节见 [Redis 集成](../overview/DataOwnership.md#redis-键与�
 
 | 变量 | 默认 | 作用 |
 |---|---|---|
-| `Llm__NetworkTimeoutSeconds` | `900`（0=不限） | 模型 SDK 网络超时（适配推理模型长停顿） |
-| `ConversationStore__DefaultModelContextTokens` / `__TitleTruncateLength` / `__EnableAutoCompaction` | `1000` / `50` / `false` | 上下文窗口回退值、标题截取、自动压缩 |
+| `ConversationStore__TitleTruncateLength` | `50` | 从首轮用户消息截取初始标题的最大字符数 |
 | `AgentExecution__ToolCallTimeoutSeconds` | `300` | 工具调用超时 |
-| `AgentExecution__ReadToolResultCharBudget` / `__ExecutionToolResultCharBudget` / `__DefaultToolResultCharBudget` | `80000` / `40000` / `60000` | 工具结果字符预算 |
+| `AgentExecution__ReadToolResultCharBudget` / `__DefaultToolResultCharBudget` | `80000` / `60000` | 工具结果字符预算 |
 
 模型 Endpoint / ApiKey 本身存数据库（`LlmConfig`），**不是环境变量**；录入界面见管理端点。
 
@@ -256,20 +257,21 @@ Redis 行为细节见 [Redis 集成](../overview/DataOwnership.md#redis-键与�
 
 | 变量 | 默认 | 作用 |
 |---|---|---|
-| `OPENAGENT_ALLOW_INSECURE_TLS` | `false` | 部署逃生门：跳过 LLM、S3、MCP、RAG、OIDC 回调等出站请求的 TLS 证书校验。仅自签证书受控场景使用，生产优先安装内部 CA |
+| `OPENAGENT_ALLOW_INSECURE_TLS` | `false` | 正式与预览 Compose 共用此开关。设为 `true` 会跳过 Engine、Router 和 Chat 服务端的出站证书校验，涉及 LLM、S3、MCP、RAG 及 Chat 访问的 OIDC、Router 和上下文服务。浏览器仍校验证书。仅限受控环境临时使用，生产请安装内部 CA |
 | `Secrets__{tenantId}__{name}` | 无 | 租户密钥的配置引用形式（`Backend/src/OpenAgent.Engine/Config/ConfigurationSecretResolver.cs`） |
 
 ## 6. Compose 部署配置
 
-应用的共享 `.env` 位于 `deploy/openagent/`；Engine / Router 专用配置在其子目录，Nginx 配置在 `deploy/nginx/`。
+应用的共享 `.env` 位于 `deploy/openagent/`；Engine / Router / Chat 专用配置在各自的子目录，Nginx 配置在 `deploy/nginx/`。
 不再使用顶层 `.env` 或数据库/S3的 `OPENAGENT_*` 别名，各文件直接填写原生变量。
 项目/网络/镜像名称固定，可选项均注释；加载过程见 [部署指南](deployment.md)。
 
 | 位置 | 主要配置 |
 |---|---|
-| `deploy/openagent/.env` | Production、Redis、Chat 公开来源和客户端、JWT/Keycloak、Issuer/discovery、Audience；可选 Basic、API Key、CORS、OTLP 与服务版本 |
+| `deploy/openagent/.env` | Production、Redis、客户端 ID、JWT/Keycloak、Issuer/discovery、Audience、Chat 公开地址与可选登录配置、Basic、API Key、CORS、OTLP 与服务版本 |
 | `deploy/openagent/engine/.env` | 完整数据库连接串、迁移开关、S3 地址与凭据、文件资产、心跳；可选 bucket/region、分享基地址、Node TLS |
 | `deploy/openagent/router/.env` | Engine 内部地址、意图识别超时；可选 Intern-Decision 密钥 |
+| `deploy/openagent/chat/.env` | 可选。Chat 的私有配置和同名覆盖项 |
 | `deploy/nginx/.env` | server name、入口端口、请求体上限、证书目录、维护模式目录 |
 
 只有 Nginx 文件由脚本做证书预检时 source；应用文件仅由 Compose 解析，连接串的分号不经过 shell 执行。
@@ -280,22 +282,13 @@ Redis 行为细节见 [Redis 集成](../overview/DataOwnership.md#redis-键与�
 
 ## 7. 前端连接
 
-正式部署只编辑 `deploy/openagent/.env`。Chat 使用 8080 端口，Nginx 宿主机端口仍由 `deploy/nginx/.env` 中的 `OPENAGENT_CHAT_PORT` 指定。Compose 只向 Chat 传入所需变量，不传后端密码或连接字符串。浏览器通过 `GET /auth/session` 获取登录方式。
+Chat 使用 8080 端口，Nginx 宿主机端口仍由 `deploy/nginx/.env` 中的 `OPENAGENT_CHAT_PORT` 指定。Compose 只向 Chat 传入所需变量，不传后端密码或连接字符串。浏览器通过 `GET /auth/session` 获取登录方式。
 
-### Chat 环境变量迁移清单
+### Chat 环境变量及优先级
 
-从 OpenAgent.Chat #89 和 OpenAgent #428 升级时，原 Chat 文件中默认启用的 6 项配置缩减为共享文件中 2 项（JwtBearer）或 1 项（Basic）。按需覆盖 Router 地址、Scopes 和机密客户端密钥。先准备配套镜像，再同步更新配置并重建容器。
-
-| 原 Chat 配置 | 正式部署配置 |
-|---|---|
-| `PORT` | 移除，容器固定监听 8080 |
-| `PUBLIC_ORIGIN` | `OPENAGENT_CHAT_PUBLIC_ORIGIN`，必填，与浏览器来源一致 |
-| `ROUTER_URL` | `OPENAGENT_CHAT_ROUTER_URL`，默认 `http://router:5001`，可指定网关前缀 |
-| `DEV_BASIC` | 复用后端 `Authentication__Mode`，支持 Basic 和 JwtBearer |
-| `OIDC_ISSUER` | 复用后端 `Authentication__Authority` |
-| `OIDC_CLIENT_ID` | `OPENAGENT_CHAT_OIDC_CLIENT_ID`，仅 JwtBearer 必填 |
-| `OIDC_CLIENT_SECRET` | `OPENAGENT_CHAT_OIDC_CLIENT_SECRET`，仅机密客户端填写 |
-| `OIDC_SCOPES` | `OPENAGENT_CHAT_OIDC_SCOPES`，Compose 默认 `openid profile email organization` |
+1. 在共享 `deploy/openagent/.env` 中设置 `Authentication__Mode`。JwtBearer 模式复用 `Authentication__Authority`，将旧 Chat 客户端 ID 迁到 `Authentication__ClientId`。
+2. 共享文件中的 `OPENAGENT_CHAT_PUBLIC_ORIGIN` 与浏览器的 HTTPS 来源一致，包含非默认端口。主 Compose 通过 [chat.keys](../../deploy/openagent/chat.keys) 读取此项及可选的 OIDC 客户端密钥、作用域、退出提示、响应签发方校验、登录容量和上下文服务地址。若 `chat/.env` 也配置了其中某项，以专用文件为准。建议将 `OPENAGENT_CHAT_OIDC_CLIENT_SECRET` 放在专用文件中。即使写在共享文件中，Compose 也会在 Engine 和 Router 中清空该值。
+3. 认证模式、公开 Issuer、客户端 ID、出站 TLS 开关和 `OPENAGENT_CHAT_OIDC_AUTO_LOGIN` 由共享配置直接传入，优先于专用文件。主 Compose 固定连接 `http://router:5001`，默认启用一次静默登录。预览从 `.env.preview` 读取同一组配置，公开地址按分配的端口生成，不加载主实例的 `chat/.env`。
 
 独立开发保留 Chat 仓库的 `.env.local`。独立运行时使用 `OPENAGENT_CHAT_AUTH_MODE` 和 `OPENAGENT_CHAT_OIDC_ISSUER`，本地证书使用 `OPENAGENT_CHAT_TLS_CERT` 与 `OPENAGENT_CHAT_TLS_KEY`。
 
@@ -319,3 +312,7 @@ Redis 行为细节见 [Redis 集成](../overview/DataOwnership.md#redis-键与�
 - [Keycloak 本地认证集成](../integrations/keycloak.md)：Realm 导入、用户与租户创建、验证命令
 - [认证模块文档](../modules/security.md)：认证方案行为矩阵与源码索引
 - [文件资产](../integrations/file-assets.md)、[OpenCode 运行时](../integrations/opencode-runtime.md)、[可观测性](../overview/Observability.md)
+
+## 委托访问
+
+[实例配置和灰度步骤](../integrations/delegated-access.md)说明 AgentAccess 的可选键。环境变量使用双下划线，例如 `AgentAccess__Delegates__0__Actor`。未启用的实例无需配置任何业务地址。

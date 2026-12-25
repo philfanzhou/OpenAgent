@@ -1,57 +1,66 @@
 # 部署指南
 
-本指南基于 `dev`：Engine（.NET 10 + OpenCode ACP）、Router、Chat；没有独立 Runner。
-基础设施配置与 Realm 保持不变。以下命令在 Linux、macOS 或 WSL 的仓库根目录执行，要求 Docker Compose >= 2.20。
+应用栈由 Engine（.NET 10 + OpenCode ACP）、Router 和服务端 Chat 组成。
+基础设施配置与 Realm 保持不变。以下命令在 Linux、macOS 或 WSL 的仓库根目录执行。[可选环境文件](https://docs.docker.com/compose/how-tos/environment-variables/set-environment-variables/#additional-information)要求 Docker Compose >= 2.24。
 
 ## 配置与启动
 
-```bash
-scripts/deploy.sh init
-# 填写 deploy/openagent/ 的共享/专用 .env，以及 deploy/nginx/.env。
-scripts/build-images.sh
-scripts/deploy.sh check
-scripts/deploy.sh
-```
+### 直接使用 Docker Compose
 
-`init` 只将缺失的 `.env.example` 复制为 `.env`（0600），不覆盖已有文件。
-数据库连接串、S3 API 地址和凭据直接填入 Engine 文件；入口主机和端口直接填入 Nginx 文件。
-可选项全部注释并说明用途。默认保留当前 dev Compose 的 Production + JwtBearer / Keycloak 选择；
-共享文件中的公开 Issuer 和 Audience 必须匹配现有 IdP。只有内部发现地址不同时才填写 MetadataAddress。
-Compose 从共享文件读取 `Authentication__Mode` 并将其作为 `OPENAGENT_CHAT_AUTH_MODE` 注入 Chat。Basic 展示密码表单，JwtBearer 使用 OIDC。切换模式后重建三个服务。Basic 密码只配置在后端共享文件中。
+先准备基础设施、证书及下表中的环境文件。首次部署将各目录的 `.env.example` 复制为同目录的 `.env`，限制为仅当前用户可读写。`chat/.env` 可省略。保留已有环境文件。
 
-先准备已有基础设施和有效证书，再运行部署。脚本只使用本地镜像，不自动 build / pull。
-默认先部署 Nginx 并由其创建网络，再启动业务并等待健康检查，也可分开执行：
+- 在 `deploy/openagent/.env` 统一填写 Redis 和认证配置。Engine、Router 和 Chat 共用认证模式、公开 Issuer、客户端 ID 和[出站 TLS 证书校验开关](environment-variables.md#512-其他)。仅在容器需要独立发现地址时填写 `Authentication__MetadataAddress`。
+- 在 `engine/.env` 填写数据库及对象存储凭据，在共享 `.env` 填写浏览器使用的 HTTPS 源。详见[服务端 Chat](#服务端-chat)。
+- 在 `deploy/nginx/.env` 核对主机、端口和证书目录。首次部署先启动 Nginx，让它创建 `openagent` 网络。
 
 ```bash
-scripts/deploy.sh nginx  # 不要求数据库/S3凭据或业务镜像，可先启动入口
-scripts/deploy.sh app    # 业务就绪后加入 Nginx 网络
+docker compose -f deploy/nginx/docker-compose.yml up -d --wait
 ```
 
-`check` 校验环境文件格式/路径、证书存在、Compose 结构及网络归属，不启动服务。
-它不验证数据库、S3 或 IdP 的真实连接与凭据；这些由服务启动和健康检查验证。
-Nginx 失败时不启动业务；业务失败时保留入口。脚本不会操作 infrastructure。
-维护页与维护开关尚未实现，本次提供独立入口生命周期。
+### 更新正式版
+
+OpenAgent 和 OpenAgent.Chat 分别发布正式版。确认三个 GHCR 镜像均有兼容的 `latest` 标签后，在仓库或部署包根目录运行以下命令。首次启动应用和后续升级使用同一条命令。
+
+```bash
+docker compose -f deploy/openagent/docker-compose.yml up -d --pull always --wait
+```
+
+这条命令拉取 Engine、Router 和 Chat 的正式镜像并更新业务容器，保留已有环境文件、网络、数据卷和独立 Nginx。发布标签本身不会重启服务器上的容器。升级前核对版本兼容性并备份数据库，默认启动时执行迁移。若版本要求修改配置或入口，先按对应发布说明处理。预览版不会更新 `latest`。
+
+### 离线部署或指定配套版本
+
+在线与离线使用相同的镜像名。部署脚本用 `--pull never` 只启动本地已有的镜像。若尚未发布正式版，先将指定版本的镜像在本地标记为主 Compose 中的完整 GHCR 名称和 `latest` 标签。需要从源码构建时见[镜像构建与 OpenCode](#镜像构建与-opencode)。
+
+```bash
+scripts/deploy.sh init   # 只补齐缺失的 .env，权限 0600
+scripts/deploy.sh check  # 检查结构、证书和网络归属
+scripts/deploy.sh all    # 先入口后应用，也可分别执行 nginx 或 app
+```
+
+`check` 不启动服务，数据库、S3 和 IdP 的连接与凭据还需通过实际读写和登录验证。业务升级期间可启用下文的前端维护页。在线更新时使用上面的 Compose 命令重新拉取正式镜像。
 
 ## 固定名称与环境文件
 
 项目固定为 `openagent-nginx` / `openagent-app`；Nginx 管理 `openagent` 网络，应用以 external 方式加入。
-Engine/Router 另加入既有 `openagent-infrastructure` 网络。项目、网络和镜像名称不接受环境变量覆盖。
-镜像固定为 `openagent-engine:latest`、`openagent-router:latest`、`openagent-chat:latest` 和 `nginx:latest`。
+Engine/Router 另加入既有 `openagent-infrastructure` 网络。项目和网络名称固定。
+业务镜像使用 `ghcr.io/philfanzhou/` 下的 `openagent-engine:latest`、`openagent-router:latest` 和 `openagent.chat:latest`。
+Nginx 的 [Compose](../../deploy/nginx/docker-compose.yml) 固定使用 `nginx:latest`，该标签对应的镜像会随上游发布变化。更新前记录现用镜像摘要，联网时执行
+`docker compose -f deploy/nginx/docker-compose.yml pull nginx`。离线部署前，用 `docker image inspect nginx:latest` 确认目标主机已有该镜像。
 
 | 示例文件（以 deploy/ 为根） | 对应 .env 的用途 |
 |---|---|
-| [openagent/.env.example](../../deploy/openagent/.env.example) | Engine / Router 共用环境、Redis、认证、遥测 |
+| [openagent/.env.example](../../deploy/openagent/.env.example) | 共用环境、Redis、认证、遥测、Chat 公开地址与登录配置 |
 | [openagent/engine/.env.example](../../deploy/openagent/engine/.env.example) | 数据库、对象存储、心跳、Node/OpenCode TLS |
 | [openagent/router/.env.example](../../deploy/openagent/router/.env.example) | Engine 地址、意图识别超时和 Intern-Decision 密钥 |
+| [openagent/chat/.env.example](../../deploy/openagent/chat/.env.example) | 可选的 Chat 私有配置，覆盖 [chat.keys](../../deploy/openagent/chat.keys) 中列出的同名项 |
 | [nginx/.env.example](../../deploy/nginx/.env.example) | 入口主机、端口、模板变量、证书目录与维护模式目录 |
 
-文件位置固定；Engine/Router 先读共享文件，再读专用文件，同名项以后者为准。
-应用的三个文件直接填写 .NET 原生 `__` 配置，由 Compose `env_file` 加载；不再有顶层 `deploy/.env` 或 S3/数据库别名转译。
-应用 Compose 显式使用 `deploy/openagent/.env` 作为 CLI 环境文件，避免隐式读取工作目录中的其他 `.env`。
-Nginx 的 `.env` 同时供其 Compose `--env-file`（端口、挂载）与容器 `env_file`（模板）使用，部署脚本仅读它做证书预检。
+Engine 和 Router 先加载共享 `.env`，再加载各自的专用文件，Compose 会清空这两个容器的 Chat 客户端密钥。Chat 只从共享文件读取指定配置，详见[环境变量指南](environment-variables.md#7-前端连接)。
+直接运行 Compose 时，避免在工作目录或 Shell 中设置同名变量。若根目录另有 `.env`，可进入 `deploy/openagent` 运行 `docker compose up -d --pull always --wait`。
+Nginx 的 `.env` 同时供 Compose 配置端口、挂载和容器模板使用。
 端口变量只控制宿主机发布端口；Nginx 容器内固定监听 Chat `8081`、Router `8082`、Engine `8083`，修改外部端口无需改模板。
 原生服务值可包含连接串分号；含 `$`、`#` 的值用单引号包裹，不要用 shell source 应用文件。
-修改运行配置后重新部署即可生效。共享认证与遥测字段仅注入 Engine/Router，数据库与 S3 密钥只注入 Engine。
+修改运行配置后重新部署即可生效。数据库与 S3 密钥只注入 Engine。请勿在 Engine 或 Router 专用文件中覆盖共享的认证配置。
 
 ### 监听地址与容器地址
 
@@ -68,18 +77,28 @@ Nginx Compose 仅直接引用入口文件中的字段；默认值集中在其 .e
 ## 镜像构建与 OpenCode
 
 ```bash
-scripts/build-images.sh               # 构建 Engine、Router，并拉取 Chat 最新正式版并更新本地 latest
+scripts/build-images.sh               # 构建 Engine、Router，复用本地 Chat 镜像，缺失时拉取
 scripts/build-images.sh ./dist/images # 额外导出一个 openagent-images.tar
 ```
 
 Engine 的 OpenCode 版本从 `Backend/opencode.version` 读取并经 `OPENCODE_VERSION` 构建参数传入，
 保留平台版本 label。升级版本先修改锁文件，并运行 Engine Dockerfile 的 `runtime-tests` 真实进程门禁。
 从 1.x 升到 2.x 前，在停写后备份 `OpenCode:SessionStateRoot`。使用同一状态卷的 Engine 应统一 OpenCode 大版本。2.x 可迁移旧版原生数据库，回退时使用升级前备份的原生状态。运行时检测到检查点由更高的大版本写入、平台检查点已推进或原生恢复被拒绝时，会回放平台历史重建会话。
-在 `deploy/openagent/.env` 配置 `OPENAGENT_CHAT_PUBLIC_ORIGIN`，JwtBearer 模式另填 `OPENAGENT_CHAT_OIDC_CLIENT_ID`。Compose 复用后端的模式和公开 Issuer。默认上游是 `http://router:5001`，自定义时填写 `OPENAGENT_CHAT_ROUTER_URL`。Nginx 通过 `chat:8080` 代理工作台、登录和 API。正式 Compose 仅使用本地镜像。导入 RC 后按[指定版本部署](releases.md#部署指定版本)切换标签，跳过构建步骤。详见[变量迁移清单](environment-variables.md#chat-环境变量迁移清单)。
 
-本地并行预览使用 `deploy/openagent/.env.preview`，按共享文件的键名配置认证，公开来源由脚本按端口生成。JwtBearer 要求浏览器与容器均可访问 HTTPS Issuer，回调为 `http://localhost:<预览端口>/auth/callback`。可设置 `OPENAGENT_CHAT_REF` 使用本机构建的配套镜像。
-Windows 在 WSL 中执行同一套 Bash 脚本，不再维护重复 PowerShell 实现或跨宿主 Docker 模式分支。
-发布仓库中的镜像须先拉取/导入并 retag 为上述固定本地名称；入口镜像也需提前准备。版本规则与发版步骤见[版本与发布](releases.md)。
+### 服务端 Chat
+
+主 Compose 直接启动 [OpenAgent.Chat](https://github.com/philfanzhou/OpenAgent.Chat)。在线部署、离线构建和预览统一使用 `ghcr.io/philfanzhou/openagent.chat:latest`（Linux amd64），ARM 主机需要 amd64 模拟支持。Nginx 固定转发至 `chat:8080`，Chat 通过 `http://router:5001` 访问 Router。浏览器只访问 Chat，凭据由服务端会话持有。
+
+1. 在 `deploy/openagent/.env` 填写 `OPENAGENT_CHAT_PUBLIC_ORIGIN`，例如 `https://chat.example.com:8081`。包含对外非默认端口，不含路径。修改入口后同步更新此值。旧版 `chat/.env` 的同名项优先，改用共享配置时请删除该项。
+2. Basic 模式无需 OIDC 配置。JwtBearer 模式下，浏览器和 Chat 容器均需能访问并信任共享配置中的公开 Issuer。在共享文件的 `Authentication__ClientId` 填写已注册的客户端 ID，按公开源登记登录回调 `/auth/callback` 和退出回调 `/`。以上例为准，SSO 客户端的退出回调地址（`post_logout_redirect_uri`）应填写 `https://chat.example.com:8081/`，保留非默认端口和末尾斜杠。
+3. 从旧版本升级时，将旧 `OPENAGENT_CHAT_OIDC_CLIENT_ID` 的值迁到共享 `Authentication__ClientId`，确认三个服务使用同一客户端 ID。同步更新 Nginx 与应用，入口须指向 `chat:8080`。验证 Chat 的 `/health/live` 和实际登录。回滚需恢复配套的旧部署包和镜像。
+
+Chat 会话存于单个进程，重启后需要重新建立会话。
+
+主 Compose 和预览默认开启 OIDC 静默登录，在共享环境文件中设置 `OPENAGENT_CHAT_OIDC_AUTO_LOGIN=false` 可关闭。旧 `chat/.env` 中的自动登录开关仍不生效。首次打开且没有 Chat 会话时，浏览器向企业 SSO 发起一次 `prompt=none` 请求。企业会话有效且无需交互时直接进入工作台。若需要输入密码、验证码或授权，返回 Chat 登录页，用户点击企业登录后再跳转。主动退出后暂停自动登录。Basic 模式不受影响。
+
+本地并行预览使用 `deploy/openagent/.env.preview`，沿用相同的认证键名，公开来源按端口生成。详见[本地预览](local-preview.md#并行预览实例)。
+版本规则与发版步骤见[版本与发布](releases.md)。
 
 ### 启用 OpenCode 文件交换
 
@@ -140,9 +159,42 @@ Nginx 的 Engine 公共端口将 `/api/v1/agent/chat` 及其子路径交给 Rout
 用 `docker compose --env-file <collector-env> -f audit-collector.compose.yml up -d` 启动后，在 Engine 和 Router 共同环境文件配置 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://audit-collector:4318` 和 `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`。原网关授权头只放在 Collector 的环境配置。若旧配置通过 `OTEL_EXPORTER_OTLP_ENDPOINT` 或 `OpenTelemetry__OtlpEndpoint` 指向审计网关，移除该共享设置，并为其他信号单独指定各自的端点。切换后逐项核对审计会话、工具记录与 Auto 路由。
 
 抓取应用 `openagent_trace_export_failures_total` 和 Collector 内网 `8888` 的队列容量、占用和发送失败指标。队列上限为 10000 个请求。演练时在网关离线期间生成带工具调用的轮次，重启 Collector，再恢复网关并核对积压记录。回退时将应用 traces 专用端点和授权头恢复到原网关，保留 Collector 队列目录，待核对积压状态后再停用 Collector。
-MinIO 镜像源按原基础设施 Compose 中的说明配置；应用启动会执行待应用的 EF 迁移。
-MinIO 启用 TLS 后健康检查与 `minio-init` 建桶仍然可用，TLS 回退不校验证书；容器日志已限制大小。
-健康检查命令必须自带超时且总耗时要短于 Docker 的 `timeout`：被超时强杀的 exec 在部分 Docker 版本下会残留 `/run/containerd` 下的文件并耗尽 `/run` 的 inode，表现为全机健康检查失败、容器无法重建（上游 [moby/moby#48908](https://github.com/moby/moby/issues/48908) 未修复）。出现该症状时先用 `df -i /run` 和 `/run/containerd` 下的文件数确认。
+
+### MinIO 探针超时与 /run 的 inode 占用
+
+旧探针 `mc ready local` 在存储未就绪或协议不匹配时可能一直等待。部分 Docker 版本强制终止探针后会残留 `.pid` 文件，长期累积可耗尽 `/run` 的 inode，影响同机其他容器。见 [moby/moby#48908](https://github.com/moby/moby/issues/48908)。容器日志轮转只限制日志大小。
+
+在 Docker 所在的 Linux 主机上执行以下只读检查。若修改了项目名，先用 `docker ps --filter label=com.docker.compose.service=minio` 确认容器名。检查结果可能包含内部地址，对外分享前请脱敏。
+
+```bash
+name=openagent-infrastructure-minio-1
+df -i /run
+df -h /run
+docker inspect -f '{{json .Config.Healthcheck}}' "$name"
+docker inspect -f '{{json .State.Health}}' "$name"
+if id=$(docker inspect -f '{{.Id}}' "$name"); then
+  dir="/run/containerd/io.containerd.runtime.v2.task/moby/$id"
+  if sudo test -d "$dir"; then
+    sudo df -i "$dir"
+    sudo find "$dir" -maxdepth 1 -type f -name '*.pid' -printf . | wc -c
+  else
+    echo "未找到默认运行目录，请核对本机 containerd 的 state 路径"
+  fi
+fi
+```
+
+间隔一分钟复查。若 `IUse%` 接近 100%、该容器的 PID 文件持续增加，且探针日志反复出现 `Health check exceeded timeout`，符合这一故障特征。单次检查留有少量 PID 文件或收到 503 不能确认泄漏。若文件数稳定，请核实其他容器和实际占满的挂载点。不要手工清空运行中的 `/run/containerd` 目录。若 inode 已耗尽，先由主机运维恢复余量。
+
+当前 MinIO 探针依次请求环回 HTTPS 和 HTTP，各自最多 1 秒，Docker 超时为 5 秒。只有请求完整结束且返回 200 才允许 `minio-init` 建桶。保留 TLS 兼容与日志轮转。Engine 和 Router 的 curl 探针在 2 秒后自行退出，Docker 超时为 3 秒。
+
+更新业务栈不会变更独立的 MinIO 容器。[单纯重启](https://docs.docker.com/reference/cli/docker/compose/restart/)不会应用新探针。需更新时，先核对原项目名、镜像、环境文件、数据卷和备份，在维护窗口使用原有 Compose 参数[仅重建 MinIO](https://docs.docker.com/reference/cli/docker/compose/up/)。此时对象存储会短暂中断。下面的命令适用于默认项目、默认环境文件和本机已有镜像的部署。
+
+```bash
+docker compose -f deploy/infrastructure/docker-compose.yml --profile storage up -d --no-deps --pull never --force-recreate --wait minio
+```
+
+重建后重新获取容器 ID，复查探针、健康记录和 inode 趋势。镜像源见[基础设施配置](../../deploy/infrastructure/docker-compose.yml)。
+
 完整变量与默认值见 [环境变量指南](environment-variables.md)，认证见 [Keycloak](../integrations/keycloak.md)，
 遥测见 [可观测性](../overview/Observability.md)，OpenCode 的原生工具与版本验证见 [运行时](../integrations/opencode-runtime.md)。
 
@@ -154,7 +206,7 @@ MinIO 启用 TLS 后健康检查与 `minio-init` 建桶仍然可用，TLS 回退
 
 - `daily.env` 写入 `OPENAGENT_CHAT_URL=https://实际域名/api/v1/agent/chat`。
 - `daily.header` 写入一行该部署支持的服务认证请求头。
-- `daily.json` 写入 `{"message":"汇总昨日数据","context":{"agentId":"default","clientType":"System"}}`。默认每次新建会话，结果从服务账号会话历史读取，响应正文不进日志。
+- `daily.json` 写入 `{"message":"汇总昨日数据","context":{"agentId":"default"}}`。按服务账号的授权替换 agentId。受限服务账号不能传 clientType 等保留字段。模板请求跳过 Router 查询缓存，每次新建会话。响应正文不进日志，需要查看结果时请授予服务账号会话读取权限。
 
 运行 `systemctl daemon-reload` 和 `systemctl enable --now openagent-chat@daily.timer`。默认上海时间每天 9 点，同名服务未结束时跳过，停机错过多次恢复后最多补一次。用 `systemctl edit openagent-chat@daily.timer` 覆盖时间，在 [Timer] 下先写空的 `OnCalendar=` 再写新规则。用 `journalctl -u openagent-chat@daily.service` 排查，用 `systemctl disable --now openagent-chat@daily.timer` 停止后续触发。失败不自动重试，超时后先查执行结果。默认只对单机同一实例防重。
 
