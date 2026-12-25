@@ -4,6 +4,8 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Models;
+using OpenAgent.Contracts.Requests;
+using OpenAgent.Contracts.Security;
 using OpenAgent.Engine.Abstractions;
 using OpenAgent.Engine.Observability;
 using StackExchange.Redis;
@@ -180,7 +182,11 @@ public sealed class ConfigurationService : IAgentConfigProvider, ILlmConfigProvi
         bool retainExisting = existing != null && (string.IsNullOrWhiteSpace(toPersist.ApiKey)
             || toPersist.ApiKey.StartsWith("***", StringComparison.Ordinal));
         if (retainExisting)
+        {
+            if (!CanReuseLlmKey(existing!, toPersist))
+                throw new AgentException(AgentErrorCode.InvalidRequest, "图片生成服务地址已更改，请重新填写 API 密钥。");
             toPersist.ApiKey = existing!.ApiKey;
+        }
         else if (!string.IsNullOrWhiteSpace(toPersist.ApiKey))
             toPersist.ApiKey = await _secrets
                 .ProtectAsync(tenantId, toPersist.ApiKey, cancellationToken).ConfigureAwait(false);
@@ -189,6 +195,18 @@ public sealed class ConfigurationService : IAgentConfigProvider, ILlmConfigProvi
             .UpsertAsync(tenantId, toPersist.Id, toPersist, cancellationToken).ConfigureAwait(false);
         await WriteCacheAsync(BuildCacheKey("llm", tenantId, toPersist.Id), saved).ConfigureAwait(false);
         return await ResolveLlmSecretAsync(saved, tenantId, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal static bool CanReuseLlmKey(LlmProviderProfile stored, LlmProviderProfile requested)
+    {
+        if (string.IsNullOrWhiteSpace(stored.ApiKey)
+            || (!stored.Format.IsImageGeneration() && !requested.Format.IsImageGeneration()))
+            return true;
+
+        // 存储和探测共用判断，禁止把已保存的密钥转发至修改后的服务地址。
+        return OpenAIImagesEndpoint.TryGetBaseUrl(stored.Endpoint, out string? existing)
+            && OpenAIImagesEndpoint.TryGetBaseUrl(requested.Endpoint, out string? proposed)
+            && string.Equals(existing, proposed, StringComparison.Ordinal);
     }
 
     private async Task ProtectAgentSecretsAsync(

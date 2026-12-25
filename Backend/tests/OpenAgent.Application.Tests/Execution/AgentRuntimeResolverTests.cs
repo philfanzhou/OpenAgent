@@ -11,6 +11,31 @@ namespace OpenAgent.Application.Tests.Runtime;
 
 public sealed class AgentRuntimeResolverTests
 {
+    [Theory]
+    [InlineData("profile-1", null)]
+    [InlineData("", "profile-1")]
+    [InlineData("", null)]
+    public async Task ResolveAsync_RejectsImageConnectionsForChat(string selected, string? defaultId)
+    {
+        LlmProviderProfile image = Profile();
+        image.Format = ApiFormat.OpenAIImages;
+        var config = new AgentConfig
+        {
+            OpenCode = new OpenCodeConfig
+            {
+                DefaultLlmProfileId = defaultId,
+                Model = new OpenCodeModelConfig
+                {
+                    Format = image.Format, ModelId = image.ModelId, Endpoint = image.Endpoint
+                }
+            }
+        };
+        var resolver = CreateResolver(config, image);
+        AgentException error = await Assert.ThrowsAsync<AgentException>(
+            () => resolver.ResolveAsync("agent-1", selected, User()));
+        Assert.Equal(AgentErrorCode.InvalidRequest, error.ErrorCode);
+    }
+
     [Fact]
     public async Task ResolveAsync_CombinesAgentWithSelectedTenantModel()
     {
@@ -240,7 +265,8 @@ public sealed class AgentRuntimeResolverTests
     {
         Mock<ILlmConfigRepository> repository = new();
         repository.Setup(r => r.ListAsync("tenant-1", It.IsAny<CancellationToken>()))
-            .ReturnsAsync([Profile(), new LlmProviderProfile { TenantId = "other", Id = "foreign" }]);
+            .ReturnsAsync([Profile(), new LlmProviderProfile { TenantId = "other", Id = "foreign" },
+                new LlmProviderProfile { TenantId = "tenant-1", Id = "image", Format = ApiFormat.OpenAIImages }]);
         AgentUserContext user = new() { UserId = "user-1", IsAuthenticated = true, TenantId = "tenant-1" };
         ModelCatalog catalog = new(new AllowAllAgentAuthorizationService(), repository.Object);
         ModelChoice choice = Assert.Single(await catalog.ListAsync("tenant-1", user, default));

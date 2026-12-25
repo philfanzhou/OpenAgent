@@ -25,6 +25,64 @@ namespace OpenAgent.Engine.Tests.Hosting;
 public partial class ConfigurationEndpointTests
 {
     [Fact]
+    public async Task ImageModel_ProbeUsesModelsEndpointAndSavedKeyWithoutGenerating()
+    {
+        using var provider = new RecordingProbeHandler();
+        await using OwnershipHost host = await OwnershipHost.StartAsync(provider);
+        var image = new LlmProviderProfile
+        {
+            Id = "images", Name = "Images", Format = ApiFormat.OpenAIImages,
+            Endpoint = "https://gateway.test:8443/api/v1", ModelId = "image-model", ApiKey = "key"
+        };
+        using var saved = await host.Client.PutAsJsonAsync("/api/v1/admin/llm/images", image);
+        saved.EnsureSuccessStatusCode();
+        image.ApiKey = "***";
+        image.Endpoint += "/images/generations/";
+        using var edited = await host.Client.PutAsJsonAsync("/api/v1/admin/llm/images", image);
+        edited.EnsureSuccessStatusCode();
+        using var probe = await host.Client.PostAsJsonAsync("/api/v1/admin/llm/test-connection", image);
+        probe.EnsureSuccessStatusCode();
+        Assert.Equal(HttpMethod.Get, provider.Method);
+        Assert.Equal("https://gateway.test:8443/api/v1/models", provider.Url);
+        Assert.Equal("key", provider.ApiKey);
+
+        using var wrongDefault = await host.Client.PutAsJsonAsync("/api/v1/admin/agents/support/config",
+            new { name = "Support", config = new { openCode = new { defaultLlmProfileId = image.Id } } });
+        Assert.Equal(HttpStatusCode.BadRequest, wrongDefault.StatusCode);
+        using var wrongInline = await host.Client.PutAsJsonAsync("/api/v1/admin/agents/support/config",
+            new { name = "Support", config = new { openCode = new { model = image } } });
+        Assert.Equal(HttpStatusCode.BadRequest, wrongInline.StatusCode);
+    }
+
+    [Theory]
+    [InlineData(ApiFormat.OpenAIImages, ApiFormat.OpenAIImages, "")]
+    [InlineData(ApiFormat.OpenAIImages, ApiFormat.OpenAIResponses, "***")]
+    [InlineData(ApiFormat.OpenAIChatCompletions, ApiFormat.OpenAIImages, "***")]
+    public async Task ImageModel_CannotSendStoredKeyToChangedEndpoint(ApiFormat previous, ApiFormat next, string masked)
+    {
+        using var provider = new RecordingProbeHandler();
+        await using OwnershipHost host = await OwnershipHost.StartAsync(provider);
+        var profile = new LlmProviderProfile
+        {
+            Id = "service", Name = "Service", Format = previous, ContextTokens = 8192,
+            Endpoint = "https://first.test/v1", ModelId = "model", ApiKey = "key"
+        };
+        using var saved = await host.Client.PutAsJsonAsync("/api/v1/admin/llm/service", profile);
+        saved.EnsureSuccessStatusCode();
+        profile.ApiKey = masked;
+        profile.Format = next;
+        profile.Endpoint = "https://second.test/v1";
+        using var probe = await host.Client.PostAsJsonAsync("/api/v1/admin/llm/test-connection", profile);
+        Assert.Equal(HttpStatusCode.BadRequest, probe.StatusCode);
+        Assert.Null(provider.Url);
+        using var edited = await host.Client.PutAsJsonAsync("/api/v1/admin/llm/service", profile);
+        Assert.Equal(HttpStatusCode.BadRequest, edited.StatusCode);
+        profile.ApiKey = "new-key";
+        using var updated = await host.Client.PutAsJsonAsync("/api/v1/admin/llm/service", profile);
+        updated.EnsureSuccessStatusCode();
+    }
+
+    [Fact]
     public async Task ModelRoutes_PreserveTenantIsolationSecretsAndContextTokensContract()
     {
         var profiles = new Dictionary<(string Tenant, string Id), LlmProviderProfile>();
@@ -111,12 +169,14 @@ public partial class ConfigurationEndpointTests
 
     private sealed class RecordingProbeHandler : HttpMessageHandler
     {
+        internal HttpMethod? Method { get; private set; }
         internal string? ApiKey { get; private set; }
         internal string? Url { get; private set; }
         internal string? Accept { get; private set; }
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            Method = request.Method;
             ApiKey = request.Headers.Authorization?.Parameter;
             Url = request.RequestUri?.AbsoluteUri;
             Accept = request.Headers.Accept.ToString();

@@ -38,10 +38,17 @@ internal sealed class FileAssetUrlDownloader
         _resolveHostAddresses = resolveHostAddresses;
     }
 
+    internal Task<DownloadedFile> DownloadAsync(
+        string address,
+        CancellationToken cancellationToken) =>
+        DownloadAsync(address, _options.MaxFileSizeBytes, cancellationToken);
+
     internal async Task<DownloadedFile> DownloadAsync(
         string address,
+        long maxBytes,
         CancellationToken cancellationToken)
     {
+        maxBytes = Math.Min(maxBytes, _options.MaxFileSizeBytes);
         Uri current = await ValidateAddressAsync(address, cancellationToken).ConfigureAwait(false);
         HttpClient client = _httpClientFactory.CreateClient("AgentFileDownload");
 
@@ -84,7 +91,7 @@ internal sealed class FileAssetUrlDownloader
             }
 
             if (response.Content.Headers.ContentLength is > 0
-                && response.Content.Headers.ContentLength > _options.MaxFileSizeBytes)
+                && response.Content.Headers.ContentLength > maxBytes)
             {
                 throw new AgentException(
                     AgentErrorCode.InvalidRequest,
@@ -93,7 +100,7 @@ internal sealed class FileAssetUrlDownloader
 
             string fileName = ResolveFileName(response, current);
             string mediaType = ResolveMediaType(response.Content.Headers.ContentType?.MediaType, fileName);
-            byte[] content = await ReadBoundedAsync(response.Content, cancellationToken).ConfigureAwait(false);
+            byte[] content = await ReadBoundedAsync(response.Content, maxBytes, cancellationToken).ConfigureAwait(false);
             return new DownloadedFile(fileName, mediaType, content);
         }
     }
@@ -112,8 +119,17 @@ internal sealed class FileAssetUrlDownloader
                 "只支持不带账号密码的 HTTP(S) 下载地址。");
         }
 
+        await ResolvePublicAddressesAsync(uri.DnsSafeHost, _resolveHostAddresses, cancellationToken).ConfigureAwait(false);
+        return uri;
+    }
+
+    private static async Task<IPAddress[]> ResolvePublicAddressesAsync(
+        string host,
+        Func<string, CancellationToken, Task<IPAddress[]>> resolve,
+        CancellationToken cancellationToken)
+    {
         IPAddress[] addresses;
-        if (IPAddress.TryParse(uri.DnsSafeHost, out IPAddress? literal))
+        if (IPAddress.TryParse(host, out IPAddress? literal))
         {
             addresses = [literal];
         }
@@ -121,8 +137,7 @@ internal sealed class FileAssetUrlDownloader
         {
             try
             {
-                addresses = await _resolveHostAddresses(uri.DnsSafeHost, cancellationToken)
-                    .ConfigureAwait(false);
+                addresses = await resolve(host, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception exception) when (exception is SocketException or ArgumentException)
             {
@@ -133,14 +148,16 @@ internal sealed class FileAssetUrlDownloader
             }
         }
 
-        if (addresses.Length == 0 || addresses.Any(IsBlockedAddress))
+        if (addresses.Length == 0)
         {
-            throw new AgentException(
-                AgentErrorCode.InvalidRequest,
-                "出于安全原因，不允许下载内网或本机地址。");
+            throw new AgentException(AgentErrorCode.InvalidRequest, "下载地址的主机无法解析。");
         }
 
-        return uri;
+        foreach (IPAddress address in addresses)
+        {
+            EnsureAddressAllowed(address);
+        }
+        return addresses;
     }
 
     private static Task<IPAddress[]> ResolveHostAddressesAsync(
@@ -148,8 +165,9 @@ internal sealed class FileAssetUrlDownloader
         CancellationToken cancellationToken) =>
         Dns.GetHostAddressesAsync(host, cancellationToken);
 
-    private async Task<byte[]> ReadBoundedAsync(
+    private static async Task<byte[]> ReadBoundedAsync(
         HttpContent content,
+        long maxBytes,
         CancellationToken cancellationToken)
     {
         await using Stream input = await content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
@@ -163,7 +181,7 @@ internal sealed class FileAssetUrlDownloader
                 break;
             }
 
-            if (output.Length > _options.MaxFileSizeBytes - read)
+            if (output.Length > maxBytes - read)
             {
                 throw new AgentException(
                     AgentErrorCode.InvalidRequest,
@@ -238,17 +256,20 @@ internal sealed class FileAssetUrlDownloader
         }
     }
 
-    internal static async Task<Stream> ConnectAsync(IPAddress address, int port, CancellationToken cancellationToken)
+    // 连接时重新校验 DNS 结果，并且只连接本次已校验的 IP，保留原主机名用于 TLS 和 Host。
+    internal static async ValueTask<Stream> ConnectPublicAsync(string host, int port, CancellationToken cancellationToken)
     {
-        TcpClient tcp = new(address.AddressFamily);
+        IPAddress[] addresses = await ResolvePublicAddressesAsync(host, ResolveHostAddressesAsync, cancellationToken)
+            .ConfigureAwait(false);
+        Socket socket = new(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
         try
         {
-            await tcp.ConnectAsync(address, port, cancellationToken).ConfigureAwait(false);
-            return new NetworkStream(tcp.Client, ownsSocket: true);
+            await socket.ConnectAsync(addresses, port, cancellationToken).ConfigureAwait(false);
+            return new NetworkStream(socket, ownsSocket: true);
         }
         catch
         {
-            tcp.Dispose();
+            socket.Dispose();
             throw;
         }
     }

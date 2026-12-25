@@ -10,12 +10,12 @@ Agent 与 LLM 配置以 PostgreSQL 为事实源，共用 `OpenAgentDbContext`，
 |---|---|---|
 | TenantId、ProfileId | varchar(256) | 租户和配置 ID，复合主键 |
 | Name | text | 显示名称 |
-| Format | varchar(32) | OpenAIChatCompletions / OpenAIResponses / AnthropicMessages |
+| Format | varchar(32) | OpenAIChatCompletions / OpenAIResponses / AnthropicMessages / OpenAIImages |
 | ModelId | text | 供应商的模型标识 |
 | Endpoint | text | 模型 API 地址 |
 | ApiKey | text | 租户绑定的服务端加密密钥；管理响应清空 |
 | Temperature | double precision | 生成温度 |
-| ContextTokens | integer | 模型上下文 token 上限 |
+| ContextTokens | integer | 聊天模型上下文 token 上限，生图连接可为 0 |
 | Modality | varchar(32) | Text / Multimodal；目前只开放图片输入 |
 | UpdatedAt | timestamptz | 最近保存时间 |
 
@@ -70,10 +70,11 @@ Agent 与 LLM 配置以 PostgreSQL 为事实源，共用 `OpenAgentDbContext`，
 
 ### Agent 默认模型与资源归属
 
-两项都落在既有 jsonb 列里，没有新增迁移。
+以下配置使用既有 jsonb 列。
 
 | 字段 | 位置 | 含义 |
 |---|---|---|
+| `ImageModels` | `agent_configurations.OpenCodeJson`，可空 | [生图连接绑定](../../integrations/image-generation.md)，按顺序保存 ProfileId 和 Sizes，不保存密钥 |
 | `DefaultLlmProfileId` | `agent_configurations.OpenCodeJson`，可空 | 聊天切到该 Agent 时默认使用的模型连接；不存在时运行时回落到内嵌模型 |
 | `AgentIds`、`IsClassified` | `mcp_configurations.DefinitionJson` 与 Skill 目录定义，均可空 | MCP server / Skill 的 Agent 归属：空数组通用，非空专属，`null` 且未归类时沿用旧绑定 |
 | `enabledServerIds`、`enabledSkills` | `agent_configurations.McpJson` / `SkillsJson` | 引入归属前的 Agent 绑定列表，保留不清理，供未归类条目继续生效；设置页原样回传 |

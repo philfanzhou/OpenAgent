@@ -36,6 +36,10 @@ public class OpenCodeConfig
     /// 优先使用；为空或引用的连接已不存在时回落到 Model。
     /// </summary>
     public string? DefaultLlmProfileId { get; set; }
+
+    /// <summary>允许 generate_image 使用的连接。按顺序选择首个已授权项；空数组关闭。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<ImageModelBinding>? ImageModels { get; set; }
 }
 
 /// <summary>Agent 级 OpenCode 模型连接；存储于 Agent 配置，响应脱敏 ApiKey。</summary>
@@ -86,7 +90,14 @@ public enum ApiFormat
 {
     OpenAIChatCompletions,
     OpenAIResponses,
-    AnthropicMessages
+    AnthropicMessages,
+    OpenAIImages
+}
+
+public static class ApiFormatExtensions
+{
+    /// <summary>图片生成连接仅供工具调用，不属于聊天模型或多模态输入。</summary>
+    public static bool IsImageGeneration(this ApiFormat format) => format == ApiFormat.OpenAIImages;
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter))]

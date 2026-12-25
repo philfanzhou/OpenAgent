@@ -10,6 +10,20 @@ namespace OpenAgent.Engine.Tests.HealthChecks;
 public class LlmHealthCheckTests
 {
     [Fact]
+    public async Task ImageProfile_NeedsNoContextWindowAndDoesNotReplaceChatProvider()
+    {
+        LlmProviderProfile image = Profile("tenant-a", "image", "https://model.test/v1/images/generations");
+        image.Format = ApiFormat.OpenAIImages;
+        image.ContextTokens = 0;
+        HealthCheckResult result = await CreateCheck(profiles: [image]).CheckHealthAsync(new HealthCheckContext());
+        Assert.Equal(HealthStatus.Degraded, result.Status);
+        Assert.Equal(1, result.Data["validProviderCount"]);
+
+        image.Endpoint += "?token=secret";
+        Assert.False(ModelConfigValidation.IsValid(image));
+    }
+
+    [Fact]
     public async Task Returns_degraded_when_no_model_is_configured()
     {
         HealthCheckResult result = await CreateCheck().CheckHealthAsync(new HealthCheckContext());

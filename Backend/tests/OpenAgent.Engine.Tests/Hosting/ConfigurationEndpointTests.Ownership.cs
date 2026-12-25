@@ -18,6 +18,7 @@ using OpenAgent.Contracts.Security;
 using OpenAgent.Contracts.Skills;
 using OpenAgent.Engine.Abstractions;
 using OpenAgent.Engine.Config;
+using OpenAgent.Engine.Host.Endpoints.Admin;
 using OpenAgent.Engine.Host.Endpoints.Admin.Skills;
 using OpenAgent.Engine.Host.Endpoints.Agents;
 using OpenAgent.Engine.Host.Extensions;
@@ -258,12 +259,17 @@ public partial class ConfigurationEndpointTests
         internal InMemoryLlmConfigRepository Llms { get; } = new();
         internal Mock<ISkillPackageManagementService> Packages { get; } = new();
 
-        internal static async Task<OwnershipHost> StartAsync()
+        internal static async Task<OwnershipHost> StartAsync(HttpMessageHandler? modelProbe = null)
         {
             WebApplicationBuilder builder = WebApplication.CreateBuilder();
             builder.WebHost.UseUrls("http://127.0.0.1:0");
             builder.Logging.ClearProviders();
             OwnershipHost host = new();
+            if (modelProbe != null)
+            {
+                builder.Services.AddConfigurationProbeClient().ConfigurePrimaryHttpMessageHandler(() => modelProbe);
+                builder.Services.AddHttpClient(ConfigurationProbeClient.Images).ConfigurePrimaryHttpMessageHandler(() => modelProbe);
+            }
             builder.Services.AddSingleton(host.Agents);
             builder.Services.AddSingleton<IAgentConfigRepository>(host.Agents);
             builder.Services.AddSingleton(host.Skills);
