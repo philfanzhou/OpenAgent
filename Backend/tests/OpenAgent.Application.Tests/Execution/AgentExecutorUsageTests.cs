@@ -50,6 +50,36 @@ public class AgentExecutorUsageTests
         Assert.Equal("given-conversation", response.ConversationId);
     }
 
+    [Fact]
+    public void WithConversationId_PreservesEveryOtherField()
+    {
+        // 同步路径靠这个副本预生成会话 ID；漏掉 IdempotencyKey / ScopeId 会破坏委托调用的隔离语义。
+        AgentRequest original = new()
+        {
+            Query = "q", AgentId = "agent-1", LlmProfileId = "model-1", RuntimeId = "runtime-1",
+            ConversationType = ConversationType.User, TraceId = "trace-1", ClientType = ClientType.API,
+            IdempotencyKey = "idem-1", ScopeId = "scope-1",
+            ExternalContext = new Dictionary<string, string> { ["k"] = "v" }, FileIds = ["file-1"]
+        };
+
+        AgentRequest copy = original.WithConversationId("new-conversation");
+
+        Assert.Equal("new-conversation", copy.ConversationId);
+        Assert.Equal(original.Query, copy.Query);
+        Assert.Equal(original.AgentId, copy.AgentId);
+        Assert.Equal(original.LlmProfileId, copy.LlmProfileId);
+        Assert.Equal(original.RuntimeId, copy.RuntimeId);
+        Assert.Equal(original.ConversationType, copy.ConversationType);
+        Assert.Equal(original.TraceId, copy.TraceId);
+        Assert.Equal(original.ClientType, copy.ClientType);
+        Assert.Equal(original.IdempotencyKey, copy.IdempotencyKey);
+        Assert.Equal(original.ScopeId, copy.ScopeId);
+        Assert.Equal(original.ExternalContext, copy.ExternalContext);
+        Assert.Equal(original.FileIds, copy.FileIds);
+        // 原请求不被修改
+        Assert.Null(original.ConversationId);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

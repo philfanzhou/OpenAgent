@@ -60,9 +60,11 @@ public sealed class RuntimeAgentExecutor
     {
         StringBuilder content = new();
         AgentStreamEvent? usage = null;
-        // 未在请求里指定时，执行器会新建会话；终态事件回传的 ID 需透给调用方以便续聊。
-        string? conversationId = request.ConversationId;
-        await foreach (AgentStreamEvent item in ExecuteEventsAsync(request, user, "sync", cancellationToken).ConfigureAwait(false))
+        // 未指定会话时在此生成并显式传入，使执行器内的 turn.ConversationId 与回传值必然一致；
+        // 不依赖流式事件携带，也不改写驱动层的终态事件（SSE 契约由回归门禁守护）。
+        string conversationId = request.ConversationId ?? Guid.NewGuid().ToString("N");
+        AgentRequest executionRequest = request.ConversationId is null ? request.WithConversationId(conversationId) : request;
+        await foreach (AgentStreamEvent item in ExecuteEventsAsync(executionRequest, user, "sync", cancellationToken).ConfigureAwait(false))
         {
             if (!string.IsNullOrEmpty(item.ConversationId)) conversationId = item.ConversationId;
             if (item.Type == AgentStreamEventType.Content)
@@ -275,12 +277,7 @@ public sealed class RuntimeAgentExecutor
                 }
                 if (item.Type == AgentStreamEventType.Usage)
                 {
-                    // 驱动层的终态事件不知道平台会话；统一补上，保证同步调用方总能拿到会话 ID。
-                    terminal = item.ConversationId is null
-                        ? new AgentStreamEvent { Type = item.Type, Step = item.Step, Status = item.Status, Content = item.Content,
-                            ModelId = item.ModelId, TraceId = item.TraceId, Usage = item.Usage, ContextWindow = item.ContextWindow,
-                            Runtime = item.Runtime, Compaction = item.Compaction, ConversationId = turn.ConversationId }
-                        : item;
+                    terminal = item;
                 }
                 else
                 {
