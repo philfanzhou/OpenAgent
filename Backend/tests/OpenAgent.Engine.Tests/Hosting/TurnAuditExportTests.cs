@@ -5,6 +5,7 @@ using System.Diagnostics.Metrics;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -216,6 +217,52 @@ public sealed class TurnAuditExportTests
         Assert.Equal(LogLevel.Warning, Assert.Single(host.Logs, log => log.EventId.Id == 4080).Level);
     }
 
+    [Fact]
+    public async Task ChatStream_ExportsUserQueryAndModelReplyOnTheProducerSpan_WithToolCalls()
+    {
+        // 回归：审计台展示"用户提问 / 模型回答"完全依赖回合 span 上的
+        // langfuse.observation.input/output。此前没有任何测试断言这两个标签真的
+        // 到达导出端——只有带工具调用的真实会话才暴露出内容缺失。
+        await using OtlpTestCollector collector = await OtlpTestCollector.StartAsync();
+        Dictionary<string, object?> arguments = new() { ["query"] = "EOS" };
+        ScriptedRuntimeDriver driver = new([
+            new AgentStreamEvent
+            {
+                Type = AgentStreamEventType.ToolCall, ToolCallId = "c1", ToolName = "search", ToolArguments = arguments
+            },
+            new AgentStreamEvent { Type = AgentStreamEventType.ToolResult, ToolCallId = "c1", ToolName = "search", Content = "{\"results\":[]}" },
+            new AgentStreamEvent { Type = AgentStreamEventType.Content, Content = "Final answer" },
+        ]);
+        await using StreamingHost host = await StartHostAsync(driver, collector.Endpoint);
+        await CreateConversationAsync(host, ConversationId);
+        var frames = await host.PostStreamAsync(ConversationId, message: "FA近半年有哪些产品出现过 EOS 失效？");
+        Assert.Single(frames, frame => frame.Event == "done");
+
+        OtlpTracePayload.Span[] spans = [];
+        for (int attempt = 0; attempt < 25; attempt++)
+        {
+            Assert.True(host.Services.GetRequiredService<TracerProvider>().ForceFlush(5000));
+            spans = collector.Requests.Where(request => request.Path == "/v1/traces")
+                .SelectMany(request => OtlpTracePayload.Read(request.Body)).ToArray();
+            if (spans.Any(span => span.Name == ProducerSpan) && spans.Any(span => span.Name == "search")) break;
+            await Task.Delay(40);
+        }
+
+        OtlpTracePayload.Span producer = Assert.Single(spans, span => span.Name == ProducerSpan);
+        Assert.Equal(ConversationId, producer.Tags.GetValueOrDefault(AuditAttributeNames.ConversationId));
+        Assert.Equal("FA近半年有哪些产品出现过 EOS 失效？", producer.Tags.GetValueOrDefault("langfuse.observation.input"));
+        Assert.Equal("Final answer", producer.Tags.GetValueOrDefault("langfuse.observation.output"));
+
+        OtlpTracePayload.Span tool = Assert.Single(spans, span => span.Name == "search");
+        // 工具 span 必须挂在回合 span 之下，审计台才能把两者归入同一次对话。
+        Assert.Equal(producer.SpanId, tool.ParentId);
+        Assert.Equal(ConversationId, tool.Tags.GetValueOrDefault(AuditAttributeNames.ConversationId));
+        string? toolInput = tool.Tags.GetValueOrDefault("langfuse.observation.input");
+        Assert.NotNull(toolInput);
+        Assert.DoesNotContain("System.Collections.Generic", toolInput);
+        using JsonDocument parsed = JsonDocument.Parse(toolInput);
+        Assert.Equal("EOS", parsed.RootElement.GetProperty("query").GetString());
+    }
     private static string SetTraceParent(HttpRequestMessage request)
     {
         string traceId = ActivityTraceId.CreateRandom().ToHexString();

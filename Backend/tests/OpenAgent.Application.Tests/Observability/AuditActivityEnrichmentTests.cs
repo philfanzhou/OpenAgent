@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.Json;
 using System.Collections.Concurrent;
 using OpenAgent.Application.Execution;
 using OpenAgent.Application.Observability;
@@ -157,6 +158,90 @@ public class AuditActivityEnrichmentTests
         Assert.NotNull(input);
         Assert.True(input.Length < 9000);
         Assert.Contains("审计截断", input);
+    }
+
+    [Fact]
+    public void ToolCallArguments_ThatAreObjects_AreSerializedAsJson_NotDotNetTypeNames()
+    {
+        // 回归：运行时以 object 传参，字典直接 ToString() 只会导出
+        // "System.Collections.Generic.Dictionary`2[System.String,System.Object]"，
+        // 审计台因此无法看到工具实际收到了什么参数。
+        ConcurrentQueue<Activity> stopped = new();
+        using ActivityListener listener = new()
+        {
+            ShouldListenTo = source => source.Name == "OpenAgent.Engine",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            ActivityStopped = span =>
+            {
+                if (Equals(span.GetTagItem(AuditAttributeNames.TraceId), "trace-tool-object-args")) stopped.Enqueue(span);
+            },
+        };
+        ActivitySource.AddActivityListener(listener);
+
+        TurnContext turnContext = new()
+        {
+            TenantId = "tenant-1",
+            UserId = "u",
+            TraceId = "trace-tool-object-args",
+            ConversationType = ConversationType.User
+        };
+        Dictionary<string, object?> arguments = new()
+        {
+            ["query"] = "FA近半年 EOS 失效",
+            ["limit"] = 5,
+            ["includeArchived"] = false,
+        };
+        var call = new AgentStreamEvent
+        {
+            Type = AgentStreamEventType.ToolCall, ToolCallId = "obj-1", ToolName = "search", ToolArguments = arguments
+        };
+        using (ToolAuditTrail audit = new(turnContext, null))
+        {
+            audit.Observe(call);
+        }
+
+        string? input = Assert.Single(stopped).GetTagItem("langfuse.observation.input") as string;
+        Assert.NotNull(input);
+        Assert.DoesNotContain("System.Collections.Generic", input);
+        using JsonDocument parsed = JsonDocument.Parse(input);
+        Assert.Equal("FA近半年 EOS 失效", parsed.RootElement.GetProperty("query").GetString());
+        Assert.Equal(5, parsed.RootElement.GetProperty("limit").GetInt32());
+        Assert.False(parsed.RootElement.GetProperty("includeArchived").GetBoolean());
+    }
+
+    [Fact]
+    public void ToolCallArguments_ThatArePlainStrings_ArePassedThroughUnchanged()
+    {
+        // 字串参数本就是可读文本，不应被二次加引号包成 JSON 字符串字面量。
+        ConcurrentQueue<Activity> stopped = new();
+        using ActivityListener listener = new()
+        {
+            ShouldListenTo = source => source.Name == "OpenAgent.Engine",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            ActivityStopped = span =>
+            {
+                if (Equals(span.GetTagItem(AuditAttributeNames.TraceId), "trace-tool-string-args")) stopped.Enqueue(span);
+            },
+        };
+        ActivitySource.AddActivityListener(listener);
+
+        TurnContext turnContext = new()
+        {
+            TenantId = "tenant-1",
+            UserId = "u",
+            TraceId = "trace-tool-string-args",
+            ConversationType = ConversationType.User
+        };
+        var call = new AgentStreamEvent
+        {
+            Type = AgentStreamEventType.ToolCall, ToolCallId = "str-1", ToolName = "echo", ToolArguments = "raw text"
+        };
+        using (ToolAuditTrail audit = new(turnContext, null))
+        {
+            audit.Observe(call);
+        }
+
+        Assert.Equal("raw text", Assert.Single(stopped).GetTagItem("langfuse.observation.input") as string);
     }
 
     [Fact]
