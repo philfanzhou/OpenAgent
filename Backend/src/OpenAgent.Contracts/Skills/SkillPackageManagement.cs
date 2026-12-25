@@ -2,6 +2,13 @@ using OpenAgent.Contracts.Configuration;
 
 namespace OpenAgent.Contracts.Skills;
 
+public sealed record SkillUploadScope(
+    IReadOnlySet<string> AccessibleAgents,
+    string? AgentId,
+    IReadOnlyList<string>? AgentIds = null,
+    SkillPublishStatus? Status = null,
+    string? CurrentVersion = null);
+
 /// <summary>
 /// Skill 包管理的纯命令/结果契约：宿主只负责解析 HTTP 请求与租户身份，
 /// 包校验、版本冲突与失败补偿（旧对象在更新提交后清理）由 Engine 内部实现完成。
@@ -26,23 +33,28 @@ public interface ISkillPackageManagementService
         string fileName,
         string mediaType,
         Stream package,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        SkillUploadScope? scope = null);
 
     Task<SkillInstanceConfig?> UpdateMarkdownAsync(
         string tenantId,
         string userId,
         string skillId,
         string markdown,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        IReadOnlyList<string>? agentIds = null,
+        SkillPublishStatus? status = null,
+        SkillRevision? expected = null);
 
     Task<bool> DeleteCatalogAsync(
         string tenantId,
         string skillId,
+        SkillRevision expected,
         CancellationToken cancellationToken);
 
     Task<string?> ReadMarkdownAsync(
         string tenantId,
-        string skillId,
+        SkillInstanceConfig skill,
         CancellationToken cancellationToken);
 
     Task<SkillPackageDeleteResult> DeleteAsync(
@@ -53,7 +65,8 @@ public interface ISkillPackageManagementService
         CancellationToken cancellationToken);
 }
 
-public sealed record SkillMarkdownUpdateRequest(string Markdown);
+public sealed record SkillMarkdownUpdateRequest(
+    string Markdown, List<string>? AgentIds = null, SkillPublishStatus? Status = null, string? CurrentVersion = null);
 
 public sealed record SkillPackageInstallResult(
     SkillInstanceConfig? Skill,

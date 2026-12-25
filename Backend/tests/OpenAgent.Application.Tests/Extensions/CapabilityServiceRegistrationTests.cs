@@ -1,3 +1,4 @@
+using Moq;
 using OpenAgent.Capabilities.Tests.TestDoubles;
 using OpenAgent.Contracts.Capabilities;
 using Microsoft.Extensions.Configuration;
@@ -7,10 +8,9 @@ using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Conversation;
 using OpenAgent.Contracts.Files;
 using OpenAgent.Contracts.Security;
-using OpenAgent.Application.Capabilities.Mcp;
 using OpenAgent.Capabilities.Rag;
-using OpenAgent.Application.Capabilities.Skill;
 using OpenAgent.Capabilities.UserProfile;
+using OpenAgent.Capabilities.Plan;
 using OpenAgent.Application.Conversation.Store;
 using OpenAgent.Application.Exten;
 using OpenAgent.Application.Tests.TestDoubles;
@@ -29,9 +29,9 @@ public class CapabilityServiceRegistrationTests
         services.AddSingleton<IAgentConfigProvider, StaticConfigProvider>();
         services.AddSingleton<ILlmConfigProvider, StaticLlmConfigProvider>();
         services.AddSingleton<ICurrentUserContext, TestUserContext>();
+        services.AddSingleton(Mock.Of<IRoleAccessStore>());
         services.AddSingleton<IConversationStore, InMemoryConversationStore>();
         services.AddSingleton<IFileAssetRepository, EmptyFileAssetRepository>();
-        services.AddSingleton<ILlmInteractionStore, EmptyInteractionStore>();
         IConfiguration configuration = new ConfigurationBuilder().Build();
         services.AddSingleton(configuration);
         services.AddAgentApplication(configuration);
@@ -43,10 +43,11 @@ public class CapabilityServiceRegistrationTests
             .GetRequiredService<IEnumerable<ICapabilitySource>>();
 
         Assert.Contains(sources, source => source is RagCapabilitySource);
-        Assert.Contains(sources, source => source is UserProfileCapabilitySource);
+        Assert.Single(sources.OfType<UserProfileCapabilitySource>());
+        Assert.Single(sources.OfType<PlanCapabilitySource>());
         Assert.DoesNotContain(sources, source => source.GetType().Name.Contains("HttpSkill", StringComparison.Ordinal));
-        IEnumerable<OpenAgent.Application.Tooling.Abstractions.IAgentFeatureFactory> features = scope.ServiceProvider
-            .GetRequiredService<IEnumerable<OpenAgent.Application.Tooling.Abstractions.IAgentFeatureFactory>>();
+        IEnumerable<IAgentFeatureFactory> features = scope.ServiceProvider
+            .GetRequiredService<IEnumerable<IAgentFeatureFactory>>();
         Assert.Contains(features, feature => feature is OpenAgent.Application.Capabilities.Skill.AgentSkillsProviderFactory);
         Assert.Contains(features, feature => feature is OpenAgent.Application.Capabilities.Mcp.McpFeatureFactory);
     }
@@ -111,20 +112,6 @@ public class CapabilityServiceRegistrationTests
             string tenantId,
             CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<LlmProviderProfile>>([]);
-    }
-
-    private sealed class EmptyInteractionStore : ILlmInteractionStore
-    {
-        public Task RecordAsync(LlmInteractionRecord record, CancellationToken cancellationToken = default) =>
-            Task.CompletedTask;
-
-        public Task<IReadOnlyList<LlmInteractionRecord>> ListAsync(
-            string tenantId,
-            string conversationId,
-            int skip,
-            int take,
-            CancellationToken cancellationToken = default) =>
-            Task.FromResult<IReadOnlyList<LlmInteractionRecord>>([]);
     }
 
     private sealed class TestUserContext : ICurrentUserContext

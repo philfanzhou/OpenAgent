@@ -10,6 +10,13 @@ internal sealed class AgentAuthenticationOptionsValidator(IHostEnvironment? envi
     {
         if (options.Mode == AgentAuthenticationMode.Basic)
         {
+            if (!string.IsNullOrWhiteSpace(options.BasicAdminPassword)
+                && (options.BasicAdminPassword is "admin" or "test"
+                    || options.BasicAdminPassword == options.BasicPassword))
+            {
+                return ValidateOptionsResult.Fail("BasicAdminPassword must differ from built-in and shared passwords.");
+            }
+
             if (string.IsNullOrWhiteSpace(options.BasicTenantId))
             {
                 return ValidateOptionsResult.Fail(

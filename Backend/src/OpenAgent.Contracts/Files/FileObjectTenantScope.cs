@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using OpenAgent.Contracts.Security;
 
 namespace OpenAgent.Contracts.Files;
 
@@ -35,5 +36,24 @@ public static class FileObjectTenantScope
         return !normalized
             .Split('/', StringSplitOptions.RemoveEmptyEntries)
             .Contains("users", StringComparer.OrdinalIgnoreCase);
+    }
+
+    public static void EnsureTenantPartition(string objectKey, string tenantId)
+    {
+        if (!ContainsTenantPartition(objectKey, tenantId))
+        {
+            throw new TenantDataIsolationException(
+                tenantId,
+                null,
+                "File object storage key is outside the tenant partition.");
+        }
+    }
+
+    public static void EnsureTenantSharedSkillKey(string objectKey, string tenantId)
+    {
+        if (!ContainsTenantSharedPartition(objectKey, tenantId))
+        {
+            throw new InvalidOperationException("Skill object storage key is outside the tenant-shared partition.");
+        }
     }
 }

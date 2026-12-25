@@ -108,6 +108,20 @@ public class S3FileObjectStoreTests
     }
 
     [Fact]
+    public async Task ReadPrefixAsync_RequestsOnlyTheInclusiveRange()
+    {
+        var s3 = new Mock<IAmazonS3>();
+        s3.Setup(client => client.GetObjectAsync(It.Is<GetObjectRequest>(r =>
+            r.BucketName == "files-test" && r.Key == "tenant/file" && r.ByteRange.Start == 0 && r.ByteRange.End == 3),
+            It.IsAny<CancellationToken>())).ReturnsAsync(new GetObjectResponse
+            {
+                ContentLength = 4, ResponseStream = new MemoryStream([1, 2, 3, 4])
+            });
+        var store = new S3FileObjectStore(s3.Object, Options.Create(new FileObjectStorageOptions { BucketName = "files-test" }));
+        Assert.Equal([1, 2, 3, 4], await store.ReadPrefixAsync("tenant/file", 4, default));
+    }
+
+    [Fact]
     public async Task ReadAsync_WithLimitAcceptsObjectExactlyAtLimit()
     {
         var s3 = new Mock<IAmazonS3>();

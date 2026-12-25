@@ -23,6 +23,33 @@ namespace OpenAgent.Framework.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("OpenAgent.Framework.Entities.AccessRoleEntity", b =>
+                {
+                    b.Property<string>("TenantId")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<string>("NormalizedName")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.HasKey("TenantId", "Id");
+
+                    b.HasIndex("TenantId", "NormalizedName")
+                        .IsUnique();
+
+                    b.ToTable("access_roles", "openagent");
+                });
+
             modelBuilder.Entity("OpenAgent.Framework.Entities.AgentConfigurationEntity", b =>
                 {
                     b.Property<string>("TenantId")
@@ -117,6 +144,108 @@ namespace OpenAgent.Framework.Migrations
                         });
                 });
 
+            modelBuilder.Entity("OpenAgent.Framework.Entities.AgentRolePermissionEntity", b =>
+                {
+                    b.Property<string>("TenantId")
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<string>("AgentId")
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<Guid>("RoleId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("TenantId", "AgentId", "RoleId");
+
+                    b.HasIndex("TenantId", "RoleId");
+
+                    b.ToTable("agent_role_permissions", "openagent");
+                });
+
+            modelBuilder.Entity("OpenAgent.Framework.Entities.AgentRolePolicyEntity", b =>
+                {
+                    b.Property<string>("TenantId")
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<string>("AgentId")
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<bool>("Restricted")
+                        .HasColumnType("boolean");
+
+                    b.Property<long>("Revision")
+                        .IsConcurrencyToken()
+                        .HasColumnType("bigint");
+
+                    b.HasKey("TenantId", "AgentId");
+
+                    b.ToTable("agent_role_policies", "openagent");
+                });
+
+            modelBuilder.Entity("OpenAgent.Framework.Entities.ChatTaskEntity", b =>
+                {
+                    b.Property<long>("Cursor")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Cursor"));
+
+                    b.Property<string>("AgentId")
+                        .HasColumnType("text");
+
+                    b.Property<string>("ApprovalId")
+                        .HasColumnType("text");
+
+                    b.Property<string>("ConversationId")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("EndedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("StartedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("TraceId")
+                        .HasColumnType("text");
+
+                    b.Property<string>("TurnId")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("Cursor");
+
+                    b.HasIndex("TurnId")
+                        .IsUnique();
+
+                    b.HasIndex("EndedAt")
+                        .HasFilter("\"EndedAt\" IS NULL");
+
+                    b.HasIndex("TenantId", "UserId", "Cursor");
+
+                    b.HasIndex("TenantId", "UserId", "ConversationId", "Cursor");
+
+                    b.HasIndex("TenantId", "UserId", "State", "Cursor");
+
+                    b.ToTable("chat_tasks", "openagent");
+                });
+
             modelBuilder.Entity("OpenAgent.Framework.Entities.ConversationEntity", b =>
                 {
                     b.Property<string>("ConversationId")
@@ -127,8 +256,14 @@ namespace OpenAgent.Framework.Migrations
                         .HasMaxLength(256)
                         .HasColumnType("character varying(256)");
 
+                    b.Property<bool>("Archived")
+                        .HasColumnType("boolean");
+
                     b.Property<string>("ContextSummariesJson")
                         .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<string>("ConversationBranchJson")
                         .HasColumnType("jsonb");
 
                     b.Property<DateTimeOffset>("CreatedAt")
@@ -137,14 +272,28 @@ namespace OpenAgent.Framework.Migrations
                     b.Property<DateTimeOffset?>("DeletedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<bool>("Favorite")
+                        .HasColumnType("boolean");
+
                     b.Property<bool>("IsDeletedByUser")
                         .HasColumnType("boolean");
 
                     b.Property<DateTimeOffset>("LastMessageAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("ManualTitle")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
                     b.Property<int>("MessageCount")
                         .HasColumnType("integer");
+
+                    b.Property<string>("PartitionId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<bool>("Pinned")
+                        .HasColumnType("boolean");
 
                     b.Property<int>("Status")
                         .HasColumnType("integer");
@@ -182,6 +331,11 @@ namespace OpenAgent.Framework.Migrations
                     b.HasIndex("TenantId", "LastMessageAt");
 
                     b.HasIndex("TenantId", "IsDeletedByUser", "LastMessageAt");
+
+                    b.HasIndex("TenantId", "PartitionId", "LastMessageAt");
+
+                    b.HasIndex("TenantId", "UserId", "Archived", "Pinned", "LastMessageAt", "ConversationId")
+                        .IsDescending(false, false, false, true, true, false);
 
                     b.ToTable("conversations", "openagent");
                 });
@@ -310,6 +464,10 @@ namespace OpenAgent.Framework.Migrations
                         .HasMaxLength(256)
                         .HasColumnType("character varying(256)");
 
+                    b.Property<string>("PartitionId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
                     b.Property<string>("RuntimeOutputPath")
                         .HasMaxLength(1024)
                         .HasColumnType("character varying(1024)");
@@ -333,6 +491,8 @@ namespace OpenAgent.Framework.Migrations
                     b.HasKey("FileId");
 
                     b.HasIndex("TenantId", "OwnerUserId", "CreatedAt");
+
+                    b.HasIndex("TenantId", "PartitionId", "CreatedAt");
 
                     b.ToTable("file_assets", "openagent");
                 });
@@ -385,6 +545,9 @@ namespace OpenAgent.Framework.Migrations
                         .IsRequired()
                         .HasMaxLength(256)
                         .HasColumnType("character varying(256)");
+
+                    b.Property<DateTimeOffset?>("RevokedAt")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("TenantId")
                         .IsRequired()
@@ -559,6 +722,7 @@ namespace OpenAgent.Framework.Migrations
                         .HasColumnType("character varying(256)");
 
                     b.Property<string>("DefinitionJson")
+                        .IsConcurrencyToken()
                         .IsRequired()
                         .HasColumnType("jsonb");
 
@@ -585,6 +749,22 @@ namespace OpenAgent.Framework.Migrations
                     b.HasIndex("FileId");
 
                     b.ToTable("message_file_references", "openagent");
+                });
+
+            modelBuilder.Entity("OpenAgent.Framework.Entities.RoleAccessAdministratorEntity", b =>
+                {
+                    b.Property<string>("TenantId")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("TenantId");
+
+                    b.HasIndex("TenantId", "UserId");
+
+                    b.ToTable("role_access_administrators", "openagent");
                 });
 
             modelBuilder.Entity("OpenAgent.Framework.Entities.RuntimeConfigurationEntity", b =>
@@ -637,6 +817,88 @@ namespace OpenAgent.Framework.Migrations
                     b.HasIndex("TenantId", "UpdatedAt");
 
                     b.ToTable("skill_definitions", "openagent");
+                });
+
+            modelBuilder.Entity("OpenAgent.Framework.Entities.SsoUserInvitationEntity", b =>
+                {
+                    b.Property<string>("TenantId")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Login")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<string>("NormalizedLogin")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<Guid>("RoleId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("TenantId", "Id");
+
+                    b.HasIndex("TenantId", "NormalizedLogin")
+                        .IsUnique();
+
+                    b.HasIndex("TenantId", "RoleId");
+
+                    b.ToTable("sso_user_invitations", "openagent");
+                });
+
+            modelBuilder.Entity("OpenAgent.Framework.Entities.SsoUserRoleEntity", b =>
+                {
+                    b.Property<string>("TenantId")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Email")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<string>("Issuer")
+                        .IsRequired()
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<long>("Revision")
+                        .IsConcurrencyToken()
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid?>("RoleId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Subject")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)");
+
+                    b.Property<string>("Username")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.HasKey("TenantId", "Id");
+
+                    b.HasIndex("TenantId", "RoleId");
+
+                    b.HasIndex("TenantId", "Issuer", "Subject")
+                        .IsUnique();
+
+                    b.HasIndex("TenantId", "Username", "Id");
+
+                    b.ToTable("sso_user_roles", "openagent");
                 });
 
             modelBuilder.Entity("OpenAgent.Framework.Entities.ThirdPartyApiKeyEntity", b =>
@@ -809,6 +1071,30 @@ namespace OpenAgent.Framework.Migrations
                     b.ToTable("tool_approvals", "openagent");
                 });
 
+            modelBuilder.Entity("OpenAgent.Framework.Entities.AgentRolePermissionEntity", b =>
+                {
+                    b.HasOne("OpenAgent.Framework.Entities.AgentRolePolicyEntity", null)
+                        .WithMany("Permissions")
+                        .HasForeignKey("TenantId", "AgentId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("OpenAgent.Framework.Entities.AccessRoleEntity", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "RoleId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("OpenAgent.Framework.Entities.AgentRolePolicyEntity", b =>
+                {
+                    b.HasOne("OpenAgent.Framework.Entities.AgentConfigurationEntity", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "AgentId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("OpenAgent.Framework.Entities.ConversationFileReferenceEntity", b =>
                 {
                     b.HasOne("OpenAgent.Framework.Entities.ConversationEntity", null)
@@ -863,6 +1149,37 @@ namespace OpenAgent.Framework.Migrations
                         .HasForeignKey("MessageId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("OpenAgent.Framework.Entities.RoleAccessAdministratorEntity", b =>
+                {
+                    b.HasOne("OpenAgent.Framework.Entities.SsoUserRoleEntity", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("OpenAgent.Framework.Entities.SsoUserInvitationEntity", b =>
+                {
+                    b.HasOne("OpenAgent.Framework.Entities.AccessRoleEntity", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "RoleId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("OpenAgent.Framework.Entities.SsoUserRoleEntity", b =>
+                {
+                    b.HasOne("OpenAgent.Framework.Entities.AccessRoleEntity", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "RoleId")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("OpenAgent.Framework.Entities.AgentRolePolicyEntity", b =>
+                {
+                    b.Navigation("Permissions");
                 });
 #pragma warning restore 612, 618
         }

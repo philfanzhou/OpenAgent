@@ -10,6 +10,24 @@ namespace OpenAgent.Framework.Tests;
 public class AgentConfigRepositoryTests
 {
     [Fact]
+    public async Task DefaultAgent_IsCreatedPerTenantAndRetainsBindings()
+    {
+        await using ServiceProvider services = CreateServices();
+        IAgentConfigRepository repository = CreateRepository(services);
+        AgentConfigEntity agent = Assert.Single(await repository.ListAsync("tenant-a"));
+        Assert.Equal("default", agent.AgentId);
+        Assert.Equal(AgentPublishStatus.Published, agent.Status);
+        Assert.Empty(agent.Config.Mcp.SelectedServerIds!);
+        Assert.Empty(agent.Config.Skills.SelectedSkillIds!);
+        Assert.Empty(agent.Config.Rag.SelectedInstanceKeys!);
+        agent.Config.Mcp.EnabledServerIds = ["tools"];
+        Assert.NotNull(await repository.UpsertAsync("tenant-a", "default", agent, agent.CurrentVersion));
+        Assert.Equal("tools", Assert.Single(Assert.Single(await repository.ListAsync("tenant-a")).Config.Mcp.EnabledServerIds));
+        AgentConfigEntity other = Assert.IsType<AgentConfigEntity>(await repository.GetAsync("tenant-b", "default"));
+        Assert.Empty(other.Config.Mcp.EnabledServerIds);
+    }
+
+    [Fact]
     public async Task UpsertAsync_RoundTripsColumnsAndNestedConfiguration()
     {
         await using ServiceProvider services = CreateServices();
@@ -21,6 +39,9 @@ public class AgentConfigRepositoryTests
         entity.Config.ContextPolicy = new() { PreserveRecentTurns = 3 };
         entity.Config.Mcp.EnabledServerIds = ["tools"];
         entity.Config.Skills.EnabledSkills = ["search"];
+        entity.Config.Skills.SelectedSkillIds = [];
+        entity.Config.Mcp.SelectedServerIds = ["calendar"];
+        entity.Config.Rag.SelectedInstanceKeys = ["external-key"];
         entity.Config.Rag.Instances = [new() { Id = "knowledge", ApiKeySecretRef = "rag:knowledge" }];
 
         await repository.UpsertAsync("tenant-a", "support", entity, null);
@@ -33,6 +54,9 @@ public class AgentConfigRepositoryTests
         Assert.Equal(3, stored.Config.ContextPolicy?.PreserveRecentTurns);
         Assert.Equal("tools", Assert.Single(stored.Config.Mcp.EnabledServerIds));
         Assert.Equal("search", Assert.Single(stored.Config.Skills.EnabledSkills));
+        Assert.Empty(stored.Config.Skills.SelectedSkillIds!);
+        Assert.Equal(["calendar"], stored.Config.Mcp.SelectedServerIds);
+        Assert.Equal(["external-key"], stored.Config.Rag.SelectedInstanceKeys);
         Assert.Equal("rag:knowledge", Assert.Single(stored.Config.Rag.Instances).ApiKeySecretRef);
     }
 

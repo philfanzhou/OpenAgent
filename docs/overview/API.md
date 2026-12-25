@@ -74,7 +74,8 @@ private static async Task<Results<Ok<ConversationRecord>, NotFound, ForbidHttpRe
 
 ## SSE 流式契约
 
-- 事件名：`conversation` / `reasoning` / `tool_call` / `tool_result` / `content` / `done`；心跳为注释行。
+- 事件名：`conversation` / `execution_status` / `runtime` / `reasoning` / `tool_call` / `tool_result` / `plan_updated` / `approval_requested` / `approval_resolved` / `compaction` / `title_updated` / `content` / `done`；心跳为注释行。
+- `title_updated`：`title` 为运行时为本轮会话生成的标题，客户端可就地更新列表与顶栏；平台在轮次提交时把同一份文本写入会话标题（见[会话标题](../modules/conversation.md#会话标题)）。
 - 错误：`event: error`，data 为 camelCase `{type,title,detail,traceId}`；随后
   `event: done`，data 为 `{"done":true,"status":"error"}`。
 - Router 转发失败且响应尚未开始时同样写上述 SSE 失败帧：Engine 的聊天流式端点只有 SSE（`/chat/stream`），没有 NDJSON 端点。Engine 不可达时，Router 在会话归属解析阶段就返回 HTTP 503 的 ProblemDetails，不会开始流。
@@ -82,7 +83,12 @@ private static async Task<Results<Ok<ConversationRecord>, NotFound, ForbidHttpRe
 ## 路由与命名
 
 - 资源复数名词：`/api/v1/agent/conversations/{conversationId}`；子动作用 POST 子路径
-  （`/compact`）。
+  （`/cancel`）。
+- 显式创建空会话：`POST /api/v1/agent/conversations`，请求体 `{ "agentId": "us-stock-dcf", "title": "可选" }`
+  （或省略 body 里的 agentId、改用请求头 `X-Agent-Id`），返回 `201 Created` + 会话记录（`conversationId`
+  为 UUID，`status` 为 `Completed`、无消息）；随后把该 `conversationId` 放进 `context.conversationId`
+  即可多轮对话。Agent 必须存在于当前租户且当前身份可用，否则 404；委托/服务身份只能为自己的
+  绑定 Agent 建会话。不传 title 时由首轮消息生成标题。
 - 字面路由必须先于参数路由注册（如 `/files/object` 先于 `/files/{fileId}`）。
 - operationId 全服务唯一；Router 端点带 `Router` 前缀避免与 Engine 文档冲突。
 - 遗留别名 `/api/v1/agents` 仅为兼容保留，已 `ExcludeFromDescription()`，禁止新增别名。

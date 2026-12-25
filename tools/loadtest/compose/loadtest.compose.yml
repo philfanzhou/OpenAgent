@@ -23,10 +23,8 @@ x-engine-environment: &engine-environment
   FileAssets__ObjectStorage__ForcePathStyle: "true"
   FileAssets__ObjectStorage__AccessKey: loadtest
   FileAssets__ObjectStorage__SecretKey: loadtest-secret
-  Engine__AllowMockAgent: "true"
   Authentication__AllowDevelopmentAnonymous: "true"
   Authentication__Mode: Basic
-  Authentication__EnableKeycloak: "false"
   Authentication__EnableApiKey: "false"
   # 被测运行时参数：默认值与 Engine appsettings.json 一致，场景可覆盖。
   OpenCode__MaxConcurrentTurns: "${LT_MAX_TURNS:-8}"
@@ -42,6 +40,8 @@ x-engine-environment: &engine-environment
   RuntimeAdmission__MaxQueuedTurns: "${LT_ADM_QUEUE:-16}"
   RuntimeAdmission__MaxConcurrentPerTenant: "${LT_ADM_TENANT_TURNS:-8}"
   RuntimeAdmission__MaxQueuedPerTenant: "${LT_ADM_TENANT_QUEUE:-16}"
+  RuntimeAdmission__MaxConcurrentPerUser: "${LT_ADM_USER_TURNS:-2}"
+  RuntimeAdmission__MaxQueuedPerUser: "${LT_ADM_USER_QUEUE:-4}"
   RuntimeAdmission__QueueTimeoutSeconds: "${LT_ADM_QUEUE_TIMEOUT:-120}"
   RuntimeAdmission__RetryAfterSeconds: "${LT_ADM_RETRY_AFTER:-1}"
 
@@ -88,11 +88,23 @@ services:
       MINIO_ROOT_PASSWORD: loadtest-secret
     volumes:
       - minio-data:/data
+    # 探测必须自行退出且短于 Docker 的 timeout，并兼容明文与 TLS，原因见基础设施 Compose；
+    # 未就绪时每次探测都会让 MinIO 输出 STORAGE 错误日志，因此同时限制日志大小。
+    logging: *logging
     healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
-      interval: 2s
-      timeout: 3s
-      retries: 30
+      test:
+        - CMD-SHELL
+        - |
+          c=$$(curl -q -ks --max-time 1 --noproxy '*' -o /dev/null -w '%{http_code}' https://127.0.0.1:9000/minio/health/cluster) &&
+            [ "$$c" = 200 ] && exit 0
+          h=$$(curl -q -s --max-time 1 --noproxy '*' -o /dev/null -w '%{http_code}' http://127.0.0.1:9000/minio/health/cluster) &&
+            [ "$$h" = 200 ] && exit 0
+          echo "minio health: https=$$c http=$$h"
+          exit 1
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
 
   minio-init:
     image: minio/mc:RELEASE.2025-05-21T01-59-54Z
@@ -139,7 +151,7 @@ services:
       minio:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "curl --fail --silent http://localhost:5208/health >/dev/null"]
+      test: ["CMD", "curl", "-q", "-fs", "--max-time", "2", "--noproxy", "*", "-o", "/dev/null", "http://127.0.0.1:5208/health"]
       interval: 5s
       timeout: 3s
       retries: 30
@@ -165,7 +177,7 @@ services:
       minio:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "curl --fail --silent http://localhost:5208/health >/dev/null"]
+      test: ["CMD", "curl", "-q", "-fs", "--max-time", "2", "--noproxy", "*", "-o", "/dev/null", "http://127.0.0.1:5208/health"]
       interval: 5s
       timeout: 3s
       retries: 30
@@ -190,7 +202,6 @@ services:
       RouterSettings__RateLimiting__BurstCapacity: "${LT_RATE_BURST:-200}"
       Authentication__AllowDevelopmentAnonymous: "true"
       Authentication__Mode: Basic
-      Authentication__EnableKeycloak: "false"
       Authentication__EnableApiKey: "false"
     ports:
       - "127.0.0.1:5311:5001"
@@ -198,7 +209,7 @@ services:
       engine:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "curl --fail --silent http://localhost:5001/health >/dev/null"]
+      test: ["CMD", "curl", "-q", "-fs", "--max-time", "2", "--noproxy", "*", "-o", "/dev/null", "http://127.0.0.1:5001/health"]
       interval: 5s
       timeout: 3s
       retries: 30

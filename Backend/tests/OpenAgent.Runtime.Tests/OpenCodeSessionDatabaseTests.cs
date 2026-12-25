@@ -14,6 +14,30 @@ public sealed class OpenCodeSessionDatabaseTests : IDisposable
     private readonly string _root = Path.Combine(Path.GetTempPath(), "opencode-session-db-" + Guid.NewGuid().ToString("N"));
 
     [Fact]
+    public void ReadUsage_IsolatesTurnAndSessionAndCountsCachedAndReasoningOnce()
+    {
+        const string call = """{"role":"assistant","tokens":{"input":5,"output":3,"reasoning":2,"cache":{"read":7,"write":1},"total":18}}""";
+        string database = CreateDatabase(connection => InsertMessage(connection, "old", 1, call));
+        long row = Assert.IsType<long>(OpenCodeSessionDatabase.LastRow(database));
+        using SqliteConnection connection = new($"Data Source={database}");
+        connection.Open();
+        InsertMessage(connection, "other", 2, call, OtherSession);
+        InsertMessage(connection, "user", 3, """{"role":"user"}""");
+        Assert.Null(OpenCodeSessionDatabase.ReadUsage(database, Session, row));
+        InsertMessage(connection, "tool", 4, call);
+        InsertMessage(connection, "answer", 5, call.Replace(",\"total\":18", "", StringComparison.Ordinal));
+        var usage = OpenCodeSessionDatabase.ReadUsage(database, Session, row);
+        Assert.NotNull(usage);
+        Assert.Equal(36, usage.TotalTokens);
+        Assert.Equal(26, usage.PromptTokens);
+        Assert.Equal(10, usage.CompletionTokens);
+        Assert.Equal(14, usage.CachedInputTokens);
+        Assert.Equal(4, usage.ReasoningTokens);
+        InsertMessage(connection, "missing", 6, """{"role":"assistant"}""");
+        Assert.Null(OpenCodeSessionDatabase.ReadUsage(database, Session, row));
+    }
+
+    [Fact]
     public async Task ReadSummariesAsync_SeededSession_MatchesWhatTheExportParserReturns()
     {
         string database = CreateDatabase(connection =>

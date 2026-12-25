@@ -46,7 +46,8 @@ internal static class AgentEndpointRequestMapper
                 request.Context,
                 ChatRequestContext.ClientTypeKey,
                 ClientType.Web),
-            ExternalContext = externalContext,
+            ScopeId = context.Items["oa.scope"] as string,
+            ExternalContext = context.Items["oa.context"] as Dictionary<string, string> ?? externalContext,
             FileIds = request.FileIds
                 .Where(fileId => !string.IsNullOrWhiteSpace(fileId))
                 .Distinct(StringComparer.Ordinal)

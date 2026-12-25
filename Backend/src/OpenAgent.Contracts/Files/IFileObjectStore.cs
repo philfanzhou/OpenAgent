@@ -18,6 +18,10 @@ public interface IFileObjectStore
         long maxBytes,
         CancellationToken cancellationToken);
 
+    /// <summary>Read only the first limit bytes. Stores without prefix support reject oversized objects.</summary>
+    Task<byte[]> ReadPrefixAsync(string objectKey, int limit, CancellationToken cancellationToken)
+        => ReadAsync(objectKey, limit, cancellationToken);
+
     Task CopyToAsync(string objectKey, Stream destination, long maxBytes, CancellationToken cancellationToken);
 
     Task DeleteAsync(string objectKey, CancellationToken cancellationToken);

@@ -34,6 +34,8 @@ internal sealed class AgentConfigRepository(
                 item => item.TenantId == tenantId && item.AgentId == agentId,
                 cancellationToken)
             .ConfigureAwait(false);
+        if (entity == null && agentId == "default")
+            entity = await CreateDefaultAsync(database, tenantId, cancellationToken).ConfigureAwait(false);
         return entity == null ? null : Map(entity);
     }
 
@@ -54,6 +56,12 @@ internal sealed class AgentConfigRepository(
             .OrderBy(item => item.AgentId)
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
+        if (tenantId != null && entities.All(item => item.AgentId != "default"))
+        {
+            ValidateTenantId(tenantId);
+            entities.Add(await CreateDefaultAsync(database, tenantId, cancellationToken).ConfigureAwait(false));
+            entities.Sort((left, right) => string.CompareOrdinal(left.AgentId, right.AgentId));
+        }
         return entities.Select(Map).ToList().AsReadOnly();
     }
 
@@ -126,6 +134,38 @@ internal sealed class AgentConfigRepository(
             && postgres.SqlState == PostgresErrorCodes.UniqueViolation)
         {
             return null;
+        }
+    }
+
+    private static async Task<AgentConfigurationEntity> CreateDefaultAsync(
+        OpenAgentDbContext database, string tenantId, CancellationToken cancellationToken)
+    {
+        AgentConfigurationEntity agent = new()
+        {
+            TenantId = tenantId,
+            AgentId = "default",
+            Name = "默认助手",
+            McpJson = JsonSerializer.Serialize(new McpConfig { SelectedServerIds = [] }, JsonOptions),
+            SkillsJson = JsonSerializer.Serialize(new SkillsConfig { SelectedSkillIds = [] }, JsonOptions),
+            RagJson = JsonSerializer.Serialize(new RagConfig { SelectedInstanceKeys = [] }, JsonOptions),
+            Instructions = "You are a helpful general-purpose assistant.",
+            Status = AgentPublishStatus.Published,
+            Version = 1,
+            UpdatedAt = DateTimeOffset.UtcNow
+        };
+        database.AgentConfigurations.Add(agent);
+        try
+        {
+            await database.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            return agent;
+        }
+        catch (DbUpdateException exception) when (
+            exception.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
+        {
+            // Another request initialized this tenant first. Keep its bindings.
+            return await database.AgentConfigurations.AsNoTracking()
+                .SingleAsync(item => item.TenantId == tenantId && item.AgentId == "default", cancellationToken)
+                .ConfigureAwait(false);
         }
     }
 

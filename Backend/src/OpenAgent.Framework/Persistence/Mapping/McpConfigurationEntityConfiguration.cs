@@ -12,6 +12,6 @@ internal sealed class McpConfigurationEntityConfiguration : IEntityTypeConfigura
         entity.HasKey(item => new { item.TenantId, item.Name });
         entity.Property(item => item.TenantId).HasMaxLength(256);
         entity.Property(item => item.Name).HasMaxLength(256);
-        entity.Property(item => item.DefinitionJson).HasColumnType("jsonb");
+        entity.Property(item => item.DefinitionJson).HasColumnType("jsonb").IsConcurrencyToken();
     }
 }

@@ -9,9 +9,9 @@ public enum AgentAuthenticationMode
 public sealed class AgentAuthenticationOptions
 {
     public AgentAuthenticationMode Mode { get; set; } = AgentAuthenticationMode.Basic;
-    public bool EnableKeycloak { get; set; }
     public bool EnableApiKey { get; set; }
     public bool AllowDevelopmentAnonymous { get; set; }
+    public string? BasicAdminPassword { get; set; }
     public string? BasicPassword { get; set; }
     public string BasicTenantId { get; set; } = "development";
     public string DevelopmentUserId { get; set; } = "development-user";
@@ -23,13 +23,21 @@ public sealed class AgentAuthenticationOptions
     /// use a private Docker or cluster address.
     /// </summary>
     public string? MetadataAddress { get; set; }
-    public string? Audience { get; set; }
     public string? ClientId { get; set; }
-    // Keep the bound value empty by default. The options binder appends array
-    // values to initialized arrays, so setting defaults here would duplicate
-    // configured scopes. The authentication endpoint supplies the defaults
-    // when no scopes are configured.
-    public string[] Scopes { get; set; } = [];
+    public string? Audience { get; set; }
     public bool RequireHttpsMetadata { get; set; } = true;
     public int ClockSkewSeconds { get; set; } = 60;
+
+    /// <summary>
+    /// Consecutive login failures for the same username that trigger a
+    /// lockout. Defaults to 3. Configure via Authentication__LoginMaxFailures.
+    /// </summary>
+    public int LoginMaxFailures { get; set; } = 3;
+
+    /// <summary>
+    /// Lockout duration in seconds after LoginMaxFailures consecutive
+    /// failures. Defaults to 300 (5 minutes). Configure via
+    /// Authentication__LoginLockoutSeconds.
+    /// </summary>
+    public int LoginLockoutSeconds { get; set; } = 300;
 }

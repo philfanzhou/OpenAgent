@@ -73,6 +73,9 @@ internal sealed class OpenAgentEngineProvider : IAgentProvider, IDisposable
         using HttpResponseMessage response = await _httpClient.SendAsync(
             request,
             cancellationToken).ConfigureAwait(false);
+        if (requestContext.UserContext.Claims.ContainsKey("oa.agent")
+            && (!response.Headers.TryGetValues("X-OpenAgent-Contract", out var versions)
+                || !versions.SequenceEqual(["1"]))) return new AgentProviderCatalog([], false);
         RouterLog.ProviderHttpResponse(
             _logger,
             Id,
@@ -99,12 +102,20 @@ internal sealed class OpenAgentEngineProvider : IAgentProvider, IDisposable
         return new AgentProviderCatalog(agents);
     }
 
-    public async Task<AgentProviderConversationStatus> ResolveConversationAsync(
+    public Task<AgentProviderConversationStatus> ResolveConversationAsync(
         AgentProviderRequestContext requestContext,
         string conversationId,
+        CancellationToken cancellationToken) =>
+        ResolveConversationAsync(requestContext, conversationId, null, cancellationToken);
+
+    internal async Task<AgentProviderConversationStatus> ResolveConversationAsync(
+        AgentProviderRequestContext requestContext,
+        string conversationId,
+        string? engineId,
         CancellationToken cancellationToken)
     {
-        string? endpoint = ResolveEndpoint();
+        string? endpoint = _baseUrl ?? Discovery?.BoundEndpoint(engineId, conversationId)
+            ?? _routeTable.GetTargetEndpoint("chat", requestContext.UserContext.TenantId, conversationId);
         if (string.IsNullOrWhiteSpace(endpoint))
         {
             return AgentProviderConversationStatus.Unavailable;
@@ -159,17 +170,14 @@ internal sealed class OpenAgentEngineProvider : IAgentProvider, IDisposable
             HttpMethod.Post,
             $"{endpoint.TrimEnd('/')}{_chatPath.TrimEnd('/')}/intent",
             requestContext);
+        var intentContext = new Dictionary<string, object> { ["agentId"] = intentAgentId };
+        if (!string.IsNullOrWhiteSpace(requestContext.LlmProfileId))
+            intentContext["llmProfileId"] = requestContext.LlmProfileId;
         request.Content = new StringContent(
             JsonSerializer.Serialize(new ChatRequest
             {
                 Message = BuildIntentPrompt(message, agents),
-                Context = new Dictionary<string, object>
-                {
-                    ["agentId"] = intentAgentId,
-                    ["llmProfileId"] = requestContext.LlmProfileId
-                        ?? throw new InvalidOperationException(
-                            "LLM profile id is required for intent recognition.")
-                }
+                Context = intentContext
             }, JsonOptions),
             Encoding.UTF8,
             "application/json");
@@ -214,17 +222,23 @@ internal sealed class OpenAgentEngineProvider : IAgentProvider, IDisposable
         return ParseIntentResult(body?.Message);
     }
 
+    internal RedisServiceDiscoveryRouteTable? Discovery =>
+        _baseUrl == null ? (_routeTable as CompositeRouteTable)?.Discovery : null;
+
     public Task<AgentForwardingTarget?> ResolveForwardingAsync(
+        string? action, string? tenantId, string? conversationId, CancellationToken cancellationToken) =>
+        ResolveForwardingAsync(action, tenantId, conversationId, null, cancellationToken);
+
+    internal Task<AgentForwardingTarget?> ResolveForwardingAsync(
         string? action,
         string? tenantId,
         string? conversationId,
+        string? engineId,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        string? endpoint = _baseUrl ?? _routeTable.GetTargetEndpoint(
-            "chat",
-            tenantId,
-            conversationId);
+        string? endpoint = _baseUrl ?? Discovery?.BoundEndpoint(engineId, conversationId)
+            ?? _routeTable.GetTargetEndpoint("chat", tenantId, conversationId);
         if (string.IsNullOrWhiteSpace(endpoint))
         {
             return Task.FromResult<AgentForwardingTarget?>(null);
@@ -270,6 +284,7 @@ internal sealed class OpenAgentEngineProvider : IAgentProvider, IDisposable
         if (requestContext != null
             && !string.IsNullOrWhiteSpace(requestContext.AuthenticationToken))
         {
+            OpenAgent.Engine.Hosting.Security.AgentAccessPolicy.CopyBoundary(requestContext.UserContext, request);
             request.Headers.Remove("Authorization");
             request.Headers.TryAddWithoutValidation(
                 "Authorization",

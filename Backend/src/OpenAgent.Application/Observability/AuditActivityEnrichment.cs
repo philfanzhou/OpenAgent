@@ -47,8 +47,7 @@ public static class AuditActivityEnrichment
     }
 
     /// <summary>
-    /// 把 Agent 的可读名称写入当前 Activity。审计网关优先取它（低于 agent_id
-    /// 的编号）作为标签值，审计台 Agent 列由此显示名称而不是 agent-xxxx 编号。
+    /// 把 Agent 的可读名称写入当前 Activity 的 openagent.agent_name 标签。
     /// </summary>
     public static void PublishAgentName(string? agentName)
     {

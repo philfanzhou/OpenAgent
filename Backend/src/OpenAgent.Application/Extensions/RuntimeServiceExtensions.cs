@@ -15,6 +15,12 @@ namespace OpenAgent.Application.Extensions;
 
 internal static class RuntimeServiceExtensions
 {
+    // 只暴露只读快照，准入器的生命周期仍由原有单例注册管理。
+    private sealed class AdmissionLoadSource(TurnAdmission admission) : ITurnAdmissionLoadSource
+    {
+        public TurnAdmissionLoad GetLoad() => admission.GetLoad();
+    }
+
     internal static IServiceCollection AddRuntimeServices(this IServiceCollection services, IConfiguration configuration)
     {
         services.AddOptions<AdmissionOptions>().Bind(configuration.GetSection(AdmissionOptions.SectionName))
@@ -22,6 +28,7 @@ internal static class RuntimeServiceExtensions
                 && limits.MaxQueuedTurns is >= 0 and <= 4096
                 && limits.MaxConcurrentPerTenant > 0 && limits.MaxConcurrentPerTenant <= limits.MaxConcurrentTurns
                 && limits.MaxQueuedPerTenant >= 0 && limits.MaxQueuedPerTenant <= limits.MaxQueuedTurns
+                && limits.MaxConcurrentPerUser > 0 && limits.MaxQueuedPerUser >= 0
                 && limits.QueueTimeoutSeconds is > 0 and <= 3600
                 && limits.ExecutionTimeoutSeconds is > 0 and <= 86400
                 && limits.RetryAfterSeconds is > 0 and <= 3600
@@ -31,7 +38,9 @@ internal static class RuntimeServiceExtensions
         // 内存压力准入（#349）：高压时新轮次排队而非执行；采样失败按无压力处理。
         services.TryAddSingleton<IMemoryLoadSource, SystemMemoryLoadSource>();
         services.TryAddSingleton<TurnAdmission>();
+        services.TryAddSingleton<ITurnAdmissionLoadSource, AdmissionLoadSource>();
         services.TryAddScoped<AgentRuntimeResolver>();
+        services.TryAddScoped<IModelCatalog, ModelCatalog>();
         services.TryAddScoped<IAgentRuntimeResolver>(provider => provider.GetRequiredService<AgentRuntimeResolver>());
         services.TryAddSingleton(provider => new TurnAuditWarning(
             provider.GetService<ILogger<RuntimeAgentExecutor>>() ?? NullLogger<RuntimeAgentExecutor>.Instance,

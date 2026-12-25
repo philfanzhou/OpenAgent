@@ -3,11 +3,10 @@
 | 文档 | 用途 |
 |---|---|
 | [开发指南](DevelopmentGuide.md) | 模块入口、分工、扩展接口与验证 |
-| [系统上下文](SystemContext.md) | 当前服务、依赖、功能范围与 Workflow 状态 |
+| [系统上下文](SystemContext.md) | 当前服务、[外部依赖与故障边界](SystemContext.md#外部依赖与数据主责)、功能范围与 Workflow 状态 |
 | [运行时设计](Design.md) | 分层、ACP 执行与生命周期 |
 | [关键流程](KeyFlows.md) | 跨服务时序与调用链 |
 | [API](API.md) | HTTP/SSE、认证、错误与接口约定 |
-| [集成矩阵](Integration.md) | 外部系统与接口边界 |
 | [数据所有权](DataOwnership.md) | 数据主责、引用边界与双写禁区 |
 | [可观测性](Observability.md) | 日志、Trace、Metrics 与健康检查 |
 

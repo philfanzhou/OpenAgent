@@ -18,6 +18,8 @@ public class CompositeRouteTable : IRouteTable
         _logger = logger;
     }
 
+    internal RedisServiceDiscoveryRouteTable? Discovery => _dynamicRouteTable as RedisServiceDiscoveryRouteTable;
+
     public string? GetTargetEndpoint(string intent)
     {
         return GetTargetEndpoint(intent, tenantId: null, conversationId: null);

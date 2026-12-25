@@ -22,8 +22,9 @@ namespace OpenAgent.Application.Capabilities.Skill;
 internal sealed class AgentSkillsProviderFactory(
     IFileObjectStore objectStore,
     ISkillCatalog catalog,
-    AgentAuthorizationGate authorization,
-    SkillPackageCache? cache = null) : IAgentFeatureFactory
+    IAgentAuthorizationService authorization,
+    SkillPackageCache? cache = null,
+    IAgentConfigRepository? agents = null) : IAgentFeatureFactory
 {
     private readonly SkillPackageCache _cache = cache ?? SkillPackageCache.Shared;
 
@@ -53,14 +54,15 @@ internal sealed class AgentSkillsProviderFactory(
         List<SkillPackageCache.Lease> leases = [];
 
         IReadOnlyList<SkillInstanceConfig> instances = await ResolveInstancesAsync(
+            agentId,
             config.Skills,
-            catalog,
+            catalog, agents, config.TenantId == user.TenantId ? config.TurnBindings : null,
             user.TenantId,
             cancellationToken).ConfigureAwait(false);
         foreach (SkillInstanceConfig instance in instances.Where(IsEnabledObjectPackage))
         {
-            if (!IsSelected(config.Skills, instance)
-                || !await authorization.IsAvailableAsync(
+            // 可用集合已由 ResolveInstancesAsync 按归属与旧绑定判定，这里只做调用授权。
+            if (!await authorization.IsAvailableAsync(
                     agentId,
                     AgentResourceType.Skill,
                     string.IsNullOrWhiteSpace(instance.Id) ? instance.Name : instance.Id,
@@ -155,54 +157,67 @@ internal sealed class AgentSkillsProviderFactory(
             ? name
             : null;
 
-    private static bool IsSelected(SkillsConfig config, SkillInstanceConfig instance) =>
-        config.EnabledSkills.Count == 0
-        || config.EnabledSkills.Contains(instance.Id, StringComparer.OrdinalIgnoreCase)
-        || config.EnabledSkills.Contains(instance.Name, StringComparer.OrdinalIgnoreCase);
-
+    /// <summary>
+    /// 先按目录可用范围和历史归属过滤，再与当前 Agent 的选用清单取交集。
+    /// 缺少清单的旧配置沿用自动加载规则。选用清单不参与推导目录归属。
+    /// </summary>
     private static async Task<IReadOnlyList<SkillInstanceConfig>> ResolveInstancesAsync(
+        string agentId,
         SkillsConfig config,
-        ISkillCatalog catalog,
+        ISkillCatalog catalog, IAgentConfigRepository? agents, LegacyBindings? legacy,
         string? tenantId,
         CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(tenantId))
-        {
-            return [];
-        }
-
-        if (config.EnabledSkills.Count == 0)
-        {
-            return config.Instances
-                .Where(instance => string.Equals(instance.TenantId, tenantId, StringComparison.Ordinal))
-                .ToList()
-                .AsReadOnly();
-        }
+        var selected = config.SelectedSkillIds?.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(tenantId) || selected is { Count: 0 }) return [];
 
         var resolved = new List<SkillInstanceConfig>();
-        foreach (string id in config.EnabledSkills)
+        HashSet<string> seen = new(StringComparer.OrdinalIgnoreCase);
+        HashSet<string>? reserved = config.Instances.Count == 0 ? null : new(StringComparer.OrdinalIgnoreCase);
+        var entries = await catalog.ListAsync(tenantId, cancellationToken).ConfigureAwait(false);
+        if (legacy == null && agents != null && entries.Any(s => s.AgentIds == null && s.IsClassified != true))
+            legacy = await LegacyBindings.LoadAsync(agents, tenantId, cancellationToken).ConfigureAwait(false);
+        foreach (SkillInstanceConfig skill in entries)
         {
-            SkillInstanceConfig? skill = await catalog.GetAsync(
-                tenantId,
-                id,
-                cancellationToken).ConfigureAwait(false)
-                ?? config.Instances.FirstOrDefault(item =>
-                    string.Equals(item.TenantId, tenantId, StringComparison.Ordinal)
-                    && string.Equals(item.Type, SkillTypes.AgentSkill, StringComparison.OrdinalIgnoreCase)
-                    && (
-                    string.Equals(item.Id, id, StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(item.Name, id, StringComparison.OrdinalIgnoreCase)));
-            if (skill != null) resolved.Add(skill);
+            if (!string.Equals(skill.TenantId, tenantId, StringComparison.Ordinal)) continue;
+            bool available = AgentOwnership.IsAvailable(skill, agentId,
+                legacy != null ? AgentOwnership.Allows(legacy.SkillOwners(skill), agentId)
+                    : IsLegacyBound(config, skill.Id) || IsLegacyBound(config, skill.Name));
+            // 不允许同 ID 或同名的旧副本补回受限目录项。仅无 Agent 仓储、无显式归属且
+            // 未设置选用名单的旧宿主保留原有未归类条目回退。
+            if (reserved != null && (available || selected != null || legacy != null || skill.AgentIds != null))
+            {
+                if (!string.IsNullOrWhiteSpace(skill.Id)) reserved.Add(skill.Id);
+                if (!string.IsNullOrWhiteSpace(skill.Name)) reserved.Add(skill.Name);
+            }
+            if (available && (selected == null || selected.Contains(skill.Id)) && seen.Add(skill.Id))
+                resolved.Add(skill);
+        }
+
+        foreach (SkillInstanceConfig inline in config.Instances)
+        {
+            if (!string.Equals(inline.TenantId, tenantId, StringComparison.Ordinal)
+                || !string.Equals(inline.Type, SkillTypes.AgentSkill, StringComparison.OrdinalIgnoreCase)
+                || reserved!.Contains(inline.Id) || reserved.Contains(inline.Name)
+                || !AgentOwnership.IsAvailable(inline, agentId, legacyBound: true))
+                continue;
+            bool useInline = selected != null
+                ? selected.Contains(inline.Id)
+                : config.EnabledSkills.Count == 0 || IsLegacyBound(config, inline.Id) || IsLegacyBound(config, inline.Name);
+            if (useInline && seen.Add(inline.Id)) resolved.Add(inline);
         }
         return resolved.AsReadOnly();
     }
+
+    private static bool IsLegacyBound(SkillsConfig config, string? value) =>
+        !string.IsNullOrEmpty(value) && config.EnabledSkills.Contains(value, StringComparer.OrdinalIgnoreCase);
 
     private async Task MaterializeAsync(
         SkillInstanceConfig instance,
         string packagePath,
         CancellationToken cancellationToken)
     {
-        EnsureTenantSharedObjectKey(instance.ObjectKey!, instance.TenantId);
+        FileObjectTenantScope.EnsureTenantSharedSkillKey(instance.ObjectKey!, instance.TenantId);
         byte[] storedContent = await objectStore.ReadAsync(instance.ObjectKey!, cancellationToken).ConfigureAwait(false);
         VerifyHash(instance, storedContent);
 
@@ -239,7 +254,7 @@ internal sealed class AgentSkillsProviderFactory(
 
         foreach (SkillPackageStorageFile file in index.Files)
         {
-            EnsureTenantSharedObjectKey(file.ObjectKey, instance.TenantId);
+            FileObjectTenantScope.EnsureTenantSharedSkillKey(file.ObjectKey, instance.TenantId);
             byte[] content = await objectStore.ReadAsync(file.ObjectKey, cancellationToken).ConfigureAwait(false);
             string actual = Convert.ToHexString(SHA256.HashData(content)).ToLowerInvariant();
             if (!string.Equals(actual, file.Sha256, StringComparison.OrdinalIgnoreCase))
@@ -281,14 +296,6 @@ internal sealed class AgentSkillsProviderFactory(
         if (!string.Equals(actual, instance.Sha256, StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidOperationException($"Skill package '{instance.Id}' failed its SHA-256 integrity check.");
-        }
-    }
-
-    private static void EnsureTenantSharedObjectKey(string objectKey, string tenantId)
-    {
-        if (!FileObjectTenantScope.ContainsTenantSharedPartition(objectKey, tenantId))
-        {
-            throw new InvalidOperationException("Skill object storage key is outside the tenant-shared partition.");
         }
     }
 }

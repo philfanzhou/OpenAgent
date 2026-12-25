@@ -48,6 +48,11 @@ internal sealed class ConversationRun
         _producer = producer;
         _finalized = finalized;
         _executionCancellation = CancellationTokenSource.CreateLinkedTokenSource(hostShutdown);
+        if (User.Claims.TryGetValue("oa.expires", out string? expiry) && long.TryParse(expiry, out long seconds))
+        {
+            TimeSpan left = DateTimeOffset.FromUnixTimeSeconds(seconds) - StartedAt;
+            _executionCancellation.CancelAfter(left > TimeSpan.Zero ? left : TimeSpan.Zero);
+        }
     }
 
     internal AgentRequest Request { get; }
@@ -81,14 +86,21 @@ internal sealed class ConversationRun
         }
     }
 
-    internal void Cancel()
+    internal bool CanCancel { get { lock (_gate) { return !_completed && !_cancellationRequested; } } }
+    internal bool StopRequested { get { lock (_gate) { return !_completed && _cancellationRequested; } } }
+
+    internal void Cancel() => TryCancel();
+
+    internal bool TryCancel()
     {
         lock (_gate)
         {
-            if (_completed || _cancellationRequested) return;
+            if (_completed) return false;
+            if (_cancellationRequested) return true;
             _cancellationRequested = true;
         }
         CancelExecution();
+        return true;
     }
 
     internal Subscription Subscribe()
@@ -258,6 +270,7 @@ internal sealed class ConversationRun
     private static AgentRequest CloneRequest(AgentRequest request) => new()
     {
         Query = request.Query,
+        ScopeId = request.ScopeId,
         AgentId = request.AgentId,
         LlmProfileId = request.LlmProfileId,
         RuntimeId = request.RuntimeId,
@@ -278,6 +291,9 @@ internal sealed class ConversationRun
         Username = user.Username,
         Email = user.Email,
         TenantId = user.TenantId,
+        SsoIdentity = user.SsoIdentity,
+        IsApiKey = user.IsApiKey,
+        VerifiedBasicIdentity = user.VerifiedBasicIdentity,
         Groups = user.Groups.ToArray(),
         Roles = user.Roles.ToArray(),
         Claims = new Dictionary<string, string>(user.Claims, StringComparer.Ordinal),

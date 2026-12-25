@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Requests;
 using OpenAgent.Contracts.Runtime;
@@ -14,7 +15,7 @@ using OpenAgent.Runtime.OpenCode;
 namespace OpenAgent.Runtime.Pi;
 
 /// <summary>Replays committed platform history in a private ACP session per turn.</summary>
-internal sealed class PiRuntime(PiOptions options, RuntimeToolBridge bridge, ILogger<PiRuntime> logger) : IAgentRuntimeDriver
+internal sealed class PiRuntime(PiOptions options, RuntimeToolBridge bridge, ILogger<PiRuntime> logger, IOptions<OpenCodeOptions>? limits = null) : IAgentRuntimeDriver
 {
     public string Provider => "Pi";
 
@@ -23,7 +24,8 @@ internal sealed class PiRuntime(PiOptions options, RuntimeToolBridge bridge, ILo
     {
         using CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(invocation.Profile.Runtime?.TurnTimeoutSeconds ?? 1800));
-        await using IAsyncEnumerator<AgentStreamEvent> events = RunTurnAsync(invocation, deadline.Token).GetAsyncEnumerator();
+        bool oomKilled = false;
+        await using var events = RunTurnAsync(invocation, () => oomKilled = true, deadline.Token).GetAsyncEnumerator();
         while (true)
         {
             bool more;
@@ -35,6 +37,10 @@ internal sealed class PiRuntime(PiOptions options, RuntimeToolBridge bridge, ILo
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 throw new AgentException(AgentErrorCode.LlmTimeout, "The Pi turn exceeded its time limit.");
+            }
+            catch (Exception) when (oomKilled)
+            {
+                throw OpenCodeErrorClassifier.MemoryLimitExceeded();
             }
             catch (Exception error) when (error is not AgentException)
             {
@@ -55,7 +61,7 @@ internal sealed class PiRuntime(PiOptions options, RuntimeToolBridge bridge, ILo
         }
     }
 
-    private async IAsyncEnumerable<AgentStreamEvent> RunTurnAsync(RuntimeInvocation invocation,
+    private async IAsyncEnumerable<AgentStreamEvent> RunTurnAsync(RuntimeInvocation invocation, Action onOom,
         [EnumeratorCancellation] CancellationToken ct)
     {
         if (!options.Enabled || !options.AllowedTenants.Contains(invocation.Turn.TenantId, StringComparer.Ordinal))
@@ -65,6 +71,7 @@ internal sealed class PiRuntime(PiOptions options, RuntimeToolBridge bridge, ILo
         string workspace = Path.Combine(root, "workspace");
         string agentDirectory = Path.Combine(root, "agent");
         OpenCodeWorkspace.CreatePrivateDirectory(root);
+        OpenCodeCgroupController? group = null;
         try
         {
             OpenCodeWorkspace.CreatePrivateDirectory(workspace);
@@ -73,6 +80,7 @@ internal sealed class PiRuntime(PiOptions options, RuntimeToolBridge bridge, ILo
             await PiProcessConfiguration.WriteAsync(options, invocation, workspace, agentDirectory, ct).ConfigureAwait(false);
             AcpProcessOptions processOptions = PiProcessConfiguration.Launch(options, invocation, workspace, agentDirectory);
             await using AcpProcess process = AcpProcess.Start(processOptions);
+            if (limits is not null) group = OpenCodeCgroupController.TryCreate(limits.Value, process.Id, process.Kill, logger);
             await using AcpClient client = new(process.Transport);
             InitializeResponse initialize = await client.InitializeAsync(new("OpenAgent", "1"), ct).ConfigureAwait(false);
             if (initialize.AgentInfo?.Version != "0.1.8"
@@ -91,18 +99,13 @@ internal sealed class PiRuntime(PiOptions options, RuntimeToolBridge bridge, ILo
                 Runtime = new(Provider, invocation.Profile.Runtime?.Id, invocation.Profile.Runtime?.Name, initialize.AgentInfo.Name, initialize.AgentInfo.Version)
             };
 
-            OpenCodeRuntime.MaterializeAttachments(workspace, invocation.Messages);
-            RuntimeFilePreparation? files = invocation.PrepareFilesAsync is null ? null
-                : await invocation.PrepareFilesAsync(new OpenCodeWorkspaceFiles(workspace), ct).ConfigureAwait(false);
+            RuntimeFilePreparation? files = await WorkspaceFiles.PrepareAsync(workspace, invocation, ct).ConfigureAwait(false);
             await using IAsyncDisposable? fileLease = files?.Lease;
-            string manifest = files is null ? string.Empty : OpenCodeRuntime.BuildFileManifest(files, invocation.Tools);
-            ContentBlock[] prompt = OpenCodeRuntime.BuildPrompt(invocation.Messages, 2 * 1024 * 1024 - manifest.Length);
-            if (manifest.Length > 0)
-                prompt = [.. prompt, new TextContent(manifest)];
+            ContentBlock[] prompt = AcpPrompt.Build(invocation.Messages, invocation.Tools, files, 2 * 1024 * 1024, options.AllowedNativeTools.Length > 0);
 
             await using AcpPromptTurn turn = await session.StartPromptAsync(prompt, ct).ConfigureAwait(false);
             await using IAsyncEnumerator<SessionNotification> updates = session.ReadUpdatesAsync(ct).GetAsyncEnumerator();
-            AcpEventMapper mapper = new("mcp__openagent__", session.SessionId);
+            AcpEventMapper mapper = new("mcp__openagent__", session.SessionId, invocation.Profile.Model.ModelId);
             bool closed = false;
             while (true)
             {
@@ -127,9 +130,17 @@ internal sealed class PiRuntime(PiOptions options, RuntimeToolBridge bridge, ILo
             await tools.DisposeAsync().ConfigureAwait(false);
             if (files?.SaveOutputsAsync is { } saveOutputs)
                 await saveOutputs(ct).ConfigureAwait(false);
+            if (mapper.ContextWindow is { } window)
+                yield return new AgentStreamEvent
+                {
+                    Type = AgentStreamEventType.Usage, ContextWindow = window,
+                    ModelId = invocation.Profile.Model.ModelId, TraceId = invocation.Turn.TraceId
+                };
         }
         finally
         {
+            if (group?.OomKilled == true) onOom();
+            group?.Dispose();
             try { Directory.Delete(root, recursive: true); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {

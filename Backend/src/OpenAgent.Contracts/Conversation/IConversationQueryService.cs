@@ -1,14 +1,15 @@
 namespace OpenAgent.Contracts.Conversation;
 
 /// <summary>
-/// Query-side API for conversation metadata. Separated from IConversationStore
-/// (command-side) to allow independent scaling and permission control.
-/// Only exposes conversation headers (title/id), not message details.
-/// Message details are retrieved internally via IConversationStore when
-/// building agent context.
+/// Conversation operations exposed to the host. Only detail requests need full history.
 /// </summary>
 public interface IConversationQueryService
 {
+    /// <summary>Read caller-owned state. Persistent stores project the header without loading history.</summary>
+    async Task<ConversationHeader?> GetHeaderAsync(
+        string tenantId, string conversationId, CancellationToken cancellationToken = default) =>
+        ConversationHeader.FromRecord(await GetRecordAsync(tenantId, conversationId, cancellationToken).ConfigureAwait(false));
+
     /// <summary>
     /// List conversation records for a tenant, ordered by LastMessageAt descending.
     /// Returns metadata only (no message bodies). Only conversations belonging to

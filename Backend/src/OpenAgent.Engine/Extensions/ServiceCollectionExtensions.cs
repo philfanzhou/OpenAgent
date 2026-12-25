@@ -60,7 +60,7 @@ internal static class ServiceCollectionExtensions
             serviceProvider.GetRequiredService<ILogger<ConfigurationService>>()));
         services.AddSingleton<ILlmConfigProvider>(serviceProvider =>
             serviceProvider.GetRequiredService<ConfigurationService>());
-        services.AddSingleton<McpProfileManagementService>();
+        services.AddSingleton<ResourceOwnership>();
         services.AddSingleton<SkillCatalogStore>();
         services.AddSingleton<ISkillCatalogStore>(serviceProvider =>
             serviceProvider.GetRequiredService<SkillCatalogStore>());

@@ -50,6 +50,10 @@ public static class RouterEndpointExtensions
         // Keep the legacy alias out of OpenAPI to avoid a duplicate operation.
         app.MapGet("/api/v1/agents", ListAgentsAsync)
             .ExcludeFromDescription();
+        app.MapMethods("/api/v1/agent/conversation-directory", [HttpMethods.Get, HttpMethods.Post],
+            ForwardAuthenticatedAsync)
+            .WithName("RouterConversationDirectory")
+            .WithTags("Conversations");
 
         app.MapGet("/api/v1/agent/conversations", (
             HttpContext context, IHttpForwarder forwarder, IAgentUserContext userContext,
@@ -67,6 +71,10 @@ public static class RouterEndpointExtensions
                 context, forwarder, userContext, routeTable, logger, httpClient, requestConfig,
                 conversationQueryPath: $"/api/v1/agent/conversations/search?keyword={Uri.EscapeDataString(keyword)}&skip={skip}&take={take}"))
             .WithName("RouterSearchConversations")
+            .WithTags("Conversations");
+        // Explicit empty-conversation creation for API integrators (the body is forwarded as-is).
+        app.MapPost("/api/v1/agent/conversations", ForwardAuthenticatedAsync)
+            .WithName("RouterCreateConversation")
             .WithTags("Conversations");
         app.MapMethods(
             "/api/v1/agent/conversations/{conversationId}",
@@ -91,6 +99,9 @@ public static class RouterEndpointExtensions
                     httpClient,
                     streamingRequestConfig))
             .WithName("RouterResumeConversationStream")
+            .WithTags("Conversations");
+        app.MapPost("/api/v1/agent/conversations/{conversationId}/branches", ForwardAuthenticatedAsync)
+            .WithName("RouterCreateConversationBranch")
             .WithTags("Conversations");
         app.MapPost(
             "/api/v1/agent/conversations/{conversationId}/cancel",
@@ -136,19 +147,31 @@ public static class RouterEndpointExtensions
             .AllowAnonymous()
             .WithName("RouterDownloadFileShare").WithTags("Files");
 
-        IHostEnvironment environment = app.ServiceProvider.GetRequiredService<IHostEnvironment>();
-        if (environment.IsDevelopment())
-        {
-            // The management proxy forwards to Engine management endpoints and does
-            // not establish a production authorization boundary. Keep it
-            // unreachable outside Development.
-            app.MapMethods(
-                "/api/v1/admin/{**path}",
-                [HttpMethods.Get, HttpMethods.Post, HttpMethods.Put, HttpMethods.Delete, HttpMethods.Patch],
-                ForwardAuthenticatedAsync)
-                .WithName("RouterAdminProxy")
-                .WithTags("Admin");
-        }
+        RouteGroupBuilder roleAccess = app.MapGroup("/api/v1/admin/role-access").WithTags("Agent Role Access");
+        roleAccess.MapGet("/configuration", ForwardAuthenticatedAsync);
+        roleAccess.MapGet("/users", ForwardAuthenticatedAsync);
+        roleAccess.MapGet("/users/match", ForwardAuthenticatedAsync);
+        roleAccess.MapGet("/users/summary", ForwardAuthenticatedAsync);
+        roleAccess.MapPost("/roles", ForwardAuthenticatedAsync);
+        roleAccess.MapPost("/invitations", ForwardAuthenticatedAsync);
+        roleAccess.MapPut("/users/{userId:guid}", ForwardAuthenticatedAsync);
+        roleAccess.MapDelete("/users/{userId:guid}", ForwardAuthenticatedAsync);
+        roleAccess.MapPut("/invitations/{invitationId:guid}", ForwardAuthenticatedAsync);
+        roleAccess.MapDelete("/invitations/{invitationId:guid}", ForwardAuthenticatedAsync);
+        roleAccess.MapPut("/agents/{agentId}", ForwardAuthenticatedAsync);
+
+        app.MapGet("/api/v1/agent/tasks", ForwardAuthenticatedAsync).WithName("RouterListChatTasks");
+        app.MapPost("/api/v1/agent/tasks/{turnId}/stop", ForwardAuthenticatedAsync).WithName("RouterStopChatTask");
+
+        app.MapGet("/api/v1/agent/health-report", ForwardAuthenticatedAsync).WithName("RouterAgentHealthReport");
+        app.MapGet("/api/v1/agent/models", ForwardAuthenticatedAsync).WithName("RouterAvailableModels");
+
+        app.MapMethods(
+            "/api/v1/admin/{**path}",
+            [HttpMethods.Get, HttpMethods.Post, HttpMethods.Put, HttpMethods.Delete, HttpMethods.Patch],
+            ForwardAuthenticatedAsync)
+            .WithName("RouterAdminProxy")
+            .WithTags("Admin");
         return app;
     }
 }

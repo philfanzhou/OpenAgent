@@ -40,16 +40,20 @@ internal sealed class AgentForwarder(
         long forwardingStarted = Stopwatch.GetTimestamp();
         IAgentUserContext userContext = context.RequestServices
             .GetRequiredService<IAgentUserContext>();
+        if (userContext.Claims.ContainsKey("oa.agent") && provider is not OpenAgentEngineProvider)
+        {
+            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return;
+        }
         string? tenantId = userContext.TenantId;
-        string? conversationId = context.Features.Get<AgentRoutingFeature>()?.ConversationId
+        AgentRoutingFeature? routing = context.Features.Get<AgentRoutingFeature>();
+        string? conversationId = routing?.ConversationId
             ?? context.Request.Headers["X-Conversation-Id"].FirstOrDefault();
         string traceId = AgentProblemDetails.ResolveTraceId(context);
 
-        AgentForwardingTarget? target = await provider.ResolveForwardingAsync(
-            action,
-            tenantId,
-            conversationId,
-            cancellationToken).ConfigureAwait(false);
+        AgentForwardingTarget? target = provider is OpenAgentEngineProvider engine && routing?.EngineId is { } engineId
+            ? await engine.ResolveForwardingAsync(action, tenantId, conversationId, engineId, cancellationToken).ConfigureAwait(false)
+            : await provider.ResolveForwardingAsync(action, tenantId, conversationId, cancellationToken).ConfigureAwait(false);
         if (target == null)
         {
             RecordOutcome(succeeded: false);

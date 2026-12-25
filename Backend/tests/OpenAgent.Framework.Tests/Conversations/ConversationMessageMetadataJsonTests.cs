@@ -7,6 +7,18 @@ namespace OpenAgent.Framework.Tests.Conversations;
 public sealed class ConversationMessageMetadataJsonTests
 {
     [Fact]
+    public void RoundTrip_PreservesContextSnapshotAndExactProfile()
+    {
+        ConversationMessageMetadata source = new()
+        {
+            ContextWindow = new(12000, 32000, "acp.usage_update"), LlmProfileId = "profile-b"
+        };
+        var restored = ConversationMessageMetadataJson.Deserialize(ConversationMessageMetadataJson.Serialize(source));
+        Assert.Equal(source.ContextWindow, restored!.ContextWindow);
+        Assert.Equal(source.LlmProfileId, restored.LlmProfileId);
+    }
+
+    [Fact]
     public void Serialize_NullMetadata_ReturnsNull()
     {
         Assert.Null(ConversationMessageMetadataJson.Serialize(null));

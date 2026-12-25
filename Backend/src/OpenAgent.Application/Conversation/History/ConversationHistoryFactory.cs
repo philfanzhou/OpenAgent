@@ -14,9 +14,10 @@ internal sealed class ConversationHistoryFactory(
         string modelId,
         string input,
         IReadOnlyList<FileAsset> files,
-        bool supportsMultimodal)
+        bool supportsMultimodal,
+        string? turnId = null)
     {
-        ConversationContext context = turn.ToConversationContext();
+        ConversationContext context = turn.ToConversationContext() with { TurnId = turnId };
         return ActivatorUtilities.CreateInstance<PlatformChatHistory>(services, new PlatformChatHistoryContext(
             context,
             modelId,

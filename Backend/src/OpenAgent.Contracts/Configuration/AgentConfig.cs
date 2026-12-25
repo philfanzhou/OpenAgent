@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using OpenAgent.Contracts.Conversation;
@@ -10,6 +11,9 @@ namespace OpenAgent.Contracts.Configuration;
 /// </summary>
 public class AgentConfig
 {
+    [JsonIgnore]
+    public LegacyBindings? TurnBindings { get; set; }
+
     public string TenantId { get; set; } = string.Empty;
     public string Instructions { get; set; } = string.Empty;
     public McpConfig Mcp { get; set; } = new();
@@ -24,10 +28,18 @@ public class AgentConfig
     public OpenCodeConfig OpenCode { get; set; } = new();
 }
 
-/// <summary>OpenCode 运行时的 Agent 级配置；Model 为空表示未设置内嵌模型。</summary>
+/// <summary>
+/// OpenCode 运行时的 Agent 级模型配置；Model 为空表示未设置内嵌模型。
+/// </summary>
 public class OpenCodeConfig
 {
     public OpenCodeModelConfig? Model { get; set; }
+
+    /// <summary>
+    /// Agent 的默认模型连接（租户 LlmProviderProfile 的 Id）。请求未显式选择模型时
+    /// 优先使用；为空或引用的连接已不存在时回落到 Model。
+    /// </summary>
+    public string? DefaultLlmProfileId { get; set; }
 }
 
 /// <summary>Agent 级 OpenCode 模型连接；存储于 Agent 配置，响应脱敏 ApiKey。</summary>
@@ -90,7 +102,9 @@ public enum ModelModality
 
 public class McpConfig
 {
-    public List<string> EnabledServerIds { get; set; } = new();
+    /// <summary>当前 Agent 选用的服务名。缺省沿用旧规则，空列表不加载服务。不能反推资源的可用范围。</summary>
+    public List<string>? SelectedServerIds { get; set; }
+    public List<string> EnabledServerIds { get; set => field = value ?? []; } = [];
 
     [JsonConverter(typeof(McpServersConverter))]
     // Compatibility payload for configurations written before MCP profiles
@@ -100,12 +114,37 @@ public class McpConfig
 
 public class McpServerConfig
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? Revision { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TokenHeader { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Token { get; set; }
+
+    public async Task<McpCredential?> ResolveCredentialAsync(
+        IAgentSecretResolver? secrets, string tenant, CancellationToken ct)
+    {
+        if (TokenHeader == null) return null;
+        if (string.IsNullOrWhiteSpace(tenant) || secrets == null || Token == null || !Token.StartsWith("v1.", StringComparison.Ordinal))
+            throw new InvalidOperationException("MCP Token 不可用，请重新配置。");
+        string? value = await secrets.ResolveAsync(tenant, Token, ct).ConfigureAwait(false);
+        return new McpCredential(TokenHeader, value ?? throw new InvalidOperationException("MCP Token 无法读取，请重新配置。"));
+    }
+
+    public string[] DisabledTools { get; set => field = value ?? []; } = [];
     public string TenantId { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public string Url { get; set; } = string.Empty;
     [JsonConverter(typeof(JsonStringEnumConverter))]
     public McpServerType Type { get; set; } = McpServerType.Http;
     public string? ProtocolVersion { get; set; }
+
+    /// <summary>归属的 Agent：空列表为通用，非空时仅名单内的 Agent 可用。为 null 时按旧绑定换算，无绑定即通用。规则见 <see cref="AgentOwnership"/>。</summary>
+    public List<string>? AgentIds { get; set; }
+
+    /// <summary>归属是否已被显式设定。为 null 表示保存于归属功能之前且尚未归类，仍沿用 Agent 的旧绑定列表。</summary>
+    public bool? IsClassified { get; set; }
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter))]
@@ -159,6 +198,22 @@ internal class McpServersConverter : JsonConverter<List<McpServerConfig>>
 
 public class RagInstanceConfig
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? Revision { get; set; }
+
+    /// <summary>运行时解析密钥时使用独立副本，集合只读共享。</summary>
+    public RagInstanceConfig Copy() => (RagInstanceConfig)MemberwiseClone();
+
+    /// <summary>空数组为通用。旧版未写入此字段时仅原 Agent 可用。</summary>
+    public List<string>? AgentIds { get; set; }
+
+    public bool IsAvailableTo(string agentId, string sourceAgentId) =>
+        AgentIds == null ? agentId == sourceAgentId : AgentIds.Count == 0 || AgentIds.Contains(agentId, StringComparer.Ordinal);
+
+    /// <summary>同名实例按来源区分，客户端无需读取来源 Agent 的标识。选用键本身不授予权限。</summary>
+    public string SelectionKey(string sourceAgentId) => Convert.ToHexStringLower(SHA256.HashData(
+        JsonSerializer.SerializeToUtf8Bytes(new[] { sourceAgentId, Id.ToUpperInvariant() })));
+
     public string Id { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public bool Enabled { get; set; } = true;
@@ -183,13 +238,40 @@ public static class RagAdapterType
 
 public class RagConfig
 {
+    /// <summary>当前 Agent 选用的实例键。缺省沿用旧规则，空列表不检索任何实例。</summary>
+    public List<string>? SelectedInstanceKeys { get; set; }
     public bool Enabled { get; set; } = false;
     public List<string> EnabledRagInstanceIds { get; set; } = new();
     public List<RagInstanceConfig> Instances { get; set; } = new();
 }
 
-public class SkillInstanceConfig
+public enum SkillPublishStatus
 {
+    Draft = 0,
+    PendingReview = 1,
+    Published = 2
+}
+
+public class SkillInstanceConfig : IJsonOnDeserializing
+{
+    public SkillPublishStatus Status { get; set; } = SkillPublishStatus.Draft;
+    public string CurrentVersion { get; set; } = "1";
+
+    // 老目录没有发布字段，读取为已发布。JSON 携带的显式状态会覆盖此初值。
+    void IJsonOnDeserializing.OnDeserializing() => Status = SkillPublishStatus.Published;
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? CanEditDefinition { get; private set; }
+
+    /// <summary>仅在管理响应的副本上标记权限，避免将请求范围写入目录。</summary>
+    public SkillInstanceConfig ForViewer(IReadOnlyList<string> owners, IReadOnlySet<string> accessible)
+    {
+        var view = (SkillInstanceConfig)MemberwiseClone();
+        view.AgentIds = owners.Where(accessible.Contains).ToList();
+        view.CanEditDefinition = owners.All(accessible.Contains);
+        return view;
+    }
+
     public string TenantId { get; set; } = string.Empty;
     [JsonPropertyName("skillId")]
     public string Id { get; set; } = string.Empty;
@@ -211,6 +293,12 @@ public class SkillInstanceConfig
     public List<string> AllowedGroups { get; set; } = new();
     public List<string> AllowedTenantIds { get; set; } = new();
     public List<string> AllowedRoles { get; set; } = new();
+
+    /// <summary>目录项归属的 Agent：空列表为通用，非空为专属；为 null 时按旧绑定换算，无绑定即通用。规则见 <see cref="AgentOwnership"/>。</summary>
+    public List<string>? AgentIds { get; set; }
+
+    /// <summary>归属是否已被显式设定。为 null 表示保存于归属功能之前且尚未归类，仍沿用 Agent 的旧绑定列表。</summary>
+    public bool? IsClassified { get; set; }
 }
 
 public static class SkillTypes
@@ -227,6 +315,8 @@ public static class SkillSourceTypes
 
 public class SkillsConfig
 {
-    public List<string> EnabledSkills { get; set; } = new();
+    /// <summary>当前 Agent 选用的 Skill ID。缺省沿用旧规则，空列表不加载 Skill。</summary>
+    public List<string>? SelectedSkillIds { get; set; }
+    public List<string> EnabledSkills { get; set => field = value ?? []; } = [];
     public List<SkillInstanceConfig> Instances { get; set; } = new();
 }

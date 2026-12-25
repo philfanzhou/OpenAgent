@@ -9,6 +9,8 @@ using OpenAgent.Contracts.Files;
 using OpenAgent.Application.Conversation.History;
 using OpenAgent.Application.Conversation.Store;
 using OpenAgent.Application.Conversation;
+using OpenAgent.Application.Conversation.Lock;
+using Moq;
 using OpenAgent.Capabilities.Files.Multimodal;
 using OpenAgent.Capabilities.Files.Requests;
 using OpenAgent.Capabilities.Files.Services;
@@ -557,6 +559,105 @@ public sealed class PlatformChatHistoryTests
         await history.CreateUserMessageAsync(CancellationToken.None);
 
         Assert.Equal(2, optimizer.OptimizedFileIds.Count(fileId => fileId == asset.FileId));
+    }
+
+    [Fact]
+    public async Task CompleteAsync_StagedTitle_PersistsTitleWithoutAdvancingVersion()
+    {
+        InMemoryConversationStore store = new(new TitleUserContext());
+        await using PlatformChatHistory history = CreateTitleHistory(store);
+        await history.LoadAsync(CancellationToken.None);
+
+        Assert.Equal(new string('a', 49), history.StageTitle(new string('a', 49) + "😀"));
+        history.StageTitle("  Credential refresh tokens  ");
+        history.StageCompletion([new(ChatRole.Assistant, "ok")]);
+        await history.CompleteAsync(null, "model-a", CancellationToken.None);
+
+        ConversationRecord? record = await store.GetRecordAsync("tenant-a", "conversation-title");
+        Assert.NotNull(record);
+        Assert.Equal(ConversationStatus.Completed, record.Status);
+        Assert.Equal("Credential refresh tokens", record.Title);
+        // 创建 1 + 追加消息 1 + 状态 1：标题不推进版本，本轮产出的检查点仍然有效。
+        Assert.Equal(3, record.Version);
+        Assert.Equal("3:", history.Checkpoint);
+    }
+
+    [Fact]
+    public async Task CompleteAsync_TitleWriteFails_KeepsCompletedTurnAndLogsWarning()
+    {
+        InMemoryConversationStore inner = new(new TitleUserContext());
+        Mock<IConversationStore> store = new();
+        store.Setup(item => item.GetRecordAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Returns<string, string, CancellationToken>(inner.GetRecordAsync);
+        store.Setup(item => item.GetHeaderAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Returns<string, string, CancellationToken>(inner.GetHeaderAsync);
+        store.Setup(item => item.CreateAsync(It.IsAny<ConversationRecord>(), It.IsAny<CancellationToken>()))
+            .Returns<ConversationRecord, CancellationToken>(inner.CreateAsync);
+        store.Setup(item => item.AppendMessagesAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int>(),
+                It.IsAny<IReadOnlyList<ConversationMessage>>(), It.IsAny<CancellationToken>()))
+            .Returns<string, string, int, IReadOnlyList<ConversationMessage>, CancellationToken>(inner.AppendMessagesAsync);
+        store.Setup(item => item.UpdateStatusAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<ConversationStatus>(),
+                It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .Returns<string, string, ConversationStatus, int, CancellationToken>(inner.UpdateStatusAsync);
+        store.Setup(item => item.UpdateTitleAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("Title write failed."));
+        RecordingLogger logger = new();
+        await using PlatformChatHistory history = CreateTitleHistory(store.Object, logger);
+        await history.LoadAsync(CancellationToken.None);
+
+        history.StageTitle("Credential refresh tokens");
+        history.StageCompletion([new(ChatRole.Assistant, "ok")]);
+        await history.CompleteAsync(null, "model-a", CancellationToken.None);
+
+        ConversationRecord? record = await inner.GetRecordAsync("tenant-a", "conversation-title");
+        Assert.NotNull(record);
+        Assert.Equal(ConversationStatus.Completed, record.Status);
+        Assert.Equal("首条用户消息", record.Title);
+        Assert.Single(logger.Warnings);
+    }
+
+    [Fact]
+    public async Task PersistFailureAsync_StagedTitle_PersistsTitleWithInterruptedTurn()
+    {
+        InMemoryConversationStore store = new(new TitleUserContext());
+        await using PlatformChatHistory history = CreateTitleHistory(store);
+        await history.LoadAsync(CancellationToken.None);
+
+        history.LlmProfileId = "profile-a";
+        history.ContextWindow = new(200, 1000, "usage");
+        history.StageTitle("Production 500 errors");
+        await history.PersistFailureAsync(new InvalidOperationException("Runtime failed."));
+
+        ConversationRecord? record = await store.GetRecordAsync("tenant-a", "conversation-title");
+        Assert.NotNull(record);
+        Assert.Equal(ConversationStatus.Failed, record.Status);
+        Assert.Equal("Production 500 errors", record.Title);
+        Assert.Equal("profile-a", record.Messages.Last().Metadata?.LlmProfileId);
+        Assert.Equal(history.ContextWindow, record.Messages.Last().Metadata?.ContextWindow);
+    }
+
+    private static PlatformChatHistory CreateTitleHistory(IConversationStore store, ILogger<PlatformChatHistory>? logger = null) => new(
+        new PlatformChatHistoryContext(
+            new ConversationContext("conversation-title", "tenant-a", "user-a", "agent-a", "trace-title", ConversationType.User),
+            "model-a",
+            "首条用户消息",
+            [],
+            SupportsMultimodal: false),
+        new FileAssetExecutionContext(),
+        new InMemoryConversationLock(),
+        new ConversationSessionStore(store, Options.Create(new ConversationStoreOptions())),
+        logger ?? NullLogger<PlatformChatHistory>.Instance,
+        null!,
+        new NoopImageOptimizer(),
+        Options.Create(new FileAssetOptions()));
+
+    private sealed class TitleUserContext : OpenAgent.Contracts.Security.ICurrentUserContext
+    {
+        public string UserId => "user-a";
+        public string? TenantId => "tenant-a";
+        public bool IsAuthenticated => true;
+        public IReadOnlyList<string> Roles => [];
+        public bool IsInRole(string role) => false;
     }
 
     private sealed class NoopImageOptimizer : InlineImageOptimizer

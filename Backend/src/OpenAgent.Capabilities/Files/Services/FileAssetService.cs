@@ -266,6 +266,15 @@ internal sealed class FileAssetService : IFileAssetService
         }
     }
 
+    public Task<byte[]> ReadPreviewAsync(string objectKey, FileAssetScope scope, int limit, CancellationToken ct)
+    {
+        EnsureEnabled();
+        ValidateScope(scope);
+        string normalized = NormalizeObjectKey(objectKey);
+        FileObjectTenantScope.EnsureTenantPartition(normalized, scope.TenantId);
+        return _objectStore.ReadPrefixAsync(normalized, (int)Math.Min(limit, _options.MaxFileSizeBytes), ct);
+    }
+
     public async Task<byte[]> ReadObjectAsync(
         string objectKey,
         FileAssetScope scope,
@@ -275,7 +284,7 @@ internal sealed class FileAssetService : IFileAssetService
         EnsureEnabled();
         ValidateScope(scope);
         string normalized = NormalizeObjectKey(objectKey);
-        EnsureTenantObjectKey(normalized, scope.TenantId);
+        FileObjectTenantScope.EnsureTenantPartition(normalized, scope.TenantId);
         return await ReadObjectBytesAsync(
             normalized,
             maxBytes ?? _options.MaxFileSizeBytes,
@@ -302,16 +311,6 @@ internal sealed class FileAssetService : IFileAssetService
     {
         EnsureEnabled();
         ValidateScope(scope);
-        FileAsset asset = await GetReadyAssetAsync(fileId, scope, cancellationToken).ConfigureAwait(false);
-        EnsureTenantObjectKey(asset.ObjectKey, scope.TenantId);
-        return asset;
-    }
-
-    private async Task<FileAsset> GetReadyAssetAsync(
-        string fileId,
-        FileAssetScope scope,
-        CancellationToken cancellationToken)
-    {
         if (string.IsNullOrWhiteSpace(fileId))
         {
             throw new AgentException(AgentErrorCode.InvalidRequest, "FileId is required.");
@@ -333,6 +332,7 @@ internal sealed class FileAssetService : IFileAssetService
             throw new AgentException(AgentErrorCode.DependencyUnavailable, $"File '{fileId}' is not ready.");
         }
 
+        FileObjectTenantScope.EnsureTenantPartition(asset.ObjectKey, scope.TenantId);
         return asset;
     }
 
@@ -410,17 +410,6 @@ internal sealed class FileAssetService : IFileAssetService
         if (string.IsNullOrWhiteSpace(scope.UserId))
         {
             throw new AgentException(AgentErrorCode.InvalidRequest, "UserId is required for file assets.");
-        }
-    }
-
-    private static void EnsureTenantObjectKey(string objectKey, string tenantId)
-    {
-        if (!FileObjectTenantScope.ContainsTenantPartition(objectKey, tenantId))
-        {
-            throw new TenantDataIsolationException(
-                tenantId,
-                null,
-                "File object storage key is outside the tenant partition.");
         }
     }
 

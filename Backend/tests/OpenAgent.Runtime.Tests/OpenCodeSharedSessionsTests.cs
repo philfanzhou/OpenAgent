@@ -158,6 +158,76 @@ public sealed class OpenCodeSharedSessionsTests
     }
 
     [OpenCodeFact]
+    public async Task CheckpointFailure_DoesNotDrainSharedProcessWhileSiblingIsRunning()
+    {
+        TaskCompletionSource started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource finish = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using ModelFixture model = await ModelFixture.StartAsync(async (context, body) =>
+        {
+            string prompt = body.GetProperty("messages").GetRawText();
+            if (prompt.Contains("sibling-request", StringComparison.Ordinal))
+            {
+                started.TrySetResult();
+                await finish.Task.WaitAsync(context.RequestAborted);
+                await ModelFixture.TextAsync(context, "sibling completed");
+                return;
+            }
+            if (prompt.Contains("follow-up", StringComparison.Ordinal))
+            {
+                Assert.Contains("openagent://conversation/history", prompt);
+                Assert.Contains("saved answer", prompt);
+                await ModelFixture.TextAsync(context, "history restored");
+                return;
+            }
+            await ModelFixture.TextAsync(context, "saved answer");
+        });
+        await using RuntimeFixture runtime = new(model.Endpoint, config => config["OpenCode:SharedSessionsPerProcess"] = "2");
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(30));
+        RuntimeInvocation request = runtime.Request with
+        {
+            HistoryCheckpoint = "initial",
+            CommitAsync = _ => Task.FromResult<string?>("committed")
+        };
+        Task<List<AgentStreamEvent>> sibling = runtime.CollectAsync(request with
+        {
+            Turn = request.Turn with { ConversationId = "sibling" },
+            Messages = [new("user", "sibling-request")]
+        }, timeout.Token);
+        try
+        {
+            await started.Task.WaitAsync(timeout.Token);
+            string siblingHome = Assert.Single(Directory.GetDirectories(runtime.Root, "p-*", SearchOption.AllDirectories));
+            string? manifest = null;
+            var first = await runtime.CollectAsync(request with
+            {
+                CommitAsync = _ =>
+                {
+                    string home = Assert.Single(Directory.GetDirectories(runtime.Root, "p-*", SearchOption.AllDirectories),
+                        path => path != siblingHome);
+                    manifest = Path.Combine(Path.GetDirectoryName(home)!, "committed-session.json");
+                    Directory.CreateDirectory(manifest);
+                    return Task.FromResult<string?>("first");
+                }
+            }, timeout.Token);
+            Assert.Equal("saved answer", Text(first));
+            Assert.NotNull(manifest);
+            Directory.Delete(manifest);
+            var followUp = await runtime.CollectAsync(request with
+            {
+                HistoryCheckpoint = "first",
+                Messages = [new("user", "hello"), new("assistant", "saved answer"), new("user", "follow-up")]
+            }, timeout.Token);
+            Assert.Equal("history restored", Text(followUp));
+            Assert.False(sibling.IsCompleted);
+        }
+        finally
+        {
+            finish.TrySetResult();
+        }
+        Assert.Equal("sibling completed", Text(await sibling));
+    }
+
+    [OpenCodeFact]
     public async Task CancelledConversation_DoesNotAbortSiblingTurn()
     {
         TaskCompletionSource started = new(TaskCreationOptions.RunContinuationsAsynchronously);

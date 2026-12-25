@@ -12,7 +12,13 @@ using static OpenAgent.Engine.Tests.Hosting.SseToolStreamingTests;
 
 namespace OpenAgent.Engine.Tests.Hosting;
 
-public sealed class OpenCodeSseTests
+/// <summary>
+/// 真实 OpenCode/Pi + 本地脚本模型的 SSE 回归。场景用例按领域拆在同名分部文件中
+/// （Permissions / Models / Skills / Mcp / Rag / Files / Conversations / Combined），覆盖矩阵见
+/// docs/operations/scenario-regression.md。
+/// </summary>
+[Collection("OpenCode scenarios")]
+public sealed partial class OpenCodeSseTests
 {
     [OpenCodeAndPiFact]
     public async Task HttpSse_CanSwitchAnExistingOpenCodeConversationToPi()
@@ -160,10 +166,10 @@ public sealed class OpenCodeSseTests
             ConversationRecord record = (await host.Store.GetRecordAsync("tenant-1", "real-acp-conversation"))!;
             Assert.Equal(ConversationStatus.Completed, record.Status);
             Assert.Contains(record.Messages, message => message.Role == "assistant" && message.Content == "平台工具调用完成");
-            // 版本无关：持久化 usage 只允许是上下文占用（prompt=total、completion=0），
-            // 不伪造计费拆分；不上报 usage_update 的版本保持 null。
-            Assert.DoesNotContain(record.Messages, message => message.TokenUsage is { } usage
-                && !(usage.CompletionTokens == 0 && usage.PromptTokens == usage.TotalTokens && usage.PromptTokens >= 0));
+            Assert.DoesNotContain(record.Messages, message => message.TokenUsage != null);
+            var assistant = record.Messages.Last(message => message.Role == "assistant");
+            Assert.Equal(DirectStreamProfileId, assistant.Metadata?.LlmProfileId);
+            Assert.True(assistant.Metadata?.ContextWindow is null or { Size: > 0, Used: >= 0 });
             var second = await host.PostStreamAsync("real-acp-conversation");
             Assert.DoesNotContain(second, frame => frame.Event == "error");
             Assert.True(sawHistory);
@@ -188,3 +194,6 @@ public sealed class OpenCodeSseTests
         }
     }
 }
+
+[CollectionDefinition("OpenCode scenarios", DisableParallelization = true)]
+public sealed class OpenCodeScenarioCollection;

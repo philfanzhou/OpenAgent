@@ -34,6 +34,7 @@ internal static class FileAssetEndpoints
         group.MapGet("/files/{fileId}/download", DownloadAsync)
             .WithName("DownloadFileAsset")
             .WithTags(FileTag);
+        group.MapFileCatalog();
         group.MapFileShareLinks();
     }
 
@@ -42,9 +43,10 @@ internal static class FileAssetEndpoints
         HttpContext context,
         CancellationToken cancellationToken)
     {
+        const string invalidUpload = "Exactly one file is required.";
         if (!context.Request.HasFormContentType)
         {
-            throw new AgentException(AgentErrorCode.InvalidRequest, "Upload a file using multipart/form-data.");
+            throw new AgentException(AgentErrorCode.InvalidRequest, invalidUpload);
         }
 
         IFormCollection form;
@@ -52,14 +54,14 @@ internal static class FileAssetEndpoints
         {
             form = await context.Request.ReadFormAsync(cancellationToken).ConfigureAwait(false);
         }
-        catch (InvalidDataException)
+        catch (InvalidDataException error)
         {
-            throw new AgentException(AgentErrorCode.InvalidRequest, "Invalid file upload form.");
+            throw new AgentException(AgentErrorCode.InvalidRequest, invalidUpload, innerException: error);
         }
 
         if (form.Files.Count != 1)
         {
-            throw new AgentException(AgentErrorCode.InvalidRequest, "Exactly one file is required.");
+            throw new AgentException(AgentErrorCode.InvalidRequest, invalidUpload);
         }
 
         IFormFile file = form.Files[0];

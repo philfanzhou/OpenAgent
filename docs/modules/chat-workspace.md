@@ -1,10 +1,9 @@
 # Chat 工作台
 
-[OpenAgent.Chat](https://github.com/philfanzhou/OpenAgent.Chat) 是面向开发、联调和平台管理的 Vue 单页工作台。浏览器可选择通过 OpenAgent Router 访问，也可在开发联调时直连单个 Engine。
+OpenAgent.Chat 由 Vue 工作台和同源 ASP.NET Core 10 服务组成。
 
 ```text
-Browser -> OpenAgent.Router -> Engine or third-party Agent Provider
-Browser ---------------------> Engine
+Browser -> OpenAgent.Chat -> OpenAgent.Router -> Engine or third-party Agent Provider
 ```
 
 ## 功能
@@ -14,14 +13,32 @@ Browser ---------------------> Engine
 - 附件上传、会话搜索、详情读取和删除；
 - 失败响应下的“重试”：在当前会话重新发送上一条问题及附件，保留失败尝试和未发送草稿；连接中断但后端仍在运行时改为重连，不重复执行；
 - 刷新、重新登录或再次打开运行中的会话时恢复 SSE；后端已完成时直接展示持久化结果；
-- Router/Engine 连接、诊断、LLM、Agent、MCP、Skill、RAG 设置；
+- 服务诊断、LLM、Agent、MCP、Skill、RAG 设置；
 - 独立登录页、登录态恢复、OIDC PKCE、登出、401/403 状态和受保护页面跳转；
 - 深浅主题和响应式布局。
 - 每条 assistant 响应展示模型与 input/output/total Token；右侧 Inspector 展示当前会话累计。
 
-Token 仅取服务端 Provider usage。流式生成期间等待 `done` 事件更新当前响应；历史恢复后从消息中的 `tokenUsage` 重建。Provider 未返回、请求失败/取消或旧历史缺少 usage 时显示“暂不可用”，不以正文长度估算；会话累计只按唯一 `messageId` 计算，避免重试、切换和重复加载造成二次累计。
+在「Agent 配置 → 资源选用」中，Skill、MCP 和 RAG 分组展示。新建 Agent 首次保存后即可添加资源。打开对应类别的选择弹窗，按关键词搜索、翻页并勾选，也可以移除已选项。保存前可逐项点「撤销」，或点「查看变更」核对增减项。
 
-前端请求统一由 [OpenAgent.Chat 的 API 层](https://github.com/philfanzhou/OpenAgent.Chat/blob/main/src/api.ts) 根据当前模式发送到 Router 或 Engine。Router 模式聚合各 Provider 的可见 Agent、支持 `Auto` 意图选择并转发聊天；Engine 模式直接使用 Engine Agent 目录，要求显式选择 Agent。Router 地址、Engine 地址与当前模式分别持久化，切换时互不覆盖。
+点击「移除」或「移除全部」会弹窗列出受影响的资源，确认后立即从当前表格隐藏。可以在「查看变更」中撤销，关闭编辑器放弃草稿时也会恢复原清单。只有点击「保存配置」才会一起提交基础信息与三类选用名单，成功后只增加一次 Agent 配置版本。
+
+选用只影响当前 Agent。旧配置中自动选用的类别在首次手动修改后改用明确的名单。资源本身的可用范围在对应目录维护，详见[Agent 资源选用](capabilities.md#agent-资源选用)。Skill 目录另支持按发布状态筛选和变更状态，见 [Skill](capabilities.md#skill)。
+
+执行时间线的工具与审批步骤在 SSE 的 `step` 及历史 `turns[].steps[]` 中可携带 `durationMilliseconds`。Engine 用单调时钟测量从首次观察到调用或审批请求，到收到对应结果之间的间隔。审批耗时包含人工等待时间，步骤可能重叠，不能相加作为轮次总时长。旧记录、计划快照、缺少配对事件或结果不明时不展示耗时。若首次收到的 ACP 工具事件已完成或失败，仍展示工具和结果，补发的调用信息不启动计时。
+
+右栏分开展示当前上下文快照、已上报的消耗和缺失轮次的正文估算。实报按轮次追溯键去重，缺失时使用消息 ID。旧记录中无法区分的上下文占用不计入实报。窗口上限取同轮快照，切换模型不会重算旧轮。
+
+当前登录工作区在内存中为每个会话和新对话保留独立草稿与附件，登出清空。历史详情使用 `metadata.llmProfileId` 和 `metadata.extensions.runtimeProfileId` 恢复选择，空字符串代表默认配置。当轮实际使用的模型连接另记在 `metadata.extensions.effectiveLlmProfileId`，不参与恢复用户选择。旧消息只有模型 ID 时，匹配到唯一连接才恢复。
+
+浏览器使用同源相对路径。Chat 服务端向固定上游转发请求，Router 聚合可见 Agent 并支持自动意图路由。
+
+## 设置页的并发编辑
+
+MCP 新建传 `expectedExists=false`，编辑传 `expectedExists=true`。RAG 新建传 `createOnly=true`，编辑传 `createOnly=false`，并沿用来源 Agent 的 `If-Match` 校验。编辑时在请求体中带回打开编辑器时的 `revision`。新建时同名资源已存在，或编辑时资源已删除、被替换或版本已变化，服务端返回 409。RAG 按存储 Agent 和实例 ID 定位。删除 MCP、删除 RAG 和设置 MCP 归属通过查询参数 `revision` 校验版本。工具试用带回发现工具时收到的 MCP 版本，防止误操作同名的新服务。
+
+版本保存在现有配置 JSON 中，由服务端生成。无版本的历史记录读取时返回全零 GUID，首次保存时分配新版本。读取不会触发回写。旧客户端省略上述写入条件的 PUT 仍沿用原来的新增或更新行为，未传版本的删除和归属请求也保留原行为。建议先升级后端，再升级 Chat。
+
+编辑 MCP、RAG 或 Skill 正文且未调整归属时，Chat 省略 `agentIds`，保留服务端当前归属。显式清空归属会提交空数组。遇到并发写入冲突时，刷新后核对最新配置再保存。RAG 地址不变时，编辑名称或轮换 API Key 会保留原密钥引用。已配置密钥的 RAG 更换地址时需重新提供密钥或新的密钥引用。
 
 ## Router 接口
 
@@ -31,8 +48,9 @@ Token 仅取服务端 Provider usage。流式生成期间等待 `done` 事件更
 - `GET /api/v1/agent/conversations/{conversationId}/stream` 重放当前轮已产生的事件并继续订阅；当前轮已结束时返回 `204`，客户端随后读取会话详情；
 - `POST /api/v1/agent/conversations/{conversationId}/cancel` 显式停止生成并等待持久化结束；
 - `GET /api/v1/agent/me`；
-- `GET|POST|PUT|DELETE|PATCH /api/v1/admin/{**path}`；
-- `GET /api/v1/auth/config` 与 Basic 模式下的 `POST /api/v1/auth/password/token` 由 Router 本地提供。
+- 工作台通过 Router 请求 `GET /api/v1/agent/models`。Engine 仅返回当前租户中用户有调用权限的连接。响应的 `models` 数组包含 `id`、`name`、`modelId` 和 `contextTokens`。Agent 目录的 `hasEmbeddedModel` 仅表示已配置内嵌模型。实际发送时仍按目标 Agent 和模型再次校验调用权限。目录读取失败应提示重试，与请求成功且目录为空分开处理。聊天省略 `llmProfileId` 时，意图与执行 Agent 分别使用自己的内嵌配置。
+- [会话审批](approvals.md)列表、详情、批准和拒绝，均要求登录。
+- 通用 `/api/v1/admin/{**path}` 代理只在 Development 注册，角色管理继续使用独立路由。
 
 实现入口：
 
@@ -51,45 +69,21 @@ Router 是浏览器流量的信任边界。转发前会清除客户端提交的 
 
 活动执行与重放缓冲只保留在原 Engine 进程中；正常结束后移除，最终消息继续由现有会话存储保存。此机制覆盖页面刷新和重新登录，不提供 Engine 重启后的执行续跑；Router 重连沿用会话路由亲和性。
 
-## 开发与安全边界
+## 联调与验证
 
-当前 Basic 认证只用于 Development 联调，它不校验真实密码，且在非 Development 环境启动失败。生产环境必须配置 OIDC/OAuth2 企业 IdP，Router 和 Engine 验证 JWT issuer、audience、签名与有效期。管理接口仍只在 Development 映射。
+按 [Chat 本地开发指南](https://github.com/philfanzhou/OpenAgent.Chat/blob/main/README.md#本地开发) 启动同源服务，登录后从诊断页检查 Router 健康状态、身份、Agent 目录和会话。生产登录、Cookie、代理及单实例限制见 [Chat 运行时配置](https://github.com/philfanzhou/OpenAgent.Chat/blob/main/README.md#sso-和运行时配置)。
 
-凭据不会持久化；token 与 OIDC 临时参数仅保存在当前标签页的 `sessionStorage`，连接模式、地址和租户配置可保存在 `localStorage`。token 绑定登录端点，退出或 401 会清理敏感会话信息；Bearer 模式的租户来自服务端 claim。直连 Engine 会绕过 Router 权限边界，只适合受控网络或开发联调。
+Chat 根据 `GET /auth/session` 返回的模式展示登录页。Basic 显示账号密码表单，JwtBearer 在主 Compose 下先尝试静默登录，需要用户交互时回到 Chat 登录页，点击企业登录后再跳转。Router 和 Engine 验证请求凭据。
 
-## 本地运行
+按本机 Router 地址调整 `.env.local` 的 `OPENAGENT_CHAT_ROUTER_URL`，将 `OPENAGENT_CHAT_AUTH_MODE` 设为后端的 `Authentication__Mode`。只有 JwtBearer 需要配置 `OPENAGENT_CHAT_OIDC_ISSUER` 和 `OPENAGENT_CHAT_OIDC_CLIENT_ID`。
 
-以下命令从 OpenAgent 仓库根目录执行，两个仓库 clone 在同一父目录下。
+回滚时将之前验收的镜像重新标记为本地 `ghcr.io/philfanzhou/openagent.chat:latest`，再运行 `scripts/deploy.sh app` 重建有变化的容器。
 
-```bash
-cd ../OpenAgent.Chat
-pnpm install
-pnpm dev
-```
-
-在设置窗口分别填写 Router 地址（例如 `http://localhost:5001`）和 Engine 地址（例如 `http://localhost:5208`），选择连接模式，再填写租户并登录。
-
-## 验证
-
-```bash
-dotnet build Backend/OpenAgent.sln -c Release --no-restore
-dotnet test Backend/OpenAgent.sln -c Release --no-build
-
-cd ../OpenAgent.Chat
-pnpm test
-pnpm build
-```
-
-前端诊断页可检查当前 Router 或 Engine 的 Live、Ready、Agent Catalog、Identity 和 Conversations。Vite 可能报告第三方 PURE 注释和大 Chunk 提示，目前不影响构建结果。
-
-会话重试与恢复的针对性验证：
+后端会话恢复回归命令如下。前端在 Chat 仓库运行 `pnpm check`。
 
 ```sh
 dotnet test Backend/tests/OpenAgent.Engine.Tests/OpenAgent.Engine.Tests.csproj --filter 'FullyQualifiedName~ConversationRunRegistryTests|FullyQualifiedName~ConversationRecoveryEndpointTests|FullyQualifiedName~ConversationOwnershipEndpointTests|FullyQualifiedName~ConversationRouteTests|FullyQualifiedName~HostingTests.MapAgentEndpoints|FullyQualifiedName~AgentStreamWriterTests|FullyQualifiedName~SseToolStreamingTests|FullyQualifiedName~ExecutionUserContextTests|FullyQualifiedName~AgentUserContextMiddlewareTests'
 dotnet test Backend/tests/OpenAgent.Router.Tests/OpenAgent.Router.Tests.csproj --filter FullyQualifiedName~ConversationRecoveryProxyTests
-cd ../OpenAgent.Chat
-pnpm exec vitest run src/composables/useChatStreaming.test.ts src/composables/useConversationState.test.ts src/composables/useConversationStreams.test.ts src/composables/useAuthentication.test.ts src/api.test.ts src/moduleBoundaries.test.ts
-pnpm build
 ```
 
 本地已覆盖订阅断开不取消已开始的生成、未开始即无人订阅时延迟取消、重连窗口内重新订阅不取消、显式取消以带状态的 `done` 收尾、事件重放、显式停止与删除等待收尾、跨租户／用户拒绝访问，以及恢复读取与持久化并发。浏览器使用真实聊天组件及受控数据验证了重试保留草稿、刷新后重连、完成结果恢复和 375px 重试按钮布局；未进行真实模型推理或外部身份提供方登录的端到端验证。

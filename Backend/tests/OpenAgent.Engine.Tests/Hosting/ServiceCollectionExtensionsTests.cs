@@ -103,7 +103,6 @@ public class ServiceCollectionExtensionsTests
                 ["Authentication:Authority"] = "https://identity.example",
                 ["Authentication:MetadataAddress"] = "http://keycloak:8080/realms/openagent/.well-known/openid-configuration",
                 ["Authentication:Audience"] = "openagent-api",
-                ["Authentication:ClientId"] = "openagent-chat"
             })
             .Build();
         var services = new ServiceCollection();
@@ -135,7 +134,6 @@ public class ServiceCollectionExtensionsTests
                 ["Authentication:Mode"] = "JwtBearer",
                 ["Authentication:Authority"] = "https://identity.example",
                 ["Authentication:Audience"] = "openagent-api",
-                ["Authentication:ClientId"] = "openagent-chat"
             })
             .Build();
         var services = new ServiceCollection();
@@ -167,7 +165,6 @@ public class ServiceCollectionExtensionsTests
                 ["Authentication:EnableApiKey"] = "true",
                 ["Authentication:Authority"] = "https://identity.example",
                 ["Authentication:Audience"] = "openagent-api",
-                ["Authentication:ClientId"] = "openagent-chat"
             })
             .Build();
         var services = new ServiceCollection();
@@ -190,8 +187,8 @@ public class ServiceCollectionExtensionsTests
             .GetRequiredService<IOptions<AuthorizationOptions>>()
             .Value
             .DefaultPolicy;
-        Assert.Contains("Bearer", policy.AuthenticationSchemes);
-        Assert.Contains("ApiKey", policy.AuthenticationSchemes);
+        // 分派到唯一的认证器，不能把人员令牌同时发送给 API Key 解析端。
+        Assert.Equal("Agent", Assert.Single(policy.AuthenticationSchemes));
     }
 
     [Theory]

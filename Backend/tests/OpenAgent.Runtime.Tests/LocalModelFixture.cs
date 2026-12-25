@@ -123,7 +123,7 @@ internal class OpenCodeFactAttribute : FactAttribute
     }
 }
 
-internal sealed class OpenCodeTheoryAttribute : TheoryAttribute
+internal class OpenCodeTheoryAttribute : TheoryAttribute
 {
     public OpenCodeTheoryAttribute()
     {
@@ -179,7 +179,7 @@ internal sealed class OpenCodeLinuxFactAttribute : OpenCodeFactAttribute
 /// </summary>
 internal sealed class OpenCodeCgroupFactAttribute : FactAttribute
 {
-    public OpenCodeCgroupFactAttribute()
+    public OpenCodeCgroupFactAttribute(bool requireKill = false)
     {
         if (!OperatingSystem.IsLinux())
         {
@@ -198,8 +198,16 @@ internal sealed class OpenCodeCgroupFactAttribute : FactAttribute
             string root = ResolveTestRoot(unified);
             string probe = Path.Combine(root, "openagent-probe-" + Guid.NewGuid().ToString("N")[..8]);
             Directory.CreateDirectory(probe);
-            File.WriteAllText(Path.Combine(probe, "cpu.max"), "1000 100000");
-            Directory.Delete(probe);
+            try
+            {
+                File.WriteAllText(Path.Combine(probe, "cpu.max"), "1000 100000");
+                if (requireKill && !File.Exists(Path.Combine(probe, "cgroup.kill")))
+                    Skip = "Kernel cgroup.kill support required.";
+            }
+            finally
+            {
+                Directory.Delete(probe);
+            }
         }
         catch (Exception)
         {
