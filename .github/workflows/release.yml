@@ -26,6 +26,7 @@ jobs:
     outputs:
       prerelease: ${{ steps.version.outputs.prerelease }}
       number: ${{ steps.version.outputs.number }}
+      chat: ${{ steps.images.outputs.chat }}
     steps:
       - name: Validate semantic version
         id: version
@@ -44,6 +45,46 @@ jobs:
           fi
           # The tag without its v prefix: what the image tags are named after.
           echo "number=${VERSION_TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Check release images before either service is published
+        id: images
+        env:
+          CHAT_REF: ${{ vars.OPENAGENT_CHAT_REF }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          status="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+            --header "Authorization: Bearer $GH_TOKEN" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME")"
+          case "$status" in
+            404) ;;
+            200) echo "::error::Release already exists"; exit 1 ;;
+            *) echo "::error::Release lookup failed (HTTP $status)"; exit 1 ;;
+          esac
+          owner="$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
+          for service in engine router; do
+            image="ghcr.io/$owner/openagent-$service:${GITHUB_REF_NAME#v}"
+            if details="$(docker buildx imagetools inspect "$image" 2>&1)"; then
+              # A retry after a partial publication may only reuse this commit.
+              revision="$(docker buildx imagetools inspect "$image" --format '{{json .Image}}' | jq -r '.config.Labels["org.opencontainers.image.revision"]')"
+              [[ "$revision" == "$GITHUB_SHA" ]] || { echo "::error::Version already used by another commit"; exit 1; }
+            elif [[ "$details" != "ERROR: $image: not found" && "$details" != "ERROR: manifest unknown: manifest unknown" ]]; then
+              echo "::error::Cannot verify whether $image already exists"
+              exit 1
+            fi
+          done
+          chat="${CHAT_REF:-ghcr.io/philfanzhou/openagent.chat:latest}"
+          if [[ ! "$chat" =~ ^ghcr.io/[a-z0-9._/-]+@sha256:[a-f0-9]{64}$ ]]; then
+            [[ "$chat" =~ ^ghcr.io/[a-z0-9._/-]+:[a-zA-Z0-9._-]+$ ]] || exit 1
+            digest="$(docker buildx imagetools inspect "$chat" | awk '/^Digest:/ {print $2}')"
+            [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]] || exit 1
+            chat="${chat%:*}@$digest"
+          fi
+          echo "chat=$chat" >> "$GITHUB_OUTPUT"
 
   gate:
     permissions:
@@ -142,12 +183,13 @@ jobs:
           echo "OPENCODE_VERSION=$version" >> "$GITHUB_ENV"
 
       - name: Package compose bundle with release notes
+        env:
+          CHAT_IMAGE: ${{ needs.validate-version.outputs.chat }}
         run: |
           platform_version="${GITHUB_REF_NAME#v}"
           owner="$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')"
           mkdir -p bundle/deploy bundle/scripts
-          cp -r deploy/openagent deploy/nginx deploy/infrastructure bundle/deploy/
-          cp scripts/deploy.sh bundle/scripts/
+          git archive HEAD deploy/openagent deploy/nginx deploy/infrastructure scripts/deploy.sh | tar -x -C bundle
           cat > bundle/RELEASE.md <<EOF
           # OpenAgent ${platform_version} 部署包
 
@@ -156,13 +198,15 @@ jobs:
           - 镜像标签：
             - ghcr.io/${owner}/openagent-engine:${platform_version}
             - ghcr.io/${owner}/openagent-router:${platform_version}
-            - ghcr.io/${owner}/openagent.chat:latest（RC 联调时请手动选择对应的 Chat RC）
+            - ${CHAT_IMAGE}
 
-          使用方式见 docs/operations/deployment.md。将上面的三个发布镜像分别 retag 为固定本地名称
-          openagent-engine:latest、openagent-router:latest、openagent-chat:latest。
-          Preload the exact Nginx image and digest from deploy/nginx/docker-compose.yml before offline deployment.
+          使用方式见 docs/operations/deployment.md。上方记录发布时选定的 Chat 摘要，联网更新仍跟随 latest。
+          离线或指定版本部署时，将所选镜像在本地标记为主 Compose 中对应的完整 GHCR 名称和 latest 标签。
+          离线部署前请在目标主机准备 nginx:latest 镜像。部署包要求 Docker Compose 2.24 或更高版本。
           先运行 scripts/deploy.sh init，填写各服务的 .env 与共享认证配置，再运行 scripts/deploy.sh。
-          Nginx 优先创建网络，业务随后加入；Chat 在服务端连接 Router。导入 RC 后不要运行 build-images.sh，以免覆盖本地镜像。
+          请在 deploy/openagent/.env 设置 Chat 的公开 HTTPS 地址，旧 chat/.env 的同名项优先。客户端 ID 复用共享 Authentication__ClientId。
+          联网跟随正式版时，确认两个仓库都已发布兼容的 latest，启动 Nginx 后使用下面的命令更新业务容器。
+          docker compose -f deploy/openagent/docker-compose.yml up -d --pull always --wait
           升级 OpenCode 时先修改 Backend/opencode.version，并以
           docker build --target runtime-tests 通过真实进程回归后再打标签发布。
           EOF
@@ -172,6 +216,7 @@ jobs:
         with:
           name: openagent-compose-bundle-${{ github.ref_name }}
           path: bundle
+          include-hidden-files: true
 
   release:
     name: Publish GitHub Release
@@ -193,6 +238,7 @@ jobs:
           VERSION: ${{ needs.validate-version.outputs.number }}
         run: |
           archive="openagent-compose-bundle-v$VERSION.tar.gz"
+          chmod +x bundle/scripts/deploy.sh
           tar --create --gzip --file "$archive" --directory bundle .
           sha256sum "$archive" > "$archive.sha256"
           ls -lh "$archive" "$archive.sha256"

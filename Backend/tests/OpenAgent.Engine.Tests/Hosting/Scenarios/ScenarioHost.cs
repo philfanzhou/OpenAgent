@@ -47,6 +47,7 @@ internal sealed class ScenarioHost(
     SseToolStreamingTests.CapturingLoggerProvider logs,
     string root) : IAsyncDisposable
 {
+    private bool _stopped;
     private bool _ownsRoot = true;
 
     /// <summary>
@@ -55,11 +56,12 @@ internal sealed class ScenarioHost(
     /// </summary>
     internal async Task<ScenarioHost> RestartAsync(ScenarioOptions? options = null)
     {
-        ScenarioHost next = await StartAsync(options, this);
-        _ownsRoot = false;
         Client.Dispose();
         await application.StopAsync();
         await application.DisposeAsync();
+        _stopped = true;
+        ScenarioHost next = await StartAsync(options, this);
+        _ownsRoot = false;
         return next;
     }
 
@@ -206,7 +208,9 @@ internal sealed class ScenarioHost(
             world.SeedAgent(ScenarioWorld.TenantB, "default", _ => { });
         }
         await application.StartAsync();
-        return new ScenarioHost(application, world, logs, root);
+        var host = new ScenarioHost(application, world, logs, root);
+        host.Client.Timeout = TimeSpan.FromSeconds(options.TurnTimeoutSeconds + 30);
+        return host;
     }
 
     /// <summary>构造带调用方凭据的请求；who 为 null 表示匿名请求。</summary>
@@ -291,7 +295,7 @@ internal sealed class ScenarioHost(
     public async ValueTask DisposeAsync()
     {
         Client.Dispose();
-        await application.DisposeAsync();
+        if (!_stopped) await application.DisposeAsync();
         if (!_ownsRoot)
         {
             return;

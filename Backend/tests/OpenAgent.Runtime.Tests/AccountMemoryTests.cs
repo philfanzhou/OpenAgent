@@ -7,6 +7,24 @@ namespace OpenAgent.Runtime.Tests;
 public class AccountMemoryTests
 {
     [Fact]
+    public async Task ReadAndWriteRejectLinkedSessionRoot()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        string root = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var storage = new AccountMemory(Options.Create(new OpenCodeOptions { SessionStateRoot = root }));
+            await storage.WriteAsync("a", "b", "first", default);
+            var link = Directory.CreateSymbolicLink(Path.Combine(root, "link"), root);
+            var linked = new AccountMemory(Options.Create(new OpenCodeOptions { SessionStateRoot = link.FullName }));
+            await Assert.ThrowsAsync<IOException>(() => linked.ReadAsync("a", "b", default));
+            await Assert.ThrowsAsync<IOException>(() => linked.WriteAsync("a", "b", null, default));
+            Assert.Equal("first", await storage.ReadAsync("a", "b", default));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
     public async Task NotesSurviveRestartAndAreIsolatedByTenantAndUser()
     {
         string root = Directory.CreateTempSubdirectory().FullName;

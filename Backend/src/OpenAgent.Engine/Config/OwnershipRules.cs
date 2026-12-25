@@ -10,7 +10,7 @@ internal static class OwnershipRules
     /// 目录项的有效归属：未归类（AgentIds 与 IsClassified 均为 null）且仍有旧绑定时，把绑定的
     /// Agent 作为归属；其余情况以已存的 AgentIds 为准，无绑定即通用。
     /// </summary>
-    internal static IReadOnlyList<string>? Effective(
+    internal static IReadOnlyList<string> Effective(
         IReadOnlyList<string>? stored,
         bool? isClassified,
         IReadOnlyCollection<string> legacyOwners) =>

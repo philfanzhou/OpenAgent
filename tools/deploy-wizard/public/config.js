@@ -1,8 +1,9 @@
 // Native environment names and file ownership follow deploy/*/.env.example.
 export const FILES = [
-  { id: 'shared', path: 'deploy/openagent/.env', label: '共享配置', description: 'Engine、Router 与 Chat · Redis、认证与遥测' },
+  { id: 'shared', path: 'deploy/openagent/.env', label: '共享配置', description: '认证与 Chat 地址 · Engine / Router 的 Redis 与遥测' },
   { id: 'engine', path: 'deploy/openagent/engine/.env', label: 'Engine', description: '数据库、文件存储与服务发现' },
   { id: 'router', path: 'deploy/openagent/router/.env', label: 'Router', description: 'Engine 路由与意图识别' },
+  { id: 'chat', path: 'deploy/openagent/chat/.env', label: 'Chat', description: '可选 · Chat 专用客户端密钥' },
   { id: 'nginx', path: 'deploy/nginx/.env', label: 'Nginx', description: '入口端口、证书与维护页目录' },
 ];
 export const GROUP_DEFS = [
@@ -33,11 +34,8 @@ export const FIELDS = [
   field('auth', 'authority', '公开 Issuer / Realm URL', { env: 'Authentication__Authority', file: 'shared', default: 'https://sso.example.com/realms/openagent', cond: 'jwt', required: true, wide: true }),
   field('auth', 'metadataAddress', '内部 HTTPS Discovery URL', { env: 'Authentication__MetadataAddress', file: 'shared', cond: 'jwt', wide: true }),
   field('auth', 'audience', 'Audience', { env: 'Authentication__Audience', file: 'shared', default: 'openagent-api', cond: 'jwt', required: true }),
-  field('auth', 'chatOrigin', 'Chat 公开来源', { env: 'OPENAGENT_CHAT_PUBLIC_ORIGIN', file: 'shared', default: 'https://chat.example.com', required: true }),
-  field('auth', 'routerUrl', 'Chat 后端 API 基址（Router）', { env: 'OPENAGENT_CHAT_ROUTER_URL', file: 'shared', default: 'http://router:5001', omitDefault: true, required: true, wide: true }),
-  field('auth', 'chatClient', 'Chat OIDC Client ID', { env: 'OPENAGENT_CHAT_OIDC_CLIENT_ID', file: 'shared', default: 'openagent-chat', cond: 'jwt', required: true }),
-  field('auth', 'chatSecret', 'Chat 客户端密钥（仅机密客户端）', { env: 'OPENAGENT_CHAT_OIDC_CLIENT_SECRET', file: 'shared', type: 'password', cond: 'jwt' }),
-  field('auth', 'chatScopes', 'Chat OIDC Scopes', { env: 'OPENAGENT_CHAT_OIDC_SCOPES', file: 'shared', default: 'openid profile email organization', omitDefault: true, cond: 'jwt', required: true }),
+  field('auth', 'clientId', 'Client ID', { env: 'Authentication__ClientId', file: 'shared', default: 'openagent-chat', cond: 'jwt', required: true }),
+  field('auth', 'chatClientSecret', 'Chat 客户端密钥', { env: 'OPENAGENT_CHAT_OIDC_CLIENT_SECRET', file: 'chat', type: 'password', cond: 'jwt', help: '公开客户端留空。仅写入可选的 chat/.env。' }),
   field('auth', 'basicTenantId', 'Basic 租户 ID', { env: 'Authentication__BasicTenantId', file: 'shared', default: 'development', cond: 'basic', required: true }),
   field('auth', 'basicPassword', 'Basic 密码', { env: 'Authentication__BasicPassword', file: 'shared', type: 'password', gen: true, cond: 'basic', required: true }),
   field('storage', 'fileAssetsEnabled', '启用文件资产', { env: 'FileAssets__Enabled', file: 'engine', type: 'switch', default: true }),
@@ -50,6 +48,7 @@ export const FIELDS = [
   field('storage', 'shareBaseUrl', '分享链接公开地址', { env: 'FileAssets__Share__PublicBaseUrl', file: 'engine', cond: 'storage', wide: true }),
   field('nginx', 'serverName', 'Server name', { env: 'OPENAGENT_NGINX_SERVER_NAME', file: 'nginx', default: 'localhost', required: true }),
   field('nginx', 'chatPort', 'Chat 端口', { env: 'OPENAGENT_CHAT_PORT', file: 'nginx', type: 'port', default: 8081, required: true }),
+  field('nginx', 'chatOrigin', 'Chat 公开地址', { help: '留空时使用首个域名和 Chat 端口。外层代理或通配域名请填写完整 HTTPS 源。', wide: true }),
   field('nginx', 'routerPort', 'Router 端口', { env: 'OPENAGENT_ROUTER_PORT', file: 'nginx', type: 'port', default: 8082, required: true }),
   field('nginx', 'enginePort', 'Engine 端口', { env: 'OPENAGENT_ENGINE_PORT', file: 'nginx', type: 'port', default: 8083, required: true }),
   field('nginx', 'maxBodySize', '请求体上限', { env: 'OPENAGENT_NGINX_CLIENT_MAX_BODY_SIZE', file: 'nginx', default: '1100m', required: true }),
@@ -132,15 +131,12 @@ export function buildEnvs(values = {}) {
   if (!/^[a-zA-Z0-9_.*:[\] -]+$/.test(form.serverName)) error('serverName', 'Server name 需为域名、IP 或空格分隔的名称');
   if (!/^\d+[kmg]?$/i.test(form.maxBodySize)) error('maxBodySize', '请求体上限需为数字及可选 k / m / g 单位');
   if (form.allowDevAnonymous && form.environment !== 'Development') error('allowDevAnonymous', '匿名访问仅适用于 Development');
-  if (form.authMode === 'JwtBearer' && !form.chatScopes.split(/\s+/).includes('openid')) error('chatScopes', '需包含 openid');
-  for (const key of ['routerUrl', 'chatOrigin', 'authority', 'metadataAddress', 's3ServiceUrl', 'shareBaseUrl', 'engineEndpoint', 'otlpEndpoint', 'tracesEndpoint', 's3ProbeUrl', 'keycloakProbeUrl', 'allowedOrigin']) {
+  for (const key of ['authority', 'metadataAddress', 's3ServiceUrl', 'shareBaseUrl', 'engineEndpoint', 'otlpEndpoint', 'tracesEndpoint', 's3ProbeUrl', 'keycloakProbeUrl', 'allowedOrigin']) {
     const f = FIELDS.find(f => f.key === key);
     if (!active(f, form) || !form[key]) continue;
     try {
       const url = new URL(form[key]);
       if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error();
-      if (key === 'routerUrl' && /[?#]/.test(form[key])) error(key, 'Router 地址不能包含查询参数或片段');
-      if (key === 'chatOrigin' && (url.protocol !== 'https:' || url.pathname !== '/' || url.search || url.hash)) error(key, '请填写 HTTPS 来源，不含路径或参数');
       if (['authority', 'metadataAddress'].includes(key) && url.protocol !== 'https:') error(key, `${f.label}需使用 HTTPS`);
     } catch { error(key, `${f.label}需为完整 HTTP(S) 地址`); }
   }
@@ -149,6 +145,13 @@ export function buildEnvs(values = {}) {
   const append = (id, env, value) => files.find(f => f.id === id).lines.push(`${env}=${quoteEnv(value)}`);
   if (!['pgHost', 'pgPort', 'pgDatabase', 'pgUser', 'pgPassword', 'pgSslMode'].some(k => invalidKeys.has(k))) append('engine', 'ConnectionStrings__OpenAgentDatabase', postgresConnection(form));
   if (!['redisHost', 'redisPort', 'redisUser', 'redisPassword', 'redisDatabase'].some(k => invalidKeys.has(k))) append('shared', 'ConnectionStrings__Redis', redisConnection(form));
+  try {
+    const host = form.serverName.trim().split(/\s+/)[0];
+    const url = new URL(form.chatOrigin || `https://${host}:${form.chatPort}`);
+    if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' ||
+        url.search || url.hash || url.hostname.includes('*') || url.hostname === '_') throw new Error();
+    if (!invalidKeys.has('chatOrigin')) append('shared', 'OPENAGENT_CHAT_PUBLIC_ORIGIN', url.origin);
+  } catch { error('chatOrigin', '请填写无路径的 Chat 公开 HTTPS 地址'); }
   for (const f of FIELDS) {
     if (!f.env || !active(f, form) || invalidKeys.has(f.key)) continue;
     const value = form[f.key];

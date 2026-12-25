@@ -568,6 +568,7 @@ public sealed class PlatformChatHistoryTests
         await using PlatformChatHistory history = CreateTitleHistory(store);
         await history.LoadAsync(CancellationToken.None);
 
+        Assert.Equal(new string('a', 49), history.StageTitle(new string('a', 49) + "😀"));
         history.StageTitle("  Credential refresh tokens  ");
         history.StageCompletion([new(ChatRole.Assistant, "ok")]);
         await history.CompleteAsync(null, "model-a", CancellationToken.None);
@@ -588,6 +589,8 @@ public sealed class PlatformChatHistoryTests
         Mock<IConversationStore> store = new();
         store.Setup(item => item.GetRecordAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .Returns<string, string, CancellationToken>(inner.GetRecordAsync);
+        store.Setup(item => item.GetHeaderAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Returns<string, string, CancellationToken>(inner.GetHeaderAsync);
         store.Setup(item => item.CreateAsync(It.IsAny<ConversationRecord>(), It.IsAny<CancellationToken>()))
             .Returns<ConversationRecord, CancellationToken>(inner.CreateAsync);
         store.Setup(item => item.AppendMessagesAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int>(),
@@ -620,6 +623,8 @@ public sealed class PlatformChatHistoryTests
         await using PlatformChatHistory history = CreateTitleHistory(store);
         await history.LoadAsync(CancellationToken.None);
 
+        history.LlmProfileId = "profile-a";
+        history.ContextWindow = new(200, 1000, "usage");
         history.StageTitle("Production 500 errors");
         await history.PersistFailureAsync(new InvalidOperationException("Runtime failed."));
 
@@ -627,6 +632,8 @@ public sealed class PlatformChatHistoryTests
         Assert.NotNull(record);
         Assert.Equal(ConversationStatus.Failed, record.Status);
         Assert.Equal("Production 500 errors", record.Title);
+        Assert.Equal("profile-a", record.Messages.Last().Metadata?.LlmProfileId);
+        Assert.Equal(history.ContextWindow, record.Messages.Last().Metadata?.ContextWindow);
     }
 
     private static PlatformChatHistory CreateTitleHistory(IConversationStore store, ILogger<PlatformChatHistory>? logger = null) => new(

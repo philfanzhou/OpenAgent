@@ -26,7 +26,7 @@ CATEGORIES = {
     "PERM": ("permission", "权限", 20), "MODEL": ("model", "模型", 18),
     "SKILL": ("skill", "Skill", 15), "MCP": ("mcp", "MCP", 20),
     "RAG": ("rag", "RAG", 15), "FILE": ("file", "文件", 10),
-    "CONV": ("session", "会话", 15), "COMBO": ("combined", "组合", 20),
+    "CONV": ("session", "会话", 16), "COMBO": ("combined", "组合", 20),
 }
 
 

@@ -199,7 +199,7 @@ public sealed class EngineRegistrySnapshotCache : BackgroundService
     private static bool IsValid(EngineRegistryEntry? entry, string expectedEngineId) =>
         entry != null &&
         string.Equals(entry.EngineId, expectedEngineId, StringComparison.Ordinal) &&
-        !string.IsNullOrWhiteSpace(entry.Host) &&
+        !string.IsNullOrWhiteSpace(entry.Host) && Uri.CheckHostName(entry.Host) != UriHostNameType.Unknown &&
         entry.Port is > 0 and <= 65535;
 
     private static string[] NormalizeTags(IEnumerable<string>? values) =>

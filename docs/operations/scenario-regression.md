@@ -1,6 +1,6 @@
 # 场景回归测试
 
-OpenAgent 的自动化场景回归：以**真实 OpenCode / Pi 运行时 + 本地脚本模型 + 真实 HTTP/SSE** 驱动平台完整链路，覆盖权限、模型、Skill、MCP、RAG、文件、会话与组合共 131 个逻辑场景。不读取任何模型凭据，不访问付费模型。
+OpenAgent 的自动化场景回归：以**真实 OpenCode / Pi 运行时 + 本地脚本模型 + 真实 HTTP/SSE** 驱动平台完整链路，覆盖权限、模型、Skill、MCP、RAG、文件、会话与组合共 132 个逻辑场景。不读取任何模型凭据，不访问付费模型。
 
 下方覆盖矩阵同时供本地脚本和 CI 读取。新增场景时，在测试方法标注 `TestCategory` 和 `Scenario`，并在对应分类登记一行。分类编号范围由 `scripts/scenario-summary.py` 校验。
 
@@ -50,7 +50,8 @@ TRX 与 `summary.md` 输出到 `Backend/tests/OpenAgent.Engine.Tests/bin/scenari
 ## CI
 
 - **backend 作业**（`ci.yml`）：`sh scripts/test-scenarios.sh unit --no-build --require`，Release 构建后逐测试项目运行默认套件，上传各项目 TRX 与 `summary.md`，并以 `--require` 核对 unit 层场景。
-- **OpenCode 回归门禁**在 `opencode.yml` 中用 Buildx 构建 `runtime-test-runner`，再启动容器执行 `scripts/test-runtime.sh`，依次运行 `Runtime.Tests` 和 `sh scripts/test-scenarios.sh all --require`。任一套件失败都会使门禁失败，容器停止后仍收集两份 TRX 和场景汇总。本地 `docker build --target runtime-tests` 在构建时调用同一脚本。PR、dev/main 推送与发布共用同一门禁。
+- **OpenCode 回归门禁**（`opencode.yml`）从同一个 `runtime-test-runner` 构建阶段并行启动两个隔离环境，分别用 `scripts/test-runtime.sh` 运行 Runtime.Tests 和全部必测 SSE 场景。CI 禁用两个测试阶段的缓存，`runtime-test-results` 仅导出报告和退出码。任一套件失败、退出码缺失、TRX 或汇总缺失都会使门禁失败，已有报告仍会上传。本地 `docker build --target runtime-tests` 默认串行运行两组测试。
+- 仅修改 `docs/`、`deploy/`、根目录 `README.md` 或 `AGENTS.md` 的 PR 仍运行后端和部署检查，跳过真实运行时回归。覆盖矩阵 `docs/operations/scenario-regression.md` 有变更、无法确认改动范围、推送到 dev/main 或发布时均运行完整门禁。
 - CI 不调用付费模型。
 
 ## 真实模型 Smoke（可选）
@@ -182,7 +183,7 @@ TRX 与 `summary.md` 输出到 `Backend/tests/OpenAgent.Engine.Tests/bin/scenari
 | FILE-04 | 上传、读取、大小与租户隔离 | unit | 1 | `FileAssetServiceTests` |
 | FILE-05 | 分享链接的受众、有效期与下载上限 | unit | 1 | `FileShareServiceTests` |
 | FILE-06 | S3 对象存储下的上传/原生处理/导出/下载与冷启动恢复 | gated | 1 | `OpenCodeFileExchangeTests.HttpUpload_NativePython_ExportPublishAndDownload` |
-| FILE-07 | 工作区导出拒绝 outputs/ 之外、空与超大文件和链接 | unit | 1 | `OpenCodeWorkspaceFilesTests.SnapshotAsync_RejectsPathsOutsideOutputs`, `OpenCodeWorkspaceFilesTests.SnapshotAsync_RejectsLinksAndSpecialFilesWithoutBlocking` |
+| FILE-07 | 工作区导出拒绝 outputs/ 之外、空与超大文件和链接 | unit | 1 | `WorkspaceFilesTests.SnapshotAsync_RejectsPathsOutsideOutputs`, `WorkspaceFilesTests.SnapshotAsync_RejectsLinksAndSpecialFilesWithoutBlocking` |
 | FILE-08 | 上传仅接受包含一个文件的有效表单 | runtime | 5 | `Scenario_File_UploadRequiresExactlyOneFile` |
 | FILE-09 | download_file 从公网地址拉取文件：CI 无出网，且下载器拒绝回环地址 | gap | 0 | — |
 | FILE-10 | 文件工具的错误信封与参数校验 | unit | 1 | `FileAssetCapabilitySourceTests` |
@@ -206,6 +207,7 @@ TRX 与 `summary.md` 输出到 `Backend/tests/OpenAgent.Engine.Tests/bin/scenari
 | CONV-13 | 重连回放进行中的轮次且不再启动一轮 | runtime | 1 | `Scenario_Conversation_ReconnectReplaysTheActiveRunWithoutStartingAnother` |
 | CONV-14 | 会话存储的追加、版本冲突与压缩记录 | unit | 1 | `ConversationSessionStoreTests` |
 | CONV-15 | 平台侧手动/自动摘要压缩接口：平台已移除该路径，压缩由 OpenCode 原生负责（见 CONV-10） | gap | 0 | — |
+| CONV-16 | 清除账号偏好后，后续模型请求保留会话历史并排除旧偏好 | runtime | 2 | `Scenario_Conversation_AccountMemoryClearsOldPreferences` |
 
 ### 组合（20）
 
