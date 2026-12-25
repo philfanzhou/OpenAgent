@@ -11,6 +11,8 @@ internal static class ConfigurationRedactor
         var rag = entity.Config.Rag;
         var instances = rag.Instances.Where(item => item.IsAvailableTo(entity.AgentId, entity.AgentId))
             .Select(RedactRag).ToList();
+        var hiddenIds = rag.Instances.Where(item => !item.IsAvailableTo(entity.AgentId, entity.AgentId))
+            .Select(item => item.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var item in instances.Where(item => item.AgentIds is { Count: > 0 }))
             item.AgentIds = [entity.AgentId];
         return new AgentConfigEntity
@@ -20,9 +22,10 @@ internal static class ConfigurationRedactor
             Config = new()
             {
                 TenantId = entity.Config.TenantId, Instructions = entity.Config.Instructions,
-                Skills = entity.Config.Skills, ContextPolicy = entity.Config.ContextPolicy,
+                Skills = RedactSkills(entity), ContextPolicy = entity.Config.ContextPolicy,
                 Mcp = RedactMcp(entity), OpenCode = RedactOpenCode(entity.Config.OpenCode),
-                Rag = new() { Enabled = rag.Enabled, EnabledRagInstanceIds = rag.EnabledRagInstanceIds, Instances = instances }
+                Rag = new() { Enabled = rag.Enabled, EnabledRagInstanceIds = [.. rag.EnabledRagInstanceIds.Where(id => !hiddenIds.Contains(id))],
+                    SelectedInstanceKeys = rag.SelectedInstanceKeys?.ToList(), Instances = instances }
             }
         };
     }
@@ -58,10 +61,26 @@ internal static class ConfigurationRedactor
         HashSet<string> current = new(StringComparer.Ordinal) { entity.AgentId };
         return new McpConfig
         {
+            SelectedServerIds = entity.Config.Mcp.SelectedServerIds?.ToList(),
             EnabledServerIds = [.. entity.Config.Mcp.EnabledServerIds],
             Servers = [.. entity.Config.Mcp.Servers
                 .Where(server => VisibleInlineMcp(server, entity.TenantId, entity.AgentId))
-                .Select(server => new McpServerView(server, server.AgentIds, current))]
+                .Select(server => new McpServerView(server, server.AgentIds, current) { TokenHeader = null })]
+        };
+    }
+
+    private static SkillsConfig RedactSkills(AgentConfigEntity entity)
+    {
+        HashSet<string> current = new(StringComparer.Ordinal) { entity.AgentId };
+        var skills = entity.Config.Skills;
+        return new SkillsConfig
+        {
+            SelectedSkillIds = skills.SelectedSkillIds?.ToList(),
+            EnabledSkills = [.. skills.EnabledSkills],
+            Instances = [.. skills.Instances
+                .Where(skill => (string.IsNullOrEmpty(skill.TenantId) || skill.TenantId == entity.TenantId)
+                    && AgentOwnership.IsAvailable(skill, entity.AgentId, legacyBound: true))
+                .Select(skill => skill.ForViewer(skill.AgentIds ?? [entity.AgentId], current))]
         };
     }
 

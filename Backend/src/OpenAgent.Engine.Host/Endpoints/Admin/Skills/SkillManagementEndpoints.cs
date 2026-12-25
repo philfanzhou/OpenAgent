@@ -79,7 +79,9 @@ internal static class SkillManagementEndpoints
         CancellationToken cancellationToken)
     {
         AccessScope scope = await AgentAccess.ScopeAsync(context, ownership, roles, cancellationToken).ConfigureAwait(false);
-        return TypedResults.Ok(await ownership.ListSkillsAsync(RequireTenant(context), scope, cancellationToken)
+        if (!AgentAccess.TrySelectAgent(context, scope, out var candidates))
+            return TypedResults.Problem(AgentProblemDetails.NotFound("指定的 Agent 不存在或不可用。", context));
+        return TypedResults.Ok(await ownership.ListSkillsAsync(RequireTenant(context), candidates, cancellationToken)
             .ConfigureAwait(false));
     }
 

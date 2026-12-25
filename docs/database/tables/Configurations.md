@@ -33,7 +33,7 @@ Agent 与 LLM 配置以 PostgreSQL 为事实源，共用 `OpenAgentDbContext`，
 
 发布状态 `Status` 可在 Agent 基础信息中选择草稿（0）、待审核（1）或已发布（2）。新建时默认草稿。状态用于标记、筛选和健康检查统计，访问权限仍按角色和 Agent 访问规则判断。
 
-只有嵌套结构使用 JSONB：ContextPolicyJson（可空）、McpJson、RagJson、SkillsJson。它们包含选项、ID 集合及兼容旧格式的嵌套实例，当前按整个 Agent 配置读取和更新；没有跨 Agent 查询这些子属性的用例。后续若需要独立查询或管理绑定关系，应再拆为关联表。
+嵌套配置使用 JSONB 列 `ContextPolicyJson`（可空）、`McpJson`、`RagJson`、`SkillsJson`。基础信息和三类资源选用名单共享同一个 Agent 版本。选用资源只写目标 Agent 的配置，保留存量内嵌实例和旧绑定。
 
 历史注记：`20260903140518_AddCodeExecutionConfiguration` 曾引入 CodeExecutionJson 列保存 Agent 代码执行开关；独立 Runner 移除后，`20261028091823_RemoveCodeExecutionConfiguration` 已删除该列（Down 迁移可恢复为 `"{}"`）。Agent 最大轮次列 MaxTurns（`20260903090000_UseConfigurationColumns` 引入）已由 `20261203020848_RemoveAgentMaxTurns` 删除，平台不再下发 Agent 级轮次上限；旧版本会读写该列，须在旧实例全部停止后应用该迁移，回滚应用前先执行 Down（以 50 恢复列，原值不保留）。
 
@@ -78,12 +78,17 @@ Agent 与 LLM 配置以 PostgreSQL 为事实源，共用 `OpenAgentDbContext`，
 
 ### Agent 默认模型与资源归属
 
-两项都落在既有 jsonb 列里，没有新增迁移。
+以下选项都存放在既有 jsonb 列中。新增选用名单无需数据库迁移或批量回填。
 
 | 字段 | 位置 | 含义 |
 |---|---|---|
 | `DefaultLlmProfileId` | `agent_configurations.OpenCodeJson`，可空 | 聊天切到该 Agent 时默认使用的模型连接；不存在时运行时回落到内嵌模型 |
 | `AgentIds`、`IsClassified` | `mcp_configurations.DefinitionJson` 与 Skill 目录定义，均可空 | MCP server / Skill 的 Agent 归属：空数组通用，MCP 和 Skill 均可绑定一个或多个 Agent，`null` 且未归类时沿用旧绑定 |
-| `enabledServerIds`、`enabledSkills` | `agent_configurations.McpJson` / `SkillsJson` | 引入归属前的 Agent 绑定列表，保留不清理，供未归类条目继续生效。Agent 保存时保留原有 MCP 绑定 |
+| `EnabledServerIds`、`EnabledSkills` | `agent_configurations.McpJson`、`SkillsJson` | 原绑定列表，用于解析未归类的目录条目。更新选用时保留原值 |
+| `SelectedServerIds` | `agent_configurations.McpJson` | 当前 Agent 选用的 MCP 服务名 |
+| `SelectedSkillIds` | `agent_configurations.SkillsJson` | 当前 Agent 选用的 Skill ID |
+| `SelectedInstanceKeys` | `agent_configurations.RagJson` | 当前 Agent 选用的 RAG 实例键，区分不同来源的同 ID 实例。原实例定义、凭据和 ACL 仍存储在来源 Agent 的 `RagJson` |
 
-各取值的运行时语义见[资源归属](../../modules/capabilities.md#资源归属mcp--skill)。旧记录的 `AgentIds` 与 `IsClassified` 都是 `null`，升级后优先沿用旧绑定，无绑定则通用。迁移为 `AddRuntimeProfilesAndDurableLocalConfiguration`。迁移历史表固定为 `public.__EFMigrationsHistory`。
+三类名单各自区分缺省或 `null` 与 `[]`。前者兼容旧记录的自动加载逻辑，后者表示不加载该类。工作台新建 Agent 默认保存三个空数组。接口语义见[Agent 资源选用](../../modules/capabilities.md#agent-资源选用)。旧版 Engine 无法识别新名单，升级期间应在所有实例完成更新后再使用该功能。
+
+MCP 和 Skill 旧记录的 `AgentIds` 与 `IsClassified` 都是 `null` 时，优先沿用旧绑定，无绑定则通用。详见[资源归属](../../modules/capabilities.md#资源归属mcp--skill)。原配置迁移为 `AddRuntimeProfilesAndDurableLocalConfiguration`。迁移历史表固定为 `public.__EFMigrationsHistory`。

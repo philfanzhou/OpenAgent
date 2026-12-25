@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using OpenAgent.Contracts.Conversation;
@@ -98,6 +99,8 @@ public enum ModelModality
 
 public class McpConfig
 {
+    /// <summary>当前 Agent 选用的服务名。缺省沿用旧规则，空列表不加载服务。不能反推资源的可用范围。</summary>
+    public List<string>? SelectedServerIds { get; set; }
     public List<string> EnabledServerIds { get; set; } = new();
 
     [JsonConverter(typeof(McpServersConverter))]
@@ -189,11 +192,18 @@ internal class McpServersConverter : JsonConverter<List<McpServerConfig>>
 
 public class RagInstanceConfig
 {
+    /// <summary>运行时解析密钥时使用独立副本，集合只读共享。</summary>
+    public RagInstanceConfig Copy() => (RagInstanceConfig)MemberwiseClone();
+
     /// <summary>空数组为通用。旧版未写入此字段时仅原 Agent 可用。</summary>
     public List<string>? AgentIds { get; set; }
 
     public bool IsAvailableTo(string agentId, string sourceAgentId) =>
         AgentIds == null ? agentId == sourceAgentId : AgentIds.Count == 0 || AgentIds.Contains(agentId, StringComparer.Ordinal);
+
+    /// <summary>同名实例按来源区分，客户端无需读取来源 Agent 的标识。选用键本身不授予权限。</summary>
+    public string SelectionKey(string sourceAgentId) => Convert.ToHexStringLower(SHA256.HashData(
+        JsonSerializer.SerializeToUtf8Bytes(new[] { sourceAgentId, Id.ToUpperInvariant() })));
 
     public string Id { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
@@ -219,6 +229,8 @@ public static class RagAdapterType
 
 public class RagConfig
 {
+    /// <summary>当前 Agent 选用的实例键。缺省沿用旧规则，空列表不检索任何实例。</summary>
+    public List<string>? SelectedInstanceKeys { get; set; }
     public bool Enabled { get; set; } = false;
     public List<string> EnabledRagInstanceIds { get; set; } = new();
     public List<RagInstanceConfig> Instances { get; set; } = new();
@@ -294,6 +306,8 @@ public static class SkillSourceTypes
 
 public class SkillsConfig
 {
+    /// <summary>当前 Agent 选用的 Skill ID。缺省沿用旧规则，空列表不加载 Skill。</summary>
+    public List<string>? SelectedSkillIds { get; set; }
     public List<string> EnabledSkills { get; set; } = new();
     public List<SkillInstanceConfig> Instances { get; set; } = new();
 }

@@ -53,10 +53,6 @@ internal static class ConfigurationEndpointExtensions
             .WithName("SaveRagInstance")
             .WithTags(AdminRagTag);
 
-        group.MapPut("/rag/{id}/agents", SetRagAgentsAsync)
-            .WithName("SetRagAgents")
-            .WithTags(AdminRagTag);
-
         group.MapDelete("/rag/{id}", DeleteRagAsync)
             .WithName("DeleteRagInstance")
             .WithTags(AdminRagTag);
@@ -76,6 +72,8 @@ internal static class ConfigurationEndpointExtensions
     {
         string tenantId = RequireTenant(context);
         AccessScope scope = await AgentAccess.ScopeAsync(context, ownership, roles, cancellationToken).ConfigureAwait(false);
+        if (!AgentAccess.TrySelectAgent(context, scope, out var candidates))
+            return AgentNotFound(context, context.Request.Query["agentId"].ToString());
         List<AgentRagInstance> instances = [];
         foreach (AgentConfigEntity entity in await agentConfigs.ListAsync(tenantId, cancellationToken).ConfigureAwait(false))
         {
@@ -83,52 +81,19 @@ internal static class ConfigurationEndpointExtensions
             foreach (var instance in entity.Config.Rag.Instances)
             {
                 var owners = instance.AgentIds ?? [entity.AgentId];
-                if (!OwnershipRules.IsVisible(owners, scope.Accessible)) continue;
+                if (!OwnershipRules.IsVisible(owners, candidates.Accessible)) continue;
                 var visible = ConfigurationRedactor.RedactRag(instance);
                 if (instance.AgentIds == null && !entity.Config.Rag.Enabled)
                     visible.Enabled = false;
-                visible.AgentIds = [.. OwnershipRules.VisibleOwners(owners, scope.Accessible)];
+                visible.AgentIds = [.. OwnershipRules.VisibleOwners(owners, candidates.Accessible)];
                 // 可调用共享资源，但不泄露无权管理的存储 Agent。
                 instances.Add(new AgentRagInstance(canEditSource ? entity.AgentId : string.Empty, visible,
-                    canEditSource && owners.All(scope.Accessible.Contains) ? entity.CurrentVersion : null));
+                    canEditSource && owners.All(scope.Accessible.Contains) ? entity.CurrentVersion : null,
+                    instance.SelectionKey(entity.AgentId)));
             }
         }
         return TypedResults.Ok<IReadOnlyList<AgentRagInstance>>(instances);
     }
-
-    private static async Task<Results<Ok<AgentRagInstance>, ProblemHttpResult>> SetRagAgentsAsync(
-        string id, [FromQuery] string agentId, [FromBody] RagBindingRequest request,
-        [FromServices] IAgentConfigRepository agentConfigs, [FromServices] ConfigurationService configuration,
-        [FromServices] ResourceOwnership ownership, [FromServices] IRoleAccessStore roles,
-        HttpContext context, CancellationToken cancellationToken)
-    {
-        string tenantId = RequireTenant(context);
-        var scope = await AgentAccess.ScopeAsync(context, ownership, roles, cancellationToken).ConfigureAwait(false);
-        if (!scope.Accessible.Contains(agentId)) return AgentNotFound(context, agentId);
-        var source = await agentConfigs.GetAsync(tenantId, agentId, cancellationToken).ConfigureAwait(false);
-        var instance = source?.Config.Rag.Instances.FirstOrDefault(item =>
-            string.Equals(item.Id, id, StringComparison.OrdinalIgnoreCase));
-        if (source == null || instance == null || !OwnershipRules.IsVisible(instance.AgentIds, scope.Accessible))
-            return TypedResults.Problem(AgentProblemDetails.NotFound("未找到 RAG 实例。", context));
-        if (instance.AgentIds?.Any(owner => !scope.Accessible.Contains(owner)) == true)
-            return AgentAccess.Forbidden(context);
-        if (request.AgentIds == null || request.AgentIds.Any(owner => !scope.Accessible.Contains(owner))
-            || string.IsNullOrWhiteSpace(request.SourceVersion))
-            return TypedResults.Problem(AgentProblemDetails.Invalid("请选择可管理的 Agent 并提供来源版本。", context));
-        if (!string.Equals(source.CurrentVersion, request.SourceVersion, StringComparison.Ordinal))
-            return RagVersionConflict(context);
-        // 旧配置受源 Agent 的总开关约束。改成显式绑定时保留原先的停用效果。
-        if (instance.AgentIds == null && !source.Config.Rag.Enabled)
-            instance.Enabled = false;
-        instance.AgentIds = [.. request.AgentIds.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
-        var saved = await configuration.SaveStoredAgentAsync(source, request.SourceVersion, cancellationToken)
-            .ConfigureAwait(false);
-        return saved == null ? RagVersionConflict(context)
-            : TypedResults.Ok(new AgentRagInstance(agentId, ConfigurationRedactor.RedactRag(instance), saved.CurrentVersion));
-    }
-
-    private static ProblemHttpResult RagVersionConflict(HttpContext context) =>
-        TypedResults.Problem(AgentProblemDetails.Conflict("RAG 所在的 Agent 配置已更新，请刷新后重试。", context));
 
     private static async Task<Results<Ok<RagConfig>, ProblemHttpResult>> GetRagAsync(
         [FromQuery] string agentId,

@@ -61,7 +61,7 @@ public partial class ConfigurationEndpointTests
         Assert.Equal("tools", Assert.Single((await host.Client.GetFromJsonAsync<McpServerConfig[]>(root + "?agentId=agent-a"))!).Name);
         Assert.Empty((await host.Client.GetFromJsonAsync<McpServerConfig[]>(root + "?agentId=agent-b"))!);
         Assert.Equal(HttpStatusCode.NotFound, (await host.Client.GetAsync(path + "?agentId=agent-b")).StatusCode);
-        Assert.Equal(HttpStatusCode.NotFound, (await host.Client.PutAsJsonAsync(path + "/agents?agentId=agent-b",
+        Assert.Equal(HttpStatusCode.BadRequest, (await host.Client.PutAsJsonAsync(path + "/agents?agentId=agent-b",
             new { agentIds = Array.Empty<string>() })).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await host.Client.GetAsync(root + "?agentId=agent-a&agentId=agent-b")).StatusCode);
 
@@ -95,8 +95,8 @@ public partial class ConfigurationEndpointTests
         Assert.Empty((await host.Client.GetFromJsonAsync<McpServerConfig[]>(root + "?agentId=gamma"))!);
         var scoped = (await host.Client.GetFromJsonAsync<McpServerConfig[]>(root + "?agentId=beta"))!;
         Assert.Equal(["beta"], Assert.Single(scoped).AgentIds);
-        Assert.Equal(HttpStatusCode.Forbidden, (await host.Client.PutAsJsonAsync(path + "?agentId=beta", config)).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await host.Client.DeleteAsync(path + "?agentId=alpha")).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await host.Client.PutAsJsonAsync(path + "?agentId=beta", config)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await host.Client.DeleteAsync(path + "?agentId=alpha")).StatusCode);
 
         host.Denied.Add("beta");
         var partial = await host.Client.GetFromJsonAsync<JsonElement>(path);
@@ -118,12 +118,10 @@ public partial class ConfigurationEndpointTests
         Assert.Equal(config.Url, visible.GetProperty("url").GetString());
 
         using var removed = await host.Client.PutAsJsonAsync(binding + "?agentId=gamma", new { agentIds = Array.Empty<string>() });
-        Assert.Equal(HttpStatusCode.NoContent, removed.StatusCode);
-        Assert.Empty(await removed.Content.ReadAsStringAsync());
-        Assert.Equal(HttpStatusCode.NotFound, (await host.Client.GetAsync(path)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, removed.StatusCode);
         host.Denied.Clear();
-        Assert.Equal(["beta"], (await host.Client.GetFromJsonAsync<McpServerConfig>(path))!.AgentIds);
-        using var generic = await host.Client.PutAsJsonAsync(binding + "?agentId=beta", new { agentIds = Array.Empty<string>() });
+        Assert.Equal(["beta", "gamma"], (await host.Client.GetFromJsonAsync<McpServerConfig>(path))!.AgentIds);
+        using var generic = await host.Client.PutAsJsonAsync(binding, new { agentIds = Array.Empty<string>() });
         Assert.Equal(HttpStatusCode.OK, generic.StatusCode);
         Assert.Empty((await generic.Content.ReadFromJsonAsync<McpServerConfig>())!.AgentIds!);
 
@@ -180,9 +178,10 @@ public partial class ConfigurationEndpointTests
         saved.EnsureSuccessStatusCode();
         Assert.DoesNotContain("private", await saved.Content.ReadAsStringAsync(), StringComparison.OrdinalIgnoreCase);
         Assert.Equal(2, (await host.Agents.GetAsync("tenant-a", "beta"))!.Config.Mcp.Servers.Count);
-        agent.Config.Mcp.EnabledServerIds.Add("forged");
-        Assert.Equal(HttpStatusCode.BadRequest, (await host.Client.PutAsJsonAsync(path + "/config", agent)).StatusCode);
         var current = (await host.Client.GetFromJsonAsync<AgentConfigEntity>(path))!;
+        current.Config.Mcp.EnabledServerIds.Add("forged");
+        Assert.Equal(HttpStatusCode.BadRequest, (await host.Client.PutAsJsonAsync(path + "/config", current)).StatusCode);
+        current.Config.Mcp.EnabledServerIds.Remove("forged");
         current.Config.Mcp.EnabledServerIds.Add("PRIVATE");
         Assert.Equal(HttpStatusCode.BadRequest, (await host.Client.PutAsJsonAsync(path + "/config", current)).StatusCode);
         current.Config.Mcp.EnabledServerIds.Remove("PRIVATE");
@@ -190,7 +189,8 @@ public partial class ConfigurationEndpointTests
         using var removed = await host.Client.PutAsJsonAsync(path + "/config", current);
         removed.EnsureSuccessStatusCode();
         var stored = (await host.Agents.GetAsync("tenant-a", "beta"))!.Config.Mcp;
-        Assert.Equal("private", Assert.Single(stored.Servers).Name);
+        // 省略或清空回传的内嵌定义也不会删除资源。
+        Assert.Equal(["private", "inline"], stored.Servers.Select(server => server.Name));
         Assert.Equal(["PRIVATE", "legacy"], stored.EnabledServerIds);
     }
 

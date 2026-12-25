@@ -16,8 +16,9 @@ internal sealed class InMemoryMcpConfigRepository : IMcpConfigRepository
         Task.FromResult(_servers.GetValueOrDefault((tenantId, id)));
 
     public Task<IReadOnlyList<McpServerConfig>> ListAsync(string tenantId, CancellationToken cancellationToken = default) =>
-        Task.FromResult<IReadOnlyList<McpServerConfig>>(_servers.Values
-            .Where(server => server.TenantId == tenantId || string.IsNullOrEmpty(server.TenantId))
+        Task.FromResult<IReadOnlyList<McpServerConfig>>(_servers
+            .Where(entry => entry.Key.TenantId == tenantId)
+            .Select(entry => entry.Value)
             .OrderBy(server => server.Name, StringComparer.Ordinal)
             .ToArray());
 

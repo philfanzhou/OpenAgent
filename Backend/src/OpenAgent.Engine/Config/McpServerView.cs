@@ -19,6 +19,3 @@ internal sealed class McpServerView : McpServerConfig
         CanEditDefinition = owners == null || owners.All(accessible.Contains);
     }
 }
-
-// 解除当前 Agent 的绑定后，若仅剩其他 Agent 仍有权限，写入成功但不再返回配置。
-internal sealed record McpBindingUpdate(McpServerView? Server);

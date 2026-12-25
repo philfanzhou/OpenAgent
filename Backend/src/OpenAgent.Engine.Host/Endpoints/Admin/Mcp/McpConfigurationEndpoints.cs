@@ -51,14 +51,17 @@ internal static class McpConfigurationEndpoints
         EndpointFilterInvocationContext invocation, EndpointFilterDelegate next)
     {
         var context = invocation.HttpContext;
-        if (context.Request.Query.TryGetValue("agentId", out var values))
+        if (context.Request.Query.ContainsKey("agentId"))
         {
             var scope = await AgentAccess.ScopeAsync(context,
                 context.RequestServices.GetRequiredService<ResourceOwnership>(),
                 context.RequestServices.GetRequiredService<IRoleAccessStore>(), context.RequestAborted).ConfigureAwait(false);
-            if (values.Count != 1 || values[0] is not { } agentId || !scope.Accessible.Contains(agentId))
+            if (!AgentAccess.TrySelectAgent(context, scope, out var selected))
                 return TypedResults.Problem(AgentProblemDetails.NotFound("指定的 Agent 不存在或不可用。", context));
-            context.Features.Set(scope with { Accessible = new HashSet<string>(StringComparer.Ordinal) { agentId } });
+            if (HttpMethods.IsDelete(context.Request.Method) || (HttpMethods.IsPut(context.Request.Method)
+                && invocation.Arguments.Any(arg => arg is McpServerConfig or AgentOwnershipRequest)))
+                return TypedResults.Problem(AgentProblemDetails.Invalid("请在 MCP 配置中修改资源和可用范围。", context));
+            context.Features.Set(selected);
         }
         return await next(invocation).ConfigureAwait(false);
     }
@@ -125,7 +128,7 @@ internal static class McpConfigurationEndpoints
         }
     }
 
-    private static async Task<Results<Ok<McpServerView>, NoContent, ProblemHttpResult>> SetMcpAgentsAsync(
+    private static async Task<Results<Ok<McpServerView>, ProblemHttpResult>> SetMcpAgentsAsync(
         string id,
         [FromBody] AgentOwnershipRequest request,
         [FromServices] ResourceOwnership ownership,
@@ -137,9 +140,9 @@ internal static class McpConfigurationEndpoints
         {
             AccessScope scope = await AgentAccess.ScopeAsync(context, ownership, roles, cancellationToken).ConfigureAwait(false);
             var saved = await ownership.SetMcpAgentsAsync(RequireTenant(context), id, request.AgentIds, scope,
-                cancellationToken, context.Request.Query["agentId"].FirstOrDefault()).ConfigureAwait(false);
+                cancellationToken).ConfigureAwait(false);
             if (saved == null) return McpServerNotFound(context, id);
-            return saved.Server == null ? TypedResults.NoContent() : TypedResults.Ok(saved.Server);
+            return TypedResults.Ok(saved);
         }
         catch (ResourceOwnershipException exception)
         {

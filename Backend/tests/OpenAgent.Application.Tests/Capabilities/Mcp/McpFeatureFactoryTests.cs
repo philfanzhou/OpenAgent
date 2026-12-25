@@ -217,6 +217,46 @@ public sealed class McpFeatureFactoryTests
         Assert.Equal("standalone", Assert.Single(outsider.McpServers).Name);
     }
 
+    [Fact]
+    public async Task CreateAsync_ExplicitSelectionLimitsAvailableServersWithoutChangingLegacyOwnership()
+    {
+        var foreign = Server("foreign", []);
+        foreign.TenantId = "other";
+        var skipped = Server("skipped", []);
+        skipped.TokenHeader = "Authorization";
+        var repository = new StubRepository(Server("generic", []), Server("shared", [AgentId, "other"]),
+            Server("private", ["other"]), Server("legacy", null), Server("unbound", null), foreign, skipped);
+        var config = new AgentConfig
+        {
+            Mcp = new()
+            {
+                EnabledServerIds = ["legacy"],
+                SelectedServerIds = ["GENERIC", "generic", "shared", "private", "unbound", "standalone", "restricted", "foreign"],
+                Servers = [Server("PRIVATE", null), Server("standalone", null), Server("restricted", ["other"]), foreign]
+            }
+        };
+        var factory = CreateFactory(new AllowAllAgentAuthorizationService(), repository);
+        var feature = await factory.CreateAsync(AgentId, config, User, default);
+        Assert.Equal(["generic", "shared", "standalone"], feature.McpServers.Select(server => server.Name));
+        Assert.Equal(["legacy"], config.Mcp.EnabledServerIds);
+
+        config.Mcp.SelectedServerIds = ["LEGACY"];
+        Assert.Equal("legacy", Assert.Single((await factory.CreateAsync(AgentId, config, User, default)).McpServers).Name);
+        config.Mcp.SelectedServerIds = [];
+        Assert.Empty((await factory.CreateAsync(AgentId, config, User, default)).McpServers);
+    }
+
+    [Fact]
+    public async Task CreateAsync_SelectedMcpStillRequiresCallersAuthorization()
+    {
+        var factory = CreateFactory(new DenyMcpAuthorizationService(), new StubRepository(Server("generic", [])));
+        var config = new AgentConfig
+        {
+            Mcp = new() { SelectedServerIds = ["generic", "local"], Servers = [Server("local", null)] }
+        };
+        Assert.Empty((await factory.CreateAsync(AgentId, config, User, default)).McpServers);
+    }
+
     private static McpServerConfig Server(string name, List<string>? agentIds) => new()
     {
         Name = name,
