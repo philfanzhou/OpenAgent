@@ -188,7 +188,7 @@ public sealed class McpFeatureFactoryTests
     }
 
     [Fact]
-    public async Task CreateAsync_ConflictingOwnersAndInlineCopiesCannotRestoreAccess()
+    public async Task CreateAsync_ExplicitAndLegacySharedServersOnlyReachListedAgentsAndInlineCopiesCannotOverrideThem()
     {
         var agents = new Mock<IAgentConfigRepository>();
         agents.Setup(a => a.ListAsync("tenant-1", It.IsAny<CancellationToken>()))
@@ -197,20 +197,24 @@ public sealed class McpFeatureFactoryTests
                 AgentId = id, Config = new AgentConfig { Mcp = new() { EnabledServerIds = ["legacy"] } }
             }).ToArray());
         var repository = new StubRepository(Server("private", ["other"]),
-            Server("conflict", [AgentId, "other"]), Server("legacy", null));
+            Server("shared", [AgentId, "other"]), Server("legacy", null));
         var factory = new McpFeatureFactory(new AllowAllAgentAuthorizationService(), repository, agents.Object);
         AgentConfig config = new()
         {
             Mcp = new()
             {
-                Servers = [Server("PRIVATE", null), Server("conflict", null), Server("legacy", null),
+                Servers = [Server("PRIVATE", null), Server("SHARED", null), Server("LEGACY", null),
                     Server("restricted", ["other"]), Server("standalone", null)]
             }
         };
 
-        var feature = await factory.CreateAsync(AgentId, config, User, default);
+        var first = await factory.CreateAsync(AgentId, config, User, default);
+        var second = await factory.CreateAsync("other", new AgentConfig(), User, default);
+        var outsider = await factory.CreateAsync("outsider", config, User, default);
 
-        Assert.Equal("standalone", Assert.Single(feature.McpServers).Name);
+        Assert.Equal(["shared", "legacy", "standalone"], first.McpServers.Select(item => item.Name));
+        Assert.Equal(["private", "shared", "legacy"], second.McpServers.Select(item => item.Name));
+        Assert.Equal("standalone", Assert.Single(outsider.McpServers).Name);
     }
 
     private static McpServerConfig Server(string name, List<string>? agentIds) => new()

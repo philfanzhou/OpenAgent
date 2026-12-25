@@ -80,6 +80,8 @@ internal static class AgentConfigurationEndpoints
         if (!string.IsNullOrWhiteSpace(entity.TenantId)
             && !string.Equals(entity.TenantId, tenantId, StringComparison.Ordinal))
             return AgentAccess.Forbidden(context);
+        if (!Enum.IsDefined(entity.Status))
+            return TypedResults.Problem(AgentProblemDetails.Invalid("发布状态只能是草稿、待审核或已发布。", context));
         if (entity.Config.Mcp.Servers.Any(item => item.Token != null || item.TokenHeader != null))
             return TypedResults.Problem(AgentProblemDetails.Invalid("请在 MCP 配置中管理 Token。", context));
         // 只接受页面可见的原值。旧内联服务可以移除，目录绑定通过 MCP 接口单独管理。

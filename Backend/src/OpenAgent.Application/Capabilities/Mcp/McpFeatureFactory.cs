@@ -41,7 +41,7 @@ internal sealed class McpFeatureFactory(
                 AgentOwnership.IsAvailable(
                     server,
                     agentId,
-                    legacy != null ? AgentOwnership.AllowsMcp(legacy.McpOwners(server.Name), agentId)
+                    legacy != null ? AgentOwnership.Allows(legacy.McpOwners(server.Name), agentId)
                         : config.Mcp.EnabledServerIds.Contains(server.Name, StringComparer.OrdinalIgnoreCase)));
             // 先在可用目录项中去重，再阻止同名内联副本补回不可见的服务。
             if (config.Mcp.Servers.Count != 0)

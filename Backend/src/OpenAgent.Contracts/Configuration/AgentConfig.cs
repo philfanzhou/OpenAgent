@@ -131,7 +131,7 @@ public class McpServerConfig
     public McpServerType Type { get; set; } = McpServerType.Http;
     public string? ProtocolVersion { get; set; }
 
-    /// <summary>归属的 Agent：空列表为通用，单个为独占，多归属暂停使用。为 null 时按旧绑定换算，无绑定即通用。规则见 <see cref="AgentOwnership"/>。</summary>
+    /// <summary>归属的 Agent：空列表为通用，非空时仅名单内的 Agent 可用。为 null 时按旧绑定换算，无绑定即通用。规则见 <see cref="AgentOwnership"/>。</summary>
     public List<string>? AgentIds { get; set; }
 
     /// <summary>归属是否已被显式设定。为 null 表示保存于归属功能之前且尚未归类，仍沿用 Agent 的旧绑定列表。</summary>

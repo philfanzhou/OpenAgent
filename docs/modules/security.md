@@ -98,7 +98,7 @@ Engine 的目录和新轮次从 PostgreSQL 读取规则，流式轮次使用运�
 Agent、MCP、Skill 与 RAG 的管理 API 用同一份 Agent 名单计算当前用户有权限的 Agent 集合，实现位于 `Backend/src/OpenAgent.Engine.Host/Endpoints/AgentAccess.cs`：只有平台管理员可以进入管理端，具体资源继续按 Agent 名单及归属过滤。同一管理请求内复用已计算的可访问范围。
 
 - **Agent 配置**：`GET /api/v1/admin/agents` 只返回有权限的 Agent，按 ID 读取或保存无权限的 Agent 返回 404。
-- **MCP** 只允许通用或单一 Agent 独占。无权管理任一归属 Agent 时，列表不返回该资源，按 ID 访问返回 404。带 Agent 参数的目录及运行时只允许通用和当前 Agent 独占的资源。存量冲突须由可管理所有归属 Agent 的用户修正，见 [Agent 归属](../integrations/mcp-server.md#agent-归属)。
+- **MCP** 可同时绑定多个 Agent。通用资源或至少绑定一个可访问 Agent 的服务可见，响应只列出有权限的归属。带 Agent 参数的请求和实际运行只允许通用资源和绑定名单包含该 Agent 的资源。修改服务定义、工具启停或删除要求对全部绑定方有权限，见 [Agent 归属](../integrations/mcp-server.md#agent-归属)。
 - **Skill**：归属的 Agent 全部无权限时资源不可见（列表不返回，按 ID 操作返回 404）；响应里的 `agentIds` 去掉无权限的 Agent，不泄露受限 Agent 的存在。归属写入只能增删自己有权限的 Agent，其余原样保留；删除资源要求对全部归属 Agent 都有权限，否则 403。
 - **RAG**：`GET /api/v1/admin/rag/instances` 按实例的 `agentIds` 过滤。通用实例和至少绑定一个可访问 Agent 的实例可见。存储该实例的 Agent 无权访问时，列表隐藏其 ID，资源只读。修改或删除须能管理原绑定的所有 Agent 和存储该实例的 Agent。
 

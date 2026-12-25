@@ -23,7 +23,9 @@ Agent 与 LLM 配置以 PostgreSQL 为事实源，共用 `OpenAgentDbContext`，
 
 ## Agent 配置
 
-`openagent.agent_configurations` 的 TenantId、AgentId 为复合主键；Name、Description、Status、Instructions、Version、UpdatedAt 都是独立列，Version 用于乐观并发控制。
+`openagent.agent_configurations` 的 TenantId、AgentId 为复合主键；Name、Description、Status、Instructions、Version、UpdatedAt 都是独立列，Version 用于乐观并发控制。通过工作台保存 Agent 配置时，服务端首次生成版本 1，之后每次成功保存递增 1。提交旧版本会返回 409，状态与版本保持不变。
+
+发布状态 `Status` 可在 Agent 基础信息中选择草稿（0）、待审核（1）或已发布（2）。新建时默认草稿。状态用于标记、筛选和健康检查统计，访问权限仍按角色和 Agent 访问规则判断。
 
 只有嵌套结构使用 JSONB：ContextPolicyJson（可空）、McpJson、RagJson、SkillsJson。它们包含选项、ID 集合及兼容旧格式的嵌套实例，当前按整个 Agent 配置读取和更新；没有跨 Agent 查询这些子属性的用例。后续若需要独立查询或管理绑定关系，应再拆为关联表。
 
@@ -75,7 +77,7 @@ Agent 与 LLM 配置以 PostgreSQL 为事实源，共用 `OpenAgentDbContext`，
 | 字段 | 位置 | 含义 |
 |---|---|---|
 | `DefaultLlmProfileId` | `agent_configurations.OpenCodeJson`，可空 | 聊天切到该 Agent 时默认使用的模型连接；不存在时运行时回落到内嵌模型 |
-| `AgentIds`、`IsClassified` | `mcp_configurations.DefinitionJson` 与 Skill 目录定义，均可空 | MCP server / Skill 的 Agent 归属：空数组通用，MCP 最多绑定一个 Agent，Skill 可绑定多个，`null` 且未归类时沿用旧绑定 |
+| `AgentIds`、`IsClassified` | `mcp_configurations.DefinitionJson` 与 Skill 目录定义，均可空 | MCP server / Skill 的 Agent 归属：空数组通用，MCP 和 Skill 均可绑定一个或多个 Agent，`null` 且未归类时沿用旧绑定 |
 | `enabledServerIds`、`enabledSkills` | `agent_configurations.McpJson` / `SkillsJson` | 引入归属前的 Agent 绑定列表，保留不清理，供未归类条目继续生效。Agent 保存时保留原有 MCP 绑定 |
 
 各取值的运行时语义见[资源归属](../../modules/capabilities.md#资源归属mcp--skill)。旧记录的 `AgentIds` 与 `IsClassified` 都是 `null`，升级后优先沿用旧绑定，无绑定则通用。迁移为 `AddRuntimeProfilesAndDurableLocalConfiguration`。迁移历史表固定为 `public.__EFMigrationsHistory`。

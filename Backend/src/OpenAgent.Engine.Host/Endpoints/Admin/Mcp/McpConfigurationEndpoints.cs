@@ -46,7 +46,7 @@ internal static class McpConfigurationEndpoints
     }
 
     // 同一用户可管理多个 Agent。指定 Agent 后，整个 MCP 请求（含工具和诊断）
-    // 只能看见通用配置和该 Agent 的独占配置。
+    // 只能看见通用配置和包含该 Agent 的配置。
     private static async ValueTask<object?> LimitToAgentAsync(
         EndpointFilterInvocationContext invocation, EndpointFilterDelegate next)
     {
@@ -63,19 +63,19 @@ internal static class McpConfigurationEndpoints
         return await next(invocation).ConfigureAwait(false);
     }
 
-    private static async Task<Results<Ok<IReadOnlyList<McpServerConfig>>, ProblemHttpResult>> ListMcpAsync(
+    private static async Task<Results<Ok<IReadOnlyList<McpServerView>>, ProblemHttpResult>> ListMcpAsync(
         [FromServices] ResourceOwnership ownership,
         [FromServices] IRoleAccessStore roles,
         HttpContext context,
         CancellationToken cancellationToken)
     {
         AccessScope scope = await AgentAccess.ScopeAsync(context, ownership, roles, cancellationToken).ConfigureAwait(false);
-        IReadOnlyList<McpServerConfig> servers = await ownership
+        IReadOnlyList<McpServerView> servers = await ownership
             .ListMcpAsync(RequireTenant(context), scope, cancellationToken).ConfigureAwait(false);
-        return TypedResults.Ok<IReadOnlyList<McpServerConfig>>(servers.Select(ConfigurationRedactor.RedactMcpServer).ToList());
+        return TypedResults.Ok(servers);
     }
 
-    private static async Task<Results<Ok<McpServerConfig>, ProblemHttpResult>> GetMcpAsync(
+    private static async Task<Results<Ok<McpServerView>, ProblemHttpResult>> GetMcpAsync(
         [FromServices] ResourceOwnership ownership,
         [FromServices] IRoleAccessStore roles,
         string id,
@@ -83,14 +83,14 @@ internal static class McpConfigurationEndpoints
         CancellationToken cancellationToken)
     {
         AccessScope scope = await AgentAccess.ScopeAsync(context, ownership, roles, cancellationToken).ConfigureAwait(false);
-        McpServerConfig? server = await ownership
+        McpServerView? server = await ownership
             .GetMcpAsync(RequireTenant(context), id, scope, cancellationToken).ConfigureAwait(false);
         return server == null
             ? McpServerNotFound(context, id)
-            : TypedResults.Ok(ConfigurationRedactor.RedactMcpServer(server));
+            : TypedResults.Ok(server);
     }
 
-    private static async Task<Results<Ok<McpServerConfig>, ProblemHttpResult>> SaveMcpAsync(
+    private static async Task<Results<Ok<McpServerView>, ProblemHttpResult>> SaveMcpAsync(
         string id,
         [FromBody] McpServerConfig server,
         [FromQuery] bool? expectedExists,
@@ -111,13 +111,13 @@ internal static class McpConfigurationEndpoints
         try
         {
             AccessScope scope = await AgentAccess.ScopeAsync(context, ownership, roles, cancellationToken).ConfigureAwait(false);
-            McpServerConfig? saved = await ownership
+            McpServerView? saved = await ownership
                 .SaveMcpAsync(RequireTenant(context), server, scope, cancellationToken,
                     context.RequestServices.GetService<IAgentSecretResolver>(), expectedExists).ConfigureAwait(false);
             // 已存在但对当前用户不可见的 server 与不存在同样返回 404。
             return saved == null
                 ? McpServerNotFound(context, id)
-                : TypedResults.Ok(ConfigurationRedactor.RedactMcpServer(saved));
+                : TypedResults.Ok(saved);
         }
         catch (ResourceOwnershipException exception)
         {
@@ -125,7 +125,7 @@ internal static class McpConfigurationEndpoints
         }
     }
 
-    private static async Task<Results<Ok<McpServerConfig>, ProblemHttpResult>> SetMcpAgentsAsync(
+    private static async Task<Results<Ok<McpServerView>, NoContent, ProblemHttpResult>> SetMcpAgentsAsync(
         string id,
         [FromBody] AgentOwnershipRequest request,
         [FromServices] ResourceOwnership ownership,
@@ -136,11 +136,10 @@ internal static class McpConfigurationEndpoints
         try
         {
             AccessScope scope = await AgentAccess.ScopeAsync(context, ownership, roles, cancellationToken).ConfigureAwait(false);
-            McpServerConfig? saved = await ownership
-                .SetMcpAgentsAsync(RequireTenant(context), id, request.AgentIds, scope, cancellationToken).ConfigureAwait(false);
-            return saved == null
-                ? McpServerNotFound(context, id)
-                : TypedResults.Ok(ConfigurationRedactor.RedactMcpServer(saved));
+            var saved = await ownership.SetMcpAgentsAsync(RequireTenant(context), id, request.AgentIds, scope,
+                cancellationToken, context.Request.Query["agentId"].FirstOrDefault()).ConfigureAwait(false);
+            if (saved == null) return McpServerNotFound(context, id);
+            return saved.Server == null ? TypedResults.NoContent() : TypedResults.Ok(saved.Server);
         }
         catch (ResourceOwnershipException exception)
         {
@@ -196,7 +195,7 @@ internal static class McpConfigurationEndpoints
                 var scope = await AgentAccess.ScopeAsync(context, ownership,
                     context.RequestServices.GetRequiredService<IRoleAccessStore>(), cancellationToken).ConfigureAwait(false);
                 var owners = await ownership.VisibleMcpOwnersAsync(tenant, existing, scope, cancellationToken).ConfigureAwait(false);
-                if (owners is not { Count: <= 1 }) return McpServerNotFound(context, server.Name);
+                if (owners == null) return McpServerNotFound(context, server.Name);
             }
         }
         // 草稿只有显式选用原认证方式时才可复用已有凭据。
@@ -214,9 +213,12 @@ internal static class McpConfigurationEndpoints
     }
 
     private static ProblemHttpResult OwnershipProblem(ResourceOwnershipException exception, HttpContext context) =>
-        exception.Conflict
-            ? TypedResults.Problem(AgentProblemDetails.Conflict(exception.Message, context))
-            : TypedResults.Problem(AgentProblemDetails.Invalid(exception.Message, context));
+        TypedResults.Problem(exception switch
+        {
+            { Conflict: true } => AgentProblemDetails.Conflict(exception.Message, context),
+            { Forbidden: true } => AgentProblemDetails.PermissionDenied(exception.Message, context),
+            _ => AgentProblemDetails.Invalid(exception.Message, context)
+        });
 
     private static ProblemHttpResult McpServerNotFound(HttpContext context, string id) =>
         TypedResults.Problem(AgentProblemDetails.NotFound($"MCP server '{id}' was not found.", context));

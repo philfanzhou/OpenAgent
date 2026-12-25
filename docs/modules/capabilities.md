@@ -101,7 +101,7 @@ MCP server 与 Skill 目录条目都带 `AgentIds` 和 `IsClassified`（`McpServ
 |---|---|---|
 | `AgentIds = []` | 通用 | 对租户内所有 Agent 可用 |
 | `AgentIds = [a]` | 专属 | 仅 Agent a 可用 |
-| `AgentIds = [a, b]` | 多个归属 | Skill 仅列出的 Agent 可用。MCP 不再允许多选，存量多归属（含旧绑定）在管理员修正前暂停使用 |
+| `AgentIds = [a, b]` | 多个归属 | MCP 和 Skill 都仅对名单内的 a 和 b 可用，其他 Agent 不可见 |
 | `AgentIds = null` 且 `IsClassified != true` | 存量记录 | 按租户内所有 Agent 的 `Mcp.EnabledServerIds` / `Skills.EnabledSkills` 汇总绑定。存在绑定时仅绑定方可用，否则通用 |
 | `AgentIds = null` 且 `IsClassified = true` | 已解除绑定 | 恢复通用，不再读取旧绑定 |
 

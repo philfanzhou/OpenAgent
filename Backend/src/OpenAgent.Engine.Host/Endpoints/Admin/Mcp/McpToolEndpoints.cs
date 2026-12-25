@@ -32,7 +32,7 @@ internal static class McpToolEndpoints
         var found = await context.RequestServices.GetRequiredService<ResourceOwnership>()
             .FindMcpAsync(AgentEndpointRequestMapper.RequireTenant(context), id,
                 await ScopeAsync(context, ct).ConfigureAwait(false), ct).ConfigureAwait(false);
-        return found is { } entry && entry.Owners.Count <= 1
+        return found is { } entry
             && Uri.TryCreate(entry.Server.Url, UriKind.Absolute, out Uri? uri)
             && uri.Scheme is "http" or "https" ? found : null;
     }
@@ -71,7 +71,7 @@ internal static class McpToolEndpoints
         AccessScope scope = await ScopeAsync(context, ct).ConfigureAwait(false);
         var bound = (await agents.ListAsync(tenant, ct).ConfigureAwait(false))
             .Where(agent => agent.TenantId == tenant && scope.Accessible.Contains(agent.AgentId)
-                && AgentOwnership.AllowsMcp(entry.Owners, agent.AgentId))
+                && AgentOwnership.Allows(entry.Owners, agent.AgentId))
             .Select(agent => new { agent.AgentId, agent.Name }).ToArray();
         var catalog = await McpConnectionDiagnostic.TestAsync(new(server.Url), server.Type, server.ProtocolVersion, ct,
             credential: await CredentialAsync(context, server, ct).ConfigureAwait(false)).ConfigureAwait(false);
@@ -91,6 +91,9 @@ internal static class McpToolEndpoints
         [FromServices] IMcpConfigRepository repository, CancellationToken ct)
     {
         if (await ServerAsync(context, id, ct).ConfigureAwait(false) is not { } entry) return Results.NotFound();
+        var scope = await ScopeAsync(context, ct).ConfigureAwait(false);
+        if (!entry.Owners.All(scope.Accessible.Contains))
+            return Results.Problem("无权修改此 MCP 的工具设置。", statusCode: StatusCodes.Status403Forbidden);
         var server = entry.Server;
         var catalog = await McpConnectionDiagnostic.TestAsync(new(server.Url), server.Type, server.ProtocolVersion, ct,
             credential: await CredentialAsync(context, server, ct).ConfigureAwait(false)).ConfigureAwait(false);
@@ -114,7 +117,7 @@ internal static class McpToolEndpoints
         var server = entry.Server;
         var agent = await agents.GetAsync(tenant, trial.AgentId, ct).ConfigureAwait(false);
         if (agent == null || agent.TenantId != tenant || !scope.Accessible.Contains(agent.AgentId)
-            || !AgentOwnership.AllowsMcp(entry.Owners, agent.AgentId) || server.DisabledTools.Contains(trial.Name))
+            || !AgentOwnership.Allows(entry.Owners, agent.AgentId) || server.DisabledTools.Contains(trial.Name))
             return Results.NotFound();
         if (!await authorization.CanInvokeAsync(user, trial.AgentId, id, trial.Name, ct).ConfigureAwait(false))
             return Results.Forbid();

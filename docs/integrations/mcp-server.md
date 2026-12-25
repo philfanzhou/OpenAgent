@@ -8,7 +8,7 @@ harness（OpenCode）经 ACP `session/new` 原生完成。设置页另提供短�
 | Capability | Description |
 |-----------|-------------|
 | 配置目录 | MCP Server 在独立配置页维护，持久化到 PostgreSQL `openagent.mcp_configurations`，按 `(TenantId, Name)` 唯一 |
-| Agent 归属 | 归属保存在 server 定义上：通用对所有 Agent 可用，专属只对唯一绑定的 Agent 可用，旧记录按 `EnabledServerIds` 确定归属，见 [Agent 归属](#agent-归属) |
+| Agent 归属 | 归属保存在 server 定义上：未绑定时通用，绑定后只有名单中的一个或多个 Agent 可用，旧记录按 `EnabledServerIds` 确定归属，见 [Agent 归属](#agent-归属) |
 | 名称规则 | 保存时名称限定为 1–32 个字母、数字、`_` 或 `-`，且不得是 `openagent` 或以 `openagent_`、`openagent-` 开头，见 [名称规则](#名称规则) |
 | 运行时透传 | `McpFeatureFactory` 解析、去重并逐 server 授权后，名称按 harness 规则归一，定义随 ACP `session/new` 交给 harness 原生连接 |
 | 授权边界 | 平台只做 server 级可用性授权；透传 server 的凭据与限流由 harness 持有，工具调用不经平台桥 |
@@ -34,16 +34,16 @@ harness（OpenCode）原生连接外部 MCP server
 
 | 端点 | 行为 |
 |---|---|
-| `GET /api/v1/admin/mcp`、`GET /api/v1/admin/mcp/{id}` | 管理目录返回通用和当前用户有权管理的 MCP。带 `?agentId=alpha` 时只返回通用和 alpha 独占的配置。无权访问指定 Agent 时返回 404 |
+| `GET /api/v1/admin/mcp`、`GET /api/v1/admin/mcp/{id}` | 管理目录返回通用和当前用户有权管理的 MCP。带 `?agentId=alpha` 时只返回通用和绑定名单包含 alpha 的配置。无权访问指定 Agent 时返回 404 |
 | `PUT /api/v1/admin/mcp/{id}` | 不带 `agentIds` 或为 `null` 时保留已存归属。新建时默认通用。工作台新建传 `?expectedExists=false`，编辑传 `?expectedExists=true`。记录存在性已变化时返回 409，旧客户端省略参数仍可新增或更新 |
-| `PUT /api/v1/admin/mcp/{id}/agents` | `{"agentIds":["alpha"]}` 设为 alpha 独占，空数组或 `null` 解除绑定并恢复通用 |
-| `DELETE /api/v1/admin/mcp/{id}` | 只能删除可管理的 MCP |
+| `PUT /api/v1/admin/mcp/{id}/agents` | `{"agentIds":["alpha","beta"]}` 将可管理的绑定改为 alpha、beta。全局清空需能管理全部绑定 |
+| `DELETE /api/v1/admin/mcp/{id}` | 删除时必须有全部绑定 Agent 的权限 |
 
-- 归属写入最多指定一个当前可访问的 Agent，多选或指定不可访问的 Agent 返回 400。已绑定的 MCP 不能被其他 Agent 直接认领，尝试直接替换时返回 409。解除绑定会使租户内所有 Agent 均可使用，请先确认凭据和工具可共享。保存、删除或切换工具时如发现配置已被并发修改，刷新后重试。
-- 历史多归属（含由旧绑定汇总的冲突）不自动选定或解除。只有能管理全部相关 Agent 的用户可在全局目录里查看并修正为原有某一个 Agent 或通用。修正前所有 Agent 均不可见、不可运行，连接诊断与工具操作也不可用。
-- 升级不批量改写目录和 Agent 配置。原归属中有已删除的 Agent 时，管理目录也可能找不到该条目，升级前应核对失效引用。旧内联配置仍会保留，租户不匹配的条目保持隔离。删除目录项前请核查同名内联副本，没有旧绑定 ID 的 Agent 可能在后续轮次重新使用此副本。
-- 写入即归类：任一归属写入把 `isClassified` 置为 `true`，之后解除归属不会再回落到 Agent 的旧 `EnabledServerIds` 列表。
-- 可见性：缺少任一归属 Agent 的权限时，server 不出现在列表里，按 ID 读取、保存、改归属和删除都返回 404。有权限 Agent 集合的计算与生效环境见[权限评估](../modules/security.md#管理端按-agent-权限过滤)。
+- 绑定名单可以直接从 `[a, b]` 改为 `[b, c]`，无需先恢复通用。原有多绑定和旧 `EnabledServerIds` 汇总出的多绑定继续生效，无须迁移。显式写入归属后 `isClassified` 置为 `true`，以后不再回落到旧绑定。
+- 管理目录按当前权限取交集。只有 a 权限的管理员能看到绑定了 a 和 b 的服务，返回的 `agentIds` 只有 a。只有 c 权限的管理员看不到该服务，按 ID 访问返回 404。Agent 编辑器只显示绑定了当前 Agent 的服务以及通用服务。无权访问的绑定不会出现在候选列表。
+- `canEditDefinition` 由服务端按当前范围计算。没有全部绑定权限时可通过 `/agents` 更新有权管理的绑定，其他绑定保持原样。此时直接编辑连接和凭据、切换工具、删除服务或全局清空归属返回 403。保存发生并发冲突时需刷新后重试。
+- 在 Agent 编辑器调用 `PUT /mcp/{id}/agents?agentId=a` 并提交空列表，仅移除 a。若仍绑定 b，返回 204，a 不再看到该服务。解除最后一个绑定后恢复租户通用，返回 200。请事先确认服务和凭据适合共享。
+- 升级不批量改写目录和 Agent 配置。旧内联配置保留，租户不匹配的条目保持隔离。删除目录项前请核查同名内联副本，没有旧绑定 ID 的 Agent 可能在后续轮次重新使用此副本。
 - Skill 目录仍支持多选，允许调整自己有权限的绑定并保留其他绑定，相关端点包括 `GET /api/v1/admin/skills`、`PUT /skills/{skillId}/agents`、`DELETE /skills/{skillId}`。`POST /skills/packages` 可带表单字段 `agentId`，上传的 Skill 追加归属该 Agent；不带时新 Skill 为通用，重新上传沿用原有归属。`POST /skills/{agentId}/packages` 与 `DELETE /skills/{agentId}/{skillId}` 现在等价于“上传到目录并归属该 Agent”与“解除该 Agent 的归属”，不再写 Agent 配置里的内联实例。
 - 目录、配置读写、连接诊断及工具管理端点都接受 `?agentId=` 限定 Agent 范围。工具管理端点（`/mcp/{id}/tools`）沿用同一套可见性与归属规则，server 不可见返回 404，受影响的 Agent 与试用资格按归属计算，见 [MCP 工具管理](#mcp-工具管理)。
 
@@ -94,10 +94,10 @@ WHERE char_length("Name") NOT BETWEEN 1 AND 32
 
 ## MCP 工具管理
 
-仅沿用开发环境的认证管理组。工具标识由租户、注册表 ID 与原始工具名组成。旧的内联配置不参与注册表启停。服务端按配置记录 disabledTools，启动新轮次时直读持久层，正在执行的会话保留原配置。旧 JSON 缺字段即全启用。普通配置编辑通过原 JSON 做并发校验，冲突后重读并保留最新停用列表，最多重试一次。无需新增列。回退前请先解绑仍需停用工具的服务器，旧版忽略禁用列表。
+仅沿用开发环境的认证管理组。工具标识由租户、注册表 ID 与原始工具名组成。旧的内联配置不参与注册表启停。服务端按配置记录 disabledTools，启动新轮次时直读持久层，正在执行的会话保留原配置。旧 JSON 缺字段即全启用。普通配置编辑通过原 JSON 做并发校验。若仅有工具开关变化，保留最新停用列表并最多重试一次。其他配置冲突返回 409。无需新增列。回退前请先解绑仍需停用工具的服务器，旧版忽略禁用列表。
 
-- GET /api/v1/admin/mcp/{id}/tools 遍历全部发现页，返回参数结构、受影响的 Agent 和支持情况。受影响的 Agent 按运行时同一套归属规则计算：通用的对所有 Agent 生效，专属的只对唯一归属 Agent，旧记录按汇总后的有效归属处理（见[资源归属](../modules/capabilities.md#资源归属mcp--skill)），并且只含调用方有权限的 Agent。无权管理该 server 或存在多个归属时返回 404。发现失败返回 502，成功且没有工具返回空数组。
-- PUT 同路径提交 name、enabled，重新发现并验证后按原文档条件更新。名称冲突、含通配符、无法保留原拼写或过长时不提供单工具开关。定义保存（PUT /api/v1/admin/mcp/{id}）和归属调整不改动停用列表。
+- GET /api/v1/admin/mcp/{id}/tools 遍历全部发现页，返回参数结构、受影响的 Agent 和支持情况。受影响的 Agent 按运行时同一套归属规则计算：通用的对所有 Agent 生效，已绑定的只对名单内的 Agent 生效，旧记录按汇总后的有效归属处理（见[资源归属](../modules/capabilities.md#资源归属mcp--skill)），并且只含调用方有权限的 Agent。该 server 不可见时返回 404。发现失败返回 502，成功且没有工具返回空数组。
+- PUT 同路径需具备所有绑定方的管理权限。提交 name、enabled，重新发现并验证后按原文档条件更新。名称冲突、含通配符、无法保留原拼写或过长时不提供单工具开关。定义保存（PUT /api/v1/admin/mcp/{id}）和归属调整不改动停用列表。
 - POST 同路径下的 /test 提交 name、agentId 和 arguments，获得两分钟有效的 approvalId。再次提交原参数、approvalId 与 confirm，确认后才允许执行。Agent 必须按归属可以使用该 server 且对调用方可见，否则 404。两次请求均检查租户、用户、Agent、MCP 和工具授权。申请审批及确认执行时均重新发现并检查原始名称和归一化冲突，目录不再支持该工具时停止调用。沿用审批表条件更新，重复确认返回 409。远端响应正文不回显，结果只含耗时、成功状态及内容块数量。若请求中断或超时，先核实外部结果。
 
 OpenCode 1.19.6 的 MCP 注册名使用同一冲突分配逻辑，通配放行后再应用精确拒绝。Pi ACP 0.1.8 与 Pi 1.6.0 对 HTTP 使用原生扩展注册 toolExposure.hidden，不再通过 session/new 重复注册受限服务器。Pi 不支持旧 SSE。平台工具桥保持独立。验证可设置 OPENAGENT_TEST_OPENCODE 与 OPENAGENT_TEST_PI_ACP，运行 Runtime.Tests 的 ToolPolicy 用例，连接本地模拟模型与两个同名工具服务，分别检查启用、停用以及重启后恢复。

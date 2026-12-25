@@ -369,7 +369,7 @@ public partial class ConfigurationEndpointTests
         admin.Agents.Setup(a => a.GetAsync("tenant-a", "a", It.IsAny<CancellationToken>())).ReturnsAsync(bound);
         admin.Agents.Setup(a => a.ListAsync("tenant-a", It.IsAny<CancellationToken>())).ReturnsAsync([bound, new() { TenantId = "other" }]);
         admin.Repository.Setup(r => r.GetCurrentAsync("tenant-a", "docs", It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new McpServerConfig { Name = "docs", Url = server.Url() });
+            .ReturnsAsync(new McpServerConfig { Name = "docs", Url = server.Url(), AgentIds = ["a", "hidden"] });
         const string path = "/api/v1/admin/mcp/docs/tools";
         var catalog = await admin.Client.GetFromJsonAsync<JsonElement>(path);
         Assert.Equal("a", Assert.Single(catalog.GetProperty("agents").EnumerateArray()).GetProperty("agentId").GetString());
@@ -421,6 +421,7 @@ public partial class ConfigurationEndpointTests
             new() { Name = "shared", Url = server.Url(), AgentIds = [], IsClassified = true },
             new() { Name = "bound", Url = server.Url() },
             new() { Name = "hidden", Url = server.Url(), AgentIds = ["denied"], IsClassified = true },
+            new() { Name = "limited", Url = server.Url(), AgentIds = ["legacy", "denied"], IsClassified = true },
         ];
         await using McpAdminHost admin = await McpAdminHost.StartAsync(services =>
             services.AddSingleton<IRoleAccessStore>(new DenyingRoleAccessStore(["denied"])));
@@ -434,15 +435,16 @@ public partial class ConfigurationEndpointTests
         // 通用 server 对所有有权限的 Agent 开放；未归类的沿用旧绑定；无权限的 Agent 不出现。
         Assert.Equal(new[] { "legacy", "plain" }, await ListedAgentsAsync("shared"));
         Assert.Equal(new[] { "legacy" }, await ListedAgentsAsync("bound"));
+        Assert.Equal(new[] { "legacy" }, await ListedAgentsAsync("limited"));
         var scoped = await admin.Client.GetFromJsonAsync<JsonElement>("/api/v1/admin/mcp/shared/tools?agentId=plain");
         Assert.Equal("plain", Assert.Single(scoped.GetProperty("agents").EnumerateArray()).GetProperty("agentId").GetString());
         // 归属的 Agent 全部无权限时与不存在同样返回 404。
         Assert.Equal(HttpStatusCode.NotFound, (await admin.Client.GetAsync("/api/v1/admin/mcp/hidden/tools")).StatusCode);
-        admin.Repository.Verify(r => r.GetCurrentAsync("tenant-a", It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Exactly(4));
+        admin.Repository.Verify(r => r.GetCurrentAsync("tenant-a", It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Exactly(5));
     }
 
     [Fact]
-    public async Task ToolTrial_RejectsOtherAgentsAndQuarantinedProfilesBeforeMakingAnyCall()
+    public async Task ToolTrial_RejectsUnlistedAgentsAndProtectsSharedPolicyBeforeMakingAnyCall()
     {
         await using var server = await McpTestServer.StartAsync();
         await using McpAdminHost admin = await McpAdminHost.StartAsync(services =>
@@ -466,11 +468,14 @@ public partial class ConfigurationEndpointTests
         Assert.Equal(HttpStatusCode.NotFound,
             (await admin.Client.PostAsJsonAsync(McpTestRoute + "?agentId=beta", profile)).StatusCode);
         profile.AgentIds.Add("beta");
-        Assert.Equal(HttpStatusCode.NotFound, (await admin.Client.GetAsync(tools)).StatusCode);
-        Assert.Equal(HttpStatusCode.NotFound, (await admin.Client.PutAsJsonAsync(tools,
+        Assert.Equal(HttpStatusCode.Forbidden, (await admin.Client.PutAsJsonAsync(tools + "?agentId=beta",
             new { name = "search", enabled = false })).StatusCode);
-        Assert.Equal(HttpStatusCode.NotFound, (await admin.Client.PostAsJsonAsync(McpTestRoute, profile)).StatusCode);
         Assert.Empty(server.Requests);
+        var available = await admin.Client.GetFromJsonAsync<JsonElement>(tools);
+        Assert.Equal(["alpha", "beta"], available.GetProperty("agents").EnumerateArray()
+            .Select(item => item.GetProperty("agentId").GetString()));
+        (await admin.Client.PostAsJsonAsync(McpTestRoute + "?agentId=beta", profile)).EnsureSuccessStatusCode();
+        Assert.NotEmpty(server.Requests);
         admin.Repository.Verify(r => r.GetCurrentAsync("tenant-a", "docs", It.IsAny<CancellationToken>()), Times.Exactly(7));
     }
 

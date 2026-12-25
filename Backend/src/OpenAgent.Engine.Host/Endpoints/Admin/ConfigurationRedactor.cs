@@ -1,5 +1,6 @@
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Models;
+using OpenAgent.Engine.Config;
 
 namespace OpenAgent.Engine.Host.Endpoints.Admin;
 
@@ -52,24 +53,17 @@ internal static class ConfigurationRedactor
         (string.IsNullOrEmpty(server.TenantId) || server.TenantId == tenantId)
         && AgentOwnership.IsAvailable(server, agentId, legacyBound: true);
 
-    private static McpConfig RedactMcp(AgentConfigEntity entity) => new()
+    private static McpConfig RedactMcp(AgentConfigEntity entity)
     {
-        EnabledServerIds = [.. entity.Config.Mcp.EnabledServerIds],
-        Servers = entity.Config.Mcp.Servers
-            .Where(server => VisibleInlineMcp(server, entity.TenantId, entity.AgentId))
-            .Select(RedactMcpServer).ToList()
-    };
-
-    internal static McpServerConfig RedactMcpServer(McpServerConfig server) => new()
-    {
-        Name = server.Name,
-        Url = server.Url,
-        Type = server.Type,
-        TokenHeader = server.TokenHeader,
-        ProtocolVersion = server.ProtocolVersion,
-        AgentIds = server.AgentIds == null ? null : [.. server.AgentIds],
-        IsClassified = server.IsClassified
-    };
+        HashSet<string> current = new(StringComparer.Ordinal) { entity.AgentId };
+        return new McpConfig
+        {
+            EnabledServerIds = [.. entity.Config.Mcp.EnabledServerIds],
+            Servers = [.. entity.Config.Mcp.Servers
+                .Where(server => VisibleInlineMcp(server, entity.TenantId, entity.AgentId))
+                .Select(server => new McpServerView(server, server.AgentIds, current))]
+        };
+    }
 
     internal static RagInstanceConfig RedactRag(RagInstanceConfig instance)
     {
