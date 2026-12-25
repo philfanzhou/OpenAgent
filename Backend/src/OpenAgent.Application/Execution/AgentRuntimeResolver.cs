@@ -44,6 +44,8 @@ internal sealed class AgentRuntimeResolver(
                 tenantId,
                 cancellationToken)
             .ConfigureAwait(false)
+            // 跨租户探测时 GetConfigAsync 同样返回 null；此处保持泛化的 InvalidOperationException，
+            // 不区分"不存在"与"存在于其他租户"，避免泄露 Agent 存在性（见 DifferentTenant 测试）。
             ?? throw new InvalidOperationException($"Agent configuration not found: {agentId}");
         ValidateSkillTenant(agentId, config, userContext);
 
@@ -65,7 +67,7 @@ internal sealed class AgentRuntimeResolver(
                     llmProfileId,
                     cancellationToken)
                 .ConfigureAwait(false)
-                ?? throw new InvalidOperationException($"LLM profile not found: {llmProfileId}");
+                ?? throw new AgentException(AgentErrorCode.LlmModelNotFound, $"LLM profile not found: {llmProfileId}");
             model = CreateExecutionModel(profile);
         }
         await authorization.EnsureModelAuthorizedAsync(
@@ -137,11 +139,11 @@ internal sealed class AgentRuntimeResolver(
     {
         if (string.IsNullOrWhiteSpace(model.ModelId))
         {
-            throw new InvalidOperationException($"LLM model id is empty for agent '{agentId}'.");
+            throw new AgentException(AgentErrorCode.MissingRequiredField, $"LLM model id is empty for agent '{agentId}'.");
         }
         if (string.IsNullOrWhiteSpace(model.Endpoint))
         {
-            throw new InvalidOperationException($"LLM endpoint is empty for agent '{agentId}'.");
+            throw new AgentException(AgentErrorCode.MissingRequiredField, $"LLM endpoint is empty for agent '{agentId}'.");
         }
         if (model.ContextTokens <= 0)
         {

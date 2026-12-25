@@ -35,10 +35,12 @@ public sealed class AgentRuntimeResolverTests
     {
         AgentRuntimeResolver resolver = CreateResolver(new AgentConfig(), null);
 
-        InvalidOperationException exception = await Assert.ThrowsAsync<InvalidOperationException>(
+        // 传错 llmProfileId 是调用方可修正的错误，应映射为 404 而非 500。
+        AgentException exception = await Assert.ThrowsAsync<AgentException>(
             () => resolver.ResolveAsync("agent-1", "missing", User(), CancellationToken.None));
 
         Assert.Contains("missing", exception.Message, StringComparison.Ordinal);
+        Assert.Equal(AgentErrorCode.LlmModelNotFound, exception.ErrorCode);
     }
 
     [Fact]
@@ -51,6 +53,27 @@ public sealed class AgentRuntimeResolverTests
             () => resolver.ResolveAsync("agent-1", "profile-1", foreignUser, CancellationToken.None));
 
         Assert.Contains("agent-1", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("", "https://endpoint.test")]      // empty model id
+    [InlineData("model-1", "")]                    // empty endpoint
+    public async Task ResolveAsync_InvalidModelConfiguration_IsAClientError(string modelId, string endpoint)
+    {
+        // 配置缺字段属于 MissingRequiredField（400），不应被监控当成 500 服务故障。
+        AgentConfig config = new()
+        {
+            OpenCode = new OpenCodeConfig
+            {
+                Model = new OpenCodeModelConfig { ModelId = modelId, Endpoint = endpoint, ApiKey = "k" }
+            }
+        };
+        AgentRuntimeResolver resolver = CreateResolver(config, null);
+
+        AgentException exception = await Assert.ThrowsAsync<AgentException>(
+            () => resolver.ResolveAsync("agent-1", string.Empty, User(), CancellationToken.None));
+
+        Assert.Equal(AgentErrorCode.MissingRequiredField, exception.ErrorCode);
     }
 
     [Fact]
