@@ -40,11 +40,11 @@ internal static class FileCatalogEndpoints
     {
         FileAssetScope scope = CreateScope(context);
         FileAsset asset = await GetOwnedReadyAsync(files, fileId, scope, cancellationToken).ConfigureAwait(false);
-        context.Response.Headers.CacheControl = "private, no-store";
         if (preview)
         {
             const int previewLimit = 512 * 1024;
             byte[] bytes = await files.ReadPreviewAsync(asset.ObjectKey, scope, previewLimit, cancellationToken).ConfigureAwait(false);
+            context.Response.Headers.CacheControl = "private, no-store";
             context.Response.Headers.XContentTypeOptions = "nosniff";
             return TypedResults.File(bytes, asset.MediaType, asset.FileName);
         }

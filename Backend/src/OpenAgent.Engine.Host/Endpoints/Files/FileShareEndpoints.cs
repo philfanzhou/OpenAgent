@@ -23,6 +23,7 @@ internal static class FileShareEndpoints
             $"{IFileShareService.RoutePrefix}/{{token}}",
             async Task<Results<PushStreamHttpResult, NotFound>> ([FromServices] IFileShareService shares, HttpContext context, string token, CancellationToken cancellationToken) =>
             {
+                context.Response.Headers.CacheControl = "private, no-store";
                 FileDownload? redemption = await shares.RedeemAsync(token, cancellationToken)
                     .ConfigureAwait(false);
                 if (redemption == null)

@@ -38,6 +38,8 @@ public sealed class FileDownloadEndpointTests
         using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()), Timeout = Timeout };
         using var response = await client.GetAsync(path, HttpCompletionOption.ResponseHeadersRead);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.True(response.Headers.CacheControl?.NoStore);
+        Assert.True(response.Headers.CacheControl?.Private);
         Assert.Equal("nosniff", Assert.Single(response.Headers.GetValues("X-Content-Type-Options")));
         Assert.Equal("text/plain", response.Content.Headers.ContentType?.MediaType);
         Assert.Equal(knownLength ? 4L : (long?)null, response.Content.Headers.ContentLength);
@@ -63,7 +65,13 @@ public sealed class FileDownloadEndpointTests
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
         Assert.Null(response.Content.Headers.ContentDisposition);
-        Assert.Contains("oversized", await response.Content.ReadAsStringAsync());
+        string body = await response.Content.ReadAsStringAsync();
+        Assert.Contains("oversized", body);
+        if (path == Share)
+        {
+            Assert.DoesNotContain(Share, body);
+            Assert.True(response.Headers.CacheControl?.NoStore);
+        }
     }
 
     [Fact]
@@ -73,6 +81,7 @@ public sealed class FileDownloadEndpointTests
         using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
         using var response = await client.GetAsync("/api/v1/share/spent");
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        Assert.True(response.Headers.CacheControl?.NoStore);
         Assert.Empty(await response.Content.ReadAsByteArrayAsync());
     }
 

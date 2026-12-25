@@ -16,6 +16,7 @@ internal static class FileDownloadResult
         long? length = null)
     {
         HttpResponse response = context.Response;
+        response.Headers.CacheControl = "private, no-store";
         response.Headers.XContentTypeOptions = "nosniff";
         response.ContentLength = length;
         return TypedResults.Stream(async destination =>
