@@ -286,8 +286,13 @@ public sealed partial class OpenCodeSseTests
         RuntimeToolBridge bridge = host.Services.GetRequiredService<OpenAgent.Runtime.RuntimeToolBridge>();
         RuntimeTool echo = new("echo", "Echo", """{"type":"object"}""", (_, _) => Task.FromResult("BRIDGE-OK"));
         using CancellationTokenSource turn = new();
-        await using RuntimeToolLease first = await bridge.RegisterAsync([echo], turn.Token, "bridge-turn-1", "member", "member", "default");
-        await using RuntimeToolLease second = await bridge.RegisterAsync([], turn.Token, "bridge-turn-2", "member", "member", "default");
+        static TurnContext Identity(string conversationId) => new()
+        {
+            TenantId = ScenarioWorld.TenantA, UserId = "member", AgentId = "default",
+            ConversationId = conversationId, TraceId = Guid.NewGuid().ToString("N")
+        };
+        await using RuntimeToolLease first = await bridge.RegisterAsync([echo], turn.Token, Identity("bridge-turn-1"), "member");
+        await using RuntimeToolLease second = await bridge.RegisterAsync([], turn.Token, Identity("bridge-turn-2"), "member");
 
         string? bearer = first.Server.Headers!.Single(header => header.Name == "Authorization").Value;
         string? otherBearer = second.Server.Headers!.Single(header => header.Name == "Authorization").Value;
