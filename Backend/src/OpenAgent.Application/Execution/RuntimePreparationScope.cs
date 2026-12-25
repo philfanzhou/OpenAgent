@@ -33,12 +33,13 @@ internal sealed class RuntimePreparationScope(
     private TokenUsage? _usage;
     private bool _completed;
 
-    internal string? HistoryCheckpoint => history.Checkpoint;
+    internal string? PreferenceVersion { private get; set; }
+    internal string? HistoryCheckpoint => history.Checkpoint is { } value ? value + PreferenceVersion : null;
 
     internal async Task<string?> CommitAsync(CancellationToken ct)
     {
         await CompleteAsync(ct).ConfigureAwait(false);
-        return history.Checkpoint;
+        return InvocationRequest.HistoryCheckpoint is null ? null : HistoryCheckpoint;
     }
 
     internal AgentStreamEvent Observe(AgentStreamEvent item)

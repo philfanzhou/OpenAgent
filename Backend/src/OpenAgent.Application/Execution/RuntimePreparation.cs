@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.AI;
@@ -35,7 +36,8 @@ internal sealed class RuntimePreparation(
     IOptions<AgentExecutionOptions> options,
     ILogger<IsolatedToolFunction> logger,
     IConversationTurnJournal? journal = null,
-    IToolApprovalService? approvals = null)
+    IToolApprovalService? approvals = null,
+    IAccountMemory? memory = null)
 {
     internal async Task<IConversationTurnWriter?> BeginTurnAsync(TurnContext turn, Guid turnId, string input, CancellationToken ct)
     {
@@ -154,8 +156,26 @@ internal sealed class RuntimePreparation(
                 }));
             }
             scope.Context = context;
+            RuntimeMessage[] messages = context.Messages.Select(ToRuntimeMessage).ToArray();
+            // Account text remains user input. Never grant it system or tool authority.
+            if (memory != null && user.IsAuthenticated && turn.ConversationType == ConversationType.User
+                && !string.IsNullOrWhiteSpace(turn.TenantId) && !string.IsNullOrWhiteSpace(turn.UserId)
+                && messages is [.., { Role: "user" }])
+            {
+                string? note = null;
+                try { note = await memory.ReadAsync(turn.TenantId, turn.UserId, ct).ConfigureAwait(false); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    logger.LogWarning("Account memory unavailable ({ErrorType}).", error.GetType().Name);
+                }
+                if (note != null)
+                {
+                    scope.PreferenceVersion = ":" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(note)));
+                    messages[^1] = messages[^1] with { Content = $"User preferences: {JsonSerializer.Serialize(note)}\n\n{messages[^1].Content}" };
+                }
+            }
             scope.InvocationRequest = new RuntimeInvocation(profile, turn, context.Instructions ?? string.Empty,
-                context.Messages.Select(ToRuntimeMessage).ToArray(), exported, skills, mcpServers)
+                messages, exported, skills, mcpServers)
             {
                 Username = user.Username,
                 // 自定义 Provider 可改写非持久化上下文，此时维持完整历史的新会话路径。

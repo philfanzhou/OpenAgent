@@ -1,6 +1,6 @@
 # 场景回归测试
 
-OpenAgent 的自动化场景回归：以**真实 OpenCode / Pi 运行时 + 本地脚本模型 + 真实 HTTP/SSE** 驱动平台完整链路，覆盖权限、模型、Skill、MCP、RAG、文件、会话与组合共 131 个逻辑场景。不读取任何模型凭据，不访问付费模型。
+OpenAgent 的自动化场景回归：以**真实 OpenCode / Pi 运行时 + 本地脚本模型 + 真实 HTTP/SSE** 驱动平台完整链路，覆盖权限、模型、Skill、MCP、RAG、文件、会话与组合共 132 个逻辑场景。不读取任何模型凭据，不访问付费模型。
 
 下方覆盖矩阵同时供本地脚本和 CI 读取。新增场景时，在测试方法标注 `TestCategory` 和 `Scenario`，并在对应分类登记一行。分类编号范围由 `scripts/scenario-summary.py` 校验。
 
@@ -207,6 +207,7 @@ TRX 与 `summary.md` 输出到 `Backend/tests/OpenAgent.Engine.Tests/bin/scenari
 | CONV-13 | 重连回放进行中的轮次且不再启动一轮 | runtime | 1 | `Scenario_Conversation_ReconnectReplaysTheActiveRunWithoutStartingAnother` |
 | CONV-14 | 会话存储的追加、版本冲突与压缩记录 | unit | 1 | `ConversationSessionStoreTests` |
 | CONV-15 | 平台侧手动/自动摘要压缩接口：平台已移除该路径，压缩由 OpenCode 原生负责（见 CONV-10） | gap | 0 | — |
+| CONV-16 | 清除账号偏好后，后续模型请求保留会话历史并排除旧偏好 | runtime | 2 | `Scenario_Conversation_AccountMemoryClearsOldPreferences` |
 
 ### 组合（20）
 
