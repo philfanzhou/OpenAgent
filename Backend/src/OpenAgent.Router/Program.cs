@@ -51,8 +51,7 @@ app.UseMiddleware<JwtUserContextMiddleware>();
 app.UseWhen(RateLimitingMiddleware.AppliesTo,
     branch => branch.UseMiddleware<RateLimitingMiddleware>());
 app.UseWhen(
-    context => !context.Items.ContainsKey("oa.context")
-        && context.Request.Path.StartsWithSegments("/api/v1/agent/chat"),
+    IdempotencyMiddleware.AppliesTo,
     branch =>
     {
         branch.UseMiddleware<IdempotencyMiddleware>();

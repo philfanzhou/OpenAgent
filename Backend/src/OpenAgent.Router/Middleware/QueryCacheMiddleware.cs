@@ -15,7 +15,7 @@ internal sealed class QueryCacheMiddleware(
         IAgentUserContext userContext,
         IQueryCache queryCache)
     {
-        if (!userContext.IsAuthenticated
+        if (context.Request.Headers.ContainsKey(IdempotencyMiddleware.DailyTask) || !userContext.IsAuthenticated
             || RouterCachePolicy.IsStreamingRequest(context.Request)
             || !RequestBodySnapshot.IsJsonContentType(context.Request))
         {
