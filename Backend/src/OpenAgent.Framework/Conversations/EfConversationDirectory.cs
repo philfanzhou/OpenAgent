@@ -16,7 +16,8 @@ internal sealed class EfConversationDirectory(
     {
         bool allowed = current.IsAuthenticated && current.TenantId == tenantId
             && !string.IsNullOrWhiteSpace(tenantId) && !string.IsNullOrWhiteSpace(current.UserId);
-        return db.Conversations.Where(c => allowed && c.TenantId == tenantId && c.UserId == current.UserId
+        string? partition = allowed ? OwnerPartition.Read(current.UserId!) : null;
+        return db.Conversations.Where(c => allowed && c.PartitionId == partition && c.TenantId == tenantId && c.UserId == current.UserId
             && !c.IsDeletedByUser && c.Type == (int)ConversationType.User);
     }
 
@@ -61,13 +62,23 @@ internal sealed class EfConversationDirectory(
         var row = await Owned(db, tenantId).SingleOrDefaultAsync(c => c.ConversationId == id, cancellationToken)
             .ConfigureAwait(false);
         if (row == null) return new(id, "not_found");
-        if (row.Status == (int)ConversationStatus.Running) return new(id, "running");
+        if (row.Status == (int)ConversationStatus.Running)
+        {
+            // Use the same upper bound as task recovery, including queue and cleanup time.
+            var cutoff = DateTimeOffset.UtcNow - ExecutionRecoveryWindow.MaxAge;
+            if (row.UpdatedAt == default || row.UpdatedAt >= cutoff || row.LastMessageAt >= cutoff
+                || await db.ChatTasks.AnyAsync(task => task.TenantId == tenantId && task.UserId == current.UserId
+                    && task.ConversationId == id && task.EndedAt == null && task.StartedAt >= cutoff, cancellationToken)
+                    .ConfigureAwait(false)) return new(id, "running");
+        }
 
         row.ManualTitle = change.Title?.Trim() ?? row.ManualTitle;
         row.Favorite = change.Favorite ?? row.Favorite;
         row.Pinned = change.Pinned ?? row.Pinned;
         row.Archived = change.Archived ?? row.Archived;
-        row.UpdatedAt = DateTimeOffset.UtcNow;
+        // A directory edit cannot settle a run or restart its recovery window.
+        if (row.Status != (int)ConversationStatus.Running || change.Delete)
+            row.UpdatedAt = DateTimeOffset.UtcNow;
         if (change.Delete)
         {
             row.IsDeletedByUser = true;

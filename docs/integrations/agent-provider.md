@@ -12,7 +12,7 @@ Router 通过 `IAgentProvider` 统一调用自有 Engine 和第三方 Agent 服�
 
 Engine 从 PostgreSQL 按租户查询目录元数据，仅解析 OpenCode 配置中的模型信息。目录查询省去指令、上下文策略、MCP、RAG 和 Skill 配置，完整配置读取仍执行原有校验。
 
-启用 Redis 时，Router 在每个 Provider 的目录内按区分大小写的 `agentId` 去重查询 ACL，保留原始条目进行重名检测。每批最多 64 个 ID，冷缓存下通过共享连接并发执行单键 `GET`。30 秒内复用 ACL 快照，每次按当前用户重新判断权限。键不存在时沿用公开语义。键类型错误、ACL 解析失败或 Redis 连接故障且没有有效快照时，返回 `503 agent-authorization-unavailable`。
+启用 Redis 时，Router 在每个 Provider 的目录内按区分大小写的 `agentId` 去重查询 ACL，保留原始条目进行重名检测。每批最多 64 个 ID，冷缓存下通过共享连接并发执行单键 `GET`。30 秒内复用 ACL 快照，每次按当前用户重新判断权限。键不存在时沿用公开语义。键类型错误、ACL 解析失败或 Redis 连接故障且没有有效快照时，隐藏受影响的条目并保留其他已授权条目。如果没有可返回的已授权条目，或显式选择的 Agent 无法确认授权，则返回 `503 agent-authorization-unavailable`。
 
 ## 会话归属与亲和
 

@@ -111,16 +111,6 @@ internal sealed class SkillPackageManagementService(
         SkillUploadScope? scope = null) =>
         UploadCoreAsync(tenantId, userId, fileName, mediaType, package, cancellationToken, publishCatalog: true, scope);
 
-    internal Task<SkillPackageUploadResult> UploadAsync(
-        string tenantId,
-        string userId,
-        string fileName,
-        string mediaType,
-        Stream package,
-        CancellationToken cancellationToken,
-        bool publishCatalog) =>
-        UploadCoreAsync(tenantId, userId, fileName, mediaType, package, cancellationToken, publishCatalog);
-
     private async Task<SkillPackageUploadResult> UploadCoreAsync(
         string tenantId,
         string userId,
@@ -175,6 +165,7 @@ internal sealed class SkillPackageManagementService(
                 owners = [.. owners.Append(scope.AgentId).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
             }
         }
+        SkillCatalogStore.CheckVersion(previous, scope?.CurrentVersion);
         (FileObjectReference stored, string storedIndexHash) = await StorePackageAsync(
             tenantId, userId, mediaType, files, cancellationToken).ConfigureAwait(false);
 
@@ -183,7 +174,13 @@ internal sealed class SkillPackageManagementService(
             Id = metadata.Name,
             TenantId = tenantId,
             Name = metadata.Name,
-            Enabled = true,
+            Status = scope?.Status ?? previous?.Status ?? SkillPublishStatus.Draft,
+            Enabled = previous?.Enabled ?? true,
+            ParametersJsonSchema = previous?.ParametersJsonSchema ?? string.Empty,
+            AllowedUserIds = previous?.AllowedUserIds ?? [],
+            AllowedGroups = previous?.AllowedGroups ?? [],
+            AllowedRoles = previous?.AllowedRoles ?? [],
+            AllowedTenantIds = previous?.AllowedTenantIds ?? [],
             Description = metadata.Description,
             Type = SkillTypes.AgentSkill,
             Source = SkillSourceTypes.ObjectStorage,
@@ -202,7 +199,7 @@ internal sealed class SkillPackageManagementService(
         {
             try
             {
-                await skillCatalog.PublishAsync(instance, cancellationToken).ConfigureAwait(false);
+                await skillCatalog.PublishAsync(instance, SkillRevision.From(previous), cancellationToken).ConfigureAwait(false);
             }
             catch
             {
@@ -306,19 +303,22 @@ internal sealed class SkillPackageManagementService(
         string skillId,
         string markdown,
         CancellationToken cancellationToken,
-        IReadOnlyList<string>? agentIds = null)
+        IReadOnlyList<string>? agentIds = null,
+        SkillPublishStatus? status = null,
+        SkillRevision? expected = null)
     {
         if (skillCatalog == null) return null;
         SkillInstanceConfig? skill = await skillCatalog.GetAsync(
             tenantId,
             skillId,
             cancellationToken).ConfigureAwait(false);
+        if (expected != null && expected != SkillRevision.From(skill)) throw SkillCatalogStore.Conflict();
         if (skill == null || string.IsNullOrWhiteSpace(skill.ObjectKey)) return null;
         FileObjectTenantScope.EnsureTenantSharedSkillKey(skill.ObjectKey, tenantId);
 
         byte[] markdownBytes = System.Text.Encoding.UTF8.GetBytes(markdown);
-        AgentSkillPackageMetadata markdownMetadata = AgentSkillPackageArchive.InspectFiles(
-            [new SkillPackageFile(SkillMarkdownFileName, markdownBytes)], cancellationToken);
+        AgentSkillPackageMetadata markdownMetadata = AgentSkillPackageArchive.InspectMarkdown(
+            markdownBytes, cancellationToken);
         if (!string.Equals(markdownMetadata.Name, skill.Id, StringComparison.OrdinalIgnoreCase)
             && !string.Equals(markdownMetadata.Name, skill.Name, StringComparison.OrdinalIgnoreCase))
         {
@@ -330,9 +330,6 @@ internal sealed class SkillPackageManagementService(
         IReadOnlyList<SkillPackageFile> files = string.Equals(skill.PackageFormat, DirectoryPackageFormat, StringComparison.OrdinalIgnoreCase)
             ? await ReadStoredFilesAsync(tenantId, indexContent, cancellationToken).ConfigureAwait(false)
             : AgentSkillPackageArchive.ReadZipFiles(indexContent, cancellationToken);
-        // Directory-format records stored before layout normalization may still carry
-        // the zip's wrapper directory; normalize so an online edit also repairs it.
-        files = AgentSkillPackageArchive.NormalizeLayout(files);
         if (files.All(file => !string.Equals(Path.GetFileName(file.RelativePath), SkillMarkdownFileName, StringComparison.OrdinalIgnoreCase)))
             throw new InvalidOperationException($"Skill package '{skillId}' has no SKILL.md to replace.");
 
@@ -354,6 +351,7 @@ internal sealed class SkillPackageManagementService(
             Id = skill.Id,
             TenantId = skill.TenantId,
             Name = skill.Name,
+            Status = status ?? skill.Status,
             Enabled = skill.Enabled,
             Description = metadata.Description,
             ParametersJsonSchema = skill.ParametersJsonSchema,
@@ -375,7 +373,7 @@ internal sealed class SkillPackageManagementService(
         };
         try
         {
-            await skillCatalog.PublishAsync(updated, cancellationToken).ConfigureAwait(false);
+            await skillCatalog.PublishAsync(updated, SkillRevision.From(skill), cancellationToken).ConfigureAwait(false);
         }
         catch
         {
@@ -390,37 +388,32 @@ internal sealed class SkillPackageManagementService(
     public async Task<bool> DeleteCatalogAsync(
         string tenantId,
         string skillId,
+        SkillRevision expected,
         CancellationToken cancellationToken)
     {
         if (skillCatalog == null) return false;
-        SkillInstanceConfig? skill = await skillCatalog.GetAsync(
-            tenantId,
-            skillId,
-            cancellationToken).ConfigureAwait(false);
+        var skill = await skillCatalog.GetAsync(tenantId, skillId, cancellationToken).ConfigureAwait(false);
         if (skill == null) return false;
+        if (expected != SkillRevision.From(skill)) throw SkillCatalogStore.Conflict();
+        await skillCatalog.RemoveAsync(tenantId, skillId, expected, cancellationToken).ConfigureAwait(false);
         await DeletePackageBestEffortAsync(tenantId, skill.ObjectKey, skill.PackageFormat).ConfigureAwait(false);
-        await skillCatalog.RemoveAsync(tenantId, skillId, cancellationToken).ConfigureAwait(false);
         return true;
     }
 
+    // 读取已授权快照所指的包，确保源码与返回的版本来自同一次快照。
     public async Task<string?> ReadMarkdownAsync(
         string tenantId,
-        string skillId,
+        SkillInstanceConfig skill,
         CancellationToken cancellationToken)
     {
-        if (skillCatalog == null) return null;
-        SkillInstanceConfig? skill = await skillCatalog.GetAsync(
-            tenantId,
-            skillId,
-            cancellationToken).ConfigureAwait(false);
-        if (skill == null || string.IsNullOrWhiteSpace(skill.ObjectKey)) return null;
+        if (skill.TenantId != tenantId || string.IsNullOrWhiteSpace(skill.ObjectKey)) return null;
         FileObjectTenantScope.EnsureTenantSharedSkillKey(skill.ObjectKey, tenantId);
 
         if (string.Equals(skill.PackageFormat, DirectoryPackageFormat, StringComparison.OrdinalIgnoreCase))
         {
             byte[] indexContent = await objectStore.ReadAsync(skill.ObjectKey, cancellationToken).ConfigureAwait(false);
             SkillPackageStorageIndex index = JsonSerializer.Deserialize<SkillPackageStorageIndex>(indexContent)
-                ?? throw new InvalidOperationException($"Skill package '{skillId}' has an invalid storage index.");
+                ?? throw new InvalidOperationException($"Skill package '{skill.Id}' has an invalid storage index.");
             EnsureTenantIndex(index, tenantId);
             SkillPackageStorageFile? markdown = index.Files.FirstOrDefault(file =>
                 string.Equals(Path.GetFileName(file.RelativePath), SkillMarkdownFileName, StringComparison.OrdinalIgnoreCase));
@@ -571,7 +564,8 @@ internal sealed class SkillPackageManagementService(
                 throw new InvalidOperationException($"Skill file '{file.RelativePath}' failed its SHA-256 integrity check.");
             files.Add(new SkillPackageFile(file.RelativePath, content));
         }
-        return files;
+        // Older directory indexes can still contain the archive wrapper. ZIP reads already strip it.
+        return AgentSkillPackageArchive.NormalizeLayout(files);
     }
 
     private static void EnsureTenantIndex(SkillPackageStorageIndex index, string tenantId)

@@ -187,8 +187,8 @@ public class ServiceCollectionExtensionsTests
             .GetRequiredService<IOptions<AuthorizationOptions>>()
             .Value
             .DefaultPolicy;
-        Assert.Contains("Bearer", policy.AuthenticationSchemes);
-        Assert.Contains("ApiKey", policy.AuthenticationSchemes);
+        // 分派到唯一的认证器，不能把人员令牌同时发送给 API Key 解析端。
+        Assert.Equal("Agent", Assert.Single(policy.AuthenticationSchemes));
     }
 
     [Theory]

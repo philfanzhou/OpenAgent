@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Threading.Channels;
 using OpenAgent.Application.Execution;
 using OpenAgent.Contracts.Requests;
@@ -8,35 +9,115 @@ namespace OpenAgent.Application.Tests.Execution;
 public sealed class TurnEventMergeTests
 {
     [Fact]
-    public async Task MergeAsync_CancelledWhilePrimaryMoveNextPending_WaitsForPrimaryBeforeExit()
+    public async Task Cancellation_WaitsForDriverCleanupBeforeDisposal()
     {
-        // Arrange
-        Channel<AgentStreamEvent> platform = Channel.CreateUnbounded<AgentStreamEvent>(
-            new UnboundedChannelOptions { SingleReader = true, AllowSynchronousContinuations = false });
-        using CancellationTokenSource cancellation = new();
+        using CancellationTokenSource stop = new();
+        Channel<AgentStreamEvent> channel = Channel.CreateUnbounded<AgentStreamEvent>();
+        TaskCompletionSource cleanupStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        await using IAsyncEnumerator<AgentStreamEvent> primary = HoldUntilReleasedAsync(release).GetAsyncEnumerator();
-        await using IAsyncEnumerator<AgentStreamEvent> events = TurnEventMerge.MergeAsync(
-            primary, platform.Reader, cancellation.Token).GetAsyncEnumerator();
-        Assert.True(await events.MoveNextAsync());
-        ValueTask<bool> pending = events.MoveNextAsync();
+        bool exited = false;
 
-        // Act
-        cancellation.Cancel();
-        // 取消的续体在线程池上执行，给它运行的机会。
-        await Task.Delay(TimeSpan.FromMilliseconds(100));
+        async IAsyncEnumerable<AgentStreamEvent> Driver([EnumeratorCancellation] CancellationToken token)
+        {
+            try
+            {
+                await Task.Delay(Timeout.Infinite, token);
+                yield break;
+            }
+            finally
+            {
+                cleanupStarted.SetResult();
+                await release.Task;
+                exited = true;
+            }
+        }
 
-        // Assert：驱动流的 MoveNextAsync 尚未结束时，合并流不能先行退出；
-        // 否则调用方随后释放驱动枚举器会抛 NotSupportedException（编译器生成的迭代器语义）。
-        Assert.False(pending.IsCompleted);
-        release.SetException(new OperationCanceledException(cancellation.Token));
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending.AsTask());
+        await using IAsyncEnumerator<AgentStreamEvent> events = TurnEventMerge
+            .MergeAsync(Driver, channel.Reader, stop.Token).GetAsyncEnumerator();
+        Task<bool> move = events.MoveNextAsync().AsTask();
+        stop.Cancel();
+        await cleanupStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        try
+        {
+            Assert.False(move.IsCompleted);
+        }
+        finally
+        {
+            release.SetResult();
+        }
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => move);
+        Assert.True(exited);
     }
 
-    /// <summary>输出一条事件后停在外部放行之前，模拟驱动的取消续体尚未执行。</summary>
-    private static async IAsyncEnumerable<AgentStreamEvent> HoldUntilReleasedAsync(TaskCompletionSource release)
+    [Fact]
+    public async Task DisposeAfterApproval_CancelsAndAwaitsPendingDriver()
     {
-        yield return new AgentStreamEvent { Type = AgentStreamEventType.Content, Content = "partial" };
-        await release.Task.ConfigureAwait(false);
+        Channel<AgentStreamEvent> channel = Channel.CreateUnbounded<AgentStreamEvent>();
+        AgentStreamEvent approval = new() { Type = AgentStreamEventType.ApprovalRequested };
+        channel.Writer.TryWrite(approval);
+        bool exited = false;
+
+        async IAsyncEnumerable<AgentStreamEvent> Driver([EnumeratorCancellation] CancellationToken token)
+        {
+            try
+            {
+                await Task.Delay(Timeout.Infinite, token);
+                yield break;
+            }
+            finally
+            {
+                exited = true;
+            }
+        }
+
+        await using (IAsyncEnumerator<AgentStreamEvent> events = TurnEventMerge
+            .MergeAsync(Driver, channel.Reader).GetAsyncEnumerator())
+        {
+            Assert.True(await events.MoveNextAsync());
+            Assert.Same(approval, events.Current);
+        }
+        Assert.True(exited);
+    }
+
+    [Fact]
+    public async Task ClosedChannel_DoesNotBlockPendingDriver()
+    {
+        Channel<AgentStreamEvent> channel = Channel.CreateUnbounded<AgentStreamEvent>();
+        channel.Writer.Complete();
+        TaskCompletionSource ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        async IAsyncEnumerable<AgentStreamEvent> Driver([EnumeratorCancellation] CancellationToken token)
+        {
+            await ready.Task.WaitAsync(token);
+            yield return new AgentStreamEvent { Type = AgentStreamEventType.Content, Content = "answer" };
+        }
+
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(5));
+        await using IAsyncEnumerator<AgentStreamEvent> events = TurnEventMerge
+            .MergeAsync(Driver, channel.Reader, timeout.Token).GetAsyncEnumerator();
+        Task<bool> move = events.MoveNextAsync().AsTask();
+        ready.SetResult();
+        Assert.True(await move);
+        Assert.Equal("answer", events.Current.Content);
+        Assert.False(await events.MoveNextAsync());
+    }
+
+    [Fact]
+    public async Task BothSourcesReady_PreservesDriverPriorityAndDrainsBufferedEvents()
+    {
+        Channel<AgentStreamEvent> channel = Channel.CreateUnbounded<AgentStreamEvent>();
+        channel.Writer.TryWrite(new AgentStreamEvent { Type = AgentStreamEventType.ApprovalRequested });
+
+        static async IAsyncEnumerable<AgentStreamEvent> Driver([EnumeratorCancellation] CancellationToken token)
+        {
+            await Task.CompletedTask;
+            yield return new AgentStreamEvent { Type = AgentStreamEventType.Content };
+        }
+
+        List<AgentStreamEventType> types = [];
+        await foreach (AgentStreamEvent item in TurnEventMerge.MergeAsync(Driver, channel.Reader))
+        {
+            types.Add(item.Type);
+        }
+        Assert.Equal([AgentStreamEventType.Content, AgentStreamEventType.ApprovalRequested], types);
     }
 }

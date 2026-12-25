@@ -31,7 +31,7 @@ public sealed class RuntimeProfileRepositoryTests
         await using ServiceProvider first = Services();
         IDbContextFactory<OpenAgentDbContext> contexts = first.GetRequiredService<IDbContextFactory<OpenAgentDbContext>>();
         await new RuntimeProfileRepository(contexts).SaveAsync("tenant-a", new() { Id = "local", Name = "Saved", Provider = "OpenCode" });
-        await new McpConfigRepository(contexts).SaveAsync("tenant-a", new() { Name = "lookup", Url = "https://example.test/mcp" });
+        await new McpConfigRepository(contexts).SaveAsync("tenant-a", new() { Name = "lookup", Url = "https://example.test/mcp" }, null);
         await using ServiceProvider second = Services();
         IDbContextFactory<OpenAgentDbContext> reloaded = second.GetRequiredService<IDbContextFactory<OpenAgentDbContext>>();
         RuntimeProfileRepository runtimes = new(reloaded);
@@ -55,7 +55,7 @@ public sealed class RuntimeProfileRepositoryTests
         McpConfigRepository servers = new(counting);
 
         await runtimes.SaveAsync("tenant", new() { Id = "runtime", Name = "First", Provider = "OpenCode" });
-        await servers.SaveAsync("tenant", new() { Name = "mcp", Url = "https://example.test/mcp" });
+        await servers.SaveAsync("tenant", new() { Name = "mcp", Url = "https://example.test/mcp" }, null);
         int afterSaves = counting.Created;
         // TTL 窗口内重复读取命中进程内缓存，不再创建 DbContext；负结果同样缓存。
         Assert.Equal("First", (await runtimes.GetAsync("tenant", "runtime"))!.Name);
@@ -67,7 +67,8 @@ public sealed class RuntimeProfileRepositoryTests
         // 写入路径必须失效缓存，保证同进程内读己之写。
         await runtimes.SaveAsync("tenant", new() { Id = "runtime", Name = "Second", Provider = "OpenCode" });
         Assert.Equal("Second", (await runtimes.GetAsync("tenant", "runtime"))!.Name);
-        await servers.SaveAsync("tenant", new() { Name = "mcp", Url = "https://updated.test/mcp" });
+        await servers.SaveAsync("tenant", new() { Name = "mcp", Url = "https://updated.test/mcp" },
+            await servers.GetCurrentAsync("tenant", "mcp"));
         Assert.Equal("https://updated.test/mcp", (await servers.GetAsync("tenant", "mcp"))!.Url);
         // 删除路径与保存共用失效入口（InMemory 提供程序不支持 ExecuteDelete，删除语义由仓储实现保证）。
     }

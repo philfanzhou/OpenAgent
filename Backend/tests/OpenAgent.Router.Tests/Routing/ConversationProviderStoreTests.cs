@@ -46,6 +46,26 @@ public class ConversationProviderStoreTests
         Assert.Equal("partner", otherTenant.ProviderId);
     }
 
+    [Theory]
+    [InlineData("""{"providerId":"self-engine","state":0}""", null)]
+    [InlineData("""{"providerId":"self-engine","state":0,"engineId":"winner"}""", "winner")]
+    public async Task BindAsync_ExistingRedisBindingKeepsWinningEngine(string stored, string? expected)
+    {
+        var database = new Mock<IDatabase>();
+        var redis = new Mock<IConnectionMultiplexer>();
+        redis.Setup(x => x.GetDatabase(It.IsAny<int>(), It.IsAny<object>())).Returns(database.Object);
+        // SET NX loses to another Router. Read its binding, including records written before EngineId.
+        database.Setup(x => x.StringGetAsync(It.IsAny<RedisKey>(), It.IsAny<CommandFlags>()))
+            .ReturnsAsync((RedisValue)stored);
+        var store = new ConversationProviderStore(Mock.Of<IDistributedCache>(), redis.Object);
+
+        var result = await store.BindAsync("tenant-1", "conversation-1",
+            new ConversationProviderAffinity("self-engine", ConversationAffinityState.Pending, "loser"),
+            CancellationToken.None);
+
+        Assert.Equal(expected, result.EngineId);
+    }
+
     [Fact]
     public async Task AffinityKeys_AppliedWithExpiration()
     {

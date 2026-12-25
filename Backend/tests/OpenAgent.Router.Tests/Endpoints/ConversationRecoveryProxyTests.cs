@@ -17,15 +17,21 @@ public sealed class ConversationRecoveryProxyTests
     [Theory]
     [InlineData("GET", "stream")]
     [InlineData("POST", "cancel")]
-    public async Task RecoveryRoutes_UseConversationAffinityAndForwardWithoutChatSelection(string method, string action)
+    [InlineData("GET", "approvals")]
+    [InlineData("GET", "approvals/approval-1")]
+    [InlineData("POST", "approvals/approval-1/approve")]
+    [InlineData("POST", "approvals/approval-1/deny")]
+    public async Task ConversationRoutes_UseConversationAffinityAndForwardWithoutChatSelection(string method, string action)
     {
         WebApplicationBuilder builder = WebApplication.CreateBuilder();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         await using WebApplication engine = builder.Build();
+        string? forwardedAuthorization = null;
         string? forwardedTrace = null;
         string? forwardedConversation = null;
         engine.MapMethods("/api/v1/agent/conversations/{conversationId}/" + action, [method], (HttpContext context) =>
         {
+            forwardedAuthorization = context.Request.Headers.Authorization.FirstOrDefault();
             forwardedTrace = context.Request.Headers["X-Trace-Id"].FirstOrDefault();
             forwardedConversation = context.Request.RouteValues["conversationId"]?.ToString();
             return Results.NoContent();
@@ -54,6 +60,7 @@ public sealed class ConversationRecoveryProxyTests
         Assert.Equal("tenant-1", routes.TenantId);
         Assert.Equal("conversation-1", routes.ConversationId);
         Assert.Equal("conversation-1", forwardedConversation);
+        Assert.Equal(request.Headers.Authorization.ToString(), forwardedAuthorization);
         Assert.Equal("recovery-trace", forwardedTrace);
     }
 

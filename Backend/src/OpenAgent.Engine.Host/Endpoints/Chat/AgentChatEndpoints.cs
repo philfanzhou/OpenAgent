@@ -1,3 +1,5 @@
+using OpenAgent.Contracts.Conversation;
+using OpenAgent.Contracts.Security;
 using Microsoft.AspNetCore.Mvc;
 using OpenAgent.Contracts.Requests;
 using OpenAgent.Application.Execution;
@@ -29,12 +31,27 @@ internal static class AgentChatEndpoints
 
     }
 
+    private static async Task CheckContinuationAsync(ChatRequest request, HttpContext context, CancellationToken ct)
+    {
+        var user = context.GetAgentRequest().User;
+        if (!user.Claims.TryGetValue("oa.agent", out var agent)) return;
+        var id = OpenAgent.Engine.Hosting.ChatRequestContext.ReadString(request.Context, "conversationId")
+            ?? context.Request.Headers["X-Conversation-Id"].FirstOrDefault();
+        if (id == null) return;
+        var store = context.RequestServices.GetRequiredService<IConversationQueryService>();
+        var record = await store.GetRecordAsync(user.TenantId!, id, ct).ConfigureAwait(false);
+        if (record == null || record.IsDeletedByUser || record.Type != ConversationType.User
+            || record.TenantId != user.TenantId || record.UserId != user.UserId || record.AgentId != agent)
+            throw new AgentException(AgentErrorCode.NotFound, "Conversation was not found.");
+    }
+
     private static async Task<ChatResponse> ExecuteAsync(
         [FromBody] ChatRequest request,
         [FromServices] RuntimeAgentExecutor executor,
         HttpContext context,
         CancellationToken cancellationToken)
     {
+        await CheckContinuationAsync(request, context, cancellationToken).ConfigureAwait(false);
         AgentRequest executionRequest = AgentEndpointRequestMapper.CreateAgentRequest(request, context);
         AgentResponse response = await executor.ExecuteAsync(
             executionRequest,
@@ -77,6 +94,7 @@ internal static class AgentChatEndpoints
         HttpContext context,
         CancellationToken cancellationToken)
     {
+        await CheckContinuationAsync(request, context, cancellationToken).ConfigureAwait(false);
         AgentRequest executionRequest = AgentEndpointRequestMapper.CreateAgentRequest(request, context);
         ConversationRun run = runs.Start(executionRequest, context.GetAgentRequest().User);
         await AgentStreamWriter.WriteSseStreamAsync(

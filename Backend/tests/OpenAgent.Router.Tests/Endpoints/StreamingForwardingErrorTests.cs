@@ -12,6 +12,7 @@ public sealed class StreamingForwardingErrorTests
 {
     [Theory]
     [InlineData("stream", ForwarderError.RequestTimedOut, "GatewayTimeout")]
+    [InlineData("Stream/", ForwarderError.RequestTimedOut, "GatewayTimeout")]
     [InlineData("stream", ForwarderError.RequestCanceled, "ServiceUnavailable")]
     [InlineData("sse", ForwarderError.RequestCanceled, "ServiceUnavailable")]
     public async Task HandleAsync_StreamingAction_WritesSseErrorAndDone(

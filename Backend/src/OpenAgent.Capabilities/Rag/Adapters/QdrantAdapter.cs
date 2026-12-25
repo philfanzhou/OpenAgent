@@ -1,5 +1,4 @@
 using System.Net.Http.Json;
-using System.Text.Json;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Models;
 
@@ -17,23 +16,16 @@ internal class QdrantAdapter : IRagAdapter
 
     public HttpRequestMessage BuildSearchRequest(RagInstanceConfig config, string query, int limit, Dictionary<string, object>? filters)
     {
-        // Qdrant Search API
-        // 参考：https://qdrant.tech/documentation/api/#search-points
         var request = new
         {
-            // 使用查询向量或使用全文搜索（如果配置了）
-            // 这里使用简化的配置，假设使用全文搜索或传入预计算的向量
-            limit = limit,
+            limit,
             with_payload = true,
             with_vector = false,
             filter = BuildQdrantFilter(filters)
         };
 
-        // 如果配置了查询文本字段，使用文本搜索；否则使用预计算向量
-        var queryField = GetQueryField(config, "content");
-        var apiUrl = $"{config.ApiEndpoint}/collections/{config.CollectionName}/points/search";
+        string apiUrl = $"{config.ApiEndpoint}/collections/{config.CollectionName}/points/search";
 
-        // 构建请求
         return CreatePostRequest(apiUrl, request, config);
     }
 
@@ -110,14 +102,10 @@ internal class QdrantAdapter : IRagAdapter
         return new { must = mustConditions };
     }
 
-    private static string GetQueryField(RagInstanceConfig config, string defaultValue)
-    {
-        if (config.AdapterConfig?.TryGetValue("query_field", out var field) == true && !string.IsNullOrEmpty(field))
-        {
-            return field;
-        }
-        return defaultValue;
-    }
+    private static string GetPayloadContentField(RagInstanceConfig config) =>
+        config.AdapterConfig?.TryGetValue("query_field", out string? field) == true && !string.IsNullOrEmpty(field)
+            ? field
+            : "content";
 
     private static string ExtractContent(Dictionary<string, object>? payload, RagInstanceConfig config)
     {
@@ -126,7 +114,7 @@ internal class QdrantAdapter : IRagAdapter
             return string.Empty;
         }
 
-        var contentField = GetQueryField(config, "content");
+        string contentField = GetPayloadContentField(config);
         if (payload.TryGetValue(contentField, out var contentValue))
         {
             return contentValue?.ToString() ?? string.Empty;
