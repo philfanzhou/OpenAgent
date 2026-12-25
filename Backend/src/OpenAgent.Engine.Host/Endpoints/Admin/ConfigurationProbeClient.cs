@@ -1,4 +1,5 @@
 using System.Net.Http.Headers;
+using OpenAgent.Engine.Hosting;
 
 namespace OpenAgent.Engine.Host.Endpoints.Admin;
 
@@ -12,5 +13,11 @@ internal static class ConfigurationProbeClient
         {
             client.Timeout = TimeSpan.FromSeconds(30);
             client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        }).ConfigurePrimaryHttpMessageHandler(provider =>
+        {
+            var handler = HttpClientSecurity.CreateHttpClientHandler(
+                provider.GetRequiredService<IConfiguration>(), allowAutoRedirect: false);
+            handler.UseCookies = false;
+            return handler;
         });
 }
