@@ -10,6 +10,7 @@ internal sealed class McpServerView : McpServerConfig
     internal McpServerView(McpServerConfig server, IReadOnlyList<string>? owners, IReadOnlySet<string> accessible)
     {
         Name = server.Name;
+        Revision = server.Revision ?? Guid.Empty;
         Url = server.Url;
         Type = server.Type;
         TokenHeader = server.TokenHeader;

@@ -65,7 +65,7 @@ internal static class ConfigurationRedactor
             EnabledServerIds = [.. entity.Config.Mcp.EnabledServerIds],
             Servers = [.. entity.Config.Mcp.Servers
                 .Where(server => VisibleInlineMcp(server, entity.TenantId, entity.AgentId))
-                .Select(server => new McpServerView(server, server.AgentIds, current) { TokenHeader = null })]
+                .Select(server => new McpServerView(server, server.AgentIds, current) { TokenHeader = null, DisabledTools = [.. server.DisabledTools] })]
         };
     }
 
@@ -89,6 +89,7 @@ internal static class ConfigurationRedactor
         return new RagInstanceConfig
         {
             Id = instance.Id,
+            Revision = instance.Revision ?? Guid.Empty,
             AgentIds = instance.AgentIds,
             Name = instance.Name,
             Enabled = instance.Enabled,

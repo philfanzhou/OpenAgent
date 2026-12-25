@@ -97,6 +97,7 @@ internal static class McpConfigurationEndpoints
         string id,
         [FromBody] McpServerConfig server,
         [FromQuery] bool? expectedExists,
+        [FromQuery] bool? createOnly,
         [FromServices] ResourceOwnership ownership,
         [FromServices] IRoleAccessStore roles,
         HttpContext context,
@@ -108,6 +109,9 @@ internal static class McpConfigurationEndpoints
             return TypedResults.Problem(AgentProblemDetails.Invalid("MCP requires a URL.", context));
         if (!McpServerName.IsValid(id))
             return TypedResults.Problem(AgentProblemDetails.Invalid(McpServerName.Requirements, context));
+        if (createOnly.HasValue && createOnly == expectedExists)
+            return TypedResults.Problem(AgentProblemDetails.Invalid("写入条件冲突。", context));
+        if (createOnly == false) server.Revision ??= Guid.Empty;
         server.Name = id;
         // 定义保存不管理工具启停：新 server 从全启用开始，已有 server 的停用列表由仓储保留。
         server.DisabledTools = [];
@@ -116,7 +120,7 @@ internal static class McpConfigurationEndpoints
             AccessScope scope = await AgentAccess.ScopeAsync(context, ownership, roles, cancellationToken).ConfigureAwait(false);
             McpServerView? saved = await ownership
                 .SaveMcpAsync(RequireTenant(context), server, scope, cancellationToken,
-                    context.RequestServices.GetService<IAgentSecretResolver>(), expectedExists).ConfigureAwait(false);
+                    context.RequestServices.GetService<IAgentSecretResolver>(), expectedExists ?? !createOnly).ConfigureAwait(false);
             // 已存在但对当前用户不可见的 server 与不存在同样返回 404。
             return saved == null
                 ? McpServerNotFound(context, id)
@@ -130,6 +134,7 @@ internal static class McpConfigurationEndpoints
 
     private static async Task<Results<Ok<McpServerView>, ProblemHttpResult>> SetMcpAgentsAsync(
         string id,
+        [FromQuery] Guid? revision,
         [FromBody] AgentOwnershipRequest request,
         [FromServices] ResourceOwnership ownership,
         [FromServices] IRoleAccessStore roles,
@@ -140,7 +145,7 @@ internal static class McpConfigurationEndpoints
         {
             AccessScope scope = await AgentAccess.ScopeAsync(context, ownership, roles, cancellationToken).ConfigureAwait(false);
             var saved = await ownership.SetMcpAgentsAsync(RequireTenant(context), id, request.AgentIds, scope,
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken, revision).ConfigureAwait(false);
             if (saved == null) return McpServerNotFound(context, id);
             return TypedResults.Ok(saved);
         }
@@ -152,6 +157,7 @@ internal static class McpConfigurationEndpoints
 
     private static async Task<Results<NoContent, ProblemHttpResult>> DeleteMcpAsync(
         string id,
+        [FromQuery] Guid? revision,
         [FromServices] ResourceOwnership ownership,
         [FromServices] IRoleAccessStore roles,
         HttpContext context,
@@ -161,7 +167,7 @@ internal static class McpConfigurationEndpoints
         {
             AccessScope scope = await AgentAccess.ScopeAsync(context, ownership, roles, cancellationToken).ConfigureAwait(false);
             bool deleted = await ownership
-                .DeleteMcpAsync(RequireTenant(context), id, scope, cancellationToken).ConfigureAwait(false);
+                .DeleteMcpAsync(RequireTenant(context), id, scope, cancellationToken, revision).ConfigureAwait(false);
             return deleted ? TypedResults.NoContent() : McpServerNotFound(context, id);
         }
         catch (ResourceOwnershipException exception)

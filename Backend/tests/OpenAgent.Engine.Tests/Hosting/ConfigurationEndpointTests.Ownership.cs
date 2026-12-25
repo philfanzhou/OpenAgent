@@ -19,6 +19,7 @@ using OpenAgent.Contracts.Security;
 using OpenAgent.Contracts.Skills;
 using OpenAgent.Engine.Abstractions;
 using OpenAgent.Engine.Config;
+using OpenAgent.Engine.Host.Endpoints.Admin;
 using OpenAgent.Engine.Host.Endpoints.Admin.Skills;
 using OpenAgent.Engine.Host.Endpoints.Agents;
 using OpenAgent.Engine.Host.Extensions;
@@ -30,6 +31,164 @@ namespace OpenAgent.Engine.Tests.Hosting;
 
 public partial class ConfigurationEndpointTests
 {
+    [Fact]
+    public async Task LegacyInlineMcp_NullToolsAndSameHostRoundTripIndependently()
+    {
+        await using OwnershipHost host = await OwnershipHost.StartAsync();
+        host.Agents.Seed("tenant-a", "alpha", config => config.Mcp.Servers =
+        [
+            new() { Name = "example.test", Url = "https://example.test/a", DisabledTools = null! },
+            new() { Name = "example.test", Url = "https://example.test/b", DisabledTools = ["hidden"] }
+        ]);
+        const string path = "/api/v1/admin/agents/alpha";
+        var draft = (await host.Client.GetFromJsonAsync<AgentConfigEntity>(path))!;
+        Assert.Empty(draft.Config.Mcp.Servers[0].DisabledTools);
+        draft.Config.Mcp.Servers.Reverse();
+        draft.Description = "changed";
+        (await host.Client.PutAsJsonAsync(path + "/config", draft)).EnsureSuccessStatusCode();
+        var stored = (await host.Agents.GetAsync("tenant-a", "alpha"))!.Config.Mcp.Servers;
+        // Agent 配置只修改选用列表，旧内联定义保留原顺序和各自的工具设置。
+        Assert.Equal("https://example.test/a", stored[0].Url);
+        Assert.Empty(stored[0].DisabledTools);
+        Assert.Equal("https://example.test/b", stored[1].Url);
+        Assert.Equal("hidden", Assert.Single(stored[1].DisabledTools));
+    }
+
+    [Fact]
+    public async Task Mcp_RecreatedProfileRejectsOldDraftAndDestructiveOperations()
+    {
+        await using OwnershipHost host = await OwnershipHost.StartAsync();
+        host.Agents.Seed("tenant-a", "alpha");
+        const string path = "/api/v1/admin/mcp/tools";
+        var profile = new { name = "tools", url = "https://example.test/mcp", agentIds = new[] { "alpha" } };
+        (await host.Client.PutAsJsonAsync(path + "?createOnly=true", profile)).EnsureSuccessStatusCode();
+        var draft = Assert.Single((await host.Client.GetFromJsonAsync<McpServerConfig[]>("/api/v1/admin/mcp"))!);
+        Assert.NotNull(draft.Revision);
+        (await host.Client.DeleteAsync($"{path}?revision={draft.Revision}")).EnsureSuccessStatusCode();
+        (await host.Client.PutAsJsonAsync(path + "?createOnly=true", profile)).EnsureSuccessStatusCode();
+        draft.Url = "https://old.test/mcp";
+        draft.AgentIds = null;
+        Assert.Equal(HttpStatusCode.Conflict, (await host.Client.PutAsJsonAsync(path + "?createOnly=false", draft)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await host.Client.PutAsJsonAsync(path + "?expectedExists=true", draft)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await host.Client.PutAsJsonAsync($"{path}/agents?revision={draft.Revision}",
+            new { agentIds = Array.Empty<string>() })).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await host.Client.DeleteAsync($"{path}?revision={draft.Revision}")).StatusCode);
+        var current = (await host.Client.GetFromJsonAsync<McpServerConfig>(path))!;
+        Assert.Equal(profile.url, current.Url);
+        Assert.Equal("alpha", Assert.Single(current.AgentIds!));
+        Assert.NotEqual(draft.Revision, current.Revision);
+        current.Url = "https://new.test/mcp";
+        (await host.Client.PutAsJsonAsync(path + "?expectedExists=true", current)).EnsureSuccessStatusCode();
+        Assert.Equal(current.Url, (await host.Client.GetFromJsonAsync<McpServerConfig>(path))!.Url);
+    }
+
+    [Fact]
+    public async Task Rag_RecreatedInstanceRejectsStaleEditsAndDeletes()
+    {
+        await using OwnershipHost host = await OwnershipHost.StartAsync();
+        host.Agents.Seed("tenant-a", "alpha");
+        const string path = "/api/v1/admin/rag/docs?agentId=alpha";
+        var profile = new { id = "docs", apiEndpoint = "https://example.test/docs" };
+        (await host.Client.PutAsJsonAsync(path + "&createOnly=true", profile)).EnsureSuccessStatusCode();
+        var draft = Assert.Single((await host.Client.GetFromJsonAsync<AgentRagInstance[]>("/api/v1/admin/rag/instances"))!).Instance;
+        Assert.NotNull(draft.Revision);
+        (await host.Client.DeleteAsync($"{path}&revision={draft.Revision}")).EnsureSuccessStatusCode();
+        (await host.Client.PutAsJsonAsync(path + "&createOnly=true", profile)).EnsureSuccessStatusCode();
+        draft.ApiEndpoint = "https://old.test/docs";
+        Assert.Equal(HttpStatusCode.Conflict, (await host.Client.PutAsJsonAsync(path + "&createOnly=false", draft)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await host.Client.DeleteAsync($"{path}&revision={draft.Revision}")).StatusCode);
+        var current = Assert.Single((await host.Agents.GetAsync("tenant-a", "alpha"))!.Config.Rag.Instances);
+        Assert.Equal(profile.apiEndpoint, current.ApiEndpoint);
+        Assert.NotEqual(draft.Revision, current.Revision);
+    }
+
+    [Fact]
+    public async Task Rag_RotatingKeyPreservesReferenceAndOldDraftCannotClearTheKey()
+    {
+        await using OwnershipHost host = await OwnershipHost.StartAsync();
+        host.Agents.Seed("tenant-a", "alpha", c => c.Rag.Instances.Add(new()
+        {
+            Id = "docs", ApiEndpoint = "https://example.test/docs", ApiKeySecretRef = "existing-ref", AgentIds = ["alpha"]
+        }));
+        const string path = "/api/v1/admin/rag/docs?agentId=alpha";
+        var stale = new { id = "docs", name = "late", apiEndpoint = "https://example.test/docs", apiKeySecretRef = "existing-ref", apiKey = "" };
+        (await host.Client.PutAsJsonAsync(path + "&createOnly=false", stale with { apiKey = "replacement" })).EnsureSuccessStatusCode();
+        var current = Assert.Single((await host.Client.GetFromJsonAsync<AgentRagInstance[]>("/api/v1/admin/rag/instances"))!).Instance;
+        Assert.Equal("existing-ref", current.ApiKeySecretRef);
+        Assert.Empty(current.ApiKey);
+        Assert.Equal(HttpStatusCode.Conflict, (await host.Client.PutAsJsonAsync(path + "&createOnly=false", stale)).StatusCode);
+        current.Name = "rename";
+        (await host.Client.PutAsJsonAsync(path + "&createOnly=false", current)).EnsureSuccessStatusCode();
+        (await host.Client.PutAsJsonAsync(path, stale)).EnsureSuccessStatusCode();
+        var saved = Assert.Single((await host.Agents.GetAsync("tenant-a", "alpha"))!.Config.Rag.Instances);
+        Assert.StartsWith("v1.", saved.ApiKey);
+        Assert.Equal("existing-ref", saved.ApiKeySecretRef);
+        (await host.Client.PutAsJsonAsync(path, stale with { apiKey = "other", apiEndpoint = "https://new.test" })).EnsureSuccessStatusCode();
+        Assert.Empty(Assert.Single((await host.Agents.GetAsync("tenant-a", "alpha"))!.Config.Rag.Instances).ApiKeySecretRef);
+    }
+
+    [Fact]
+    public async Task LegacySkillRemoval_HiddenOwnerStillReturnsForbidden()
+    {
+        await using OwnershipHost host = await OwnershipHost.StartAsync();
+        host.Agents.Seed("tenant-a", "alpha");
+        host.Agents.Seed("tenant-a", "beta");
+        host.Skills.Seed(new() { Id = "reports", Name = "reports", TenantId = "tenant-a", AgentIds = ["alpha", "beta"], IsClassified = true });
+        host.Denied.Add("beta");
+        Assert.Equal(HttpStatusCode.Forbidden, (await host.Client.DeleteAsync("/api/v1/admin/skills/alpha/reports")).StatusCode);
+    }
+
+    [Fact]
+    public async Task ConditionalMcpEditCannotReviveDeletedServer()
+    {
+        await using OwnershipHost host = await OwnershipHost.StartAsync();
+        host.Agents.Seed("tenant-a", "agent-a");
+        const string path = "/api/v1/admin/mcp/tools";
+        var profile = new { name = "tools", url = "https://tools.test/mcp", agentIds = new[] { "agent-a" } };
+        (await host.Client.PutAsJsonAsync(path + "?createOnly=true", profile)).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Conflict, (await host.Client.PutAsJsonAsync(path + "?createOnly=true", profile)).StatusCode);
+        (await host.Client.DeleteAsync(path)).EnsureSuccessStatusCode();
+        var edit = await host.Client.PutAsJsonAsync(path + "?createOnly=false", new { profile.name, profile.url });
+        Assert.Equal(HttpStatusCode.Conflict, edit.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await host.Client.GetAsync(path)).StatusCode);
+    }
+
+    [Fact]
+    public async Task RagNameCollisionAndEndpointChangeCannotReuseSecret()
+    {
+        await using OwnershipHost host = await OwnershipHost.StartAsync();
+        host.Agents.Seed("tenant-a", "agent-a", config => config.Rag.Instances.Add(new RagInstanceConfig
+        {
+            Id = "existing", AgentIds = ["agent-a"], ApiEndpoint = "https://first.example.test", ApiKeySecretRef = "config-ref"
+        }));
+        const string path = "/api/v1/admin/rag/existing?agentId=agent-a";
+        var draft = new { id = "existing", name = "demo", agentIds = Array.Empty<string>(), apiEndpoint = "https://second.example.test" };
+        Assert.Equal(HttpStatusCode.Conflict, (await host.Client.PutAsJsonAsync(path + "&createOnly=true", draft)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await host.Client.PutAsJsonAsync(path + "&createOnly=false", draft)).StatusCode);
+        var saved = Assert.Single((await host.Agents.GetAsync("tenant-a", "agent-a"))!.Config.Rag.Instances);
+        Assert.Equal("config-ref", saved.ApiKeySecretRef);
+        Assert.Equal("https://first.example.test", saved.ApiEndpoint);
+        Assert.Equal("agent-a", Assert.Single(saved.AgentIds!));
+    }
+
+    [Fact]
+    public async Task NullLegacyListsDoNotBlockOtherAgents()
+    {
+        var agents = new InMemoryAgentConfigRepository();
+        var configuration = new ConfigurationService(agents, new InMemoryLlmConfigRepository(), new FakeRedisConnectionProvider { IsAvailable = false },
+            Options.Create(new AgentConfigSourceOptions()), new ConfigurationSecretResolver(new ConfigurationBuilder().Build()),
+            NullLogger<ConfigurationService>.Instance);
+        agents.Seed("tenant-a", "good", c => c.Mcp.EnabledServerIds.Add("private"));
+        agents.Seed("tenant-a", "legacy", c =>
+        {
+            c.Mcp = JsonSerializer.Deserialize<McpConfig>("""{"EnabledServerIds":null}""")!;
+            c.Skills = JsonSerializer.Deserialize<SkillsConfig>("""{"EnabledSkills":null}""")!;
+        });
+        Assert.NotNull(await configuration.GetConfigAsync("good", "tenant-a"));
+        var bindings = await LegacyBindings.LoadAsync(agents, "tenant-a", default);
+        Assert.Equal("good", Assert.Single(bindings.McpOwners("private")));
+    }
+
     [Fact]
     public async Task McpRoutes_NewServerIsGenericAndInvisibleServersStayInvisible()
     {
@@ -195,6 +354,34 @@ public partial class ConfigurationEndpointTests
     }
 
     [Fact]
+    public async Task InlineMcp_RoundTripPreservesSecretsAndDisabledToolsWithoutRedirectingThem()
+    {
+        await using OwnershipHost host = await OwnershipHost.StartAsync();
+        host.Agents.Seed("tenant-a", "alpha", config => config.Mcp.Servers.Add(new()
+        {
+            Name = "srv", Url = "https://example.test/mcp", TokenHeader = "Authorization",
+            Token = "v1.fake", DisabledTools = ["hidden"]
+        }));
+        const string url = "/api/v1/admin/agents/alpha";
+        var entity = await host.Client.GetFromJsonAsync<AgentConfigEntity>(url);
+        var server = Assert.Single(entity!.Config.Mcp.Servers);
+        Assert.Null(server.Token);
+        Assert.Null(server.TokenHeader);
+        Assert.Equal(new[] { "hidden" }, server.DisabledTools);
+        server.DisabledTools = [];
+        using var saved = await host.Client.PutAsJsonAsync(url + "/config", entity);
+        saved.EnsureSuccessStatusCode();
+        var stored = Assert.Single((await host.Agents.GetAsync("tenant-a", "alpha"))!.Config.Mcp.Servers);
+        Assert.Equal("v1.fake", stored.Token);
+        Assert.Equal("Authorization", stored.TokenHeader);
+        Assert.Equal(new[] { "hidden" }, stored.DisabledTools);
+        entity = (await host.Client.GetFromJsonAsync<AgentConfigEntity>(url))!;
+        Assert.Single(entity.Config.Mcp.Servers).Url = "https://different.test/mcp";
+        using var rejected = await host.Client.PutAsJsonAsync(url + "/config", entity);
+        Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+    }
+
+    [Fact]
     public async Task AgentRoutes_PersistDefaultModelAndHideRestrictedAgents()
     {
         await using OwnershipHost host = await OwnershipHost.StartAsync();
@@ -250,6 +437,11 @@ public partial class ConfigurationEndpointTests
         using HttpResponseMessage generic = await host.UploadSkillAsync("generic.md");
         generic.EnsureSuccessStatusCode();
         Assert.Equal([], (await generic.Content.ReadFromJsonAsync<SkillUploadResponse>())!.Skill!.AgentIds);
+
+        using var detach = await host.Client.DeleteAsync("/api/v1/admin/skills/agent-a/lookup");
+        Assert.Equal(HttpStatusCode.Conflict, detach.StatusCode);
+        var unchanged = await host.Client.GetFromJsonAsync<SkillInstanceConfig[]>("/api/v1/admin/skills");
+        Assert.Equal(["agent-a"], unchanged!.Single(item => item.Id == "lookup").AgentIds);
 
         using HttpResponseMessage unassigned = await host.Client.PutAsJsonAsync("/api/v1/admin/skills/lookup/agents",
             new { agentIds = (string[]?)null });

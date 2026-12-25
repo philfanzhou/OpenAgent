@@ -178,7 +178,7 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
         {
             return null;
         }
-        _title = title.Trim();
+        _title = _store.TruncateTitle(title.Trim());
         return _title;
     }
 
@@ -195,7 +195,9 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
         }
         try
         {
-            await _store.UpdateTitleAsync(_conversation, _lockHandle, title, CancellationToken.None).ConfigureAwait(false);
+            if (!await _store.UpdateTitleAsync(_conversation, _lockHandle, title, CancellationToken.None).ConfigureAwait(false))
+                _logger.LogWarning("Conversation title update skipped for '{ConversationId}'. TraceId={TraceId}",
+                    _conversation.ConversationId, _conversation.TraceId);
         }
         catch (Exception error)
         {
@@ -317,18 +319,30 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
 
     internal ContextWindowSnapshot? ContextWindow { get; set; }
     internal string? LlmProfileId { get; set; }
+    internal string? EffectiveLlmProfileId { get; set; }
     internal RuntimeExecutionInfo? Runtime { get; set; }
 
-    private Dictionary<string, string>? RuntimeMetadata => Runtime is { } runtime
-        ? new()
+    private Dictionary<string, string>? RuntimeMetadata
+    {
+        get
         {
-            ["runtimeProvider"] = runtime.Provider,
-            ["runtimeProfileId"] = runtime.ProfileId ?? string.Empty,
-            ["runtimeProfileName"] = runtime.ProfileName ?? string.Empty,
-            ["runtimeAgentName"] = runtime.AgentName ?? string.Empty,
-            ["runtimeAgentVersion"] = runtime.AgentVersion ?? string.Empty
+            Dictionary<string, string>? metadata = null;
+            if (Runtime is { } runtime)
+            {
+                metadata = new()
+                {
+                    ["runtimeProvider"] = runtime.Provider,
+                    ["runtimeProfileId"] = runtime.ProfileId ?? string.Empty,
+                    ["runtimeProfileName"] = runtime.ProfileName ?? string.Empty,
+                    ["runtimeAgentName"] = runtime.AgentName ?? string.Empty,
+                    ["runtimeAgentVersion"] = runtime.AgentVersion ?? string.Empty
+                };
+            }
+            if (!string.IsNullOrEmpty(EffectiveLlmProfileId))
+                (metadata ??= new())["effectiveLlmProfileId"] = EffectiveLlmProfileId;
+            return metadata;
         }
-        : null;
+    }
 
     /// <summary>把中止/失败时已产生的部分正文与思考内容组装成一条 assistant 消息（含 reasoning 元数据）；失败时附失败原因。</summary>
     private ConversationMessage BuildPartialMessage(ConversationStatus status, MessageErrorMetadata? error = null)
@@ -344,6 +358,7 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
                 Reasoning = reasoning.Length > 0 ? reasoning : null,
                 Error = error,
                 LlmProfileId = LlmProfileId,
+                ContextWindow = ContextWindow,
                 Extensions = RuntimeMetadata
             },
             modelId: _modelId);

@@ -62,6 +62,7 @@ public sealed class ConfigurationService : IAgentConfigProvider, ILlmConfigProvi
         var current = sources.FirstOrDefault(source => source.AgentId == agentId)?.Config ?? entity.Config;
         var runtime = new AgentConfig
         {
+            TurnBindings = LegacyBindings.FromAgents(sources),
             TenantId = entity.Config.TenantId,
             Instructions = entity.Config.Instructions,
             ContextPolicy = entity.Config.ContextPolicy,

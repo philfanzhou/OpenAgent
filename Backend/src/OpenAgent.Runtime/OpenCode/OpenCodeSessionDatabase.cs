@@ -70,7 +70,7 @@ internal static class OpenCodeSessionDatabase
                     int thinking = Count(tokens, "reasoning");
                     int prompt = Count(tokens, "input") + read + Count(cache, "write");
                     int completion = Count(tokens, "output") + thinking;
-                    int reported = Count(tokens, "total");
+                    int reported = tokens.TryGetProperty("total", out _) ? Count(tokens, "total") : prompt + completion;
                     if (reported == 0 || reported != prompt + completion) return null;
                     input += prompt;
                     output += completion;

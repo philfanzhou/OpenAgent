@@ -46,7 +46,7 @@ Skill 目录支持草稿（0）、待审核（1）、已发布（2）。新建�
 
 - `PUT /api/v1/admin/skills/{skillId}/status` 接受 `{"status":1,"currentVersion":"3"}`。仅更新状态，不改包或权限。缺少字段或状态非法返回 400。版本过期返回 409。
 - `GET /skills/{skillId}/source` 同时返回源码、发布状态、可见绑定和当前版本。`PUT /skills/{skillId}/source` 可一次提交内容、状态、绑定和当前版本。`PUT /skills/{skillId}/agents` 也支持传当前版本。
-- `POST /api/v1/admin/skills/packages` 可带表单字段 `agentId`，将该 Agent 加入资源可用范围。不指定时新建的 Skill 为通用，重传沿用原有归属。兼容接口 `POST /skills/{agentId}/packages` 仍支持上传并设置归属，`DELETE /skills/{agentId}/{skillId}` 可解除目录归属。这些目录操作不会为已手动选用的 Agent 添加选用项。
+- `POST /api/v1/admin/skills/packages` 可带表单字段 `agentId`，将该 Agent 加入资源可用范围。不指定时新建的 Skill 为通用，重传沿用原有归属。兼容接口 `POST /skills/{agentId}/packages` 仍支持上传并设置归属，`DELETE /skills/{agentId}/{skillId}` 可解除目录归属。移除最后一个归属返回 409，需要在可用范围设置中显式改为通用。无权管理其他归属时仍返回 403。这些目录操作不会为已手动选用的 Agent 添加选用项。
 - 直接上传 ZIP 或 Markdown 不指定状态时，重传保留原状态和访问规则。只有能管理全部绑定的用户可以更改状态、编辑内容、覆盖或删除。旧安装接口响应最外层的 `currentVersion` 仍属于 Agent 配置，`skill.currentVersion` 属于 Skill。
 
 OpenAgent 提供符合官方 Agent Skills 规范的 `SKILL.md` 包。Web 端支持上传 ZIP 或手动填写单文件 Markdown；两者都必须包含 `SKILL.md`。ZIP 在 OSS 中按目录文件对象保存，并由索引对象记录路径和哈希；执行时只 materialize 到请求级临时目录，不再重复解压 ZIP。

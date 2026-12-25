@@ -54,6 +54,7 @@ internal sealed class AgentRuntimeResolver(
         {
             LlmProviderProfile? defaultProfile = await ResolveDefaultProfileAsync(
                 config, tenantId, cancellationToken).ConfigureAwait(false);
+            llmProfileId = defaultProfile?.Id ?? string.Empty;
             model = defaultProfile is not null
                 ? CreateExecutionModel(defaultProfile)
                 : CreateInlineModel(config);
@@ -80,6 +81,7 @@ internal sealed class AgentRuntimeResolver(
         {
             AgentId = agentId,
             Config = config,
+            LlmProfileId = llmProfileId,
             Model = model,
         };
     }

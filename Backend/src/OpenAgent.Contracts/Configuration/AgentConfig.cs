@@ -11,6 +11,9 @@ namespace OpenAgent.Contracts.Configuration;
 /// </summary>
 public class AgentConfig
 {
+    [JsonIgnore]
+    public LegacyBindings? TurnBindings { get; set; }
+
     public string TenantId { get; set; } = string.Empty;
     public string Instructions { get; set; } = string.Empty;
     public McpConfig Mcp { get; set; } = new();
@@ -101,7 +104,7 @@ public class McpConfig
 {
     /// <summary>当前 Agent 选用的服务名。缺省沿用旧规则，空列表不加载服务。不能反推资源的可用范围。</summary>
     public List<string>? SelectedServerIds { get; set; }
-    public List<string> EnabledServerIds { get; set; } = new();
+    public List<string> EnabledServerIds { get; set => field = value ?? []; } = [];
 
     [JsonConverter(typeof(McpServersConverter))]
     // Compatibility payload for configurations written before MCP profiles
@@ -112,6 +115,9 @@ public class McpConfig
 public class McpServerConfig
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? Revision { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? TokenHeader { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Token { get; set; }
@@ -120,13 +126,13 @@ public class McpServerConfig
         IAgentSecretResolver? secrets, string tenant, CancellationToken ct)
     {
         if (TokenHeader == null) return null;
-        if (secrets == null || Token == null || !Token.StartsWith("v1.", StringComparison.Ordinal))
+        if (string.IsNullOrWhiteSpace(tenant) || secrets == null || Token == null || !Token.StartsWith("v1.", StringComparison.Ordinal))
             throw new InvalidOperationException("MCP Token 不可用，请重新配置。");
         string? value = await secrets.ResolveAsync(tenant, Token, ct).ConfigureAwait(false);
         return new McpCredential(TokenHeader, value ?? throw new InvalidOperationException("MCP Token 无法读取，请重新配置。"));
     }
 
-    public string[] DisabledTools { get; set; } = [];
+    public string[] DisabledTools { get; set => field = value ?? []; } = [];
     public string TenantId { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public string Url { get; set; } = string.Empty;
@@ -192,6 +198,9 @@ internal class McpServersConverter : JsonConverter<List<McpServerConfig>>
 
 public class RagInstanceConfig
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? Revision { get; set; }
+
     /// <summary>运行时解析密钥时使用独立副本，集合只读共享。</summary>
     public RagInstanceConfig Copy() => (RagInstanceConfig)MemberwiseClone();
 
@@ -308,6 +317,6 @@ public class SkillsConfig
 {
     /// <summary>当前 Agent 选用的 Skill ID。缺省沿用旧规则，空列表不加载 Skill。</summary>
     public List<string>? SelectedSkillIds { get; set; }
-    public List<string> EnabledSkills { get; set; } = new();
+    public List<string> EnabledSkills { get; set => field = value ?? []; } = [];
     public List<SkillInstanceConfig> Instances { get; set; } = new();
 }

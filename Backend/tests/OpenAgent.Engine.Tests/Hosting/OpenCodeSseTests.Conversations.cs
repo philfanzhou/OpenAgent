@@ -274,24 +274,31 @@ public sealed partial class OpenCodeSseTests
         await using ScenarioHost host = await StartScenarioHostAsync(model);
         ScenarioIdentity member = Grant(host, "member");
         Task<SseResult> original = host.StreamAsync(member, "conv-reconnect", "CONV-13");
-        await contentSent.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        try
+        {
+            await contentSent.Task.WaitAsync(TimeSpan.FromSeconds(20));
 
-        // 重连先订阅回放（只读到响应头即返回，流随后结束）；同一会话的并发新请求被拒绝。
-        using HttpResponseMessage reconnect = await host.Client.SendAsync(
-            host.CreateRequest(member, HttpMethod.Get, "/api/v1/agent/conversations/conv-reconnect/stream"),
-            HttpCompletionOption.ResponseHeadersRead);
-        using HttpResponseMessage duplicate = await host.Client.SendAsync(host.ChatRequest(member, "conv-reconnect", "duplicate"));
-        finish.SetResult();
-        string replay = await reconnect.Content.ReadAsStringAsync();
-        SseResult finished = await original;
+            // 重连先订阅回放（只读到响应头即返回，流随后结束）；同一会话的并发新请求被拒绝。
+            using HttpResponseMessage reconnect = await host.Client.SendAsync(
+                host.CreateRequest(member, HttpMethod.Get, "/api/v1/agent/conversations/conv-reconnect/stream"),
+                HttpCompletionOption.ResponseHeadersRead);
+            using HttpResponseMessage duplicate = await host.Client.SendAsync(host.ChatRequest(member, "conv-reconnect", "duplicate"));
+            finish.SetResult();
+            string replay = await reconnect.Content.ReadAsStringAsync();
+            SseResult finished = await original;
 
-        Assert.Equal(HttpStatusCode.OK, reconnect.StatusCode);
-        Assert.Contains("streaming answer", replay, StringComparison.Ordinal);
-        Assert.Contains("event: done", replay, StringComparison.Ordinal);
-        Assert.Equal(HttpStatusCode.Conflict, duplicate.StatusCode);
-        AssertCompleted(finished, host);
-        Assert.Equal("streaming answer", finished.Text);
-        Assert.Single(model.Requests);
-        Assert.Single(host.FindRecord(ScenarioWorld.TenantA, "conv-reconnect")!.Messages, message => message.Role == "assistant");
+            Assert.Equal(HttpStatusCode.OK, reconnect.StatusCode);
+            Assert.Contains("streaming answer", replay, StringComparison.Ordinal);
+            Assert.Contains("event: done", replay, StringComparison.Ordinal);
+            Assert.Equal(HttpStatusCode.Conflict, duplicate.StatusCode);
+            AssertCompleted(finished, host);
+            Assert.Equal("streaming answer", finished.Text);
+            Assert.Single(model.Requests);
+            Assert.Single(host.FindRecord(ScenarioWorld.TenantA, "conv-reconnect")!.Messages, message => message.Role == "assistant");
+        }
+        finally
+        {
+            finish.TrySetResult();
+        }
     }
 }

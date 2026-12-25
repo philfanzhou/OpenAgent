@@ -37,8 +37,9 @@ internal sealed class McpFeatureFactory(
         {
             IReadOnlyList<McpServerConfig> persisted = await repository!
                 .ListAsync(user.TenantId!, cancellationToken).ConfigureAwait(false);
-            LegacyBindings? legacy = agents != null && persisted.Any(s => s.AgentIds == null && s.IsClassified != true)
-                ? await LegacyBindings.LoadAsync(agents, user.TenantId!, cancellationToken).ConfigureAwait(false) : null;
+            LegacyBindings? legacy = config.TenantId == user.TenantId ? config.TurnBindings : null;
+            if (legacy == null && agents != null && persisted.Any(s => s.AgentIds == null && s.IsClassified != true))
+                legacy = await LegacyBindings.LoadAsync(agents, user.TenantId!, cancellationToken).ConfigureAwait(false);
             AddAvailable(configured, seen, user.TenantId, persisted, server =>
                 AgentOwnership.IsAvailable(
                     server,

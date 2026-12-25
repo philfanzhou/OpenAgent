@@ -41,7 +41,7 @@ internal sealed class ConversationProviderResolver(
         string partition = AffinityPartition(requestContext);
         string? engineId = providers.TryGet(providerId, out IAgentProvider? provider)
             && provider is OpenAgentEngineProvider engine
-            ? engine.Discovery?.SelectOverflowEngine(partition, conversationId) : null;
+            ? engine.Discovery?.SelectOverflowEngine(requestContext.UserContext.TenantId!, conversationId) : null;
         return store.BindAsync(
             partition,
             conversationId,
@@ -67,7 +67,7 @@ internal sealed class ConversationProviderResolver(
             provider,
             requestContext,
             conversationId,
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken, affinity.EngineId).ConfigureAwait(false);
         if (resolution == AgentProviderConversationStatus.Found)
         {
             if (affinity.State != ConversationAffinityState.Confirmed)
@@ -185,10 +185,14 @@ internal sealed class ConversationProviderResolver(
         IAgentProvider provider,
         AgentProviderRequestContext requestContext,
         string conversationId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? engineId = null)
     {
         try
         {
+            if (engineId != null && provider is OpenAgentEngineProvider engine)
+                return await engine.ResolveConversationAsync(requestContext, conversationId, engineId, cancellationToken)
+                    .ConfigureAwait(false);
             return await provider.ResolveConversationAsync(
                 requestContext,
                 conversationId,

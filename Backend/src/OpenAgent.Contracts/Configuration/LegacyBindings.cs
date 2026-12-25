@@ -20,9 +20,9 @@ public sealed class LegacyBindings
             {
                 continue;
             }
-            foreach (string serverId in entity.Config.Mcp.EnabledServerIds)
+            foreach (string serverId in entity.Config.Mcp?.EnabledServerIds ?? [])
                 bindings.BindMcp(entity.AgentId, serverId);
-            foreach (string skillId in entity.Config.Skills.EnabledSkills)
+            foreach (string skillId in entity.Config.Skills?.EnabledSkills ?? [])
                 bindings.BindSkill(entity.AgentId, skillId);
         }
         return bindings;

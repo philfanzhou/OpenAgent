@@ -2,6 +2,8 @@
 
 本分支将聊天默认执行入口切换为 OpenCode，依赖独立的 [ACP SDK](acp-dotnet-sdk/README.md)。用户明确选择 OpenCode；镜像版本由 `Backend/opencode.version` 固定，本机其他版本必须独立验收。实现状态与 PR 顺序只维护在 [任务清单](../planning/TODO.md)，验证事实见实现 PR（#234、#243）。
 
+升级时检查租户已有的运行时 ID。`openagent-opencode` 与 `openagent-pi` 由平台保留，内置项优先，旧同名配置仍保留在存储中。管理端列举时会记录冲突告警。如需沿用自定义 OpenCode 超时，请在运行时管理中使用新的 ID 重建配置，并切换相应引用。Pi 是否可用由租户部署配置决定。
+
 ## 架构与目录
 
 ```text

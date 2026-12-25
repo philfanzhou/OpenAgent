@@ -102,12 +102,20 @@ internal sealed class OpenAgentEngineProvider : IAgentProvider, IDisposable
         return new AgentProviderCatalog(agents);
     }
 
-    public async Task<AgentProviderConversationStatus> ResolveConversationAsync(
+    public Task<AgentProviderConversationStatus> ResolveConversationAsync(
         AgentProviderRequestContext requestContext,
         string conversationId,
+        CancellationToken cancellationToken) =>
+        ResolveConversationAsync(requestContext, conversationId, null, cancellationToken);
+
+    internal async Task<AgentProviderConversationStatus> ResolveConversationAsync(
+        AgentProviderRequestContext requestContext,
+        string conversationId,
+        string? engineId,
         CancellationToken cancellationToken)
     {
-        string? endpoint = ResolveEndpoint();
+        string? endpoint = _baseUrl ?? Discovery?.BoundEndpoint(engineId, conversationId)
+            ?? _routeTable.GetTargetEndpoint("chat", requestContext.UserContext.TenantId, conversationId);
         if (string.IsNullOrWhiteSpace(endpoint))
         {
             return AgentProviderConversationStatus.Unavailable;

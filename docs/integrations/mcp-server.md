@@ -35,7 +35,7 @@ harness（OpenCode）原生连接外部 MCP server
 | 端点 | 行为 |
 |---|---|
 | `GET /api/v1/admin/mcp`、`GET /api/v1/admin/mcp/{id}` | 返回通用服务和与当前用户可管理的 Agent 有交集的服务。带 `?agentId=alpha` 时限制到 alpha 的可选范围，包含尚未选用的服务。无权访问指定 Agent 时返回 404 |
-| `PUT /api/v1/admin/mcp/{id}` | 不带 `agentIds` 或为 `null` 时保留已存归属。新建时默认通用。工作台新建传 `?expectedExists=false`，编辑传 `?expectedExists=true`。记录存在性已变化时返回 409，旧客户端省略参数仍可新增或更新 |
+| `PUT /api/v1/admin/mcp/{id}` | 不带 `agentIds` 或为 `null` 时保留已存归属。新建时默认通用。工作台新建传 `?expectedExists=false`，编辑传 `?expectedExists=true`。编辑请求体带回打开编辑器时的 `revision`。存在性或版本变化时返回 409，旧客户端省略参数仍可新增或更新 |
 | `PUT /api/v1/admin/mcp/{id}/agents` | `{"agentIds":["alpha","beta"]}` 将可管理的绑定改为 alpha、beta。全局清空需能管理全部绑定 |
 | `DELETE /api/v1/admin/mcp/{id}` | 删除时必须有全部绑定 Agent 的权限 |
 

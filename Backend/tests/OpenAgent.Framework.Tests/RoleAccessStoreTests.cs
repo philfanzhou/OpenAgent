@@ -30,7 +30,7 @@ public sealed class RoleAccessStoreTests
         Assert.Equal(admin, await database.Store.GetAssignedRoleAsync(tenant, owner));
         Assert.Null(await database.Store.GetAssignedRoleAsync(tenant, first));
         Assert.Null(await database.Store.GetAssignedRoleAsync(database.NewTenant(), owner));
-        Assert.Equal(RoleAccessWriteResult.Conflict,
+        Assert.Equal(RoleAccessWriteResult.LastAdministrator,
             await database.Store.SetUserRoleAsync(tenant, original.Id, null, original.Revision));
         Assert.Equal(RoleAccessWriteResult.Saved,
             await database.Store.SetUserRoleAsync(tenant, next.Id, admin.Id, next.Revision));
@@ -254,7 +254,7 @@ public sealed class RoleAccessStoreTests
         await database.Store.RegisterUserAsync(tenant, owner, "owner");
         UserRoleAssignment initial = Assert.Single(await database.ListSignedInUsersAsync(tenant));
         await database.Store.CreateInvitationAsync(tenant, "next", AccessRole.AdminId);
-        Assert.Equal(RoleAccessWriteResult.Conflict, await database.Store.DeleteUserAsync(tenant, initial.Id, initial.Revision));
+        Assert.Equal(RoleAccessWriteResult.LastAdministrator, await database.Store.DeleteUserAsync(tenant, initial.Id, initial.Revision));
         await database.Store.RegisterUserAsync(tenant, new(Issuer, "sub-next"), "next");
         Assert.Equal(RoleAccessWriteResult.NotFound,
             await database.Store.DeleteUserAsync(database.NewTenant(), initial.Id, initial.Revision));
@@ -313,7 +313,7 @@ public sealed class RoleAccessStoreTests
         var users = await database.ListSignedInUsersAsync(tenant);
         var results = await Task.WhenAll(users.Select(user => database.Store.DeleteUserAsync(tenant, user.Id, user.Revision)));
         Assert.Contains(RoleAccessWriteResult.Saved, results);
-        Assert.Contains(RoleAccessWriteResult.Conflict, results);
+        Assert.Contains(RoleAccessWriteResult.LastAdministrator, results);
         Assert.Equal(AccessRole.AdminId, Assert.Single(await database.ListSignedInUsersAsync(tenant)).RoleId);
     }
 

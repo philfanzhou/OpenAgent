@@ -124,6 +124,8 @@ internal sealed class ResourceOwnership(
         // 新建不覆盖同名服务，编辑不把刚被删除的专属服务重建为通用。
         if (expectedExists.HasValue && expectedExists.Value != (stored != null))
             throw McpConflict();
+        if (expectedExists == true && server.Revision.HasValue && server.Revision != stored?.Revision.GetValueOrDefault())
+            throw McpConflict();
         OwnershipRules.EnsureRemovable(owners, scope);
         if (PrepareToken(server, stored) is { } issue)
             throw new ResourceOwnershipException(issue);
@@ -145,9 +147,17 @@ internal sealed class ResourceOwnership(
             server.IsClassified = true;
         }
         server.TenantId = tenantId;
+        server.Revision = Guid.NewGuid();
         if (!await mcp.SaveAsync(tenantId, server, stored, cancellationToken).ConfigureAwait(false))
             throw McpConflict();
         return new McpServerView(server, server.AgentIds ?? owners, scope.Accessible);
+    }
+
+    internal static bool MatchesWrite(bool? createOnly, Guid? expected, bool exists, Guid? current)
+    {
+        if (createOnly == true) return !exists;
+        if (createOnly == null) return true;
+        return exists && expected.GetValueOrDefault() == current.GetValueOrDefault();
     }
 
     internal async Task<McpServerView?> SetMcpAgentsAsync(
@@ -155,11 +165,14 @@ internal sealed class ResourceOwnership(
         string id,
         IReadOnlyList<string>? agentIds,
         AccessScope scope,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Guid? revision = null)
     {
         var found = await FindMcpAsync(tenantId, id, scope, cancellationToken).ConfigureAwait(false);
         if (found is not { } entry) return null;
+        if (revision != null && revision != entry.Server.Revision.GetValueOrDefault()) throw McpConflict();
         McpServerConfig updated = Clone(entry.Server);
+        updated.Revision = Guid.NewGuid();
         updated.AgentIds = ToList(OwnershipRules.Merge(agentIds, entry.Owners, scope));
         updated.IsClassified = true;
         if (!await mcp.SaveAsync(tenantId, updated, entry.Server, cancellationToken).ConfigureAwait(false))
@@ -171,11 +184,13 @@ internal sealed class ResourceOwnership(
         string tenantId,
         string id,
         AccessScope scope,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Guid? revision = null)
     {
         var found = await FindMcpAsync(tenantId, id, scope, cancellationToken).ConfigureAwait(false);
         if (found is not { } entry) return false;
         OwnershipRules.EnsureRemovable(entry.Owners, scope);
+        if (revision != null && revision != entry.Server.Revision.GetValueOrDefault()) throw McpConflict();
         if (!await mcp.DeleteAsync(tenantId, entry.Server, cancellationToken).ConfigureAwait(false))
             throw McpConflict();
         return true;

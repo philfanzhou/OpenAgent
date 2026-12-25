@@ -58,7 +58,7 @@ internal sealed class McpConfigRepository(IDbContextFactory<OpenAgentDbContext> 
     // Tool selections may change concurrently. Every other field must match the authorized snapshot,
     // including ownership and credentials, even when a write retries after a tool toggle.
     private static bool Matches(McpServerConfig current, McpServerConfig expected) =>
-        current.Name == expected.Name && current.TenantId == expected.TenantId
+        current.Name == expected.Name && current.Revision == expected.Revision && current.TenantId == expected.TenantId
         && current.Url == expected.Url && current.Type == expected.Type && current.ProtocolVersion == expected.ProtocolVersion
         && current.TokenHeader == expected.TokenHeader && current.Token == expected.Token
         && current.IsClassified == expected.IsClassified

@@ -120,6 +120,7 @@ internal static class ConfigurationEndpointExtensions
         string id,
         [FromQuery] string agentId,
         [FromBody] RagInstanceConfig instance,
+        [FromQuery] bool? createOnly,
         [FromServices] ConfigurationService configuration,
         [FromServices] ResourceOwnership ownership,
         [FromServices] IRoleAccessStore roles,
@@ -139,16 +140,30 @@ internal static class ConfigurationEndpointExtensions
             string.Equals(item.Id, id, StringComparison.OrdinalIgnoreCase));
         if (current?.AgentIds?.Any(owner => !scope.Accessible.Contains(owner)) == true)
             return AgentAccess.Forbidden(context);
+        if (!ResourceOwnership.MatchesWrite(createOnly, instance.Revision, current != null, current?.Revision))
+            return TypedResults.Problem(AgentProblemDetails.Conflict("数据源已发生变化，请刷新后重试。", context));
+        instance.Revision = Guid.NewGuid();
         instance.AgentIds ??= current?.AgentIds ?? (current == null ? [] : [agentId]);
         if (instance.AgentIds.Any(owner => !scope.Accessible.Contains(owner)))
             return TypedResults.Problem(AgentProblemDetails.Invalid("请选择可管理的 Agent。", context));
         instance.AgentIds = instance.AgentIds.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList();
-        if (current != null && (string.IsNullOrWhiteSpace(instance.ApiKey)
-            || instance.ApiKey.StartsWith("***", StringComparison.Ordinal)))
+        if (current != null)
         {
-            instance.ApiKey = current.ApiKey;
-            if (string.IsNullOrWhiteSpace(instance.ApiKeySecretRef))
-                instance.ApiKeySecretRef = current.ApiKeySecretRef;
+            bool keepKey = string.IsNullOrWhiteSpace(instance.ApiKey) || instance.ApiKey.StartsWith("***", StringComparison.Ordinal);
+            bool keepReference = string.IsNullOrWhiteSpace(instance.ApiKeySecretRef) || instance.ApiKeySecretRef == current.ApiKeySecretRef;
+            if (current.ApiEndpoint == instance.ApiEndpoint)
+            {
+                // Preserve both fields on ordinary edits, including when a new inline key is supplied.
+                if (keepKey) instance.ApiKey = current.ApiKey;
+                if (keepReference) instance.ApiKeySecretRef = current.ApiKeySecretRef;
+            }
+            else
+            {
+                if (keepKey && keepReference && (!string.IsNullOrWhiteSpace(current.ApiKey) || !string.IsNullOrWhiteSpace(current.ApiKeySecretRef)))
+                    return TypedResults.Problem(AgentProblemDetails.Invalid("更换数据源地址时请提供新的密钥或密钥引用。", context));
+                if (keepKey) instance.ApiKey = string.Empty;
+                if (keepReference) instance.ApiKeySecretRef = string.Empty;
+            }
         }
         int index = existing.Config.Rag.Instances.FindIndex(item =>
             string.Equals(item.Id, id, StringComparison.OrdinalIgnoreCase));
@@ -167,6 +182,7 @@ internal static class ConfigurationEndpointExtensions
     private static async Task<Results<NoContent, ProblemHttpResult>> DeleteRagAsync(
         string id,
         [FromQuery] string agentId,
+        [FromQuery] Guid? revision,
         [FromServices] ConfigurationService configuration,
         [FromServices] ResourceOwnership ownership,
         [FromServices] IRoleAccessStore roles,
@@ -184,6 +200,9 @@ internal static class ConfigurationEndpointExtensions
         if (existing.Config.Rag.Instances.Any(item => string.Equals(item.Id, id, StringComparison.OrdinalIgnoreCase)
             && item.AgentIds?.Any(owner => !scope.Accessible.Contains(owner)) == true))
             return AgentAccess.Forbidden(context);
+        if (revision != null && existing.Config.Rag.Instances.Any(item => string.Equals(item.Id, id, StringComparison.OrdinalIgnoreCase)
+            && item.Revision.GetValueOrDefault() != revision))
+            return TypedResults.Problem(AgentProblemDetails.Conflict("数据源已发生变化，请刷新后重试。", context));
         int removed = existing.Config.Rag.Instances.RemoveAll(item =>
             string.Equals(item.Id, id, StringComparison.OrdinalIgnoreCase));
         if (removed == 0)
