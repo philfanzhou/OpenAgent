@@ -226,7 +226,7 @@ public sealed class TurnAuditExportTests
         // 审计台依赖一个携带提问/回答的 span 来展示对话。修复前内容寄生在
         // Activity.Current（HTTP 请求 span）上——请求 span 缺失时整轮对话被静默丢弃，
         // 工具 span 也各自成为无父级的独立 trace（线上即此现象）。
-        // 修复后执行器始终自建回合 span：内容有确定的归属，工具 span 挂在它下面。
+        // 执行器复用宿主 span，或在其缺失时自建回合 span，让工具 span 挂到同一轮次。
         // "Activity.Current 为 null" 这一条件由 AuditActivityEnrichmentTests 直接覆盖。
         await using OtlpTestCollector collector = await OtlpTestCollector.StartAsync();
         Dictionary<string, object?> arguments = new() { ["query"] = "EOS" };

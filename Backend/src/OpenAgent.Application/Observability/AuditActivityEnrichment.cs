@@ -16,59 +16,12 @@ namespace OpenAgent.Application.Observability;
 /// </remarks>
 public static class AuditActivityEnrichment
 {
-    /// <summary>
-    /// 与宿主 OTLP 订阅（Engine.Hosting AddSource(OpenTelemetrySource)）同名：
-    /// 回合 span 必须可导出，审计内容才能到达审计网关。
-    /// </summary>
     private static readonly ActivitySource TurnSource = new("OpenAgent.Engine");
 
-    /// <summary>
-    /// 确保本轮对话有一个可导出的审计 span 承载内容。
-    /// </summary>
-    /// <returns>用于结束该 span 的句柄；复用了宿主已有的 span、或未开启追踪时为空操作。</returns>
-    /// <remarks>
-    /// 旧实现把内容写到 <c>Activity.Current</c>。HTTP 请求 span 因任何原因缺失时
-    /// （<c>Activity.Current</c> 为 null，或为不具名的裸 Activity），整轮提问与回答会被
-    /// **静默丢弃**——审计台只剩工具 span，而工具 span 也没有父级可继承，各自成为独立 trace。
-    /// 线上日志表现为反复出现
-    /// "OTLP trace export is configured but the conversation turn audit identity could not be attached to a span."。
-    /// 审计内容不应依赖"碰巧有当前 Activity"。
-    /// <para>
-    /// 宿主已建了可导出的 span（请求 span，或 <c>OpenAgent.ConversationRun</c>）时直接复用，
-    /// 不新建层级——身份标签继续落在宿主的 span 上，既有行为与 span 结构保持不变。
-    /// 仅当没有可导出的当前 Activity 时才自建回合 span（作为根），保证内容一定有归属。
-    /// </para>
-    /// </remarks>
-    public static IDisposable BeginTurn()
-    {
-        if (Target() is not null)
-        {
-            return new TurnScope(null);
-        }
-
-        Activity? activity = TurnSource.StartActivity("OpenAgent.ConversationTurn", ActivityKind.Internal);
-        // 同时成为 Activity.Current：审计内容与工具 span 由此获得确定的归属，
-        // 工具 span 不再各自成为无父级的独立 trace。
-        Activity.Current = activity;
-        return new TurnScope(activity);
-    }
-
-    private sealed class TurnScope(Activity? activity) : IDisposable
-    {
-        public void Dispose()
-        {
-            if (activity is null)
-            {
-                return;
-            }
-
-            if (Activity.Current == activity)
-            {
-                Activity.Current = activity.Parent;
-            }
-            activity.Stop();
-        }
-    }
+    /// <summary>仅在宿主没有具名 span 时启动本轮 span，调用方只负责结束自己创建的 Activity。</summary>
+    internal static Activity? BeginTurn() => Target() is null
+        ? TurnSource.StartActivity("OpenAgent.ConversationTurn", ActivityKind.Internal)
+        : null;
 
     /// <summary>写入目标：当前 Activity（宿主已建的 span，或 <see cref="BeginTurn"/> 自建的回合 span）。</summary>
     private static Activity? Target()

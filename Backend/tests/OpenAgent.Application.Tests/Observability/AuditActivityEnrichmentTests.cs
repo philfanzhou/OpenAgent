@@ -60,12 +60,15 @@ public class AuditActivityEnrichmentTests
         // 审计链路，引擎日志反复出现
         // "OTLP trace export is configured but the conversation turn audit identity could not be attached to a span."。
         // 审计内容必须不依赖"碰巧有当前 Activity"：没有时就自建回合 span 承载。
-        List<Activity> stopped = [];
+        ConcurrentQueue<Activity> stopped = new();
         using ActivityListener listener = new()
         {
             ShouldListenTo = source => source.Name == "OpenAgent.Engine",
             Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
-            ActivityStopped = stopped.Add,
+            ActivityStopped = span =>
+            {
+                if (Equals(span.GetTagItem(AuditAttributeNames.TraceId), "trace-no-current")) stopped.Enqueue(span);
+            },
         };
         ActivitySource.AddActivityListener(listener);
         Activity? previous = Activity.Current;

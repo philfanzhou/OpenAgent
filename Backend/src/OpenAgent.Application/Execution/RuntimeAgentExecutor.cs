@@ -119,9 +119,25 @@ public sealed class RuntimeAgentExecutor
         {
             throw new AgentException(AgentErrorCode.MissingRequiredField, "Query is required.");
         }
-        // 审计 span 必须先于任何审计写入开启：身份、提问、回答、附件都落在它上面。
-        // using 保证迭代器被提前放弃、取消或抛出时 span 也会被结束并导出。
-        using IDisposable auditTurn = AuditActivityEnrichment.BeginTurn();
+        using Activity? auditTurn = AuditActivityEnrichment.BeginTurn();
+        await foreach (var item in ExecuteTurnAsync(request, user, measurement, cancellationToken).ConfigureAwait(false))
+        {
+            try
+            {
+                yield return item;
+            }
+            finally
+            {
+                // 再次 MoveNext / Dispose 时会恢复消费者的执行上下文。继续轮次前重新挂上自建 span。
+                if (auditTurn is not null) Activity.Current = auditTurn;
+            }
+        }
+    }
+
+    private async IAsyncEnumerable<AgentStreamEvent> ExecuteTurnAsync(
+        AgentRequest request, IAgentUserContext user, EngineMeter.EngineExecutionMeasurement measurement,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
         string agentId = await _conversations.ResolveAsync(request, user, cancellationToken).ConfigureAwait(false) ?? "default";
         TurnContext turn = new()
         {

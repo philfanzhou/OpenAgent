@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using OpenAgent.Capabilities.Tests.TestDoubles;
 using OpenAgent.Contracts.Capabilities;
 using Microsoft.Extensions.AI;
@@ -87,6 +88,47 @@ public class AgentExecutorUsageTests
         Assert.Equal("OpenCode", assistant.Metadata?.Extensions?["runtimeProvider"]);
         Assert.Equal("saved-runtime", assistant.Metadata?.Extensions?["runtimeProfileId"]);
         Assert.Equal("1.2.3", assistant.Metadata?.Extensions?["runtimeAgentVersion"]);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_NoParentActivity_ExportsReplyAcrossIteratorSuspensions()
+    {
+        const string conversation = "fallback-audit-executor";
+        var exported = new System.Collections.Concurrent.ConcurrentQueue<Activity>();
+        using ActivityListener listener = new()
+        {
+            ShouldListenTo = source => source.Name == "OpenAgent.Engine",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            ActivityStopped = span =>
+            {
+                if (Equals(span.GetTagItem(AuditAttributeNames.ConversationId), conversation))
+                    exported.Enqueue(span);
+            }
+        };
+        ActivitySource.AddActivityListener(listener);
+        var driver = new ScriptedRuntimeDriver([
+            Content("first"),
+            new AgentStreamEvent { Type = AgentStreamEventType.ToolCall, ToolCallId = "a", ToolName = "search" },
+            new AgentStreamEvent { Type = AgentStreamEventType.ToolResult, ToolCallId = "a", Content = "found" },
+            Content(" second")
+        ]);
+        await using TestRuntime runtime = CreateRuntime(driver);
+        Activity? previous = Activity.Current;
+        Activity.Current = null;
+        try
+        {
+            await runtime.Executor.ExecuteAsync(CreateRequest(conversation), User, CancellationToken.None);
+            Assert.Null(Activity.Current);
+        }
+        finally
+        {
+            Activity.Current = previous;
+        }
+
+        Activity turn = Assert.Single(exported, span => span.OperationName == "OpenAgent.ConversationTurn");
+        Assert.Equal("hello", turn.GetTagItem("langfuse.observation.input"));
+        Assert.Equal("first second", turn.GetTagItem("langfuse.observation.output"));
+        Assert.Equal(turn.SpanId, Assert.Single(exported, span => span.DisplayName == "search").ParentSpanId);
     }
 
     [Fact]
