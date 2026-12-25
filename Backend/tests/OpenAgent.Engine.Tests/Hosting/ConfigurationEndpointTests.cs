@@ -109,6 +109,22 @@ public partial class ConfigurationEndpointTests
         await app.StopAsync();
     }
 
+    [Fact]
+    public async Task AgentRoutes_RejectUnknownInlineModelModality()
+    {
+        await using var host = await OwnershipHost.StartAsync();
+        var model = new OpenCodeModelConfig
+        {
+            ModelId = "vision", Endpoint = "https://model.test/v1", ContextTokens = 8192,
+            Modality = (ModelModality)99
+        };
+        Assert.False(OpenAgent.Engine.Redis.ModelConfigValidation.IsValid(model));
+        using var response = await host.Client.PutAsJsonAsync("/api/v1/admin/agents/support/config",
+            new { name = "Support", config = new { openCode = new { model } } });
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Null(await host.Agents.GetAsync("tenant-a", "support"));
+    }
+
     private sealed class RecordingProbeHandler : HttpMessageHandler
     {
         internal string? ApiKey { get; private set; }
