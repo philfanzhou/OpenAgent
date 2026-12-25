@@ -7,7 +7,8 @@ Router 使用 Redis Engine 注册索引发现动态实例，并以静态 `Router
 - Engine 维护 `engine:registry:index` Set，并以带 TTL 的 `engine:registry:{engineId}` String 保存注册值。
 - Router 通过 `SMEMBERS` 读取索引，再用一次 `MGET` 批量读取注册值，不执行 `KEYS`/`SCAN` 全库枚举。
 - 注册值按 EngineId 排序；候选实例按 intent 过滤，再按负载、EngineId 确定性排序。
-- 会话亲和使用 tenantId 与 conversationId 的组合键，候选集合变化时使用一致性哈希重新映射。
+- 会话亲和使用 tenantId 与 conversationId 的组合键。带 ID 的新聊天首次绑定动态 Engine Provider 时，若一致性哈希命中的实例负载达到 100，Router 在负载低于 100 的健康候选中重新哈希。全部满载时沿用原哈希，由 Engine 做最终准入。
+- 仅改选时在现有 Provider 亲和记录中保存 EngineId，沿用 24 小时过期时间。追问、续播和取消按当前发现快照解析该 ID。负载反转不会迁移会话。记录过期、实例离线或被隔离时回退到正常选路。已存在的会话（包括显式预创建的空会话）和固定 BaseUrl 不触发首次分流。
 - TTL 已过期、心跳超时、JSON 无效或索引悬空的实例会被排除；悬空索引成员会尽力清理。
 
 ## 故障与告警策略

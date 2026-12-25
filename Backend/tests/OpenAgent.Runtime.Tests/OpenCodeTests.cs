@@ -38,6 +38,7 @@ public sealed class OpenCodeTests
             int history = text.IndexOf(marker, StringComparison.Ordinal);
             Assert.True(history >= 0, "Expected the platform history resource.");
             string serializedHistory = text[(history + marker.Length)..].Split('\n')[0];
+            Assert.Contains("之前的决定", serializedHistory);
             using JsonDocument previous = JsonDocument.Parse(serializedHistory);
             Assert.Equal("之前的决定", previous.RootElement[0].GetProperty("content").GetString());
             Assert.Contains("继续", text);

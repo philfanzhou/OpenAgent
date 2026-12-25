@@ -40,7 +40,7 @@ Agent 与 LLM 配置以 PostgreSQL 为事实源，共用 `OpenAgentDbContext`，
 | `agent_role_policies` | `(TenantId, AgentId)` 引用 Agent 配置；含 Restricted 和修订号 | 保存单个 Agent 的访问模式。缺少记录时按租户公开 |
 | `agent_role_permissions` | `(TenantId, AgentId, RoleId)`；共同租户约束策略与角色 | 枚举受限 Agent 允许的角色 |
 
-迁移 `AddAgentRoleAccess` 建立角色和权限表，`AddRoleAccessAdministrator` 建立管理员表，`AddSsoUserInvitations` 建立预分配表并为 `sso_user_roles` 增加可空的 `Email` 列。用户登记、首次管理员写入和预分配生效使用同一个事务，按租户主键处理并发。预分配生效时先按读到的角色条件删除预分配行，再把角色写到尚无角色的用户记录，因此管理员直接设置的角色优先，管理员同时修改预分配时也不会写入过期的角色。应用迁移后，再升级 Engine 和 Router，最后更新 Chat 并配置受限 Agent。角色策略保存按修订号并发校验，变更访问模式与角色名单在同一事务落库。若要退回旧版本，先保留表及其数据，旧 Engine 会忽略这些角色规则和预分配；`AddSsoUserInvitations` 的 Down 会删除预分配表和邮箱列，执行前先导出需要保留的预分配。管理员操作与匹配规则见 [SSO 用户角色与 Agent 可见性](../../modules/security.md#sso-用户角色与-agent-可见性)。
+迁移 `AddAgentRoleAccess` 建立角色和权限表，`AddRoleAccessAdministrator` 建立管理员表，`AddSsoUserInvitations` 建立预分配表并为 `sso_user_roles` 增加可空的 `Email` 列。用户登记、首次管理员写入和预分配生效使用同一个事务，按租户主键处理并发。预分配生效时先按读到的角色条件删除预分配行，再把角色写到尚无角色的用户记录，因此管理员直接设置的角色优先，管理员同时修改预分配时也不会写入过期的角色。应用迁移后，再升级 Engine 和 Router，最后更新 Chat 并配置受限 Agent。角色策略保存按修订号并发校验，变更访问模式与角色名单在同一事务落库。若要退回旧版本，先保留表及其数据，旧 Engine 会忽略这些角色规则和预分配；`AddSsoUserInvitations` 的 Down 会删除预分配表和邮箱列，执行前先导出需要保留的预分配。管理员操作与匹配规则见 [SSO 用户角色与 Agent 可见性](../../modules/security.md#平台用户角色与-agent-可见性)。
 
 ## 种子数据
 

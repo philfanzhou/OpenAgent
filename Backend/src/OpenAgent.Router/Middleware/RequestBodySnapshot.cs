@@ -7,8 +7,6 @@ namespace OpenAgent.Router.Middleware;
 
 internal sealed record RequestBodySnapshot(
     bool IsOversized,
-    bool IsJson,
-    int Length,
     byte[] CanonicalBody,
     string Digest)
 {
@@ -18,8 +16,7 @@ internal sealed record RequestBodySnapshot(
         HttpContext context,
         int maxBodyBytes)
     {
-        if (context.Items.TryGetValue(ItemKey, out object? value)
-            && value is Task<RequestBodySnapshot> snapshotTask)
+        if (TryGet(context, out Task<RequestBodySnapshot> snapshotTask))
         {
             return snapshotTask;
         }
@@ -67,14 +64,12 @@ internal sealed record RequestBodySnapshot(
     {
         if (!IsJsonContentType(request))
         {
-            return Empty(isJson: false);
+            return new RequestBodySnapshot(false, [], string.Empty);
         }
 
         if (request.ContentLength > maxBodyBytes)
         {
-            return new RequestBodySnapshot(true, true, checked((int)Math.Min(
-                request.ContentLength.Value,
-                int.MaxValue)), [], string.Empty);
+            return new RequestBodySnapshot(true, [], string.Empty);
         }
 
         request.EnableBuffering();
@@ -109,7 +104,7 @@ internal sealed record RequestBodySnapshot(
 
         if (body.Length > maxBodyBytes)
         {
-            return new RequestBodySnapshot(true, true, checked((int)body.Length), [], string.Empty);
+            return new RequestBodySnapshot(true, [], string.Empty);
         }
 
         byte[] rawBody = body.ToArray();
@@ -125,20 +120,13 @@ internal sealed record RequestBodySnapshot(
             byte[] canonicalBody = canonical.ToArray();
             return new RequestBodySnapshot(
                 false,
-                true,
-                rawBody.Length,
                 canonicalBody,
                 Convert.ToHexString(SHA256.HashData(canonicalBody)).ToLowerInvariant());
         }
         catch (JsonException)
         {
-            return Empty(isJson: true) with { Length = rawBody.Length };
+            return new RequestBodySnapshot(false, [], string.Empty);
         }
-    }
-
-    private static RequestBodySnapshot Empty(bool isJson)
-    {
-        return new RequestBodySnapshot(false, isJson, 0, [], string.Empty);
     }
 
     private static void WriteCanonical(Utf8JsonWriter writer, JsonElement element)

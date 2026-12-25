@@ -14,6 +14,8 @@ internal sealed class FileAssetEntityConfiguration : IEntityTypeConfiguration<Fi
         entity.Property(item => item.FileId).HasMaxLength(64);
         entity.Property(item => item.TenantId).HasMaxLength(256);
         entity.Property(item => item.OwnerUserId).HasMaxLength(256);
+        entity.Property(item => item.PartitionId).HasMaxLength(64);
+        entity.HasIndex(item => new { item.TenantId, item.PartitionId, item.CreatedAt });
         entity.Property(item => item.FileName).HasMaxLength(FileAsset.MaxFileNameLength);
         entity.Property(item => item.RuntimeOutputPath).HasMaxLength(1024);
         entity.Property(item => item.MediaType).HasMaxLength(256);

@@ -18,6 +18,8 @@ Browser -> OpenAgent.Chat -> OpenAgent.Router -> Engine or third-party Agent Pro
 - 深浅主题和响应式布局。
 - 每条 assistant 响应展示模型与 input/output/total Token；右侧 Inspector 展示当前会话累计。
 
+执行时间线的工具与审批步骤在 SSE 的 `step` 及历史 `turns[].steps[]` 中可携带 `durationMilliseconds`。Engine 用单调时钟测量从首次观察到调用或审批请求，到收到对应结果之间的间隔。审批耗时包含人工等待时间，步骤可能重叠，不能相加作为轮次总时长。旧记录、计划快照、缺少配对事件或结果不明时不展示耗时。若首次收到的 ACP 工具事件已完成或失败，仍展示工具和结果，补发的调用信息不启动计时。
+
 右栏分开展示当前上下文快照、已上报的消耗和缺失轮次的正文估算。实报按轮次追溯键去重，缺失时使用消息 ID。旧记录中无法区分的上下文占用不计入实报。窗口上限取同轮快照，切换模型不会重算旧轮。
 
 当前登录工作区在内存中为每个会话和新对话保留独立草稿与附件，登出清空。历史详情使用 `metadata.llmProfileId` 和 `metadata.extensions.runtimeProfileId` 恢复选择，空字符串代表默认配置。旧消息只有模型 ID 时，匹配到唯一连接才恢复。
@@ -32,7 +34,7 @@ Browser -> OpenAgent.Chat -> OpenAgent.Router -> Engine or third-party Agent Pro
 - `GET /api/v1/agent/conversations/{conversationId}/stream` 重放当前轮已产生的事件并继续订阅；当前轮已结束时返回 `204`，客户端随后读取会话详情；
 - `POST /api/v1/agent/conversations/{conversationId}/cancel` 显式停止生成并等待持久化结束；
 - `GET /api/v1/agent/me`；
-- `GET /api/v1/agent/models` 返回可用连接的 ID、名称、模型 ID、上下文容量和宿主管理功能开关，无端点和密钥。聊天省略 `llmProfileId` 时，意图与执行 Agent 分别使用自己的内嵌配置。
+- 工作台通过 Router 请求 `GET /api/v1/agent/models`。Engine 仅返回当前租户中用户有调用权限的连接。响应的 `models` 数组包含 `id`、`name`、`modelId` 和 `contextTokens`。Agent 目录的 `hasEmbeddedModel` 仅表示已配置内嵌模型。实际发送时仍按目标 Agent 和模型再次校验调用权限。目录读取失败应提示重试，与请求成功且目录为空分开处理。聊天省略 `llmProfileId` 时，意图与执行 Agent 分别使用自己的内嵌配置。
 - [会话审批](approvals.md)列表、详情、批准和拒绝，均要求登录。
 - 通用 `/api/v1/admin/{**path}` 代理只在 Development 注册，角色管理继续使用独立路由。
 
@@ -57,11 +59,11 @@ Router 是浏览器流量的信任边界。转发前会清除客户端提交的 
 
 按 [Chat 本地开发指南](https://github.com/philfanzhou/OpenAgent.Chat/blob/main/README.md#本地开发) 启动同源服务，登录后从诊断页检查 Router 健康状态、身份、Agent 目录和会话。生产登录、Cookie、代理及单实例限制见 [Chat 运行时配置](https://github.com/philfanzhou/OpenAgent.Chat/blob/main/README.md#sso-和运行时配置)。
 
-Chat 根据 `GET /auth/session` 返回的模式展示登录页。Basic 显示账号密码表单，JwtBearer 跳转企业 IdP。Router 和 Engine 验证请求凭据。
+Chat 根据 `GET /auth/session` 返回的模式展示登录页。Basic 显示账号密码表单，JwtBearer 在主 Compose 下先尝试静默登录，需要用户交互时回到 Chat 登录页，点击企业登录后再跳转。Router 和 Engine 验证请求凭据。
 
 按本机 Router 地址调整 `.env.local` 的 `OPENAGENT_CHAT_ROUTER_URL`，将 `OPENAGENT_CHAT_AUTH_MODE` 设为后端的 `Authentication__Mode`。只有 JwtBearer 需要配置 `OPENAGENT_CHAT_OIDC_ISSUER` 和 `OPENAGENT_CHAT_OIDC_CLIENT_ID`。
 
-回滚时将之前验收的镜像重新标记为本地 `openagent-chat:latest`，再运行 `scripts/deploy.sh app` 重建有变化的容器。
+回滚时将之前验收的镜像重新标记为本地 `ghcr.io/philfanzhou/openagent.chat:latest`，再运行 `scripts/deploy.sh app` 重建有变化的容器。
 
 后端会话恢复回归命令如下。前端在 Chat 仓库运行 `pnpm check`。
 

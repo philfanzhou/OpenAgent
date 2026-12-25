@@ -85,6 +85,8 @@ public sealed class FileDeliveryExecutionTests
         int appends = 0;
         store.Setup(value => value.GetRecordAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(() => record);
+        store.Setup(value => value.GetHeaderAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => ConversationHeader.FromRecord(record));
         store.Setup(value => value.CreateAsync(It.IsAny<ConversationRecord>(), It.IsAny<CancellationToken>()))
             .Returns((ConversationRecord created, CancellationToken _) => { record = created; return Task.FromResult(true); });
         store.Setup(value => value.AppendMessagesAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int>(), It.IsAny<IReadOnlyList<ConversationMessage>>(), It.IsAny<CancellationToken>()))

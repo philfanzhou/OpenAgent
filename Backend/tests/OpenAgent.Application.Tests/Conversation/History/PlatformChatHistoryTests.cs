@@ -569,7 +569,7 @@ public sealed class PlatformChatHistoryTests
         await history.LoadAsync(CancellationToken.None);
 
         history.StageTitle("  Credential refresh tokens  ");
-        await history.PersistAsync([new(ChatRole.Assistant, "ok")], CancellationToken.None);
+        history.StageCompletion([new(ChatRole.Assistant, "ok")]);
         await history.CompleteAsync(null, "model-a", CancellationToken.None);
 
         ConversationRecord? record = await store.GetRecordAsync("tenant-a", "conversation-title");
@@ -588,6 +588,8 @@ public sealed class PlatformChatHistoryTests
         Mock<IConversationStore> store = new();
         store.Setup(item => item.GetRecordAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .Returns<string, string, CancellationToken>(inner.GetRecordAsync);
+        store.Setup(item => item.GetHeaderAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Returns<string, string, CancellationToken>(inner.GetHeaderAsync);
         store.Setup(item => item.CreateAsync(It.IsAny<ConversationRecord>(), It.IsAny<CancellationToken>()))
             .Returns<ConversationRecord, CancellationToken>(inner.CreateAsync);
         store.Setup(item => item.AppendMessagesAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int>(),
@@ -603,7 +605,7 @@ public sealed class PlatformChatHistoryTests
         await history.LoadAsync(CancellationToken.None);
 
         history.StageTitle("Credential refresh tokens");
-        await history.PersistAsync([new(ChatRole.Assistant, "ok")], CancellationToken.None);
+        history.StageCompletion([new(ChatRole.Assistant, "ok")]);
         await history.CompleteAsync(null, "model-a", CancellationToken.None);
 
         ConversationRecord? record = await inner.GetRecordAsync("tenant-a", "conversation-title");
@@ -621,7 +623,7 @@ public sealed class PlatformChatHistoryTests
         await history.LoadAsync(CancellationToken.None);
 
         history.StageTitle("Production 500 errors");
-        await history.PersistFailureAsync(new InvalidOperationException("Runtime failed."), CancellationToken.None);
+        await history.PersistFailureAsync(new InvalidOperationException("Runtime failed."));
 
         ConversationRecord? record = await store.GetRecordAsync("tenant-a", "conversation-title");
         Assert.NotNull(record);

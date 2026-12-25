@@ -55,18 +55,18 @@ git push origin v0.1.0-rc.1
 
 ## 部署指定版本
 
-构建脚本默认拉取 `ghcr.io/philfanzhou/openagent.chat:latest`。Chat 与后端分别发布，RC 联调时请选用对应的 Chat 版本。正式部署使用三个本地标签 `openagent-engine:latest`、`openagent-router:latest`、`openagent-chat:latest`，不会自动拉取或构建。
+Chat 与后端分别发布。在线更新见[更新正式版](deployment.md#更新正式版)。离线部署和 RC 联调时，先将所选镜像在本地标记为主 Compose 使用的完整 GHCR 名称和 `latest` 标签。部署包不锁定 Chat 版本，回滚前请保留各镜像摘要。
 
 在已经部署的主机上，以下示例仅切换 Chat，假定当前目录是部署包根目录。按实际版本替换示例标签。
 
 ```bash
 sha256sum -c openagent-chat.tar.gz.sha256
 docker load -i openagent-chat.tar.gz
-docker tag openagent-chat:1.2.3-rc.1 openagent-chat:latest
+docker tag openagent-chat:1.2.3-rc.1 ghcr.io/philfanzhou/openagent.chat:latest
 scripts/deploy.sh app
 ```
 
-旧归档只包含提交号标签，使用 `docker load` 输出的完整镜像名作为 `docker tag` 的来源。若同时更换 Router 或 Engine，也要先为它们设置对应的本地标签。部署脚本执行 `up --no-build --pull never`，镜像变化时重建容器。单独执行 `restart` 无法应用新镜像。导入后不要运行 `scripts/build-images.sh`，否则它会重新构建后端并将本地 Chat 标签指向远端最新正式版。回滚时重新标记旧镜像后再次部署。
+旧归档只包含提交号标签，使用 `docker load` 输出的完整镜像名作为 `docker tag` 的来源。若同时更换 Router 或 Engine，也要先为它们设置对应的本地标签。部署脚本执行 `up --no-build --pull never`，镜像变化时重建容器。单独执行 `restart` 无法应用新镜像。导入后不要运行 `scripts/build-images.sh`，否则它会重新构建后端并覆盖本地后端标签。回滚时重新标记旧镜像后再次部署。
 
 ## 与 OpenAgent.Audit 配套发版
 

@@ -15,6 +15,7 @@ using Microsoft.Extensions.Options;
 using Moq;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Engine.Config;
+using OpenAgent.Engine.Host.Endpoints.Admin;
 using OpenAgent.Engine.Host.Extensions;
 using OpenAgent.Engine.Host.Middleware;
 using Xunit;
@@ -42,16 +43,13 @@ public partial class ConfigurationEndpointTests
             new FakeRedisConnectionProvider(), Options.Create(new AgentConfigSourceOptions()),
             new ConfigurationSecretResolver(new ConfigurationBuilder().Build()),
             NullLogger<ConfigurationService>.Instance);
-        using var provider = new RecordingModelHandler();
-        using var providerClient = new HttpClient(provider);
-        var clients = new Mock<IHttpClientFactory>();
-        clients.Setup(value => value.CreateClient(It.IsAny<string>())).Returns(providerClient);
-
+        using var provider = new RecordingProbeHandler();
         WebApplicationBuilder builder = WebApplication.CreateBuilder();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Logging.ClearProviders();
         builder.Services.AddSingleton(configuration);
-        builder.Services.AddSingleton(clients.Object);
+        builder.Services.AddSingleton<IAgentSecretResolver>(Mock.Of<IAgentSecretResolver>());
+        builder.Services.AddConfigurationProbeClient().ConfigurePrimaryHttpMessageHandler(() => provider);
         builder.Services.AddAuthentication("Test").AddScheme<AuthenticationSchemeOptions, TenantAuthenticationHandler>("Test", _ => { });
         builder.Services.AddAuthorization();
         await using WebApplication app = builder.Build();
@@ -86,6 +84,15 @@ public partial class ConfigurationEndpointTests
             "/api/v1/admin/llm/test-connection", profile);
         tested.EnsureSuccessStatusCode();
         Assert.Equal("server-secret", provider.ApiKey);
+        Assert.Equal("https://model.test/v1/models", provider.Url);
+        Assert.Equal("application/json", provider.Accept);
+        using HttpResponseMessage ragTest = await client.PostAsJsonAsync(
+            "/api/v1/admin/rag/test-connection",
+            new RagInstanceConfig { ApiEndpoint = "https://rag.test/health", ApiKey = "rag-secret" });
+        ragTest.EnsureSuccessStatusCode();
+        Assert.Equal("rag-secret", provider.ApiKey);
+        Assert.Equal("https://rag.test/health", provider.Url);
+        Assert.Equal("application/json", provider.Accept);
         string listed = await client.GetStringAsync("/api/v1/admin/llm");
         Assert.DoesNotContain("server-secret", listed, StringComparison.Ordinal);
 
@@ -102,13 +109,17 @@ public partial class ConfigurationEndpointTests
         await app.StopAsync();
     }
 
-    private sealed class RecordingModelHandler : HttpMessageHandler
+    private sealed class RecordingProbeHandler : HttpMessageHandler
     {
         internal string? ApiKey { get; private set; }
+        internal string? Url { get; private set; }
+        internal string? Accept { get; private set; }
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             ApiKey = request.Headers.Authorization?.Parameter;
+            Url = request.RequestUri?.AbsoluteUri;
+            Accept = request.Headers.Accept.ToString();
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));
         }
     }

@@ -328,11 +328,11 @@ public partial class ConfigurationEndpointTests
             string tenantId, SsoIdentity? identity, string[] agentIds, CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<string>>(agentIds.Where(denied.Contains).ToArray());
 
-        public Task<bool> RegisterSsoUserAsync(string tenantId, SsoIdentity identity, string username, string? email = null,
+        public Task<AccessRole?> RegisterUserAsync(string tenantId, SsoIdentity identity, string username, string? email = null, string? displayName = null,
             CancellationToken cancellationToken = default) => throw new NotSupportedException();
 
-        public Task<bool> IsAdministratorAsync(string tenantId, SsoIdentity identity,
-            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<AccessRole?> GetAssignedRoleAsync(string tenantId, SsoIdentity identity,
+            CancellationToken cancellationToken = default) => Task.FromResult<AccessRole?>(null);
 
         public Task<UserRolePage> ListUsersAsync(string tenantId, string? search, Guid? roleId, bool unassigned, int skip,
             int take, CancellationToken cancellationToken = default) => throw new NotSupportedException();

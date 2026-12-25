@@ -25,7 +25,7 @@ internal static class StreamingForwardingError
         string traceId,
         CancellationToken cancellationToken)
     {
-        if (!IsStreamingAction(action))
+        if (ChatAction.StreamingName(action) == null)
         {
             return CreateProblemFallback(error, traceId, context);
         }
@@ -49,12 +49,6 @@ internal static class StreamingForwardingError
         }
 
         return Results.Empty;
-    }
-
-    private static bool IsStreamingAction(string? action)
-    {
-        return string.Equals(action, "sse", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(action, "stream", StringComparison.OrdinalIgnoreCase);
     }
 
     private static IResult CreateProblemFallback(ForwarderError error, string traceId, HttpContext context)

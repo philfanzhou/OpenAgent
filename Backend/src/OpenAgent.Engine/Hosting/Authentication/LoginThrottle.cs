@@ -79,7 +79,8 @@ public sealed class MemoryLoginThrottle : ILoginThrottle
 
     public void RecordFailure(string username)
     {
-        if (string.IsNullOrWhiteSpace(username))
+        // Only the built-in accounts can authenticate. Never allocate counters for arbitrary input.
+        if (string.IsNullOrWhiteSpace(username) || !BasicCredentials.IsKnownAccount(username))
         {
             return;
         }

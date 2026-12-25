@@ -23,9 +23,6 @@ namespace OpenAgent.Engine.Host.Extensions;
 /// </summary>
 internal static class ConfigurationEndpointExtensions
 {
-    private const string AgentConfigReadScope = "agent.config.read";
-    private const string AgentConfigWriteScope = "agent.config.write";
-    private const string CapabilityTestScope = "capability.test";
     private const string AdminRagTag = "Admin RAG";
 
     public static IEndpointConventionBuilder MapConfigurationEndpoints(
@@ -73,8 +70,6 @@ internal static class ConfigurationEndpointExtensions
         HttpContext context,
         CancellationToken cancellationToken)
     {
-        if (!HasScope(context, AgentConfigReadScope))
-            return Forbidden(context, AgentConfigReadScope);
         string tenantId = RequireTenant(context);
         AccessScope scope = await AgentAccess.ScopeAsync(context, ownership, roles, cancellationToken).ConfigureAwait(false);
         List<AgentRagInstance> instances = [];
@@ -102,14 +97,12 @@ internal static class ConfigurationEndpointExtensions
         HttpContext context,
         CancellationToken cancellationToken)
     {
-        if (!HasScope(context, AgentConfigReadScope))
-            return Forbidden(context, AgentConfigReadScope);
         string tenantId = RequireTenant(context);
-        if (!await CanUseAgentAsync(ownership, roles, context, tenantId, agentId, cancellationToken).ConfigureAwait(false))
+        var scope = await AgentAccess.ScopeAsync(context, ownership, roles, cancellationToken).ConfigureAwait(false);
+        if (!scope.Accessible.Contains(agentId))
             return AgentNotFound(context, agentId);
         var config = await configuration.GetConfigAsync(agentId, tenantId, cancellationToken).ConfigureAwait(false);
         if (config == null) return AgentNotFound(context, agentId);
-        var scope = await AgentAccess.ScopeAsync(context, ownership, roles, cancellationToken).ConfigureAwait(false);
         var rag = config.Rag;
         rag.Instances = rag.Instances.Select(ConfigurationRedactor.RedactRag).ToList();
         foreach (var item in rag.Instances)
@@ -127,10 +120,9 @@ internal static class ConfigurationEndpointExtensions
         HttpContext context,
         CancellationToken cancellationToken)
     {
-        if (!HasScope(context, AgentConfigWriteScope))
-            return Forbidden(context, AgentConfigWriteScope);
         string tenantId = RequireTenant(context);
-        if (!await CanUseAgentAsync(ownership, roles, context, tenantId, agentId, cancellationToken).ConfigureAwait(false))
+        var scope = await AgentAccess.ScopeAsync(context, ownership, roles, cancellationToken).ConfigureAwait(false);
+        if (!scope.Accessible.Contains(agentId))
             return AgentNotFound(context, agentId);
         AgentConfigEntity? existing = await configuration
             .GetAgentAsync(agentId, tenantId, cancellationToken).ConfigureAwait(false);
@@ -139,9 +131,8 @@ internal static class ConfigurationEndpointExtensions
         instance.Id = id;
         RagInstanceConfig? current = existing.Config.Rag.Instances.FirstOrDefault(item =>
             string.Equals(item.Id, id, StringComparison.OrdinalIgnoreCase));
-        var scope = await AgentAccess.ScopeAsync(context, ownership, roles, cancellationToken).ConfigureAwait(false);
         if (current?.AgentIds?.Any(owner => !scope.Accessible.Contains(owner)) == true)
-            return Forbidden(context, AgentConfigWriteScope);
+            return AgentAccess.Forbidden(context);
         instance.AgentIds ??= current?.AgentIds ?? (current == null ? [] : [agentId]);
         if (instance.AgentIds.Any(owner => !scope.Accessible.Contains(owner)))
             return TypedResults.Problem(AgentProblemDetails.Invalid("请选择可管理的 Agent。", context));
@@ -176,19 +167,17 @@ internal static class ConfigurationEndpointExtensions
         HttpContext context,
         CancellationToken cancellationToken)
     {
-        if (!HasScope(context, AgentConfigWriteScope))
-            return Forbidden(context, AgentConfigWriteScope);
         string tenantId = RequireTenant(context);
-        if (!await CanUseAgentAsync(ownership, roles, context, tenantId, agentId, cancellationToken).ConfigureAwait(false))
+        var scope = await AgentAccess.ScopeAsync(context, ownership, roles, cancellationToken).ConfigureAwait(false);
+        if (!scope.Accessible.Contains(agentId))
             return AgentNotFound(context, agentId);
         AgentConfigEntity? existing = await configuration
             .GetAgentAsync(agentId, tenantId, cancellationToken).ConfigureAwait(false);
         if (existing == null)
             return AgentNotFound(context, agentId);
-        var scope = await AgentAccess.ScopeAsync(context, ownership, roles, cancellationToken).ConfigureAwait(false);
         if (existing.Config.Rag.Instances.Any(item => string.Equals(item.Id, id, StringComparison.OrdinalIgnoreCase)
             && item.AgentIds?.Any(owner => !scope.Accessible.Contains(owner)) == true))
-            return Forbidden(context, AgentConfigWriteScope);
+            return AgentAccess.Forbidden(context);
         int removed = existing.Config.Rag.Instances.RemoveAll(item =>
             string.Equals(item.Id, id, StringComparison.OrdinalIgnoreCase));
         if (removed == 0)
@@ -212,8 +201,6 @@ internal static class ConfigurationEndpointExtensions
         HttpContext context,
         CancellationToken cancellationToken)
     {
-        if (!HasScope(context, CapabilityTestScope))
-            return Forbidden(context, CapabilityTestScope);
         if (string.IsNullOrWhiteSpace(instance.ApiEndpoint))
             return TypedResults.Ok(new RagConnectionTestResult
             {
@@ -232,7 +219,7 @@ internal static class ConfigurationEndpointExtensions
             using HttpRequestMessage httpRequest = new(HttpMethod.Get, instance.ApiEndpoint);
             if (!string.IsNullOrWhiteSpace(instance.ApiKey))
                 httpRequest.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", instance.ApiKey);
-            using HttpResponseMessage response = await httpClientFactory.CreateClient("AgentLogin")
+            using HttpResponseMessage response = await httpClientFactory.CreateClient(ConfigurationProbeClient.Name)
                 .SendAsync(httpRequest, cancellationToken).ConfigureAwait(false);
             stopwatch.Stop();
             return TypedResults.Ok(new RagConnectionTestResult
@@ -259,28 +246,8 @@ internal static class ConfigurationEndpointExtensions
         }
     }
 
-    // RAG 仍内嵌在 Agent 配置里：无权限的 Agent 与不存在同样返回 404。
-    private static async Task<bool> CanUseAgentAsync(
-        ResourceOwnership ownership,
-        IRoleAccessStore roles,
-        HttpContext context,
-        string tenantId,
-        string agentId,
-        CancellationToken cancellationToken)
-    {
-        AccessScope scope = await AgentAccess.ScopeAsync(context, ownership, roles, cancellationToken).ConfigureAwait(false);
-        return scope.Accessible.Contains(agentId);
-    }
-
     private static ProblemHttpResult AgentNotFound(HttpContext context, string agentId) =>
         TypedResults.Problem(AgentProblemDetails.NotFound($"Agent '{agentId}' was not found.", context));
-
-    private static ProblemHttpResult Forbidden(HttpContext context, string requiredScope) =>
-        TypedResults.Problem(AgentProblemDetails.PermissionDenied(
-            $"Access denied due to insufficient permissions. Missing required scope: {requiredScope}.", context));
-
-    private static bool HasScope(HttpContext context, string requiredScope) =>
-        context.User.Identity?.IsAuthenticated == true;
 
     private static string RequireTenant(HttpContext context) =>
         AgentEndpointRequestMapper.RequireTenant(context);

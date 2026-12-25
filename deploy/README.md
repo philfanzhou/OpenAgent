@@ -7,6 +7,7 @@
 | [openagent/.env.example](openagent/.env.example) | Engine、Router 与 Chat 的共享配置 |
 | [openagent/engine/.env.example](openagent/engine/.env.example) | Engine 专用配置 |
 | [openagent/router/.env.example](openagent/router/.env.example) | Router 专用配置 |
+| [openagent/chat/.env.example](openagent/chat/.env.example) | Chat 公开地址 |
 | [openagent/docker-compose.yml](openagent/docker-compose.yml) | dev 业务栈：Engine、Router、Chat |
 | [nginx/](nginx/) | 优先部署的独立 Nginx 与网络定义；`certs/` 证书同时供 Keycloak 使用 |
 | [infrastructure/docker-compose.yml](infrastructure/docker-compose.yml) | PostgreSQL、Redis 及可选的 MinIO 和 Keycloak |

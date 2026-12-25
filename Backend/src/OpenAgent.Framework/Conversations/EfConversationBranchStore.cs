@@ -33,7 +33,7 @@ internal sealed class EfConversationBranchStore(
         string targetId = Convert.ToHexStringLower(SHA256.HashData(key));
         var origin = new BranchSource(conversationId, request.MessageId, request.Operation);
         var existing = await durable.GetRecordAsync(tenantId, targetId, cancellationToken).ConfigureAwait(false);
-        if (existing != null) return Replay(existing, origin);
+        if (existing != null) return Replay(existing, origin, source);
 
         var turns = journal?.Read(tenantId, current.UserId, conversationId) ?? [];
         if (source.Status != ConversationStatus.Completed || turns.Any(t => t.State is "queued" or "running" or "waiting_approval" or "interrupted"
@@ -120,12 +120,21 @@ internal sealed class EfConversationBranchStore(
         catch (DbUpdateException)
         {
             var winner = await durable.GetRecordAsync(tenantId, targetId, cancellationToken).ConfigureAwait(false);
-            return winner == null ? new(Error: "write_failed") : Replay(winner, origin);
+            return winner == null ? new(Error: "write_failed") : Replay(winner, origin, source);
         }
     }
 
-    private static BranchResult Replay(ConversationRecord existing, BranchSource source) =>
-        existing.BranchSource == source ? new(existing.ConversationId, source) : new(Error: "request_conflict");
+    private static BranchResult Replay(ConversationRecord existing, BranchSource origin, ConversationRecord source)
+    {
+        if (existing.BranchSource != origin) return new(Error: "request_conflict");
+        if (origin.Operation == "branch") return new(existing.ConversationId, origin, []);
+
+        // Edit and regenerate omit the original question from the copy. Recover its attachments on retry.
+        int anchor = source.Messages.FindIndex(message => message.MessageId == origin.MessageId);
+        int question = anchor < 0 ? -1 : source.Messages.FindLastIndex(anchor, message => message.Role == "user");
+        return question < 0 ? new(Error: "invalid_anchor")
+            : new(existing.ConversationId, origin, Files(source.Messages[question]));
+    }
 
     private static bool IsTextMessage(ConversationMessage m) =>
         m.Role is "user" or "assistant" && string.IsNullOrEmpty(m.ToolCallId) && string.IsNullOrEmpty(m.ToolName);
