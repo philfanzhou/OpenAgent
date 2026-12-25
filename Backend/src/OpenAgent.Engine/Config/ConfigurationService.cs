@@ -123,8 +123,12 @@ public sealed class ConfigurationService : IAgentConfigProvider, ILlmConfigProvi
         entity.AgentId = agentId;
         entity.TenantId = tenantId;
         entity.Config.TenantId = tenantId;
+        // 只补齐无租户的旧内联项，保存 Agent 时不能把已隔离的异租户记录改为本租户可用。
         foreach (McpServerConfig server in entity.Config.Mcp.Servers)
-            server.TenantId = tenantId;
+        {
+            if (string.IsNullOrEmpty(server.TenantId))
+                server.TenantId = tenantId;
+        }
         foreach (RagInstanceConfig rag in entity.Config.Rag.Instances)
             rag.AllowedTenantIds = [tenantId];
         foreach (SkillInstanceConfig skill in entity.Config.Skills.Instances)

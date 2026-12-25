@@ -27,9 +27,7 @@ internal sealed class ResourceOwnership(
         var config = response.Config.Mcp;
         var catalog = await mcp.ListAsync(response.TenantId, cancellationToken).ConfigureAwait(false);
         var registered = catalog.Select(server => server.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        config.Servers.RemoveAll(server => registered.Contains(server.Name)
-            || !string.IsNullOrEmpty(server.TenantId) && server.TenantId != response.TenantId
-            || !AgentOwnership.IsAvailable(server, response.AgentId, legacyBound: true));
+        config.Servers.RemoveAll(server => registered.Contains(server.Name));
         if (config.EnabledServerIds.Count == 0) return;
         var legacy = await ReadLegacyBindingsAsync(response.TenantId, cancellationToken).ConfigureAwait(false);
         foreach (var server in catalog)

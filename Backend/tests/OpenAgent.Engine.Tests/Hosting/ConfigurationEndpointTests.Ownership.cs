@@ -82,6 +82,27 @@ public partial class ConfigurationEndpointTests
     }
 
     [Fact]
+    public async Task AgentConfig_SaveDoesNotExposeOrAdoptForeignInlineMcp()
+    {
+        await using OwnershipHost host = await OwnershipHost.StartAsync();
+        host.Agents.Seed("tenant-a", "alpha", config => config.Mcp.Servers =
+        [
+            new() { Name = "foreign", Url = "https://foreign.test", TenantId = "tenant-b" },
+            new() { Name = "local", Url = "https://local.test" }
+        ]);
+        const string path = "/api/v1/admin/agents/alpha";
+        var agent = (await host.Client.GetFromJsonAsync<AgentConfigEntity>(path))!;
+        Assert.Equal("local", Assert.Single(agent.Config.Mcp.Servers).Name);
+        agent.Description = "updated";
+        using var response = await host.Client.PutAsJsonAsync(path + "/config", agent);
+        response.EnsureSuccessStatusCode();
+        Assert.DoesNotContain("foreign", await response.Content.ReadAsStringAsync());
+        var stored = (await host.Agents.GetAsync("tenant-a", "alpha"))!.Config.Mcp.Servers;
+        Assert.Equal("tenant-b", Assert.Single(stored, server => server.Name == "foreign").TenantId);
+        Assert.Equal("tenant-a", Assert.Single(stored, server => server.Name == "local").TenantId);
+    }
+
+    [Fact]
     public async Task AgentConfig_DoesNotLeakOrOverwriteIndependentMcpBindings()
     {
         await using OwnershipHost host = await OwnershipHost.StartAsync();

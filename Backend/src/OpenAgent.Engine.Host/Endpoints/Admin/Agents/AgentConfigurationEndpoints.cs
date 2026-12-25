@@ -97,7 +97,8 @@ internal static class AgentConfigurationEndpoints
         entity.Config.Mcp = new McpConfig
         {
             EnabledServerIds = legacy.EnabledServerIds,
-            Servers = legacy.Servers.Where(server => !removable.Contains(Key(server))).ToList()
+            Servers = legacy.Servers.Where(server => !removable.Contains(Key(server))
+                || !ConfigurationRedactor.VisibleInlineMcp(server, tenantId, agentId)).ToList()
         };
         entity.TenantId = tenantId;
         entity.Config.TenantId = tenantId;

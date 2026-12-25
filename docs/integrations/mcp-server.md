@@ -41,6 +41,7 @@ harness（OpenCode）原生连接外部 MCP server
 
 - 归属写入最多指定一个当前可访问的 Agent，多选或指定不可访问的 Agent 返回 400。已绑定的 MCP 不能被其他 Agent 直接认领，尝试直接替换时返回 409。解除绑定会使租户内所有 Agent 均可使用，请先确认凭据和工具可共享。保存、删除或切换工具时如发现配置已被并发修改，刷新后重试。
 - 历史多归属（含由旧绑定汇总的冲突）不自动选定或解除。只有能管理全部相关 Agent 的用户可在全局目录里查看并修正为原有某一个 Agent 或通用。修正前所有 Agent 均不可见、不可运行，连接诊断与工具操作也不可用。
+- 升级不批量改写目录和 Agent 配置。原归属中有已删除的 Agent 时，管理目录也可能找不到该条目，升级前应核对失效引用。旧内联配置仍会保留，租户不匹配的条目保持隔离。删除目录项前请核查同名内联副本，没有旧绑定 ID 的 Agent 可能在后续轮次重新使用此副本。
 - 写入即归类：任一归属写入把 `isClassified` 置为 `true`，之后解除归属不会再回落到 Agent 的旧 `EnabledServerIds` 列表。
 - 可见性：缺少任一归属 Agent 的权限时，server 不出现在列表里，按 ID 读取、保存、改归属和删除都返回 404。有权限 Agent 集合的计算与生效环境见[权限评估](../modules/security.md#管理端按-agent-权限过滤)。
 - Skill 目录仍支持多选，允许调整自己有权限的绑定并保留其他绑定，相关端点包括 `GET /api/v1/admin/skills`、`PUT /skills/{skillId}/agents`、`DELETE /skills/{skillId}`。`POST /skills/packages` 可带表单字段 `agentId`，上传的 Skill 追加归属该 Agent；不带时新 Skill 为通用，重新上传沿用原有归属。`POST /skills/{agentId}/packages` 与 `DELETE /skills/{agentId}/{skillId}` 现在等价于“上传到目录并归属该 Agent”与“解除该 Agent 的归属”，不再写 Agent 配置里的内联实例。

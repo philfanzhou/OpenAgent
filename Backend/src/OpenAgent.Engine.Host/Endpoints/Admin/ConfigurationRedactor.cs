@@ -20,7 +20,7 @@ internal static class ConfigurationRedactor
             {
                 TenantId = entity.Config.TenantId, Instructions = entity.Config.Instructions,
                 Skills = entity.Config.Skills, ContextPolicy = entity.Config.ContextPolicy,
-                Mcp = RedactMcp(entity.Config.Mcp), OpenCode = RedactOpenCode(entity.Config.OpenCode),
+                Mcp = RedactMcp(entity), OpenCode = RedactOpenCode(entity.Config.OpenCode),
                 Rag = new() { Enabled = rag.Enabled, EnabledRagInstanceIds = rag.EnabledRagInstanceIds, Instances = instances }
             }
         };
@@ -47,10 +47,17 @@ internal static class ConfigurationRedactor
         };
     }
 
-    internal static McpConfig RedactMcp(McpConfig config) => new()
+    // 脱敏后不再带 TenantId，必须在生成响应副本前检查旧内联记录。
+    internal static bool VisibleInlineMcp(McpServerConfig server, string tenantId, string agentId) =>
+        (string.IsNullOrEmpty(server.TenantId) || server.TenantId == tenantId)
+        && AgentOwnership.IsAvailable(server, agentId, legacyBound: true);
+
+    private static McpConfig RedactMcp(AgentConfigEntity entity) => new()
     {
-        EnabledServerIds = [.. config.EnabledServerIds],
-        Servers = config.Servers.Select(RedactMcpServer).ToList()
+        EnabledServerIds = [.. entity.Config.Mcp.EnabledServerIds],
+        Servers = entity.Config.Mcp.Servers
+            .Where(server => VisibleInlineMcp(server, entity.TenantId, entity.AgentId))
+            .Select(RedactMcpServer).ToList()
     };
 
     internal static McpServerConfig RedactMcpServer(McpServerConfig server) => new()
