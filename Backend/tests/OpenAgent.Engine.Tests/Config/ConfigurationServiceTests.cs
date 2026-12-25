@@ -54,6 +54,20 @@ public class ConfigurationServiceTests
     }
 
     [Fact]
+    public async Task SaveAgentAsync_DoesNotGrantTenantAccessToRestrictedRag()
+    {
+        var service = CreateManager(new RecordingRepository());
+        var agent = new AgentConfigEntity();
+        agent.Config.Rag.Instances = [
+            new() { Id = "private", AllowedRoles = ["support"] },
+            new() { Id = "user", AllowedUserIds = ["someone"] },
+            new() { Id = "group", AllowedGroups = ["team"] }
+        ];
+        var saved = await service.SaveAgentAsync("support", "tenant-a", agent, null);
+        Assert.All(saved!.Config.Rag.Instances, item => Assert.Empty(item.AllowedTenantIds));
+    }
+
+    [Fact]
     public async Task GetAsync_DifferentTenant_ReturnsNull()
     {
         var repository = new RecordingRepository();

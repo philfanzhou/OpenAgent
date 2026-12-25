@@ -42,7 +42,11 @@ RuntimePreparation
 
 ## Skill
 
-设置页展示 Skill 原有的启用状态并支持按状态筛选。同名包重新上传时保留已有状态和访问规则。目录只保留当前包，`Sha256` 用于校验内容，旧安装接口返回的 `currentVersion` 属于 Agent 配置。
+Skill 目录支持草稿（0）、待审核（1）、已发布（2）。新建默认草稿，已有记录缺少状态时按已发布读取。发布状态标记进度，运行时仍按 `Enabled`、归属及访问规则决定是否可用。草稿也可能被调用。每次成功保存状态、内容、重传或修改绑定，目录项的 `currentVersion` 递增一次，首次保存为 `"1"`。目录只保留当前包。包内 Markdown 的元数据、内容校验值 `Sha256` 和 Agent 配置版本相互独立。
+
+- `PUT /api/v1/admin/skills/{skillId}/status` 接受 `{"status":1,"currentVersion":"3"}`。仅更新状态，不改包或权限。缺少字段或状态非法返回 400。版本过期返回 409。
+- `GET /skills/{skillId}/source` 同时返回源码、发布状态、可见绑定和当前版本。`PUT /skills/{skillId}/source` 可一次提交内容、状态、绑定和当前版本。`PUT /skills/{skillId}/agents` 也支持传当前版本。
+- 直接上传 ZIP 或 Markdown 不指定状态时，重传保留原状态和访问规则。只有能管理全部绑定的用户可以更改状态、编辑内容、覆盖或删除。旧安装接口响应最外层的 `currentVersion` 仍属于 Agent 配置，`skill.currentVersion` 属于 Skill。
 
 OpenAgent 提供符合官方 Agent Skills 规范的 `SKILL.md` 包。Web 端支持上传 ZIP 或手动填写单文件 Markdown；两者都必须包含 `SKILL.md`。ZIP 在 OSS 中按目录文件对象保存，并由索引对象记录路径和哈希；执行时只 materialize 到请求级临时目录，不再重复解压 ZIP。
 
@@ -117,6 +121,8 @@ MCP server 与 Skill 目录条目都带 `AgentIds` 和 `IsClassified`（`McpServ
 `RagInstanceConfig.AgentIds` 随实例保存在原配置的 JSON 中。空数组表示通用，非空列表可指定多个 Agent。历史实例缺少该字段时只对原 Agent 可用。在资源明细中清空绑定并保存会显式写入空数组。保存 Agent 配置保留原有资源，不覆盖实例明细。
 
 每轮开始时，`ConfigurationService` 按目标 Agent 从同租户实例构建可用列表。实例停用和用户 ACL 继续生效。新建实例请使用租户内唯一的 ID，历史同 ID 的实例优先使用目标 Agent 本地记录。
+
+RAG 只有原有的启用开关，版本沿用存储实例的 Agent 配置。`GET /api/v1/admin/rag/instances` 返回可编辑实例的 `sourceVersion`。工作台在 Agent 内调整绑定时，用 `PUT /api/v1/admin/rag/{id}/agents?agentId=来源Agent` 提交 `agentIds` 和 `sourceVersion`。只能修改可管理来源和全部现有绑定的实例。该请求不回写凭据和访问规则，成功后返回新的来源版本，过期返回 409。旧实例从隐式归属转为显式绑定时会保留原有停用效果。
 
 ### 检索适配器
 

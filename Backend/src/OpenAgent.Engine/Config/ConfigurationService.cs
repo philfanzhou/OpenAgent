@@ -129,20 +129,30 @@ public sealed class ConfigurationService : IAgentConfigProvider, ILlmConfigProvi
             if (string.IsNullOrEmpty(server.TenantId))
                 server.TenantId = tenantId;
         }
+        // 用户、组、角色和租户按“或”匹配。仅为未设访问规则的实例补默认租户。
         foreach (RagInstanceConfig rag in entity.Config.Rag.Instances)
-            rag.AllowedTenantIds = [tenantId];
+            if (rag.AllowedTenantIds.Count == 0 && rag.AllowedUserIds.Count == 0
+                && rag.AllowedGroups.Count == 0 && rag.AllowedRoles.Count == 0)
+                rag.AllowedTenantIds = [tenantId];
         foreach (SkillInstanceConfig skill in entity.Config.Skills.Instances)
         {
             skill.TenantId = tenantId;
             skill.AllowedTenantIds = [tenantId];
         }
 
+        return await SaveStoredAgentAsync(entity, expectedVersion, cancellationToken).ConfigureAwait(false);
+    }
+
+    // 绑定变更直接使用仓储中的密文快照，不重新解析密钥或改写其他资源的访问规则。
+    internal async Task<AgentConfigEntity?> SaveStoredAgentAsync(
+        AgentConfigEntity entity, string? expectedVersion, CancellationToken cancellationToken)
+    {
         AgentConfigEntity? saved = await _agents.UpsertAsync(
-            tenantId, agentId, entity,
+            entity.TenantId, entity.AgentId, entity,
             string.IsNullOrWhiteSpace(expectedVersion) ? entity.CurrentVersion : expectedVersion,
             cancellationToken).ConfigureAwait(false);
         if (saved != null)
-            await WriteCacheAsync(BuildCacheKey("agent", tenantId, agentId), saved).ConfigureAwait(false);
+            await WriteCacheAsync(BuildCacheKey("agent", entity.TenantId, entity.AgentId), saved).ConfigureAwait(false);
         return saved;
     }
 
