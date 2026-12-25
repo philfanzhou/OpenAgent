@@ -27,8 +27,10 @@ namespace OpenAgent.Engine.Tests.Hosting;
 
 public partial class ConfigurationEndpointTests
 {
-    [Fact]
-    public async Task BuiltInRuntimes_RejectMutation_AndDiagnosticsOmitInternalData()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BuiltInRuntimes_RejectMutation_AndDiagnosticsOmitInternalData(bool enablePi)
     {
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
@@ -36,6 +38,12 @@ public partial class ConfigurationEndpointTests
         var repository = new Mock<IRuntimeProfileRepository>(MockBehavior.Strict);
         repository.Setup(item => item.ListAsync("t", It.IsAny<CancellationToken>())).ReturnsAsync([]);
         builder.Services.AddSingleton(repository.Object);
+        if (enablePi)
+        {
+            var configured = new Mock<OpenAgent.Contracts.Runtime.IConfiguredRuntimeProfiles>();
+            configured.Setup(item => item.ListForTenant("t")).Returns([RuntimeProfile.Pi()]);
+            builder.Services.AddSingleton(configured.Object);
+        }
         builder.Services.AddAuthentication("Test").AddScheme<AuthenticationSchemeOptions, TenantAuthenticationHandler>("Test", _ => { });
         builder.Services.AddAuthorization();
         builder.Services.AddHealthChecks().AddCheck("database", () =>
@@ -59,8 +67,8 @@ public partial class ConfigurationEndpointTests
         Assert.Empty(entry.Data);
         const string root = "/api/v1/admin/runtimes";
         var profiles = await client.GetFromJsonAsync<RuntimeProfile[]>(root);
-        Assert.Equal(["OpenCode", "Pi"], profiles!.Select(item => item.Name));
-        foreach (var profile in profiles!)
+        Assert.Equal(enablePi ? new[] { "OpenCode", "Pi" } : ["OpenCode"], profiles!.Select(item => item.Name));
+        foreach (var profile in new[] { RuntimeProfile.OpenCode(), RuntimeProfile.Pi() })
         {
             string url = $"{root}/{profile.Id}";
             Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync(url, profile)).StatusCode);

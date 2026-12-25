@@ -33,6 +33,47 @@ class KeycloakRealmTests(unittest.TestCase):
 
 @unittest.skipUnless(REAL_DOCKER, 'requires Docker Compose CLI')
 class DeploymentLayoutTests(DeploymentFixture):
+    def test_curl_probes_exit_before_docker_kills_the_exec(self):
+        # A timed-out exec can leave a .pid file in /run/containerd on affected hosts.
+        def services(path):
+            return json.loads(subprocess.check_output([
+                REAL_DOCKER, 'compose', '--env-file', os.devnull, '--profile', '*',
+                '-f', str(path), 'config', '--format', 'json'],
+                env={**clean_environment(), 'OPENAGENT_POSTGRES_PASSWORD': 'test',
+                     'OPENAGENT_REDIS_PASSWORD': 'test', 'OPENAGENT_S3_ACCESS_KEY': 'test',
+                     'OPENAGENT_S3_SECRET_KEY': 'test'}))['services']
+
+        infra = services(self.tmp / 'infrastructure/docker-compose.yml')
+        load = services(_helpers['ROOT'] / 'tools/loadtest/compose/loadtest.compose.yml')
+        app = self.config('openagent')['services']
+        preview = services(self.tmp / 'openagent/preview.compose.yml')
+        minio = infra['minio']['healthcheck']
+        self.assertEqual(minio, load['minio']['healthcheck'])
+        self.assertEqual(infra['minio-init']['depends_on']['minio']['condition'], 'service_healthy')
+        mode, script = minio['test']
+        self.assertEqual(mode, 'CMD-SHELL')
+        self.assertEqual(script.count('curl -q '), 2)
+        self.assertNotIn('mc ready', script)
+        self.assertEqual(load['engine2']['healthcheck'], app['engine']['healthcheck'])
+        for service in ('engine', 'router'):
+            probe = app[service]['healthcheck']
+            self.assertEqual(probe, preview[service]['healthcheck'])
+            self.assertEqual(probe, load[service]['healthcheck'])
+            cmd = probe['test']
+            self.assertEqual(cmd[:3], ['CMD', 'curl', '-q'])
+            self.assertLess(float(cmd[cmd.index('--max-time') + 1]), float(probe['timeout'][:-1]))
+
+        # Complete the TCP handshake but never reply to TLS or HTTP. Even a local
+        # curlrc that requests retries must not extend the probe past its budget.
+        (self.tmp / '.curlrc').write_text('retry = 5\nretry-delay = 3\n')
+        with socket.create_server(('127.0.0.1', 0)) as listener:
+            script = script.replace('$$', '$').replace(':9000/', f':{listener.getsockname()[1]}/')
+            result = subprocess.run(['sh', '-c', script], capture_output=True, text=True,
+                                    env={**clean_environment(), 'CURL_HOME': str(self.tmp)},
+                                    timeout=float(minio['timeout'][:-1]) - 1)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('https=000 http=000', result.stdout)
+
     def test_names_and_images_ignore_old_environment_overrides(self):
         overrides = {name: 'ignored-override' for name in (
             'OPENAGENT_COMPOSE_PROJECT', 'OPENAGENT_NGINX_PROJECT', 'OPENAGENT_NGINX_NETWORK',
@@ -43,37 +84,19 @@ class DeploymentLayoutTests(DeploymentFixture):
         self.assertEqual(app['networks']['openagent']['name'], 'openagent')
         self.assertEqual(nginx['networks']['openagent']['name'], 'openagent')
         self.assertEqual(app['networks']['infrastructure']['name'], 'openagent-infrastructure')
-        for name in ('engine', 'router', 'chat'):
-            self.assertEqual(app['services'][name]['image'], 'openagent-' + name + ':latest')
-            self.assertEqual(app['services'][name]['pull_policy'], 'never')
-            self.assertNotIn('build', app['services'][name])
-        runtime = nginx['services']['nginx']['image']
-        self.assertRegex(runtime, r'^nginx:1\.31\.10-alpine3\.24@sha256:[0-9a-f]{64}$')
-        static = (self.tmp / 'nginx/Dockerfile.static-chat').read_text().splitlines()
-        self.assertEqual([line for line in static if line.startswith('FROM ')], ['FROM ' + runtime])
-
-    def test_chat_overlay_uses_dedicated_settings_and_keeps_server_port(self):
-        app = self.tmp / 'openagent'
-        (app / 'chat/.env').write_text('OPENAGENT_CHAT_PUBLIC_ORIGIN=https://chat.example\n'
-                                      'OPENAGENT_CHAT_OIDC_CLIENT_SECRET=dedicated-secret\n')
-        services = json.loads(subprocess.check_output([
-            REAL_DOCKER, 'compose', '--env-file', str(app / '.env'), '-f', str(app / 'docker-compose.yml'),
-            '-f', str(app / 'chat-server.compose.yml'), 'config', '--format', 'json'],
-            env={**clean_environment(), 'OPENAGENT_CHAT_SERVER_IMAGE': 'custom-chat:test'}, text=True))['services']
-        self.assertEqual(services['chat']['image'], 'custom-chat:test')
-        chat = services['chat']['environment']
-        self.assertEqual(chat['OPENAGENT_CHAT_PUBLIC_ORIGIN'], 'https://chat.example')
-        self.assertEqual(chat['OPENAGENT_CHAT_OIDC_CLIENT_SECRET'], 'dedicated-secret')
         for name in ('engine', 'router'):
-            self.assertNotIn('dedicated-secret', services[name]['environment'].values())
-        self.assertEqual(self.config('nginx')['services']['nginx']['environment']['OPENAGENT_CHAT_UPSTREAM_PORT'], '8080')
+            self.assertEqual(app['services'][name]['image'], 'ghcr.io/philfanzhou/openagent-' + name + ':latest')
+        self.assertEqual(app['services']['chat']['image'], 'ghcr.io/philfanzhou/openagent.chat:latest')
+        for service in app['services'].values():
+            self.assertNotIn('build', service)
+        self.assertEqual(nginx['services']['nginx']['image'], 'nginx:latest')
 
     def test_shared_configuration_and_secret_scoping(self):
         services = self.config('openagent')['services']
         engine, router = [services[name]['environment'] for name in ('engine', 'router')]
         self.assertEqual(set(services), {'engine', 'router', 'chat'})
         for key in ('ASPNETCORE_ENVIRONMENT', 'ConnectionStrings__Redis', 'Authentication__Authority',
-                    'Authentication__Audience'):
+                    'Authentication__Audience', 'Authentication__ClientId'):
             self.assertEqual(engine[key], router[key])
         self.assertIn('Password=test-postgres-$literal#value', engine['ConnectionStrings__OpenAgentDatabase'])
         self.assertEqual(engine['Authentication__Mode'], 'JwtBearer')
@@ -83,27 +106,80 @@ class DeploymentLayoutTests(DeploymentFixture):
         self.assertNotIn('Cors__AllowedOrigins__0', engine)
         self.assertNotIn('ConnectionStrings__OpenAgentDatabase', router)
         self.assertNotIn('FileAssets__ObjectStorage__SecretKey', router)
-        chat = services['chat']['environment']
-        self.assertEqual(chat['OPENAGENT_CHAT_OIDC_ISSUER'], router['Authentication__Authority'])
-        self.assertEqual(chat['OPENAGENT_CHAT_ROUTER_URL'], 'http://router:5001')
-        self.assertNotIn('ConnectionStrings__Redis', chat)
-        self.assertFalse(router.get('OPENAGENT_CHAT_OIDC_CLIENT_ID'))
-        self.assertFalse(engine.get('OPENAGENT_CHAT_OIDC_CLIENT_ID'))
+        self.assertEqual(services['chat']['environment'], {
+            'OPENAGENT_ALLOW_INSECURE_TLS': 'false',
+            'OPENAGENT_CHAT_PUBLIC_ORIGIN': 'https://localhost:8081',
+            'OPENAGENT_CHAT_ROUTER_URL': 'http://router:5001',
+            'OPENAGENT_CHAT_AUTH_MODE': 'JwtBearer',
+            'OPENAGENT_CHAT_OIDC_AUTO_LOGIN': 'true',
+            'OPENAGENT_CHAT_OIDC_ISSUER': router['Authentication__Authority'],
+            'OPENAGENT_CHAT_OIDC_CLIENT_ID': router['Authentication__ClientId'],
+        })
         self.assertFalse(any('SECRET' in key or 'PASSWORD' in key for key in self.config('nginx')['services']['nginx']['environment']))
 
     def test_runtime_overrides_remain_supported(self):
         with (self.tmp / 'openagent/.env').open('a') as stream:
-            stream.write('\nOpenTelemetry__OtlpEndpoint=http://collector:4317\nCors__AllowedOrigins__0=https://review.example\nAuthentication__Authority=https://sso.example/realms/openagent\nAuthentication__MetadataAddress=https://internal.example/discovery\n')
+            stream.write('\nOPENAGENT_ALLOW_INSECURE_TLS=true\nOpenTelemetry__OtlpEndpoint=http://collector:4317\nCors__AllowedOrigins__0=https://review.example\nAuthentication__Authority=https://sso.example/realms/openagent\nAuthentication__MetadataAddress=https://internal.example/discovery\nAuthentication__ClientId=custom\nCors__AllowedOrigins__1=https://second.example\n')
         with (self.tmp / 'openagent/engine/.env').open('a') as stream:
             stream.write('\nOpenTelemetry__ServiceName=custom-engine\n')
+        with (self.tmp / 'openagent/chat/.env').open('a') as stream:
+            stream.write('\nOPENAGENT_CHAT_OIDC_AUTO_LOGIN=false\n')
         app = self.config('openagent')
+        chat = app['services']['chat']['environment']
+        self.assertEqual(chat['OPENAGENT_CHAT_OIDC_ISSUER'], 'https://sso.example/realms/openagent')
+        self.assertEqual(chat['OPENAGENT_CHAT_OIDC_CLIENT_ID'], 'custom')
+        for service in app['services'].values():
+            self.assertEqual(service['environment']['OPENAGENT_ALLOW_INSECURE_TLS'], 'true')
+        self.assertNotIn('Cors__AllowedOrigins__1', chat)
+        # An obsolete toggle in an existing Chat env file must not disable the deployment default.
+        self.assertEqual(chat['OPENAGENT_CHAT_OIDC_AUTO_LOGIN'], 'true')
         for name in ('engine', 'router'):
             env = app['services'][name]['environment']
+            self.assertEqual(env['Authentication__ClientId'], chat['OPENAGENT_CHAT_OIDC_CLIENT_ID'])
             self.assertEqual(env['Authentication__MetadataAddress'], 'https://internal.example/discovery')
             self.assertEqual(env['Cors__AllowedOrigins__0'], 'https://review.example')
+            self.assertEqual(env['Cors__AllowedOrigins__1'], 'https://second.example')
             self.assertEqual(env['Authentication__Authority'], 'https://sso.example/realms/openagent')
             self.assertEqual(env['OpenTelemetry__OtlpEndpoint'], 'http://collector:4317')
         self.assertNotIn('OpenTelemetry__ServiceName', app['services']['router']['environment'])
+
+    def test_chat_reads_selected_shared_settings_without_a_private_file(self):
+        (self.tmp / 'openagent/chat/.env').unlink()
+        settings = {
+            'OPENAGENT_CHAT_PUBLIC_ORIGIN': 'https://chat.example:8443',
+            'OPENAGENT_CHAT_OIDC_SCOPES': 'openid profile',
+            'OPENAGENT_CHAT_OIDC_AUTO_LOGIN': 'false',
+            'OPENAGENT_CHAT_OIDC_LOGOUT_HINT': 'true',
+            'OPENAGENT_CHAT_OIDC_REQUIRE_RESPONSE_ISSUER': 'true',
+            'OPENAGENT_CHAT_LOGIN_FLOW_CAPACITY': '800',
+            'OPENAGENT_CHAT_CONTEXT_PROVIDER': 'https://context.example',
+            'OPENAGENT_CHAT_OIDC_CLIENT_SECRET': 'test-chat-$literal#value',
+        }
+        with self.env_file.open('a') as stream:
+            stream.write('\n' + ''.join(f"{key}='{value}'\n" for key, value in settings.items()))
+            stream.write('Authentication__BasicAdminPassword=backend-only\nOPENAGENT_CHAT_UNKNOWN=ignored\n')
+        services = self.config('openagent')['services']
+        chat = services['chat']['environment']
+        self.assertEqual({key: chat[key] for key in settings}, settings)
+        for key in ('Authentication__BasicAdminPassword', 'ConnectionStrings__Redis', 'OPENAGENT_CHAT_UNKNOWN'):
+            self.assertNotIn(key, chat)
+        for name in ('engine', 'router'):
+            self.assertFalse(services[name]['environment'].get('OPENAGENT_CHAT_OIDC_CLIENT_SECRET'))
+
+    def test_chat_private_overrides_and_legacy_origin_are_preserved(self):
+        private = self.tmp / 'openagent/chat/.env'
+        private.write_text('OPENAGENT_CHAT_PUBLIC_ORIGIN=https://private.example\n'
+                           'OPENAGENT_CHAT_OIDC_CLIENT_SECRET=private-secret\n')
+        for legacy in (False, True):
+            if legacy:
+                self.env_file.write_text('\n'.join(line for line in self.env_file.read_text().splitlines()
+                                                    if not line.startswith('OPENAGENT_CHAT_PUBLIC_ORIGIN=')))
+            services = self.config('openagent')['services']
+            chat = services['chat']['environment']
+            self.assertEqual(chat['OPENAGENT_CHAT_PUBLIC_ORIGIN'], 'https://private.example')
+            self.assertEqual(chat['OPENAGENT_CHAT_OIDC_CLIENT_SECRET'], 'private-secret')
+            for name in ('engine', 'router'):
+                self.assertFalse(services[name]['environment'].get('OPENAGENT_CHAT_OIDC_CLIENT_SECRET'))
 
     def test_network_owner_and_data_volume_are_stable(self):
         app, nginx = self.config('openagent'), self.config('nginx')
@@ -135,16 +211,23 @@ class DeploymentLayoutTests(DeploymentFixture):
         self.assertNotIn('OPENAGENT_S3_SERVICE_URL', app['services']['engine']['environment'])
 
     def test_audit_and_intent_credentials_remain_scoped(self):
+        audit = {
+            'OTEL_EXPORTER_OTLP_ENDPOINT': 'https://collector.example',
+            'OTEL_EXPORTER_OTLP_HEADERS': 'Authorization=Bearer-collector-token',
+            'OTEL_EXPORTER_OTLP_PROTOCOL': 'http/protobuf',
+            'OTEL_EXPORTER_OTLP_TRACES_ENDPOINT': 'https://audit.example',
+            'OTEL_EXPORTER_OTLP_TRACES_HEADERS': 'Authorization=Bearer-test-token',
+            'OpenTelemetry__OtlpEndpoint': 'http://collector:4317',
+        }
         with (self.tmp / 'openagent/.env').open('a') as stream:
-            stream.write('\nOTEL_EXPORTER_OTLP_TRACES_ENDPOINT=https://audit.example\n'
-                         'OTEL_EXPORTER_OTLP_TRACES_HEADERS=Authorization=Bearer-test-token\n'
-                         'OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf\n')
+            stream.write('\n' + ''.join(f'{key}={value}\n' for key, value in audit.items()))
         with (self.tmp / 'openagent/router/.env').open('a') as stream:
             stream.write('\nOPENAGENT_INTERN_DECISION_API_KEY=intent-test-token\n')
         app = self.config('openagent')['services']
-        for name in ('engine', 'router'):
-            self.assertEqual(app[name]['environment']['OTEL_EXPORTER_OTLP_TRACES_ENDPOINT'], 'https://audit.example')
-            self.assertEqual(app[name]['environment']['OTEL_EXPORTER_OTLP_PROTOCOL'], 'http/protobuf')
+        for key, value in audit.items():
+            for name in ('engine', 'router'):
+                self.assertEqual(app[name]['environment'][key], value)
+            self.assertNotIn(key, app['chat']['environment'])
         self.assertNotIn('OPENAGENT_INTERN_DECISION_API_KEY', app['engine']['environment'])
         self.assertEqual(app['router']['environment']['OPENAGENT_INTERN_DECISION_API_KEY'], 'intent-test-token')
 
@@ -157,40 +240,31 @@ class DeploymentLayoutTests(DeploymentFixture):
         self.assertEqual(chat['OPENAGENT_CHAT_AUTH_MODE'], services['router']['environment']['Authentication__Mode'])
         self.assertNotIn('Authentication__BasicPassword', chat)
 
-    def test_chat_router_url_is_runtime_configuration(self):
-        with self.env_file.open('a') as stream:
-            stream.write('\nOPENAGENT_CHAT_ROUTER_URL=https://gateway.example.test/agent\n')
-        services = self.config('openagent')['services']
-        self.assertEqual(services['chat']['environment']['OPENAGENT_CHAT_ROUTER_URL'], 'https://gateway.example.test/agent')
-        self.assertFalse(services['router']['environment'].get('OPENAGENT_CHAT_ROUTER_URL'))
-
-    def test_preview_defaults_to_latest_chat_without_pulling(self):
-        app = self.tmp / 'openagent'
-        images = subprocess.check_output([
-            REAL_DOCKER, 'compose', '--env-file', str(app / '.env.example'),
-            '-f', str(app / 'preview.compose.yml'), 'config', '--images'],
-            env={**clean_environment(), 'OPENAGENT_REDIS_PASSWORD': 'test'}, text=True)
-        self.assertIn('ghcr.io/philfanzhou/openagent.chat:latest', images.splitlines())
-
     def test_preview_uses_oidc_and_allocated_port(self):
         app = self.tmp / 'openagent'
         env = {**clean_environment(), 'OPENAGENT_REDIS_PASSWORD': 'test', 'PREVIEW_CHAT_PORT': '8129',
-               'OPENAGENT_CHAT_REF': 'chat:test', 'OPENAGENT_CHAT_OIDC_CLIENT_SECRET': 'test-only',
-               'OPENAGENT_CHAT_ROUTER_URL': 'https://gateway.example.test/api-base'}
+               'OPENAGENT_CHAT_OIDC_SCOPES': 'openid email',
+               'Authentication__ClientId': 'preview-client', 'OPENAGENT_ALLOW_INSECURE_TLS': 'true'}
         services = json.loads(subprocess.check_output([
             REAL_DOCKER, 'compose', '--env-file', str(app / '.env.example'),
             '-f', str(app / 'preview.compose.yml'), 'config', '--format', 'json'], env=env))['services']
-        self.assertEqual(services['chat']['image'], 'chat:test')
+        self.assertEqual(services['chat']['image'], self.config('openagent')['services']['chat']['image'])
         chat = services['chat']['environment']
         self.assertEqual(chat['OPENAGENT_CHAT_PUBLIC_ORIGIN'], 'http://localhost:8129')
-        self.assertEqual(chat['OPENAGENT_CHAT_ROUTER_URL'], env['OPENAGENT_CHAT_ROUTER_URL'])
-        self.assertEqual(chat['OPENAGENT_CHAT_OIDC_CLIENT_SECRET'], 'test-only')
+        self.assertEqual(chat['OPENAGENT_CHAT_ROUTER_URL'], 'http://router:5001')
+        self.assertEqual(chat['OPENAGENT_CHAT_OIDC_CLIENT_ID'], 'preview-client')
+        self.assertEqual(chat['OPENAGENT_CHAT_OIDC_SCOPES'], 'openid email')
+        self.assertNotIn('OPENAGENT_REDIS_PASSWORD', chat)
+        for service in services.values():
+            self.assertEqual(service['environment']['OPENAGENT_ALLOW_INSECURE_TLS'], 'true')
+        self.assertEqual(chat['OPENAGENT_CHAT_OIDC_AUTO_LOGIN'], 'true')
         for name in ('engine', 'router'):
             service = services[name]['environment']
             self.assertEqual(service['Authentication__Mode'], 'JwtBearer')
             self.assertEqual(service['Authentication__AllowDevelopmentAnonymous'], 'false')
             self.assertEqual(service['Authentication__Authority'], chat['OPENAGENT_CHAT_OIDC_ISSUER'])
-            self.assertNotIn('OPENAGENT_CHAT_OIDC_CLIENT_SECRET', service)
+            self.assertEqual(service['Authentication__ClientId'], chat['OPENAGENT_CHAT_OIDC_CLIENT_ID'])
+            self.assertFalse(any(key.startswith('OPENAGENT_CHAT_') for key in service))
 
 
 BACKEND = '''import http.server, os, threading, time
@@ -247,7 +321,8 @@ class NginxDeploymentTests(DeploymentFixture):
                     '--file', str(compose), 'up', '--detach', '--pull', 'never', '--wait')
         self.nginx = self.prefix + '-nginx-1'
         self.containers.append(self.nginx)
-        self.assertEqual(self.docker('exec', self.nginx, 'nginx', '-v'), 'nginx version: nginx/1.31.10')
+        self.assertEqual(self.docker('inspect', '-f', '{{.Config.Image}}', self.nginx), 'nginx:latest')
+        self.docker('exec', self.nginx, 'nginx', '-t')
         self.context = ssl._create_unverified_context()
 
     def cleanup_docker(self):

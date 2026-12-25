@@ -64,6 +64,18 @@ python3 tools/loadtest/scripts/lt.py compare before after
 - 每次运行一个结果目录（已被 gitignore）：逐请求的 `requests-*.csv`、资源与指标采样 `resources.ndjson` 和 `metrics.ndjson`、Engine 与 Router 日志，以及记录被测镜像和运行参数的 `manifest.json`。
 - Engine 与 Router 的环境变量和 [并行预览](local-preview.md#并行预览实例) 的 compose 对齐，但不导出 OTLP，避免把压测数据写进共享的观测后端。
 
+## 四账号回归
+
+在 macOS 或 Linux 上使用本地 OpenCode、回环模型和内存历史。默认连续跑 5 轮，每轮 4 个账号并发，前 4 轮检查各自的对话历史，第 5 轮切换新会话并检查旧消息是否混入。每轮等待空闲进程退出，回收后立即继续。
+
+```bash
+output="$(mktemp)"
+OPENAGENT_TEST_OPENCODE="$(command -v opencode)" OPENAGENT_RUN_CAPACITY=1 OPENAGENT_SOAK_OUTPUT="$output" \
+dotnet test Backend/tests/OpenAgent.Engine.Tests --filter FullyQualifiedName~Soak_RepeatedBursts
+```
+
+需要长稳测试时再设置 `OPENAGENT_SOAK_MINUTES`（1 至 1440 分钟）。按时长安排每轮启动时间，间隔最多两分钟。每轮结果追加到 `OPENAGENT_SOAK_OUTPUT` 指定的 NDJSON 文件。
+
 ## 局限
 
 模型桩的轮次很短，会放大平台固定开销在时延中的占比；真实模型的回答更长，每台主机的吞吐更接近「并发上限 ÷ 平均轮次时长」。数值属于运行压测栈的那台主机，与其他负载共享 CPU 和内存时偏保守。

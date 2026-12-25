@@ -90,14 +90,9 @@ internal sealed class PiRuntime(PiOptions options, RuntimeToolBridge bridge, ILo
                 Runtime = new(Provider, invocation.Profile.Runtime?.Id, invocation.Profile.Runtime?.Name, initialize.AgentInfo.Name, initialize.AgentInfo.Version)
             };
 
-            OpenCodeRuntime.MaterializeAttachments(workspace, invocation.Messages);
-            RuntimeFilePreparation? files = invocation.PrepareFilesAsync is null ? null
-                : await invocation.PrepareFilesAsync(new OpenCodeWorkspaceFiles(workspace), ct).ConfigureAwait(false);
+            RuntimeFilePreparation? files = await WorkspaceFiles.PrepareAsync(workspace, invocation, ct).ConfigureAwait(false);
             await using IAsyncDisposable? fileLease = files?.Lease;
-            string manifest = files is null ? string.Empty : OpenCodeRuntime.BuildFileManifest(files, invocation.Tools);
-            ContentBlock[] prompt = OpenCodeRuntime.BuildPrompt(invocation.Messages, 2 * 1024 * 1024 - manifest.Length);
-            if (manifest.Length > 0)
-                prompt = [.. prompt, new TextContent(manifest)];
+            ContentBlock[] prompt = AcpPrompt.Build(invocation.Messages, invocation.Tools, files, 2 * 1024 * 1024, options.AllowedNativeTools.Length > 0);
 
             await using AcpPromptTurn turn = await session.StartPromptAsync(prompt, ct).ConfigureAwait(false);
             await using IAsyncEnumerator<SessionNotification> updates = session.ReadUpdatesAsync(ct).GetAsyncEnumerator();

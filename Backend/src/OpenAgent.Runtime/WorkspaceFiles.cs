@@ -2,21 +2,50 @@ using System.Security.Cryptography;
 using OpenAgent.Contracts.Runtime;
 using OpenAgent.Contracts.Requests;
 using OpenAgent.Contracts.Security;
+using OpenAgent.Runtime.OpenCode;
 
-namespace OpenAgent.Runtime.OpenCode;
+namespace OpenAgent.Runtime;
 
 /// <summary>Filesystem side of a turn lease; platform services retain authorization and asset storage.</summary>
-internal sealed class OpenCodeWorkspaceFiles : IRuntimeWorkspaceFiles
+internal sealed class WorkspaceFiles : IRuntimeWorkspaceFiles
 {
     private readonly string _workspace;
 
-    internal OpenCodeWorkspaceFiles(string workspace)
+    internal WorkspaceFiles(string workspace)
     {
         _workspace = workspace;
         EnsureDirectory(workspace);
         EnsureDirectory(Path.Combine(workspace, "inputs"));
         EnsureDirectory(Path.Combine(workspace, "outputs"));
     }
+
+    /// <summary>Write the inline attachment window before binding the optional platform file lease.</summary>
+    internal static async Task<RuntimeFilePreparation?> PrepareAsync(string workspace, RuntimeInvocation invocation, CancellationToken ct)
+    {
+        int index = 0;
+        foreach (RuntimeMessage message in invocation.Messages)
+        {
+            foreach (RuntimeAttachment attachment in message.Attachments ?? [])
+            {
+                ct.ThrowIfCancellationRequested();
+                string uploads = Path.Combine(workspace, "uploads");
+                EnsureDirectory(uploads);
+                FileInfo target = new(Path.Combine(uploads, $"attachment-{++index}{ExtensionFor(attachment.MediaType)}"));
+                if (target.Exists || target.LinkTarget is not null) OpenCodeWorkspace.RejectLink(target);
+                await File.WriteAllBytesAsync(target.FullName, attachment.Data, ct).ConfigureAwait(false);
+            }
+        }
+        return invocation.PrepareFilesAsync is null ? null
+            : await invocation.PrepareFilesAsync(new WorkspaceFiles(workspace), ct).ConfigureAwait(false);
+    }
+
+    private static string ExtensionFor(string mediaType) => mediaType.Split(';', 2)[0].Trim().ToLowerInvariant() switch
+    {
+        "image/png" => ".png",
+        "image/jpeg" => ".jpg",
+        "image/webp" => ".webp",
+        _ => ".bin"
+    };
 
     public async Task<RuntimeWorkspaceFile> RestoreAsync(
         RuntimeFile file, string? outputPath, Func<Stream, CancellationToken, Task> copy, CancellationToken cancellationToken)

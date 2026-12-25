@@ -20,6 +20,7 @@ internal sealed class AccountMemory(IOptions<OpenCodeOptions> options) : IAccoun
     {
         string path = Location(tenant, user);
         if (!File.Exists(path)) return null;
+        OpenCodeWorkspace.RejectLink(new DirectoryInfo(options.Value.SessionStateRoot));
         OpenCodeWorkspace.RejectLink(new DirectoryInfo(Path.GetDirectoryName(path)!));
         OpenCodeWorkspace.RejectLink(new FileInfo(path));
         try { return await File.ReadAllTextAsync(path, ct).ConfigureAwait(false); }

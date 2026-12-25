@@ -12,6 +12,13 @@ public static class RequestIdentity
         ?? principal.Identity?.Name
         ?? string.Empty;
 
+    internal static string? LoginName(ClaimsIdentity? identity) =>
+        ProfileValue(identity?.FindFirst("preferred_username")?.Value)
+        ?? ProfileValue(identity?.FindFirst("username")?.Value);
+
+    private static string? ProfileValue(string? value) =>
+        value is { Length: <= 256 } && !string.IsNullOrWhiteSpace(value) && !value.Contains('\0') ? value : null;
+
     public static AgentUserContext Create(ClaimsPrincipal principal, string? tenantId,
         IReadOnlyList<string> audience, SsoIdentity? sso = null, SsoIdentity? basic = null,
         AccessRole? role = null)
@@ -22,8 +29,9 @@ public static class RequestIdentity
         return new AgentUserContext
         {
             UserId = Subject(principal),
-            Username = principal.FindFirst("preferred_username")?.Value
-                ?? principal.FindFirst("username")?.Value ?? principal.Identity?.Name,
+            Username = LoginName(principal.Identity as ClaimsIdentity)
+                ?? ProfileValue(principal.Identity?.Name)
+                ?? ProfileValue(principal.FindFirst(ClaimTypes.Name)?.Value),
             Email = principal.FindFirst("email")?.Value ?? principal.FindFirst(ClaimTypes.Email)?.Value,
             TenantId = tenantId,
             Roles = scoped ? AgentRoleClaims.Read(principal) : role == null ? [] : [role.Name],

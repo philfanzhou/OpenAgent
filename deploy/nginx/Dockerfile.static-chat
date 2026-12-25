@@ -1,4 +1,0 @@
-# For standalone gateways that serve an existing Chat bundle and mount their own site config.
-FROM nginx:1.31.10-alpine3.24@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae
-COPY html/ /usr/share/nginx/html/
-RUN cd /usr/share/nginx/html && test -d assets && grep -q '/assets/' index.html

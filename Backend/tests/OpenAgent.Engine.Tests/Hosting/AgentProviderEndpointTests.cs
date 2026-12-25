@@ -125,13 +125,14 @@ public class AgentProviderEndpointTests
         public Task<ConversationRecord?> GetRecordAsync(
             string tenantId,
             string conversationId,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default) => throw new InvalidOperationException("Provider lookup must not load history.");
+
+        public Task<ConversationHeader?> GetHeaderAsync(
+            string tenantId, string conversationId, CancellationToken cancellationToken = default)
         {
             TenantId = tenantId;
-            return Task.FromResult(
-                record?.TenantId == tenantId && record.ConversationId == conversationId
-                    ? record
-                    : null);
+            return Task.FromResult(record?.TenantId == tenantId && record.ConversationId == conversationId
+                ? ConversationHeader.FromRecord(record) : null);
         }
 
         public Task<bool> SoftDeleteAsync(

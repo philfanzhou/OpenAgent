@@ -25,7 +25,7 @@
 
 ## 三种入口
 
-1. 直接登录沿用 Authentication 主模式。设置 DirectTenant 后，平台校验 iss、aud、client_id，按配置补齐租户，并以 DirectScopes 进一步限制可执行操作。普通登录沿用平台角色授权。委托与服务调用也要通过平台 Agent 名单检查，无法使用仅向指定平台角色开放的 Agent。业务 Agent 在 Delegates 中列出后即排除普通客户端和服务。关闭委托时保留这些规则。
+1. 直接登录沿用 Authentication 主模式。设置 DirectTenant 后，平台校验 iss、aud、client_id，按配置补齐租户，并以 DirectScopes 进一步限制可执行操作。JWT 模式设置 DirectTenant 却缺少 `Authentication:ClientId` 时，服务启动时记录警告，拒绝直连 JWT 请求。普通登录沿用平台角色授权。委托与服务调用也要通过平台 Agent 名单检查，无法使用仅向指定平台角色开放的 Agent。业务 Agent 在 Delegates 中列出后即排除普通客户端和服务。关闭委托时保留这些规则。
 2. 后端代调使用独立受众。签发方的 JWT 必须包括唯一的 sub、aud、jti、iat、exp、tenant_id、act.sub、role 和 scope。若有 client_id，要求与 act.sub 相同。最多 300 秒，只下放 agent.execute 与 model.invoke。禁止 admin、嵌套委托和模型、运行时覆盖。注册唯一匹配的 Actor、Tenant、Agent 和 Role。配置 Agent 自带的模型，关闭未分区的向量库、工作区复用、长期记忆和外部工具。不得把配置文件中的业务 Agent 路由到其他 Provider。
 3. 服务密钥沿用第三方凭据表。开启 RestrictServices 后按稳定服务主体和租户限定 Agent，配合服务的数据库 scopes。聊天要求 agent.execute 和 model.invoke，文件按操作增加 file.read 或 file.write，会话按操作增加 conversation.read 或 conversation.write。密钥独立启停和轮换，轮换保持主体不变。数据库只存现有格式的凭据摘要。普通实例可以独立保留 Basic 和原有 API Key 行为。
 

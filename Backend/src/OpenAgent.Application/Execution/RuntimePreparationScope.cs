@@ -33,7 +33,6 @@ internal sealed class RuntimePreparationScope(
     private TokenUsage? _usage;
     private bool _completed;
 
-    internal string? LlmProfileId { set => history.LlmProfileId = value; }
     internal string? PreferenceVersion { private get; set; }
     internal string? HistoryCheckpoint => history.Checkpoint is { } value ? value + PreferenceVersion : null;
 

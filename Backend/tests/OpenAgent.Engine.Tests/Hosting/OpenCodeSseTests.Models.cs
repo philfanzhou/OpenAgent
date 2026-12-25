@@ -149,6 +149,7 @@ public sealed partial class OpenCodeSseTests
             .Last(message => message.Role == "assistant");
         // 未显式选择时元数据记录空 Profile（表示沿用 Agent 默认），而不是把默认连接写成用户选择。
         Assert.Equal(string.Empty, assistant.Metadata?.LlmProfileId);
+        Assert.Equal("default-model", assistant.Metadata?.Extensions?["effectiveLlmProfileId"]);
     }
 
     [ScenarioFact]

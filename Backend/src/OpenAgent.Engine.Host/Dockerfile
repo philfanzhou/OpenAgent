@@ -60,7 +60,18 @@ RUN dotnet build Backend/tests/OpenAgent.Engine.Tests --no-restore --nologo \
     && dotnet build Backend/tests/OpenAgent.Runtime.Tests --no-restore --nologo
 CMD ["sh", "scripts/test-runtime.sh"]
 
-# 保留本地 docker build --target runtime-tests 的门禁语义。CI 在容器内运行同一脚本，失败时仍可导出报告。
+# Independent stages share the compiled runner. Defer failure until CI has both reports.
+FROM runtime-test-runner AS runtime-suite
+RUN status=0; sh scripts/test-runtime.sh runtime || status=$?; echo "$status" > /tmp/sse-results/runtime.exit
+
+FROM runtime-test-runner AS sse-suite
+RUN status=0; sh scripts/test-runtime.sh sse || status=$?; echo "$status" > /tmp/sse-results/sse.exit
+
+FROM scratch AS runtime-test-results
+COPY --from=runtime-suite /tmp/sse-results/ /
+COPY --from=sse-suite /tmp/sse-results/ /
+
+# Local builds still fail directly when either suite fails.
 FROM runtime-test-runner AS runtime-tests
 RUN sh scripts/test-runtime.sh
 
