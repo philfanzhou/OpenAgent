@@ -79,6 +79,7 @@ public static class ServiceCollectionExtensions
                 options.ConnectTimeout = 5_000;
                 return ConnectionMultiplexer.Connect(options);
             });
+            services.AddSingleton<IChatTaskSignals, RedisChatTaskSignals>();
             services.AddSingleton<IConversationCache, RedisConversationCache>();
             services.AddScoped<IConversationStore>(serviceProvider => new WriteThroughConversationStore(
                 serviceProvider.GetRequiredService<EfCoreConversationStore>(),
