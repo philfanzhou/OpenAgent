@@ -22,8 +22,10 @@ namespace OpenAgent.Application.Tests.Runtime;
 
 public class AgentExecutorUsageTests
 {
-    [Fact]
-    public async Task ExecuteAsync_WithoutConversationId_ReturnsTheGeneratedConversationId()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("  ")]
+    public async Task ExecuteAsync_WithoutConversationId_ReturnsTheGeneratedConversationId(string? id)
     {
         // 同步调用方不传 conversationId 时，执行器会新建会话；若不回传，调用方就永远
         // 无法续聊、查历史或停止——只能像以前那样靠"调完对比列表"去猜 ID。
@@ -31,7 +33,7 @@ public class AgentExecutorUsageTests
         await using TestRuntime runtime = CreateRuntime(driver);
 
         AgentResponse response = await runtime.Executor.ExecuteAsync(
-            CreateRequest(null), User, CancellationToken.None);
+            CreateRequest(id), User, CancellationToken.None);
 
         Assert.False(string.IsNullOrWhiteSpace(response.ConversationId));
         ConversationRecord record = (await runtime.Store.GetRecordAsync("tenant-1", response.ConversationId!))!;
@@ -65,6 +67,7 @@ public class AgentExecutorUsageTests
         AgentRequest copy = original.WithConversationId("new-conversation");
 
         Assert.Equal("new-conversation", copy.ConversationId);
+        Assert.Equal(original.TurnId, copy.TurnId);
         Assert.Equal(original.Query, copy.Query);
         Assert.Equal(original.AgentId, copy.AgentId);
         Assert.Equal(original.LlmProfileId, copy.LlmProfileId);
@@ -181,6 +184,7 @@ public class AgentExecutorUsageTests
             await runtime.Store.GetRecordAsync("tenant-1", "non-stream-conversation"));
         ConversationMessage assistant = Assert.Single(record.Messages, message => message.Role == "assistant");
 
+        Assert.Equal("non-stream-conversation", response.ConversationId);
         AssertUsage(response.TokenUsage);
         AssertUsage(assistant.TokenUsage);
         Assert.Equal("configured-model", response.ModelId);

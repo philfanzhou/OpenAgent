@@ -62,11 +62,10 @@ public sealed class RuntimeAgentExecutor
         AgentStreamEvent? usage = null;
         // 未指定会话时在此生成并显式传入，使执行器内的 turn.ConversationId 与回传值必然一致；
         // 不依赖流式事件携带，也不改写驱动层的终态事件（SSE 契约由回归门禁守护）。
-        string conversationId = request.ConversationId ?? Guid.NewGuid().ToString("N");
-        AgentRequest executionRequest = request.ConversationId is null ? request.WithConversationId(conversationId) : request;
+        AgentRequest executionRequest = string.IsNullOrWhiteSpace(request.ConversationId)
+            ? request.WithConversationId(Guid.NewGuid().ToString("N")) : request;
         await foreach (AgentStreamEvent item in ExecuteEventsAsync(executionRequest, user, "sync", cancellationToken).ConfigureAwait(false))
         {
-            if (!string.IsNullOrEmpty(item.ConversationId)) conversationId = item.ConversationId;
             if (item.Type == AgentStreamEventType.Content)
             {
                 content.Append(item.Content);
@@ -82,7 +81,7 @@ public sealed class RuntimeAgentExecutor
             TokenUsage = usage?.Usage,
             ModelId = usage?.ModelId,
             TraceId = usage?.TraceId,
-            ConversationId = conversationId,
+            ConversationId = executionRequest.ConversationId,
             Success = true
         };
     }
@@ -317,7 +316,6 @@ public sealed class RuntimeAgentExecutor
                 Type = AgentStreamEventType.Usage,
                 ModelId = profile.Model.ModelId,
                 TraceId = turn.TraceId,
-                ConversationId = turn.ConversationId,
                 Usage = usage
             };
         }

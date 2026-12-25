@@ -56,6 +56,4 @@ public sealed record AgentStreamEvent
     public string? Title { get; init; }
     /// <summary>本轮实际使用的追溯键，随 Usage 事件带出并写入 SSE done 帧。</summary>
     public string? TraceId { get; init; }
-    /// <summary>本事件所属会话；随终态 Usage 事件发出，供同步聚合回传给调用方。</summary>
-    public string? ConversationId { get; init; }
 }
