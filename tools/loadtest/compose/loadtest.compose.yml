@@ -95,10 +95,10 @@ services:
       test:
         - CMD-SHELL
         - |
-          c=$$(curl -ks -m 1 --noproxy '*' -o /dev/null -w '%{http_code}' https://localhost:9000/minio/health/cluster)
-          [ "$$c" = 200 ] && exit 0
-          h=$$(curl -s -m 1 --noproxy '*' -o /dev/null -w '%{http_code}' http://localhost:9000/minio/health/cluster)
-          [ "$$h" = 200 ] && exit 0
+          c=$$(curl -q -ks --max-time 1 --noproxy '*' -o /dev/null -w '%{http_code}' https://127.0.0.1:9000/minio/health/cluster) &&
+            [ "$$c" = 200 ] && exit 0
+          h=$$(curl -q -s --max-time 1 --noproxy '*' -o /dev/null -w '%{http_code}' http://127.0.0.1:9000/minio/health/cluster) &&
+            [ "$$h" = 200 ] && exit 0
           echo "minio health: https=$$c http=$$h"
           exit 1
       interval: 10s
@@ -151,7 +151,7 @@ services:
       minio:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "curl --fail --silent http://localhost:5208/health >/dev/null"]
+      test: ["CMD", "curl", "-q", "-fs", "--max-time", "2", "--noproxy", "*", "-o", "/dev/null", "http://127.0.0.1:5208/health"]
       interval: 5s
       timeout: 3s
       retries: 30
@@ -177,7 +177,7 @@ services:
       minio:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "curl --fail --silent http://localhost:5208/health >/dev/null"]
+      test: ["CMD", "curl", "-q", "-fs", "--max-time", "2", "--noproxy", "*", "-o", "/dev/null", "http://127.0.0.1:5208/health"]
       interval: 5s
       timeout: 3s
       retries: 30
@@ -209,7 +209,7 @@ services:
       engine:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "curl --fail --silent http://localhost:5001/health >/dev/null"]
+      test: ["CMD", "curl", "-q", "-fs", "--max-time", "2", "--noproxy", "*", "-o", "/dev/null", "http://127.0.0.1:5001/health"]
       interval: 5s
       timeout: 3s
       retries: 30

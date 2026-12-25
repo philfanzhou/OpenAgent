@@ -33,6 +33,47 @@ class KeycloakRealmTests(unittest.TestCase):
 
 @unittest.skipUnless(REAL_DOCKER, 'requires Docker Compose CLI')
 class DeploymentLayoutTests(DeploymentFixture):
+    def test_curl_probes_exit_before_docker_kills_the_exec(self):
+        # A timed-out exec can leave a .pid file in /run/containerd on affected hosts.
+        def services(path):
+            return json.loads(subprocess.check_output([
+                REAL_DOCKER, 'compose', '--env-file', os.devnull, '--profile', '*',
+                '-f', str(path), 'config', '--format', 'json'],
+                env={**clean_environment(), 'OPENAGENT_POSTGRES_PASSWORD': 'test',
+                     'OPENAGENT_REDIS_PASSWORD': 'test', 'OPENAGENT_S3_ACCESS_KEY': 'test',
+                     'OPENAGENT_S3_SECRET_KEY': 'test'}))['services']
+
+        infra = services(self.tmp / 'infrastructure/docker-compose.yml')
+        load = services(_helpers['ROOT'] / 'tools/loadtest/compose/loadtest.compose.yml')
+        app = self.config('openagent')['services']
+        preview = services(self.tmp / 'openagent/preview.compose.yml')
+        minio = infra['minio']['healthcheck']
+        self.assertEqual(minio, load['minio']['healthcheck'])
+        self.assertEqual(infra['minio-init']['depends_on']['minio']['condition'], 'service_healthy')
+        mode, script = minio['test']
+        self.assertEqual(mode, 'CMD-SHELL')
+        self.assertEqual(script.count('curl -q '), 2)
+        self.assertNotIn('mc ready', script)
+        self.assertEqual(load['engine2']['healthcheck'], app['engine']['healthcheck'])
+        for service in ('engine', 'router'):
+            probe = app[service]['healthcheck']
+            self.assertEqual(probe, preview[service]['healthcheck'])
+            self.assertEqual(probe, load[service]['healthcheck'])
+            cmd = probe['test']
+            self.assertEqual(cmd[:3], ['CMD', 'curl', '-q'])
+            self.assertLess(float(cmd[cmd.index('--max-time') + 1]), float(probe['timeout'][:-1]))
+
+        # Complete the TCP handshake but never reply to TLS or HTTP. Even a local
+        # curlrc that requests retries must not extend the probe past its budget.
+        (self.tmp / '.curlrc').write_text('retry = 5\nretry-delay = 3\n')
+        with socket.create_server(('127.0.0.1', 0)) as listener:
+            script = script.replace('$$', '$').replace(':9000/', f':{listener.getsockname()[1]}/')
+            result = subprocess.run(['sh', '-c', script], capture_output=True, text=True,
+                                    env={**clean_environment(), 'CURL_HOME': str(self.tmp)},
+                                    timeout=float(minio['timeout'][:-1]) - 1)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('https=000 http=000', result.stdout)
+
     def test_names_and_images_ignore_old_environment_overrides(self):
         overrides = {name: 'ignored-override' for name in (
             'OPENAGENT_COMPOSE_PROJECT', 'OPENAGENT_NGINX_PROJECT', 'OPENAGENT_NGINX_NETWORK',

@@ -159,8 +159,41 @@ Nginx 的 Engine 公共端口将 `/api/v1/agent/chat` 及其子路径交给 Rout
 用 `docker compose --env-file <collector-env> -f audit-collector.compose.yml up -d` 启动后，在 Engine 和 Router 共同环境文件配置 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://audit-collector:4318` 和 `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`。原网关授权头只放在 Collector 的环境配置。若旧配置通过 `OTEL_EXPORTER_OTLP_ENDPOINT` 或 `OpenTelemetry__OtlpEndpoint` 指向审计网关，移除该共享设置，并为其他信号单独指定各自的端点。切换后逐项核对审计会话、工具记录与 Auto 路由。
 
 抓取应用 `openagent_trace_export_failures_total` 和 Collector 内网 `8888` 的队列容量、占用和发送失败指标。队列上限为 10000 个请求。演练时在网关离线期间生成带工具调用的轮次，重启 Collector，再恢复网关并核对积压记录。回退时将应用 traces 专用端点和授权头恢复到原网关，保留 Collector 队列目录，待核对积压状态后再停用 Collector。
-MinIO 镜像源按原基础设施 Compose 中的说明配置；应用启动会执行待应用的 EF 迁移。
-MinIO 启用 TLS 后健康检查与 `minio-init` 建桶仍然可用，TLS 回退不校验证书；容器日志已限制大小。
-健康检查命令必须自带超时且总耗时要短于 Docker 的 `timeout`：被超时强杀的 exec 在部分 Docker 版本下会残留 `/run/containerd` 下的文件并耗尽 `/run` 的 inode，表现为全机健康检查失败、容器无法重建（上游 [moby/moby#48908](https://github.com/moby/moby/issues/48908) 未修复）。出现该症状时先用 `df -i /run` 和 `/run/containerd` 下的文件数确认。
+
+### MinIO 探针超时与 /run 的 inode 占用
+
+旧探针 `mc ready local` 在存储未就绪或协议不匹配时可能一直等待。部分 Docker 版本强制终止探针后会残留 `.pid` 文件，长期累积可耗尽 `/run` 的 inode，影响同机其他容器。见 [moby/moby#48908](https://github.com/moby/moby/issues/48908)。容器日志轮转只限制日志大小。
+
+在 Docker 所在的 Linux 主机上执行以下只读检查。若修改了项目名，先用 `docker ps --filter label=com.docker.compose.service=minio` 确认容器名。检查结果可能包含内部地址，对外分享前请脱敏。
+
+```bash
+name=openagent-infrastructure-minio-1
+df -i /run
+df -h /run
+docker inspect -f '{{json .Config.Healthcheck}}' "$name"
+docker inspect -f '{{json .State.Health}}' "$name"
+if id=$(docker inspect -f '{{.Id}}' "$name"); then
+  dir="/run/containerd/io.containerd.runtime.v2.task/moby/$id"
+  if sudo test -d "$dir"; then
+    sudo df -i "$dir"
+    sudo find "$dir" -maxdepth 1 -type f -name '*.pid' -printf . | wc -c
+  else
+    echo "未找到默认运行目录，请核对本机 containerd 的 state 路径"
+  fi
+fi
+```
+
+间隔一分钟复查。若 `IUse%` 接近 100%、该容器的 PID 文件持续增加，且探针日志反复出现 `Health check exceeded timeout`，符合这一故障特征。单次检查留有少量 PID 文件或收到 503 不能确认泄漏。若文件数稳定，请核实其他容器和实际占满的挂载点。不要手工清空运行中的 `/run/containerd` 目录。若 inode 已耗尽，先由主机运维恢复余量。
+
+当前 MinIO 探针依次请求环回 HTTPS 和 HTTP，各自最多 1 秒，Docker 超时为 5 秒。只有请求完整结束且返回 200 才允许 `minio-init` 建桶。保留 TLS 兼容与日志轮转。Engine 和 Router 的 curl 探针在 2 秒后自行退出，Docker 超时为 3 秒。
+
+更新业务栈不会变更独立的 MinIO 容器。[单纯重启](https://docs.docker.com/reference/cli/docker/compose/restart/)不会应用新探针。需更新时，先核对原项目名、镜像、环境文件、数据卷和备份，在维护窗口使用原有 Compose 参数[仅重建 MinIO](https://docs.docker.com/reference/cli/docker/compose/up/)。此时对象存储会短暂中断。下面的命令适用于默认项目、默认环境文件和本机已有镜像的部署。
+
+```bash
+docker compose -f deploy/infrastructure/docker-compose.yml --profile storage up -d --no-deps --pull never --force-recreate --wait minio
+```
+
+重建后重新获取容器 ID，复查探针、健康记录和 inode 趋势。镜像源见[基础设施配置](../../deploy/infrastructure/docker-compose.yml)。
+
 完整变量与默认值见 [环境变量指南](environment-variables.md)，认证见 [Keycloak](../integrations/keycloak.md)，
 遥测见 [可观测性](../overview/Observability.md)，OpenCode 的原生工具与版本验证见 [运行时](../integrations/opencode-runtime.md)。
