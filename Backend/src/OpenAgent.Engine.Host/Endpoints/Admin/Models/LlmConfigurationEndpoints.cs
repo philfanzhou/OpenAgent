@@ -117,8 +117,7 @@ internal static class LlmConfigurationEndpoints
         CancellationToken cancellationToken)
     {
         if (!string.IsNullOrWhiteSpace(profile.Id)
-            && (string.IsNullOrWhiteSpace(profile.ApiKey)
-                || profile.ApiKey.StartsWith("***", StringComparison.Ordinal)))
+            && ConfigurationService.IsKeyPlaceholder(profile.ApiKey))
         {
             LlmProviderProfile? stored = await configuration.GetAsync(
                 RequireTenant(context),
@@ -127,8 +126,7 @@ internal static class LlmConfigurationEndpoints
             if (stored != null)
             {
                 if (!ConfigurationService.CanReuseLlmKey(stored, profile))
-                    return TypedResults.Problem(AgentProblemDetails.Invalid(
-                        "图片生成服务地址已更改，请重新填写 API 密钥。", context));
+                    return TypedResults.Problem(AgentProblemDetails.Invalid(ConfigurationService.EndpointKeyError, context));
                 profile.ApiKey = stored.ApiKey;
             }
         }
@@ -171,7 +169,7 @@ internal static class LlmConfigurationEndpoints
             }
 
             using HttpResponseMessage response = await httpClientFactory
-                .CreateClient(profile.Format.IsImageGeneration() ? ConfigurationProbeClient.Images : ConfigurationProbeClient.Name)
+                .CreateClient(ConfigurationProbeClient.Name)
                 .SendAsync(httpRequest, cancellationToken)
                 .ConfigureAwait(false);
             stopwatch.Stop();

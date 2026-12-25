@@ -226,15 +226,13 @@ public sealed class ConfigurationService : IAgentConfigProvider, ILlmConfigProvi
             .GetAsync(tenantId, profile.Id, cancellationToken).ConfigureAwait(false);
         LlmProviderProfile toPersist = CopyProfile(profile);
         toPersist.TenantId = tenantId;
-        bool retainExisting = existing != null && (string.IsNullOrWhiteSpace(toPersist.ApiKey)
-            || toPersist.ApiKey.StartsWith("***", StringComparison.Ordinal));
-        if (retainExisting)
+        if (IsKeyPlaceholder(toPersist.ApiKey))
         {
-            if (!CanReuseLlmKey(existing!, toPersist))
-                throw new AgentException(AgentErrorCode.InvalidRequest, "图片生成服务地址已更改，请重新填写 API 密钥。");
-            toPersist.ApiKey = existing!.ApiKey;
+            if (existing != null && !CanReuseLlmKey(existing, toPersist))
+                throw new AgentException(AgentErrorCode.InvalidRequest, EndpointKeyError);
+            toPersist.ApiKey = existing?.ApiKey ?? string.Empty;
         }
-        else if (!string.IsNullOrWhiteSpace(toPersist.ApiKey))
+        else
             toPersist.ApiKey = await _secrets
                 .ProtectAsync(tenantId, toPersist.ApiKey, cancellationToken).ConfigureAwait(false);
 
@@ -244,17 +242,23 @@ public sealed class ConfigurationService : IAgentConfigProvider, ILlmConfigProvi
         return await ResolveLlmSecretAsync(saved, tenantId, cancellationToken).ConfigureAwait(false);
     }
 
-    internal static bool CanReuseLlmKey(LlmProviderProfile stored, LlmProviderProfile requested)
-    {
-        if (string.IsNullOrWhiteSpace(stored.ApiKey)
-            || (!stored.Format.IsImageGeneration() && !requested.Format.IsImageGeneration()))
-            return true;
+    internal const string EndpointKeyError = "模型服务地址已更改，请重新填写 API 密钥。";
 
-        // 存储和探测共用判断，禁止把已保存的密钥转发至修改后的服务地址。
-        return OpenAIImagesEndpoint.TryGetBaseUrl(stored.Endpoint, out string? existing)
+    internal static bool IsKeyPlaceholder(string? key) =>
+        string.IsNullOrWhiteSpace(key) || key.StartsWith("***", StringComparison.Ordinal);
+
+    internal static bool CanReuseLlmKey(LlmProviderProfile stored, LlmProviderProfile requested) =>
+        CanReuseModelKey(stored.ApiKey, stored.Endpoint, requested.Endpoint)
+        || (stored.Format == ApiFormat.OpenAIImages && requested.Format == ApiFormat.OpenAIImages
+            && OpenAIImagesEndpoint.TryGetBaseUrl(stored.Endpoint, out string? existing)
             && OpenAIImagesEndpoint.TryGetBaseUrl(requested.Endpoint, out string? proposed)
-            && string.Equals(existing, proposed, StringComparison.Ordinal);
-    }
+            && string.Equals(existing, proposed, StringComparison.Ordinal));
+
+    // 仅忽略基地址末尾的斜杠。共享网关上的不同路径也可能对应不同服务。
+    internal static bool CanReuseModelKey(string? key, string? stored, string? requested) =>
+        string.IsNullOrWhiteSpace(key)
+        || (!string.IsNullOrWhiteSpace(stored)
+            && string.Equals(stored.TrimEnd('/'), requested?.TrimEnd('/'), StringComparison.Ordinal));
 
     private async Task ProtectAgentSecretsAsync(
         AgentConfigEntity entity,

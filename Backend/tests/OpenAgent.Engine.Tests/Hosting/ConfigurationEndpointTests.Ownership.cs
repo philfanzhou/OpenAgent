@@ -567,10 +567,7 @@ public partial class ConfigurationEndpointTests
             builder.Logging.ClearProviders();
             OwnershipHost host = new();
             if (modelProbe != null)
-            {
                 builder.Services.AddConfigurationProbeClient().ConfigurePrimaryHttpMessageHandler(() => modelProbe);
-                builder.Services.AddHttpClient(ConfigurationProbeClient.Images).ConfigurePrimaryHttpMessageHandler(() => modelProbe);
-            }
             builder.Services.AddSingleton(host.Agents);
             builder.Services.AddSingleton<IAgentConfigRepository>(host.Agents);
             builder.Services.AddSingleton(host.Skills);

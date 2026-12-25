@@ -57,9 +57,11 @@ public partial class ConfigurationEndpointTests
 
     [Theory]
     [InlineData(ApiFormat.OpenAIImages, ApiFormat.OpenAIImages, "")]
+    [InlineData(ApiFormat.OpenAIImages, ApiFormat.OpenAIChatCompletions, "***", "https://first.test/v1/images/generations")]
     [InlineData(ApiFormat.OpenAIImages, ApiFormat.OpenAIResponses, "***")]
     [InlineData(ApiFormat.OpenAIChatCompletions, ApiFormat.OpenAIImages, "***")]
-    public async Task ImageModel_CannotSendStoredKeyToChangedEndpoint(ApiFormat previous, ApiFormat next, string masked)
+    public async Task ImageModel_CannotSendStoredKeyToChangedEndpoint(
+        ApiFormat previous, ApiFormat next, string masked, string target = "https://second.test/v1")
     {
         using var provider = new RecordingProbeHandler();
         await using OwnershipHost host = await OwnershipHost.StartAsync(provider);
@@ -72,7 +74,7 @@ public partial class ConfigurationEndpointTests
         saved.EnsureSuccessStatusCode();
         profile.ApiKey = masked;
         profile.Format = next;
-        profile.Endpoint = "https://second.test/v1";
+        profile.Endpoint = target;
         using var probe = await host.Client.PostAsJsonAsync("/api/v1/admin/llm/test-connection", profile);
         Assert.Equal(HttpStatusCode.BadRequest, probe.StatusCode);
         Assert.Null(provider.Url);
@@ -114,6 +116,111 @@ public partial class ConfigurationEndpointTests
         var current = (await host.Client.GetFromJsonAsync<AgentConfigEntity>(path))!;
         Assert.Equal(AgentPublishStatus.Draft, current.Status);
         Assert.Equal("4", current.CurrentVersion);
+    }
+
+    [Fact]
+    public void ConfigurationProbes_DoNotRedirectOrShareCookies()
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
+        services.AddConfigurationProbeClient();
+        using var provider = services.BuildServiceProvider();
+        var handler = provider.GetRequiredService<IHttpMessageHandlerFactory>().CreateHandler(ConfigurationProbeClient.Name);
+        while (handler is DelegatingHandler wrapper) handler = wrapper.InnerHandler!;
+        var client = Assert.IsType<HttpClientHandler>(handler);
+        Assert.False(client.AllowAutoRedirect);
+        Assert.False(client.UseCookies);
+    }
+
+    [Fact]
+    public async Task ModelRoutes_KeylessConnectionCanChangeEndpoint()
+    {
+        using var provider = new RecordingProbeHandler();
+        await using var host = await OwnershipHost.StartAsync(provider);
+        var profile = new LlmProviderProfile
+        {
+            Id = "local", Name = "Local", ModelId = "model", ContextTokens = 8192,
+            Endpoint = "https://model.test/v1", ApiKey = ""
+        };
+        using var saved = await host.Client.PutAsJsonAsync("/api/v1/admin/llm/local", profile);
+        saved.EnsureSuccessStatusCode();
+        profile.Endpoint = "https://next.test/v1";
+        using var tested = await host.Client.PostAsJsonAsync("/api/v1/admin/llm/test-connection", profile);
+        tested.EnsureSuccessStatusCode();
+        Assert.Null(provider.ApiKey);
+        using var edited = await host.Client.PutAsJsonAsync("/api/v1/admin/llm/local", profile);
+        edited.EnsureSuccessStatusCode();
+    }
+
+    [Theory]
+    [InlineData("", "https://next.test/v1")]
+    [InlineData("***", "https://model.test/other")]
+    [InlineData("", "http://model.test/v1")]
+    public async Task ModelRoutes_ChangeOfEndpointRequiresAnExplicitKey(string placeholder, string next)
+    {
+        using var provider = new RecordingProbeHandler();
+        await using var host = await OwnershipHost.StartAsync(provider);
+        const string path = "/api/v1/admin/llm/primary";
+        const string probe = "/api/v1/admin/llm/test-connection";
+        var profile = new LlmProviderProfile
+        {
+            Id = "primary", Name = "Primary", ModelId = "model", ContextTokens = 8192,
+            Endpoint = "https://model.test/v1", ApiKey = "original"
+        };
+        using var saved = await host.Client.PutAsJsonAsync(path, profile);
+        saved.EnsureSuccessStatusCode();
+
+        profile.ApiKey = placeholder;
+        profile.Endpoint = next;
+        using var rejectedProbe = await host.Client.PostAsJsonAsync(probe, profile);
+        Assert.Equal(HttpStatusCode.BadRequest, rejectedProbe.StatusCode);
+        Assert.Null(provider.Url);
+        using var rejectedSave = await host.Client.PutAsJsonAsync(path, profile);
+        Assert.Equal(HttpStatusCode.BadRequest, rejectedSave.StatusCode);
+
+        profile.Endpoint = "https://model.test/v1/";
+        using var unchanged = await host.Client.PostAsJsonAsync(probe, profile);
+        unchanged.EnsureSuccessStatusCode();
+        Assert.Equal("original", provider.ApiKey);
+
+        profile.Endpoint = next;
+        profile.ApiKey = "replacement";
+        using var changed = await host.Client.PutAsJsonAsync(path, profile);
+        changed.EnsureSuccessStatusCode();
+        profile.ApiKey = "";
+        using var tested = await host.Client.PostAsJsonAsync(probe, profile);
+        tested.EnsureSuccessStatusCode();
+        Assert.Equal("replacement", provider.ApiKey);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("***")]
+    public async Task AgentRoutes_KeepInlineKeyOnlyForSameEndpoint(string placeholder)
+    {
+        await using var host = await OwnershipHost.StartAsync();
+        const string path = "/api/v1/admin/agents/support/config";
+        var model = new OpenCodeModelConfig
+        {
+            ModelId = "model", Endpoint = "https://first.test/v1", ContextTokens = 8192, ApiKey = "original"
+        };
+        var agent = new { name = "Support", config = new { openCode = new { model } } };
+        using var created = await host.Client.PutAsJsonAsync(path, agent);
+        created.EnsureSuccessStatusCode();
+        var before = (await host.Agents.GetAsync("tenant-a", "support"))!.Config.OpenCode.Model!.ApiKey;
+        model.ApiKey = placeholder;
+        using var edited = await host.Client.PutAsJsonAsync(path, agent);
+        edited.EnsureSuccessStatusCode();
+        Assert.Equal(before, (await host.Agents.GetAsync("tenant-a", "support"))!.Config.OpenCode.Model!.ApiKey);
+
+        model.Endpoint = "https://next.test/v1";
+        using var rejected = await host.Client.PutAsJsonAsync(path, agent);
+        Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+        Assert.Equal("https://first.test/v1", (await host.Agents.GetAsync("tenant-a", "support"))!.Config.OpenCode.Model!.Endpoint);
+        model.ApiKey = "replacement";
+        using var rotated = await host.Client.PutAsJsonAsync(path, agent);
+        rotated.EnsureSuccessStatusCode();
+        Assert.NotEqual(before, (await host.Agents.GetAsync("tenant-a", "support"))!.Config.OpenCode.Model!.ApiKey);
     }
 
     [Fact]
