@@ -32,11 +32,12 @@ internal static class AgentProviderEndpoints
             return TypedResults.Unauthorized();
         }
 
-        ConversationRecord? record = await queryService.GetRecordAsync(
+        ConversationHeader? record = await queryService.GetHeaderAsync(
             serviceUser.TenantId,
             conversationId,
             cancellationToken).ConfigureAwait(false);
         return record != null
+            && record.TenantId == serviceUser.TenantId && record.ConversationId == conversationId
             && !record.IsDeletedByUser
             && record.Type == ConversationType.User
             && string.Equals(record.UserId, serviceUser.UserId, StringComparison.Ordinal)

@@ -116,7 +116,7 @@ pick_next() {
 used_ports() { awk -F'\t' -v c="$1" 'NR>0 {print $c}' "$ALLOC_FILE" 2>/dev/null || true; }
 
 cmd_up() {
-  [[ -f deploy/openagent/.env.preview ]] || die "请先按 .env.example 配置 deploy/openagent/.env.preview"
+  [[ -f deploy/openagent/.env.preview ]] || die "请先创建 deploy/openagent/.env.preview 并配置 OPENAGENT_REDIS_PASSWORD，其他必填项见 preview.compose.yml"
   local slug="$2"
   validate_slug "$slug"
   local opencode_version_file opencode_version
@@ -144,10 +144,10 @@ cmd_up() {
   flock -u 9
 
   echo "==> 构建并启动预览 '$slug' (engine=$engine_port router=$router_port chat=$chat_port)"
-  docker compose -f "$COMPOSE_FILE" --env-file deploy/openagent/.env.preview --env-file "$PREVIEW_DIR/$slug.env" \
-    -p "openagent-preview-$slug" build --build-arg "OPENCODE_VERSION=$opencode_version"
-  docker compose -f "$COMPOSE_FILE" --env-file deploy/openagent/.env.preview --env-file "$PREVIEW_DIR/$slug.env" \
-    -p "openagent-preview-$slug" up -d --no-build
+  local compose=(docker compose -f "$COMPOSE_FILE" --env-file deploy/openagent/.env.preview --env-file "$PREVIEW_DIR/$slug.env" -p "openagent-preview-$slug")
+  docker image inspect ghcr.io/philfanzhou/openagent.chat:latest >/dev/null 2>&1 || "${compose[@]}" pull chat
+  "${compose[@]}" build --build-arg "OPENCODE_VERSION=$opencode_version"
+  "${compose[@]}" up -d --no-build --pull never
 
   local i
   for i in $(seq 1 90); do

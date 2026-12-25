@@ -87,12 +87,15 @@ public sealed class EfToolApprovalStore(IDbContextFactory<OpenAgentDbContext> co
     public async Task<int> MarkInterruptedAsync(CancellationToken cancellationToken = default)
     {
         await using OpenAgentDbContext database = await contexts.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        var now = DateTimeOffset.UtcNow;
+        var cutoff = now - ExecutionRecoveryWindow.MaxAge;
         return await database.ToolApprovals
-            .Where(item => item.State == (int)ToolApprovalState.Pending)
+            .Where(item => item.State == (int)ToolApprovalState.Pending &&
+                (item.ExpiresAt <= now || item.CreatedAt < cutoff))
             .ExecuteUpdateAsync(set => set
                 .SetProperty(item => item.State, (int)ToolApprovalState.Timeout)
-                .SetProperty(item => item.DecidedBy, "system:restart")
-                .SetProperty(item => item.DecidedAt, DateTimeOffset.UtcNow), cancellationToken)
+                .SetProperty(item => item.DecidedBy, item => item.ExpiresAt <= now ? "system:timeout" : "system:restart")
+                .SetProperty(item => item.DecidedAt, now), cancellationToken)
             .ConfigureAwait(false);
     }
 

@@ -37,7 +37,7 @@ public sealed class ConversationSessionStoreLeaseTests
         TaskCompletionSource resume = new(TaskCreationOptions.RunContinuationsAsynchronously);
         int reads = 0;
         Mock<IConversationStore> boundary = new();
-        boundary.Setup(value => value.GetRecordAsync("tenant-1", "conversation-1", It.IsAny<CancellationToken>()))
+        boundary.Setup(value => value.GetHeaderAsync("tenant-1", "conversation-1", It.IsAny<CancellationToken>()))
             .Returns(async (string tenant, string conversation, CancellationToken token) =>
             {
                 reads++;
@@ -46,7 +46,7 @@ public sealed class ConversationSessionStoreLeaseTests
                     reached.TrySetResult();
                     await resume.Task;
                 }
-                return await durable.GetRecordAsync(tenant, conversation, token);
+                return await durable.GetHeaderAsync(tenant, conversation, token);
             });
         boundary.Setup(value => value.AppendMessagesAsync("tenant-1", "conversation-1", It.IsAny<int>(),
                 It.IsAny<IReadOnlyList<ConversationMessage>>(), It.IsAny<CancellationToken>()))
@@ -74,6 +74,8 @@ public sealed class ConversationSessionStoreLeaseTests
         resume.SetResult();
         AgentException error = await Assert.ThrowsAsync<AgentException>(() => saving);
 
+        boundary.Verify(value => value.GetRecordAsync(It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<CancellationToken>()), Times.Never);
         Assert.Equal(AgentErrorCode.Conflict, error.ErrorCode);
         Assert.Equal(ConversationStatus.Running, record.Status);
         Assert.Equal(lossPoint == "read" ? 7 : 8, record.Version);

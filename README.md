@@ -32,12 +32,12 @@ OpenAgent 是基于 .NET 10 与 ASP.NET Core 的多服务 Agent 平台：后端�
 
 **Chat 工作台**
 
-- Vue 3 单页工作台：会话管理、流式渲染、健康检查页，支持 Router 接入或直连 Engine 联调（[Chat Workspace](docs/modules/chat-workspace.md)）
+- Vue 3 单页工作台：会话管理、流式渲染、健康检查页，由 Chat 服务端代理请求至 Router（[Chat Workspace](docs/modules/chat-workspace.md)）
 
 ## 系统架构
 
 ```text
-Chat（浏览器）→ Router（HTTP 网关）→ Engine.Host（HTTP/SSE 宿主）
+浏览器 → Chat 服务端 → Router（HTTP 网关）→ Engine.Host（HTTP/SSE 宿主）
                                       ├─ Application：执行协调、会话、模型授权与工具适配
                                       ├─ Capabilities：文件、RAG、内置工具、调用授权
                                       ├─ Runtime：ACP SDK → OpenCode 子进程 → LLM API
@@ -118,17 +118,14 @@ pnpm install
 pnpm dev
 ```
 
-登录页默认连接 Router `http://localhost:5001`。Development 模式可填写任意非空账号密码建立 Basic 联调身份；Production 使用企业 IdP 的 OIDC，详见 [Chat README](https://github.com/philfanzhou/OpenAgent.Chat#readme)。
+在 Chat 服务端配置 Router 地址与认证模式，详见 [Chat README](https://github.com/philfanzhou/OpenAgent.Chat#readme)。
 
 ### 本地部署
 
-使用 Docker Compose 启动基础设施（PostgreSQL、Redis、MinIO、Keycloak）与平台服务（Engine、Router、Chat、Nginx）：
+按[部署指南](docs/operations/deployment.md)准备基础设施、Nginx 和各服务配置后，在仓库根目录使用 Docker Compose 启动或更新正式版。三个镜像均需已发布 `latest`。
 
 ```bash
-scripts/deploy.sh init  # 填写 deploy/openagent/ 与 deploy/nginx/ 的配置
-# 按 docs/operations/deployment.md 单独准备基础设施
-scripts/build-images.sh
-scripts/deploy.sh
+docker compose -f deploy/openagent/docker-compose.yml up -d --pull always --wait
 ```
 
 启动步骤、认证配置、环境变量、数据卷与镜像更新见 [部署指南](docs/operations/deployment.md)；本地预览脚本见 [本地预览](docs/operations/local-preview.md)。

@@ -23,6 +23,7 @@ public sealed class AgentAuthenticationOptions
     /// use a private Docker or cluster address.
     /// </summary>
     public string? MetadataAddress { get; set; }
+    public string? ClientId { get; set; }
     public string? Audience { get; set; }
     public bool RequireHttpsMetadata { get; set; } = true;
     public int ClockSkewSeconds { get; set; } = 60;

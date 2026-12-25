@@ -27,6 +27,7 @@ internal sealed class BasicAuthenticationHandler(
     private readonly AgentAuthenticationOptions _authenticationOptions = authenticationOptions.Value;
     private readonly IHostEnvironment _environment = environment;
     private readonly ILoginThrottle? _loginThrottle = loginThrottle;
+    private int _retrySeconds;
 
     protected override Task<AuthenticateResult> HandleAuthenticateAsync()
     {
@@ -70,9 +71,7 @@ internal sealed class BasicAuthenticationHandler(
             && _loginThrottle.IsLockedOut(username, out TimeSpan retryAfter))
         {
             int seconds = Math.Max(1, (int)Math.Ceiling(retryAfter.TotalSeconds));
-            Response.Headers["Retry-After"] = seconds.ToString();
-            Response.Headers.WWWAuthenticate = $"Basic error=\"invalid_token\", "
-                + $"error_description=\"Account temporarily locked. Retry after {seconds} seconds.\"";
+            _retrySeconds = seconds;
             return Task.FromResult(AuthenticateResult.Fail(
                 $"Account temporarily locked due to repeated login failures. Retry after {seconds} seconds."));
         }
@@ -85,6 +84,17 @@ internal sealed class BasicAuthenticationHandler(
 
         _loginThrottle?.RecordSuccess(username);
         return Task.FromResult(Succeed(username, _authenticationOptions.BasicTenantId, verified: true));
+    }
+
+    protected override Task HandleChallengeAsync(AuthenticationProperties properties)
+    {
+        if (_retrySeconds > 0)
+        {
+            Response.Headers["Retry-After"] = _retrySeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            Response.Headers.WWWAuthenticate = $"Basic error=\"invalid_token\", "
+                + $"error_description=\"Account temporarily locked. Retry after {_retrySeconds} seconds.\"";
+        }
+        return base.HandleChallengeAsync(properties);
     }
 
     private AuthenticateResult Succeed(string username, string? tenantId, bool verified = false)
@@ -106,12 +116,6 @@ internal sealed class BasicAuthenticationHandler(
         }
 
         if (verified) claims.Add(new Claim("basic_verified", "true"));
-        if (verified && username == "admin" && (_environment.IsDevelopment()
-            || !string.IsNullOrWhiteSpace(_authenticationOptions.BasicAdminPassword)))
-        {
-            claims.Add(new Claim(ClaimTypes.Role, "Admin"));
-        }
-
         var identity = new ClaimsIdentity(claims, SchemeName);
         var principal = new ClaimsPrincipal(identity);
         return AuthenticateResult.Success(new AuthenticationTicket(principal, SchemeName));

@@ -568,8 +568,9 @@ public sealed class PlatformChatHistoryTests
         await using PlatformChatHistory history = CreateTitleHistory(store);
         await history.LoadAsync(CancellationToken.None);
 
+        Assert.Equal(new string('a', 49), history.StageTitle(new string('a', 49) + "😀"));
         history.StageTitle("  Credential refresh tokens  ");
-        await history.PersistAsync([new(ChatRole.Assistant, "ok")], CancellationToken.None);
+        history.StageCompletion([new(ChatRole.Assistant, "ok")]);
         await history.CompleteAsync(null, "model-a", CancellationToken.None);
 
         ConversationRecord? record = await store.GetRecordAsync("tenant-a", "conversation-title");
@@ -588,6 +589,8 @@ public sealed class PlatformChatHistoryTests
         Mock<IConversationStore> store = new();
         store.Setup(item => item.GetRecordAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .Returns<string, string, CancellationToken>(inner.GetRecordAsync);
+        store.Setup(item => item.GetHeaderAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Returns<string, string, CancellationToken>(inner.GetHeaderAsync);
         store.Setup(item => item.CreateAsync(It.IsAny<ConversationRecord>(), It.IsAny<CancellationToken>()))
             .Returns<ConversationRecord, CancellationToken>(inner.CreateAsync);
         store.Setup(item => item.AppendMessagesAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int>(),
@@ -603,7 +606,7 @@ public sealed class PlatformChatHistoryTests
         await history.LoadAsync(CancellationToken.None);
 
         history.StageTitle("Credential refresh tokens");
-        await history.PersistAsync([new(ChatRole.Assistant, "ok")], CancellationToken.None);
+        history.StageCompletion([new(ChatRole.Assistant, "ok")]);
         await history.CompleteAsync(null, "model-a", CancellationToken.None);
 
         ConversationRecord? record = await inner.GetRecordAsync("tenant-a", "conversation-title");
@@ -620,13 +623,17 @@ public sealed class PlatformChatHistoryTests
         await using PlatformChatHistory history = CreateTitleHistory(store);
         await history.LoadAsync(CancellationToken.None);
 
+        history.LlmProfileId = "profile-a";
+        history.ContextWindow = new(200, 1000, "usage");
         history.StageTitle("Production 500 errors");
-        await history.PersistFailureAsync(new InvalidOperationException("Runtime failed."), CancellationToken.None);
+        await history.PersistFailureAsync(new InvalidOperationException("Runtime failed."));
 
         ConversationRecord? record = await store.GetRecordAsync("tenant-a", "conversation-title");
         Assert.NotNull(record);
         Assert.Equal(ConversationStatus.Failed, record.Status);
         Assert.Equal("Production 500 errors", record.Title);
+        Assert.Equal("profile-a", record.Messages.Last().Metadata?.LlmProfileId);
+        Assert.Equal(history.ContextWindow, record.Messages.Last().Metadata?.ContextWindow);
     }
 
     private static PlatformChatHistory CreateTitleHistory(IConversationStore store, ILogger<PlatformChatHistory>? logger = null) => new(

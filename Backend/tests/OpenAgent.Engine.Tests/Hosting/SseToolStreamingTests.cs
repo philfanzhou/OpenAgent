@@ -193,7 +193,7 @@ public sealed class SseToolStreamingTests
             entry.Category.Contains("AgentExceptionHandler", StringComparison.Ordinal));
     }
 
-    internal sealed record CapturedLog(LogLevel Level, EventId EventId, string Category, string Message);
+    internal sealed record CapturedLog(LogLevel Level, EventId EventId, string Category, string Message, string? StackTrace);
 
     internal sealed class CapturingLoggerProvider : ILoggerProvider
     {
@@ -226,7 +226,8 @@ public sealed class SseToolStreamingTests
                     logLevel,
                     eventId,
                     category,
-                    formatter(state, exception)));
+                    formatter(state, exception),
+                    logLevel >= LogLevel.Warning ? exception?.StackTrace : null));
         }
     }
 
@@ -285,6 +286,11 @@ public sealed class SseToolStreamingTests
                 : new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
             builder.Services.AddSingleton<IConfiguration>(configuration);
             builder.Services.AddSingleton<ICurrentUserContext>(new FixedCurrentUserContext());
+            var access = new Moq.Mock<IRoleAccessStore>();
+            access.Setup(store => store.FindDeniedAgentsAsync(Moq.It.IsAny<string>(), Moq.It.IsAny<SsoIdentity?>(),
+                Moq.It.IsAny<string[]>(), Moq.It.IsAny<CancellationToken>()))
+                .Returns(Task.FromResult<IReadOnlyList<string>>([]));
+            builder.Services.AddSingleton(access.Object);
             builder.Services.AddAgentApplication(configuration);
             // 生产默认执行器（RuntimeAgentExecutor）；驱动由测试注入，未注入时
             // 由 configure 提供（如 OpenCodeSseTests 的 AddOpenCodeRuntime）。
@@ -400,7 +406,7 @@ public sealed class SseToolStreamingTests
             return ParseSse(body);
         }
 
-        private static List<(string Event, JsonElement Data)> ParseSse(string body)
+        internal static List<(string Event, JsonElement Data)> ParseSse(string body)
         {
             var frames = new List<(string Event, JsonElement Data)>();
             string? currentEvent = null;

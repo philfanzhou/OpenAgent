@@ -12,4 +12,4 @@ EnvironmentFile=/etc/openagent/schedules/%i.env
 LoadCredential=auth:/etc/openagent/schedules/%i.header
 LoadCredential=request:/etc/openagent/schedules/%i.json
 TimeoutStartSec=33min
-ExecStart=/usr/bin/curl --disable --proto =https --silent --show-error --fail --location --max-redirs 0 --connect-timeout 10 --max-time 1920 --header @%d/auth --json @%d/request --output /dev/null --url ${OPENAGENT_CHAT_URL}
+ExecStart=/usr/bin/curl --disable --proto =https --silent --show-error --fail --location --max-redirs 0 --connect-timeout 10 --max-time 1920 --header "Cache-Control: no-store" --header @%d/auth --json @%d/request --output /dev/null --url ${OPENAGENT_CHAT_URL}
