@@ -32,7 +32,8 @@ public enum RoleAccessWriteResult
     Saved,
     InvalidRole,
     NotFound,
-    Conflict
+    Conflict,
+    LastAdministrator
 }
 
 public interface IRoleAccessStore
@@ -41,8 +42,9 @@ public interface IRoleAccessStore
         Task.FromResult<string?>(null);
 
     /// <summary>Registers a verified login and returns its current platform role in the same transaction.</summary>
-    Task<AccessRole?> RegisterUserAsync(string tenantId, SsoIdentity identity, string username, string? email = null,
-        CancellationToken cancellationToken = default);
+    /// <remarks>Only username and verified email may match assignments. Display name is for presentation only.</remarks>
+    Task<AccessRole?> RegisterUserAsync(string tenantId, SsoIdentity identity, string username,
+        string? email = null, string? displayName = null, CancellationToken cancellationToken = default);
 
     Task<AccessRole?> GetAssignedRoleAsync(string tenantId, SsoIdentity identity,
         CancellationToken cancellationToken = default);
@@ -50,6 +52,10 @@ public interface IRoleAccessStore
     /// <summary>Lists signed-in users and pending pre-assignments together, ordered by username.</summary>
     Task<UserRolePage> ListUsersAsync(string tenantId, string? search, Guid? roleId, bool unassigned, int skip,
         int take, CancellationToken cancellationToken = default);
+
+    /// <summary>Up to two signed-in candidates for explicit assignment by id. A profile label alone cannot grant a role.</summary>
+    Task<IReadOnlyList<UserRoleAssignment>> MatchUsersAsync(string tenantId, string login,
+        CancellationToken cancellationToken = default);
 
     Task<UserRoleSummary> SummarizeUsersAsync(string tenantId, CancellationToken cancellationToken = default);
 
@@ -61,6 +67,9 @@ public interface IRoleAccessStore
     Task<AccessRole?> CreateRoleAsync(string tenantId, string name, CancellationToken cancellationToken = default);
 
     Task<RoleAccessWriteResult> SetUserRoleAsync(string tenantId, Guid userId, Guid? roleId, long expectedRevision,
+        CancellationToken cancellationToken = default);
+
+    Task<RoleAccessWriteResult> DeleteUserAsync(string tenantId, Guid userId, long expectedRevision,
         CancellationToken cancellationToken = default);
 
     /// <summary>Pre-assigns a role to a login that has not signed in yet; Conflict when the login is already listed.</summary>

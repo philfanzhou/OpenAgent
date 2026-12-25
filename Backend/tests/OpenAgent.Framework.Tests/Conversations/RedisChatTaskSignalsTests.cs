@@ -40,6 +40,19 @@ public sealed class RedisChatTaskSignalsTests
     }
 
     [Fact]
+    public async Task RequestStopAsync_SeparatesOwnerAndConversationEvenWithDelimiters()
+    {
+        var keys = new HashSet<RedisKey>();
+        _db.Setup(db => db.StringSetAsync(It.IsAny<RedisKey>(), "stop", null, true, When.Exists, CommandFlags.None))
+            .Returns((RedisKey key, RedisValue _, TimeSpan? _, bool _, When _, CommandFlags _) =>
+                Task.FromResult(keys.Add(key)));
+        var original = _key with { TenantId = "a:b", UserId = "c" };
+        foreach (var key in new[] { original, original with { TenantId = "a", UserId = "b:c" },
+            original with { ConversationId = "other" } })
+            Assert.Equal(ChatTaskSignal.Stopping, await _signals.RequestStopAsync(key, default));
+    }
+
+    [Fact]
     public async Task RequestStopAsync_Disconnected_DistinguishesFailureFromMissingSignal()
     {
         _db.Setup(db => db.StringSetAsync(It.IsAny<RedisKey>(), "stop", null, true, When.Exists, CommandFlags.None))

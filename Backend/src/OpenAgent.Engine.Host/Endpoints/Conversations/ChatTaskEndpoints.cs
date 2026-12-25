@@ -41,11 +41,17 @@ internal static class ChatTaskEndpoints
         var user = context.GetAgentRequest().User;
         var key = new ChatTaskKey(AgentEndpointRequestMapper.RequireTenant(context), user.UserId,
             conversationId, turnId);
+        return await StopExactAsync(key, store, runs, ct, context.RequestServices.GetService<IChatTaskSignals>()).ConfigureAwait(false);
+    }
+
+    internal static async Task<IResult> StopExactAsync(ChatTaskKey key, IChatTaskStore store,
+        ConversationRunRegistry runs, CancellationToken ct, IChatTaskSignals? signals = null)
+    {
+        // The stream may already have delivered the turn id while the history insert is pending.
+        if (runs.StopExact(key)) return TypedResults.Ok(new { status = "requested" });
         string status = await store.GetStopStatusAsync(key, ct).ConfigureAwait(false);
         if (status == "not_found") return TypedResults.NotFound();
         if (status == "finished") return TypedResults.Ok(new { status });
-        if (runs.StopExact(key)) return TypedResults.Ok(new { status = "requested" });
-        var signals = context.RequestServices.GetService<IChatTaskSignals>();
         var result = signals == null ? ChatTaskSignal.Missing : await signals.RequestStopAsync(key, ct).ConfigureAwait(false);
         return result switch
         {

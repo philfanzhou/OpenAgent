@@ -148,7 +148,7 @@ public sealed partial class OpenCodeSseTests
         AssertCompleted(result, host);
         // 检索失败降级为“零结果”而不是让整轮失败，并且留下可诊断的告警；远端错误正文不外泄。
         Assert.Equal("No relevant information found in knowledge base.", seenByModel!);
-        Assert.Contains(host.Logs, entry => entry.Category.Contains("RagService", StringComparison.Ordinal));
+        Assert.Contains(host.Logs, entry => entry.Level == LogLevel.Warning && entry.Category.Contains("RagService", StringComparison.Ordinal));
         Assert.DoesNotContain("vector-store-down-secret", result.Body, StringComparison.Ordinal);
     }
 
@@ -166,7 +166,7 @@ public sealed partial class OpenCodeSseTests
         ScenarioIdentity member = Grant(host, "member");
 
         // 写入走真实 RagService：按调用方身份补 tenant_id / indexed_by 元数据后交给适配器。
-        AsyncServiceScope scope = host.Services.CreateAsyncScope();
+        await using AsyncServiceScope scope = host.Services.CreateAsyncScope();
         IRagService rag = scope.ServiceProvider.GetRequiredService<IRagService>();
         AgentUserContext writer = new() { UserId = "member", TenantId = ScenarioWorld.TenantA };
         await rag.IndexDocumentAsync("Travel expenses are reimbursed within 10 business days.", new Dictionary<string, object> { ["source"] = "handbook" },

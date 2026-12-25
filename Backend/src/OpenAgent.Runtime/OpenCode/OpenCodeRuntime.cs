@@ -256,7 +256,7 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
             IReadOnlyList<SessionUpdate> buffered = await SelectModelAsync(session, invocation.Profile.Model.ModelId,
                 settings.RequestTimeoutSeconds, cancellationToken).ConfigureAwait(false);
             ContentBlock[] prompt = AcpPrompt.Build(resume ? [invocation.Messages[^1]] : invocation.Messages,
-                invocation.Tools, files, settings.MaxPromptCharacters);
+                invocation.Tools, files, settings.MaxPromptCharacters, settings.AllowedNativeTools.Length > 0);
             string database = Path.Combine(agent.Home, ".state", "data", "opencode", "opencode.db");
             long? beforePrompt = initialized.AgentInfo?.Version?.StartsWith("1.", StringComparison.Ordinal) == true
                 ? OpenCodeSessionDatabase.LastRow(database) : null;
@@ -320,7 +320,9 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
                     {
                         streamedContent = false;
                     }
-                    else if (item.Type == AgentStreamEventType.Content && !string.IsNullOrEmpty(item.Content))
+                    else if (item.Type == AgentStreamEventType.ToolCall
+                        || (item.Type is AgentStreamEventType.Content or AgentStreamEventType.Reasoning
+                            && !string.IsNullOrEmpty(item.Content)))
                     {
                         streamedContent = true;
                     }

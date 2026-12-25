@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using OpenAgent.Contracts.Conversation;
 using StackExchange.Redis;
@@ -8,7 +10,13 @@ internal sealed class RedisChatTaskSignals(IConnectionMultiplexer connection, IL
     : IChatTaskSignals
 {
     // Keep one owner's keys in the same Redis Cluster slot for MGET.
-    private static RedisKey Signal(ChatTaskKey key) => $"openagent:task:{{{key.TenantId}:{key.UserId}}}:{key.TurnId}";
+    private static RedisKey Signal(ChatTaskKey key)
+    {
+        static string Digest(string first, string second) =>
+            Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new[] { first, second })));
+        return $"openagent:task:{{{Digest(key.TenantId, key.UserId)}}}:{Digest(key.ConversationId, key.TurnId)}";
+    }
+
     private readonly IDatabase _db = connection.GetDatabase();
 
     public async Task<ChatTaskSignal[]> ReadAsync(IReadOnlyList<ChatTaskKey> keys, CancellationToken ct)

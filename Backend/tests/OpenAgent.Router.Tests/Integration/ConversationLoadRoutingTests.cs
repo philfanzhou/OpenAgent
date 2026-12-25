@@ -21,7 +21,8 @@ public sealed class ConversationLoadRoutingTests
     public async Task NewChat_AvoidsFullEngine_AndKeepsAffinityForChatStreamAndCancel()
     {
         HashSet<string> existing = [];
-        await using TestEngineHost first = new("first", conversationExists: existing.Contains);
+        HashSet<string> secondOnly = [];
+        await using TestEngineHost first = new("first", conversationExists: id => existing.Contains(id) && !secondOnly.Contains(id));
         await using TestEngineHost second = new("second", conversationExists: existing.Contains);
         await first.StartAsync();
         await second.StartAsync();
@@ -73,6 +74,9 @@ public sealed class ConversationLoadRoutingTests
         await AssertChatAsync(ids[3], "first");
         await AssertChatAsync(ids[1], "second", "default");
 
+        // The overflow conversation exists only on its assigned engine.
+        secondOnly.Add(ids[1]);
+        existing.Add(ids[1]);
         secondLoad = 100;
         await cache.RefreshAsync();
         await AssertChatAsync(ids[2], "first");
@@ -90,6 +94,8 @@ public sealed class ConversationLoadRoutingTests
         using var cancel = await client.PostAsync($"{path}/cancel", null);
         Assert.Equal("second", await cancel.Content.ReadAsStringAsync());
 
+        // After replication the ordinary hash is a valid fallback when the overflow engine is quarantined.
+        secondOnly.Clear();
         health.ReportFailure(second.Endpoint);
         Assert.Equal("first", await client.GetStringAsync($"{path}/stream"));
         await AssertChatAsync(ids[1], "first");

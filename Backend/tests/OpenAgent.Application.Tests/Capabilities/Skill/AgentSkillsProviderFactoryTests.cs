@@ -160,6 +160,21 @@ public class AgentSkillsProviderFactoryTests
     }
 
     [Fact]
+    public async Task CreateAsync_DisabledCatalogSkillBlocksTheOldInlineCopyUntilReenabled()
+    {
+        var skill = FactoryFixture.CatalogSkill("skill-1", SkillName, []);
+        SkillsConfig config = new() { Instances = [FactoryFixture.NewInstance()] };
+        skill.Enabled = false;
+        await using var disabled = await new FactoryFixture().CreateRuntimeAsync([skill], config);
+        Assert.Empty(disabled.Skills);
+        Assert.DoesNotContain(disabled.Tools, tool => tool.Name == "read_skill_file");
+
+        skill.Enabled = true;
+        await using var enabled = await new FactoryFixture().CreateRuntimeAsync([skill], config);
+        Assert.Equal(SkillName, Assert.Single(enabled.Skills).Name);
+    }
+
+    [Fact]
     public async Task CreateAsync_UnavailableCatalogSkill_KeepsInlineInstanceWithSameId()
     {
         var fixture = new FactoryFixture();
@@ -170,6 +185,77 @@ public class AgentSkillsProviderFactoryTests
 
         RuntimeSkill skill = Assert.Single(runtime.Skills);
         Assert.Equal(SkillName, skill.Name);
+    }
+
+    [Fact]
+    public async Task CreateAsync_SelectionUsesSkillIdAndNeverGrantsOwnershipOrBypassesDisabledSkills()
+    {
+        var foreign = CatalogSkill("foreign", []);
+        foreign.TenantId = "other";
+        var disabled = CatalogSkill("disabled", []);
+        disabled.Enabled = false;
+        SkillInstanceConfig[] catalog =
+        [
+            CatalogSkill("generic", []), CatalogSkill("shared", ["agent", "other"]), CatalogSkill("unselected", []),
+            CatalogSkill("legacy", null), CatalogSkill("unbound", null), CatalogSkill("private", ["other"]),
+            FactoryFixture.CatalogSkill("different-id", "label", []), disabled
+        ];
+        var config = new SkillsConfig
+        {
+            EnabledSkills = ["legacy"],
+            SelectedSkillIds = ["GENERIC", "generic", "shared", "unbound", "private", "copy", "label", "disabled",
+                "inline", "restricted", "foreign"],
+            Instances = [CatalogSkill("inline", null), CatalogSkill("restricted", ["other"]), foreign,
+                CatalogSkill("PRIVATE", null), FactoryFixture.CatalogSkill("copy", "private", null),
+                CatalogSkill("unbound", null), CatalogSkill("disabled", null)]
+        };
+        await using var selected = await new FactoryFixture().CreateRuntimeAsync(catalog, config);
+        Assert.Equal(["generic", "shared", "inline"], selected.Skills.Select(item => item.Name));
+        Assert.Equal(["legacy"], config.EnabledSkills);
+        Assert.DoesNotContain("unselected", GetTool(selected, "read_skill_file").Description);
+
+        config.SelectedSkillIds = ["LEGACY"];
+        await using var legacy = await new FactoryFixture().CreateRuntimeAsync(catalog, config);
+        Assert.Equal("legacy", Assert.Single(legacy.Skills).Name);
+        config.SelectedSkillIds = [];
+        var fixture = new FactoryFixture();
+        await using var none = await fixture.CreateRuntimeAsync(catalog, config);
+        Assert.Empty(none.Skills);
+        Assert.Empty(none.Tools);
+        Assert.Equal(0, fixture.Objects.ReadCount);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CreateAsync_SelectionsNeverReviveInlineCopiesOfOtherAgentsLegacySkills(bool explicitSelection)
+    {
+        var agents = new Mock<IAgentConfigRepository>();
+        agents.Setup(item => item.ListAsync("tenant", It.IsAny<CancellationToken>())).ReturnsAsync(
+            [new OpenAgent.Contracts.Models.AgentConfigEntity
+            {
+                AgentId = "other", Config = new() { Skills = new() { EnabledSkills = ["legacy"] } }
+            }]);
+        var fixture = new FactoryFixture(agents.Object);
+        var config = new SkillsConfig
+        {
+            SelectedSkillIds = explicitSelection ? ["legacy", "alias"] : null,
+            Instances = [CatalogSkill("LEGACY", null), FactoryFixture.CatalogSkill("alias", "legacy", null)]
+        };
+        await using var runtime = await fixture.CreateRuntimeAsync([CatalogSkill("legacy", null)], config);
+        Assert.Empty(runtime.Skills);
+        Assert.Equal(0, fixture.Objects.ReadCount);
+    }
+
+    [Fact]
+    public async Task CreateAsync_DeniedSelectionIsNeverMaterialized()
+    {
+        var fixture = new FactoryFixture(authorized: false);
+        await using var runtime = await fixture.CreateRuntimeAsync([CatalogSkill("denied", [])],
+            new SkillsConfig { SelectedSkillIds = ["denied", "local"], Instances = [CatalogSkill("local", null)] });
+        Assert.Empty(runtime.Skills);
+        Assert.Empty(runtime.Tools);
+        Assert.Equal(0, fixture.Objects.ReadCount);
     }
 
     private static SkillInstanceConfig CatalogSkill(string id, List<string>? agentIds) =>
@@ -185,12 +271,12 @@ public class AgentSkillsProviderFactoryTests
         internal AgentUserContext User { get; } = new() { TenantId = "tenant", UserId = "user" };
         internal AgentSkillsProviderFactory Factory { get; }
 
-        internal FactoryFixture(IAgentConfigRepository? agents = null)
+        internal FactoryFixture(IAgentConfigRepository? agents = null, bool authorized = true)
         {
             var auth = new Mock<IAgentAuthorizationService>();
             auth.Setup(service => service.IsAuthorizedAsync(
                     It.IsAny<AgentAuthorizationRequest>(), It.IsAny<IAgentUserContext>(), It.IsAny<CancellationToken>()))
-                .Returns(Task.FromResult(true));
+                .ReturnsAsync(authorized);
             Factory = new AgentSkillsProviderFactory(
                 Objects,
                 Catalog,

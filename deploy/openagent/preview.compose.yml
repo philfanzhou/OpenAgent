@@ -7,13 +7,19 @@
 #   postgres / redis / minio 必须在主 openagent 栈中运行并发布到宿主机。
 # 测试环境：预览直接复用主实例的 Redis DB 0，共享 agent 目录等应用数据。
 # 登录方式由 Authentication__Mode 统一指定。JwtBearer 要求浏览器及容器均可访问 HTTPS Issuer。
-x-auth: &auth
+x-backend-environment: &backend-environment
+  ASPNETCORE_ENVIRONMENT: Development
+  ConnectionStrings__Redis: "redis:6379,defaultDatabase=0,Password=${OPENAGENT_REDIS_PASSWORD:?Set OPENAGENT_REDIS_PASSWORD}"
+  OpenTelemetry__OtlpEndpoint: ${OPENAGENT_OTLP_ENDPOINT:-http://host.docker.internal:4317}
+  OpenTelemetry__ServiceVersion: preview-${PREVIEW_SLUG:-dev}
   Authentication__AllowDevelopmentAnonymous: "false"
-  Authentication__Mode: ${Authentication__Mode:-JwtBearer}
+  Authentication__Mode: &preview-mode ${Authentication__Mode:-JwtBearer}
   Authentication__BasicPassword: ${Authentication__BasicPassword:-}
   Authentication__EnableApiKey: "${OPENAGENT_AUTH_ENABLE_API_KEY:-false}"
-  Authentication__Authority: ${Authentication__Authority:-}
+  Authentication__Authority: &preview-issuer ${Authentication__Authority:-}
+  Authentication__ClientId: &preview-client ${Authentication__ClientId:-}
   Authentication__Audience: ${Authentication__Audience:-openagent-api}
+  OPENAGENT_ALLOW_INSECURE_TLS: &preview-tls "${OPENAGENT_ALLOW_INSECURE_TLS:-false}"
   Authentication__RequireHttpsMetadata: "true"
   Authentication__ClockSkewSeconds: "60"
 
@@ -25,17 +31,13 @@ services:
     # WSL 空闲关机后，下次启动 Docker 时自动拉回预览。
     restart: unless-stopped
     environment:
-      ASPNETCORE_ENVIRONMENT: Development
       ASPNETCORE_URLS: http://+:5208
       OpenCode__SessionStateRoot: /home/app/openagent-sessions
       ConnectionStrings__OpenAgentDatabase: Host=host.docker.internal;Port=${OPENAGENT_POSTGRES_PORT:-5432};Database=${OPENAGENT_POSTGRES_DB:-openagent};Username=${OPENAGENT_POSTGRES_USER:-openagent};Password=${OPENAGENT_POSTGRES_PASSWORD:-openagent}
-      ConnectionStrings__Redis: "redis:6379,defaultDatabase=0,Password=${OPENAGENT_REDIS_PASSWORD:?Set OPENAGENT_REDIS_PASSWORD}"
       Database__ApplyMigrationsOnStartup: "true"
       ConversationCache__Enabled: "true"
       FileAssets__Enabled: "true"
-      OpenTelemetry__OtlpEndpoint: ${OPENAGENT_OTLP_ENDPOINT:-http://host.docker.internal:4317}
       OpenTelemetry__ServiceName: openagent-engine
-      OpenTelemetry__ServiceVersion: preview-${PREVIEW_SLUG:-dev}
       FileAssets__ObjectStorage__ServiceUrl: http://host.docker.internal:${OPENAGENT_MINIO_PORT:-9000}
       FileAssets__ObjectStorage__ForcePathStyle: "true"
       FileAssets__ObjectStorage__AccessKey: ${OPENAGENT_S3_ACCESS_KEY:-openagent}
@@ -43,13 +45,13 @@ services:
       FileAssets__Share__PublicBaseUrl: ${OPENAGENT_SHARE_PUBLIC_BASE_URL:-}
       Heartbeat__AdvertisedHost: preview-engine-${PREVIEW_SLUG:-dev}
       Heartbeat__AdvertisedPort: "5208"
-      <<: *auth
+      <<: *backend-environment
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
       - "${PREVIEW_ENGINE_PORT:-5210}:5208"
     healthcheck:
-      test: ["CMD-SHELL", "curl --fail --silent http://localhost:5208/health >/dev/null"]
+      test: ["CMD", "curl", "-q", "-fs", "--max-time", "2", "--noproxy", "*", "-o", "/dev/null", "http://127.0.0.1:5208/health"]
       interval: 5s
       timeout: 3s
       retries: 30
@@ -72,15 +74,11 @@ services:
     # WSL 空闲关机后，下次启动 Docker 时自动拉回预览。
     restart: unless-stopped
     environment:
-      ASPNETCORE_ENVIRONMENT: Development
       ASPNETCORE_URLS: http://+:5001
-      ConnectionStrings__Redis: "redis:6379,defaultDatabase=0,Password=${OPENAGENT_REDIS_PASSWORD:?Set OPENAGENT_REDIS_PASSWORD}"
-      OpenTelemetry__OtlpEndpoint: ${OPENAGENT_OTLP_ENDPOINT:-http://host.docker.internal:4317}
       OpenTelemetry__ServiceName: openagent-router
-      OpenTelemetry__ServiceVersion: preview-${PREVIEW_SLUG:-dev}
       RouterSettings__Routing__EngineEndpoint: http://preview-engine-${PREVIEW_SLUG:-dev}:5208
       RouterSettings__ServiceDiscovery__AllowedHosts__0: preview-engine-${PREVIEW_SLUG:-dev}
-      <<: *auth
+      <<: *backend-environment
     extra_hosts:
       - "host.docker.internal:host-gateway"
     networks: [default, preview-redis]
@@ -90,28 +88,31 @@ services:
     ports:
       - "${PREVIEW_ROUTER_PORT:-5010}:5001"
     healthcheck:
-      test: ["CMD-SHELL", "curl --fail --silent http://localhost:5001/health >/dev/null"]
+      test: ["CMD", "curl", "-q", "-fs", "--max-time", "2", "--noproxy", "*", "-o", "/dev/null", "http://127.0.0.1:5001/health"]
       interval: 5s
       timeout: 3s
       retries: 30
 
   chat:
+    image: ghcr.io/philfanzhou/openagent.chat:latest
+    platform: linux/amd64
+    env_file:
+      - ./chat.keys
     environment:
-      OPENAGENT_CHAT_AUTH_MODE: ${Authentication__Mode:-JwtBearer}
       OPENAGENT_CHAT_PUBLIC_ORIGIN: http://localhost:${PREVIEW_CHAT_PORT:-8090}
-      OPENAGENT_CHAT_ROUTER_URL: ${OPENAGENT_CHAT_ROUTER_URL:-http://router:5001}
-      OPENAGENT_CHAT_OIDC_ISSUER: ${Authentication__Authority:-}
-      OPENAGENT_CHAT_OIDC_CLIENT_ID: ${OPENAGENT_CHAT_OIDC_CLIENT_ID:-}
-      OPENAGENT_CHAT_OIDC_CLIENT_SECRET: ${OPENAGENT_CHAT_OIDC_CLIENT_SECRET:-}
-      OPENAGENT_CHAT_OIDC_SCOPES: ${OPENAGENT_CHAT_OIDC_SCOPES:-openid profile email organization}
-    image: ${OPENAGENT_CHAT_REF:-ghcr.io/philfanzhou/openagent.chat:latest}
+      OPENAGENT_ALLOW_INSECURE_TLS: *preview-tls
+      OPENAGENT_CHAT_ROUTER_URL: http://router:5001
+      OPENAGENT_CHAT_AUTH_MODE: *preview-mode
+      OPENAGENT_CHAT_OIDC_ISSUER: *preview-issuer
+      OPENAGENT_CHAT_OIDC_CLIENT_ID: *preview-client
+      OPENAGENT_CHAT_OIDC_AUTO_LOGIN: "${OPENAGENT_CHAT_OIDC_AUTO_LOGIN:-true}"
     # WSL 空闲关机后，下次启动 Docker 时自动拉回预览。
     restart: unless-stopped
     depends_on:
       router:
         condition: service_healthy
     ports:
-      - "${PREVIEW_CHAT_PORT:-8090}:8080"
+      - "127.0.0.1:${PREVIEW_CHAT_PORT:-8090}:8080"
 
 networks:
   preview-redis:
