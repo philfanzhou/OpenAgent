@@ -67,7 +67,9 @@ internal sealed class AgentRuntimeResolver(
                     llmProfileId,
                     cancellationToken)
                 .ConfigureAwait(false)
-                ?? throw new AgentException(AgentErrorCode.LlmModelNotFound, $"LLM profile not found: {llmProfileId}");
+                // 有意保持泛化错误：profileId 可能属于其他租户，按 NotFound 区分会泄露其存在性。
+                // MODEL-04 场景测试固定了这里"流开始前失败、不触达模型、不创建会话"的安全属性。
+                ?? throw new InvalidOperationException($"LLM profile not found: {llmProfileId}");
             model = CreateExecutionModel(profile);
         }
         await authorization.EnsureModelAuthorizedAsync(
