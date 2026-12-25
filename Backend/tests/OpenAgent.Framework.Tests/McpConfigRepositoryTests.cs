@@ -35,9 +35,8 @@ public sealed class McpConfigRepositoryTests : SaveChangesInterceptor, IDbContex
         await repo.SaveAsync("tenant", server, stale);
         await Assert.ThrowsAsync<ResourceConflictException>(() => repo.SaveAsync("tenant", stale!, stale));
         Assert.Equal("a", Assert.Single((await repo.GetCurrentAsync("tenant", "docs"))!.AgentIds!));
-        await using var db = CreateDbContext();
-        db.McpConfigurations.Remove(await db.McpConfigurations.SingleAsync());
-        await db.SaveChangesAsync();
+        await Assert.ThrowsAsync<ResourceConflictException>(() => repo.DeleteAsync("tenant", stale!));
+        Assert.True(await repo.DeleteAsync("tenant", server));
         await Assert.ThrowsAsync<ResourceConflictException>(() => repo.SaveAsync("tenant", server, server));
         Assert.Null(await repo.GetCurrentAsync("tenant", "docs"));
     }

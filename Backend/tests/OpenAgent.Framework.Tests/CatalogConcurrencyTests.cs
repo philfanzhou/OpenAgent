@@ -1,11 +1,12 @@
 using Microsoft.EntityFrameworkCore;
 using OpenAgent.Contracts.Configuration;
+using OpenAgent.Framework.Configuration;
 using OpenAgent.Framework.Skills;
 using Xunit;
 
 namespace OpenAgent.Framework.Tests;
 
-public sealed class SkillDefinitionRepositoryTests
+public sealed class CatalogConcurrencyTests
 {
     private const string Variable = "OPENAGENT_TEST_TASK_DATABASE";
     private sealed class TaskDatabaseFactAttribute : FactAttribute
@@ -21,6 +22,38 @@ public sealed class SkillDefinitionRepositoryTests
     {
         public OpenAgentDbContext CreateDbContext() => new(new DbContextOptionsBuilder<OpenAgentDbContext>()
             .UseNpgsql(Environment.GetEnvironmentVariable(Variable)).Options);
+    }
+
+    [TaskDatabaseFact]
+    public async Task RecreatedMcpServerRejectsStaleProfileToolAndDeleteOperations()
+    {
+        var contexts = new Contexts();
+        var writer = new McpConfigRepository(contexts);
+        var other = new McpConfigRepository(contexts);
+        string tenant = Guid.NewGuid().ToString("N");
+        McpServerConfig Profile() => new() { Name = "docs", Url = "https://example.test", Revision = Guid.NewGuid() };
+        try
+        {
+            await writer.SaveAsync(tenant, Profile(), null);
+            var stale = Assert.Single(await writer.ListAsync(tenant));
+            Assert.True(await other.DeleteAsync(tenant, (await other.GetCurrentAsync(tenant, "docs"))!));
+            var replacement = Profile();
+            await other.SaveAsync(tenant, replacement, null);
+            await Assert.ThrowsAsync<ResourceConflictException>(() => writer.SaveAsync(tenant, Profile(), stale));
+            Assert.False(await writer.SetToolAsync(tenant, stale, "search", false, default));
+            await Assert.ThrowsAsync<ResourceConflictException>(() => writer.DeleteAsync(tenant, stale));
+            var latest = (await writer.GetCurrentAsync(tenant, "docs"))!;
+            Assert.Equal(replacement.Revision, latest.Revision);
+            Assert.Empty(latest.DisabledTools);
+            Assert.True(await writer.SetToolAsync(tenant, latest, "search", false, default));
+            await writer.SaveAsync(tenant, Profile(), latest);
+            Assert.Equal("search", Assert.Single((await other.GetCurrentAsync(tenant, "docs"))!.DisabledTools));
+        }
+        finally
+        {
+            await using var db = contexts.CreateDbContext();
+            await db.McpConfigurations.Where(row => row.TenantId == tenant).ExecuteDeleteAsync();
+        }
     }
 
     [TaskDatabaseFact]

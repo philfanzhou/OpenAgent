@@ -11,5 +11,5 @@ public interface IMcpConfigRepository
         => Task.FromResult(false);
     // Null expects a new name. Updates must match the authorized definition, except for independent tool toggles.
     Task SaveAsync(string tenantId, McpServerConfig server, McpServerConfig? expected, CancellationToken cancellationToken = default);
-    Task<bool> DeleteAsync(string tenantId, string id, CancellationToken cancellationToken = default);
+    Task<bool> DeleteAsync(string tenantId, McpServerConfig expected, CancellationToken cancellationToken = default);
 }

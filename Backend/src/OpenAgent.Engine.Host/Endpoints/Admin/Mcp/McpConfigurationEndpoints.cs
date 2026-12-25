@@ -113,6 +113,7 @@ internal static class McpConfigurationEndpoints
 
     private static async Task<Results<Ok<McpServerConfig>, ProblemHttpResult>> SetMcpAgentsAsync(
         string id,
+        [FromQuery] Guid? revision,
         [FromBody] AgentOwnershipRequest request,
         [FromServices] ResourceOwnership ownership,
         [FromServices] IRoleAccessStore roles,
@@ -123,7 +124,7 @@ internal static class McpConfigurationEndpoints
         {
             AccessScope scope = await AgentAccess.ScopeAsync(context, ownership, roles, cancellationToken).ConfigureAwait(false);
             McpServerConfig? saved = await ownership
-                .SetMcpAgentsAsync(RequireTenant(context), id, request.AgentIds, scope, cancellationToken).ConfigureAwait(false);
+                .SetMcpAgentsAsync(RequireTenant(context), id, request.AgentIds, scope, cancellationToken, revision).ConfigureAwait(false);
             return saved == null
                 ? McpServerNotFound(context, id)
                 : TypedResults.Ok(ConfigurationRedactor.RedactMcpServer(saved));
@@ -140,6 +141,7 @@ internal static class McpConfigurationEndpoints
 
     private static async Task<Results<NoContent, ProblemHttpResult>> DeleteMcpAsync(
         string id,
+        [FromQuery] Guid? revision,
         [FromServices] ResourceOwnership ownership,
         [FromServices] IRoleAccessStore roles,
         HttpContext context,
@@ -149,8 +151,12 @@ internal static class McpConfigurationEndpoints
         {
             AccessScope scope = await AgentAccess.ScopeAsync(context, ownership, roles, cancellationToken).ConfigureAwait(false);
             bool deleted = await ownership
-                .DeleteMcpAsync(RequireTenant(context), id, scope, cancellationToken).ConfigureAwait(false);
+                .DeleteMcpAsync(RequireTenant(context), id, scope, cancellationToken, revision).ConfigureAwait(false);
             return deleted ? TypedResults.NoContent() : McpServerNotFound(context, id);
+        }
+        catch (ResourceConflictException exception)
+        {
+            return TypedResults.Problem(AgentProblemDetails.Conflict(exception.Message, context));
         }
         catch (ResourceOwnershipException exception)
         {

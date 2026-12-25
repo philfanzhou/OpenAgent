@@ -421,6 +421,28 @@ public partial class ConfigurationEndpointTests
     }
 
     [Fact]
+    public async Task Tools_RejectStaleCatalogBeforeCallingReplacement()
+    {
+        await using McpAdminHost admin = await McpAdminHost.StartAsync(services =>
+        {
+            services.AddSingleton(new Mock<IMcpTrialAuthorization>(MockBehavior.Strict).Object);
+            services.AddSingleton(new Mock<IToolApprovalStore>(MockBehavior.Strict).Object);
+        });
+        var plain = new AgentConfigEntity { AgentId = "plain", TenantId = "tenant-a", Config = new() };
+        admin.Agents.Setup(a => a.ListAsync("tenant-a", It.IsAny<CancellationToken>())).ReturnsAsync([plain]);
+        admin.Agents.Setup(a => a.GetAsync("tenant-a", "plain", It.IsAny<CancellationToken>())).ReturnsAsync(plain);
+        var server = new McpServerConfig { Name = "shared", Url = "https://example.test/mcp", AgentIds = [], Revision = Guid.NewGuid() };
+        admin.Repository.Setup(r => r.GetCurrentAsync("tenant-a", "shared", It.IsAny<CancellationToken>())).ReturnsAsync(server);
+        const string path = "/api/v1/admin/mcp/shared/tools";
+        var revision = Guid.NewGuid();
+        var toggle = await admin.Client.PutAsJsonAsync(path, new { name = "search", enabled = false, revision });
+        var trial = await admin.Client.PostAsJsonAsync(path + "/test", new { name = "search", agentId = "plain", arguments = new { }, revision });
+        Assert.Equal(HttpStatusCode.Conflict, toggle.StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, trial.StatusCode);
+        admin.Repository.Verify(r => r.GetCurrentAsync("tenant-a", "shared", It.IsAny<CancellationToken>()), Times.Exactly(2));
+    }
+
+    [Fact]
     public async Task ToolTrial_AcceptsAnAgentWithoutLegacyBindingOnAGenericServer()
     {
         await using McpAdminHost admin = await McpAdminHost.StartAsync(services =>

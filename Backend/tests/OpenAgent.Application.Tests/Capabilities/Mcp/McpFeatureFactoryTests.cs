@@ -237,7 +237,7 @@ public sealed class McpFeatureFactoryTests
         public Task SaveAsync(string tenantId, McpServerConfig server, McpServerConfig? expected, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 
-        public Task<bool> DeleteAsync(string tenantId, string id, CancellationToken cancellationToken = default) =>
+        public Task<bool> DeleteAsync(string tenantId, McpServerConfig expected, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
     }
 

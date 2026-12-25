@@ -41,7 +41,8 @@ internal sealed class McpConfigRepository(IDbContextFactory<OpenAgentDbContext> 
         string? original = await row.Select(item => item.DefinitionJson).SingleOrDefaultAsync(cancellationToken).ConfigureAwait(false);
         if (original is null) return false;
         var server = JsonSerializer.Deserialize<McpServerConfig>(original)!;
-        if (server.Url != expected.Url || server.Type != expected.Type || server.ProtocolVersion != expected.ProtocolVersion)
+        if (server.Revision.GetValueOrDefault() != expected.Revision.GetValueOrDefault()
+            || server.Url != expected.Url || server.Type != expected.Type || server.ProtocolVersion != expected.ProtocolVersion)
             return false;
         HashSet<string> disabled = new(server.DisabledTools, StringComparer.Ordinal);
         if (enabled) disabled.Remove(name);
@@ -100,12 +101,25 @@ internal sealed class McpConfigRepository(IDbContextFactory<OpenAgentDbContext> 
         _cache.Invalidate(tenantId, server.Name);
     }
 
-    public async Task<bool> DeleteAsync(string tenantId, string id, CancellationToken cancellationToken = default)
+    public async Task<bool> DeleteAsync(string tenantId, McpServerConfig expected, CancellationToken cancellationToken = default)
     {
         await using OpenAgentDbContext context = await contexts.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-        bool deleted = await context.McpConfigurations.Where(item => item.TenantId == tenantId && item.Name == id)
-            .ExecuteDeleteAsync(cancellationToken).ConfigureAwait(false) > 0;
-        _cache.Invalidate(tenantId, id);
-        return deleted;
+        var entity = await context.McpConfigurations.SingleOrDefaultAsync(
+            item => item.TenantId == tenantId && item.Name == expected.Name, cancellationToken).ConfigureAwait(false);
+        if (entity == null) return false;
+        var current = JsonSerializer.Deserialize<McpServerConfig>(entity.DefinitionJson);
+        if (JsonSerializer.Serialize(current) != JsonSerializer.Serialize(expected)) throw new ResourceConflictException();
+        context.McpConfigurations.Remove(entity);
+        try
+        {
+            // DefinitionJson is a concurrency token, including between this read and DELETE.
+            await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            throw new ResourceConflictException();
+        }
+        _cache.Invalidate(tenantId, expected.Name);
+        return true;
     }
 }

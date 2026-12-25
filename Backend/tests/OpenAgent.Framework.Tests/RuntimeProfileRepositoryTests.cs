@@ -69,7 +69,8 @@ public sealed class RuntimeProfileRepositoryTests
         Assert.Equal("Second", (await runtimes.GetAsync("tenant", "runtime"))!.Name);
         await servers.SaveAsync("tenant", new() { Name = "mcp", Url = "https://updated.test/mcp" }, await servers.GetAsync("tenant", "mcp"));
         Assert.Equal("https://updated.test/mcp", (await servers.GetAsync("tenant", "mcp"))!.Url);
-        // 删除路径与保存共用失效入口（InMemory 提供程序不支持 ExecuteDelete，删除语义由仓储实现保证）。
+        Assert.True(await servers.DeleteAsync("tenant", (await servers.GetAsync("tenant", "mcp"))!));
+        Assert.Null(await servers.GetAsync("tenant", "mcp"));
     }
 
     private sealed class CountingDbContextFactory(IDbContextFactory<OpenAgentDbContext> inner) : IDbContextFactory<OpenAgentDbContext>

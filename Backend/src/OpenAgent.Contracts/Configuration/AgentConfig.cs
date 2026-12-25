@@ -113,6 +113,9 @@ public class McpConfig
 public class McpServerConfig
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? Revision { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? TokenHeader { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Token { get; set; }
@@ -127,7 +130,7 @@ public class McpServerConfig
         return new McpCredential(TokenHeader, value ?? throw new InvalidOperationException("MCP Token 无法读取，请重新配置。"));
     }
 
-    public string[] DisabledTools { get; set; } = [];
+    public string[] DisabledTools { get; set => field = value ?? []; } = [];
     public string TenantId { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public string Url { get; set; } = string.Empty;
@@ -193,6 +196,9 @@ internal class McpServersConverter : JsonConverter<List<McpServerConfig>>
 
 public class RagInstanceConfig
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? Revision { get; set; }
+
     /// <summary>空数组为通用。旧版未写入此字段时仅原 Agent 可用。</summary>
     public List<string>? AgentIds { get; set; }
 

@@ -347,8 +347,12 @@ internal static class SkillManagementEndpoints
                     return SkillNotFound(context, skillId);
                 List<string> remaining = skill.AgentIds.Where(id => id != agentId).ToList();
                 if (remaining.Count == 0)
+                {
+                    // The response only includes visible owners. Preserve the permission error for hidden bindings.
+                    await ownership.RequireRemovableSkillAsync(tenantId, skill.Id, scope, cancellationToken).ConfigureAwait(false);
                     return TypedResults.Problem(AgentProblemDetails.Conflict(
                         "删除最后一个归属会将 Skill 设为通用。请在归属设置中明确调整可用范围。", context));
+                }
                 SkillInstanceConfig? updated = await ownership.SetSkillAgentsAsync(
                     tenantId, skillId, remaining, scope, cancellationToken).ConfigureAwait(false);
                 return updated == null

@@ -14,8 +14,8 @@ namespace OpenAgent.Engine.Host.Endpoints.Admin.Mcp;
 
 internal static class McpToolEndpoints
 {
-    internal sealed record Selection(string Name, bool Enabled);
-    internal sealed record Trial(string Name, string AgentId, JsonElement Arguments, string? ApprovalId, bool? Confirm);
+    internal sealed record Selection(string Name, bool Enabled, Guid? Revision = null);
+    internal sealed record Trial(string Name, string AgentId, JsonElement Arguments, string? ApprovalId, bool? Confirm, Guid? Revision = null);
 
     private static async Task<AccessScope> ScopeAsync(HttpContext context, CancellationToken ct) =>
         await AgentAccess.ScopeAsync(context,
@@ -84,7 +84,7 @@ internal static class McpToolEndpoints
         if (!catalog.Success) return Results.Problem(catalog.Error, statusCode: 502);
         return Results.Ok(new
         {
-            agents = bound, serverId = id, piSupported = server.Type == McpServerType.Http,
+            agents = bound, serverId = id, server.Revision, piSupported = server.Type == McpServerType.Http,
             tools = catalog.Tools.Select(tool => new
             {
                 tool.Name, inputSchema = Schema(tool.InputSchema), supported = Supported(server, tool.Name, catalog.Tools),
@@ -98,6 +98,7 @@ internal static class McpToolEndpoints
     {
         var server = await ServerAsync(context, id, ct).ConfigureAwait(false);
         if (server is null) return Results.NotFound();
+        if (selection.Revision != null && selection.Revision != server.Revision) return Results.Conflict();
         var catalog = await McpConnectionDiagnostic.TestAsync(new(server.Url), server.Type, server.ProtocolVersion, ct,
             credential: await CredentialAsync(context, server, ct).ConfigureAwait(false)).ConfigureAwait(false);
         if (!catalog.Success) return Results.Problem(catalog.Error, statusCode: 502);
@@ -121,6 +122,7 @@ internal static class McpToolEndpoints
         if (server is null || agent is null || !scope.Accessible.Contains(agent.AgentId)
             || !Available(server, agent, tenant) || server.DisabledTools.Contains(trial.Name))
             return Results.NotFound();
+        if (trial.Revision != null && trial.Revision != server.Revision) return Results.Conflict();
         if (!await authorization.CanInvokeAsync(user, trial.AgentId, id, trial.Name, ct).ConfigureAwait(false))
             return Results.Forbid();
 

@@ -75,7 +75,9 @@ internal sealed class ResourceOwnership(
         var stored = await mcp.GetCurrentAsync(tenantId, server.Name, cancellationToken).ConfigureAwait(false);
         var found = await ResolveMcpOwnershipAsync(tenantId, stored, scope, cancellationToken).ConfigureAwait(false);
         if (stored != null && found == null) return null;
-        if (createOnly is bool create && create == (found != null)) throw new ResourceConflictException();
+        if (!MatchesWrite(createOnly, server.Revision, stored != null, stored?.Revision))
+            throw new ResourceConflictException();
+        server.Revision = Guid.NewGuid();
         if (PrepareToken(server, found?.Server) is { } issue)
             throw new ResourceOwnershipException(issue);
         if (server.TokenHeader != null)
@@ -100,13 +102,22 @@ internal sealed class ResourceOwnership(
         return Response(server, server.AgentIds ?? found?.Owners, scope);
     }
 
+    // Old clients without a condition keep upsert semantics. A missing stored revision denotes a legacy row.
+    internal static bool MatchesWrite(bool? createOnly, Guid? expected, bool exists, Guid? current)
+    {
+        if (createOnly == true) return !exists;
+        if (createOnly == null) return true;
+        return exists && expected.GetValueOrDefault() == current.GetValueOrDefault();
+    }
+
     /// <summary>设置归属：空列表表示通用，null 同样恢复通用。</summary>
     internal async Task<McpServerConfig?> SetMcpAgentsAsync(
         string tenantId,
         string id,
         IReadOnlyList<string>? agentIds,
         AccessScope scope,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Guid? revision = null)
     {
         (McpServerConfig Server, IReadOnlyList<string>? Owners)? found = await FindMcpAsync(
             tenantId, id, scope, cancellationToken).ConfigureAwait(false);
@@ -114,9 +125,11 @@ internal sealed class ResourceOwnership(
         {
             return null;
         }
+        if (revision != null && revision != entry.Server.Revision.GetValueOrDefault()) throw new ResourceConflictException();
         // 保留授权时的原始定义供写入时校验。
         McpServerConfig updated = Clone(entry.Server);
         Apply(updated, OwnershipRules.Merge(agentIds, entry.Owners, scope));
+        updated.Revision = Guid.NewGuid();
         await mcp.SaveAsync(tenantId, updated, entry.Server, cancellationToken).ConfigureAwait(false);
         return Response(updated, updated.AgentIds, scope);
     }
@@ -126,7 +139,8 @@ internal sealed class ResourceOwnership(
         string tenantId,
         string id,
         AccessScope scope,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Guid? revision = null)
     {
         (McpServerConfig Server, IReadOnlyList<string>? Owners)? found = await FindMcpAsync(
             tenantId, id, scope, cancellationToken).ConfigureAwait(false);
@@ -135,7 +149,8 @@ internal sealed class ResourceOwnership(
             return false;
         }
         OwnershipRules.EnsureRemovable(entry.Owners, scope);
-        return await mcp.DeleteAsync(tenantId, id, cancellationToken).ConfigureAwait(false);
+        if (revision != null && revision != entry.Server.Revision.GetValueOrDefault()) throw new ResourceConflictException();
+        return await mcp.DeleteAsync(tenantId, entry.Server, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>已读取的 server 对调用方是否可见：归属里至少有一个 Agent 有权限。</summary>
@@ -306,6 +321,7 @@ internal sealed class ResourceOwnership(
     private static McpServerConfig Response(McpServerConfig server, IReadOnlyList<string>? owners, AccessScope scope)
     {
         McpServerConfig response = Clone(server);
+        response.Revision ??= Guid.Empty;
         response.AgentIds = Visible(owners, scope.Accessible);
         return response;
     }
@@ -338,6 +354,7 @@ internal sealed class ResourceOwnership(
 
     private static McpServerConfig Clone(McpServerConfig server) => new()
     {
+        Revision = server.Revision,
         TenantId = server.TenantId,
         Name = server.Name,
         Url = server.Url,

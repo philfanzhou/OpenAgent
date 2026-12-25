@@ -24,7 +24,8 @@ internal sealed class InMemoryMcpConfigRepository : IMcpConfigRepository
     public Task<bool> SetToolAsync(string tenantId, McpServerConfig expected, string name, bool enabled, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (!_servers.TryGetValue((tenantId, expected.Name), out var server) || server.Url != expected.Url
+        if (!_servers.TryGetValue((tenantId, expected.Name), out var server) || server.Revision.GetValueOrDefault() != expected.Revision.GetValueOrDefault()
+            || server.Url != expected.Url
             || server.Type != expected.Type || server.ProtocolVersion != expected.ProtocolVersion)
             return Task.FromResult(false);
         HashSet<string> disabled = new(server.DisabledTools, StringComparer.Ordinal);
@@ -43,6 +44,6 @@ internal sealed class InMemoryMcpConfigRepository : IMcpConfigRepository
         return Task.CompletedTask;
     }
 
-    public Task<bool> DeleteAsync(string tenantId, string id, CancellationToken cancellationToken = default) =>
-        Task.FromResult(_servers.Remove((tenantId, id)));
+    public Task<bool> DeleteAsync(string tenantId, McpServerConfig expected, CancellationToken cancellationToken = default) =>
+        Task.FromResult(_servers.GetValueOrDefault((tenantId, expected.Name)) == expected && _servers.Remove((tenantId, expected.Name)));
 }

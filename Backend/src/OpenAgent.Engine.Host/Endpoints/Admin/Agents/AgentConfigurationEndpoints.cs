@@ -81,14 +81,19 @@ internal static class AgentConfigurationEndpoints
             && !string.Equals(entity.TenantId, tenantId, StringComparison.Ordinal))
             return AgentAccess.Forbidden(context);
         // Inline credentials must never be introduced or redirected by an Agent edit.
+        // Legacy URL lists derive the name from the host. Match each original endpoint at most once.
+        var originals = existing?.Config.Mcp.Servers.ToList() ?? [];
         foreach (var server in entity.Config.Mcp.Servers)
         {
-            var stored = existing?.Config.Mcp.Servers.FirstOrDefault(item => item.Name == server.Name);
+            var stored = originals.FirstOrDefault(item => item.Name == server.Name
+                && item.Url == server.Url && item.Type == server.Type);
             if (server.Token != null || server.TokenHeader != stored?.TokenHeader
-                || ((stored?.Token != null || server.TokenHeader != null) && (stored?.Url != server.Url || stored?.Type != server.Type)))
+                || (stored == null && originals.Any(item => item.Name == server.Name
+                    && (item.Token != null || item.TokenHeader != null))))
                 return TypedResults.Problem(AgentProblemDetails.Invalid("请在 MCP 配置中管理 Token。", context));
             if (stored != null)
             {
+                originals.Remove(stored);
                 server.Token = stored.Token;
                 server.DisabledTools = stored.DisabledTools;
             }

@@ -28,9 +28,11 @@ Browser -> OpenAgent.Chat -> OpenAgent.Router -> Engine or third-party Agent Pro
 
 ## 设置页的并发编辑
 
-Chat 对 MCP 和 RAG 的单项 PUT 请求传入查询参数 `createOnly`。新建传 `true`，编辑传 `false`。新建时同名资源已存在，或编辑时资源已删除，服务端返回 409。RAG 按存储 Agent 和实例 ID 定位。旧客户端省略参数时仍沿用原来的新增或更新行为，建议先升级后端。
+Chat 对 MCP 和 RAG 的单项 PUT 请求传入查询参数 `createOnly`。新建传 `true`，编辑传 `false`。编辑时在请求体中带回打开编辑器时的 `revision`。新建时同名资源已存在，或编辑时资源已删除、被替换或版本已变化，服务端返回 409。RAG 按存储 Agent 和实例 ID 定位。删除 MCP、删除 RAG 和设置 MCP 归属通过查询参数 `revision` 校验版本。工具开关和试用带回发现工具时收到的 MCP 版本，防止误操作同名的新服务。
 
-编辑 MCP、RAG 或 Skill 正文且未调整归属时，Chat 省略 `agentIds`，保留服务端当前归属。显式清空归属会提交空数组。遇到并发写入冲突时，刷新后核对最新配置再保存。已配置密钥的 RAG 更换地址时需重新提供密钥或新的密钥引用。
+版本保存在现有配置 JSON 中，由服务端生成。无版本的历史记录读取时返回全零 GUID，首次保存时分配新版本。读取不会触发回写。旧客户端省略 `createOnly` 的 PUT 仍沿用原来的新增或更新行为，未传版本的删除和归属请求也保留原行为。建议先升级后端，再升级 Chat。
+
+编辑 MCP、RAG 或 Skill 正文且未调整归属时，Chat 省略 `agentIds`，保留服务端当前归属。显式清空归属会提交空数组。遇到并发写入冲突时，刷新后核对最新配置再保存。RAG 地址不变时，编辑名称或轮换 API Key 会保留原密钥引用。已配置密钥的 RAG 更换地址时需重新提供密钥或新的密钥引用。
 
 ## Router 接口
 

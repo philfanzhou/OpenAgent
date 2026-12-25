@@ -73,6 +73,7 @@ internal static class ConfigurationRedactor
         Type = server.Type,
         TokenHeader = server.TokenHeader,
         DisabledTools = [.. server.DisabledTools],
+        Revision = server.Revision,
         ProtocolVersion = server.ProtocolVersion,
         AgentIds = server.AgentIds == null ? null : [.. server.AgentIds],
         IsClassified = server.IsClassified
@@ -83,6 +84,7 @@ internal static class ConfigurationRedactor
         return new RagInstanceConfig
         {
             Id = instance.Id,
+            Revision = instance.Revision ?? Guid.Empty,
             AgentIds = instance.AgentIds,
             Name = instance.Name,
             Enabled = instance.Enabled,
