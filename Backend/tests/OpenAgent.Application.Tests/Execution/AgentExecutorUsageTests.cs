@@ -1,6 +1,6 @@
-using System.Diagnostics;
 using OpenAgent.Capabilities.Tests.TestDoubles;
 using OpenAgent.Contracts.Capabilities;
+using System.Diagnostics;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -91,6 +91,21 @@ public class AgentExecutorUsageTests
     }
 
     [Fact]
+    public async Task ExecuteAsync_CurrentUserProfileFunction_IsPassedToRuntimeDriver()
+    {
+        var driver = new ScriptedRuntimeDriver([Content("provider response")]);
+        await using TestRuntime runtime = CreateRuntime(driver);
+
+        await runtime.Executor.ExecuteAsync(
+            CreateRequest("profile-function-conversation"),
+            User,
+            CancellationToken.None);
+
+        RuntimeInvocation invocation = Assert.Single(driver.Invocations);
+        Assert.Contains(invocation.Tools, tool => tool.Name == "get_current_user_profile");
+    }
+
+    [Fact]
     public async Task ExecuteAsync_NoParentActivity_ExportsReplyAcrossIteratorSuspensions()
     {
         const string conversation = "fallback-audit-executor";
@@ -129,21 +144,6 @@ public class AgentExecutorUsageTests
         Assert.Equal("hello", turn.GetTagItem("langfuse.observation.input"));
         Assert.Equal("first second", turn.GetTagItem("langfuse.observation.output"));
         Assert.Equal(turn.SpanId, Assert.Single(exported, span => span.DisplayName == "search").ParentSpanId);
-    }
-
-    [Fact]
-    public async Task ExecuteAsync_CurrentUserProfileFunction_IsPassedToRuntimeDriver()
-    {
-        var driver = new ScriptedRuntimeDriver([Content("provider response")]);
-        await using TestRuntime runtime = CreateRuntime(driver);
-
-        await runtime.Executor.ExecuteAsync(
-            CreateRequest("profile-function-conversation"),
-            User,
-            CancellationToken.None);
-
-        RuntimeInvocation invocation = Assert.Single(driver.Invocations);
-        Assert.Contains(invocation.Tools, tool => tool.Name == "get_current_user_profile");
     }
 
     [Fact]
