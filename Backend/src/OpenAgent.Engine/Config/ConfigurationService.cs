@@ -57,30 +57,66 @@ public sealed class ConfigurationService : IAgentConfigProvider, ILlmConfigProvi
         {
             return null;
         }
-        // 使用当前目录重新计算授权，不能从目标 Agent 的缓存复用已撤销的外部授权。
+        // 命中缓存后也要从同一份目录快照读取选用名单和资源范围，避免复用已撤销的授权。
         var sources = await _agents.ListAsync(tenantId, cancellationToken).ConfigureAwait(false);
-        entity.Config.Rag = BuildRagView(agentId, entity.Config.Rag, sources);
-        await ResolveAgentSecretsAsync(entity, cancellationToken).ConfigureAwait(false);
-        return entity.Config;
+        var current = sources.FirstOrDefault(source => source.AgentId == agentId)?.Config ?? entity.Config;
+        var runtime = new AgentConfig
+        {
+            TenantId = entity.Config.TenantId,
+            Instructions = entity.Config.Instructions,
+            ContextPolicy = entity.Config.ContextPolicy,
+            OpenCode = entity.Config.OpenCode,
+            Mcp = current.Mcp,
+            Skills = current.Skills,
+            Rag = BuildRagView(agentId, current.Rag, sources)
+        };
+        await ResolveAgentSecretsAsync(new AgentConfigEntity { TenantId = tenantId, Config = runtime }, cancellationToken)
+            .ConfigureAwait(false);
+        return runtime;
     }
 
     internal static RagConfig BuildRagView(string agentId, RagConfig local, IReadOnlyList<AgentConfigEntity> sources)
     {
         var current = sources.FirstOrDefault(source => source.AgentId == agentId)?.Config.Rag ?? local;
-        var instances = current.Instances.Where(item => item.IsAvailableTo(agentId, agentId))
+        var candidates = current.Instances.Select(item => (SourceId: agentId, Item: item))
             .Concat(sources.Where(source => source.AgentId != agentId)
                 .SelectMany(source => source.Config.Rag.Instances
-                    .Where(item => item.IsAvailableTo(agentId, source.AgentId))))
-            .DistinctBy(item => item.Id, StringComparer.OrdinalIgnoreCase)
-            .ToList();
+                    .Select(item => (SourceId: source.AgentId, Item: item))))
+            .Where(entry => entry.Item.IsAvailableTo(agentId, entry.SourceId));
+        if (current.SelectedInstanceKeys is { } keys)
+        {
+            // 显式选用按来源区分同名实例。旧内联项仍受本 Agent 的总开关约束。
+            var selected = keys.ToHashSet(StringComparer.Ordinal);
+            var view = new RagConfig { SelectedInstanceKeys = [] };
+            foreach (var (sourceId, item) in candidates)
+            {
+                if (selected.Count == 0) break;
+                if (!item.Enabled || (item.AgentIds == null && !current.Enabled)) continue;
+                string key = item.SelectionKey(sourceId);
+                if (!selected.Remove(key)) continue;
+                view.Instances.Add(item.Copy());
+                view.SelectedInstanceKeys.Add(key);
+            }
+            view.Enabled = view.Instances.Count > 0;
+            view.EnabledRagInstanceIds = [.. view.Instances.Select(item => item.Id).Distinct(StringComparer.OrdinalIgnoreCase)];
+            return view;
+        }
+
+        var instances = candidates.Select(entry => entry.Item)
+            .DistinctBy(item => item.Id, StringComparer.OrdinalIgnoreCase).ToList();
         if (current.Instances.All(item => item.AgentIds == null) && instances.All(item => item.AgentIds == null))
-            return current;
+            return new RagConfig
+            {
+                Enabled = current.Enabled,
+                EnabledRagInstanceIds = [.. current.EnabledRagInstanceIds],
+                Instances = [.. current.Instances.Select(item => item.Copy())]
+            };
         if (!current.Enabled)
             instances.RemoveAll(item => item.AgentIds == null);
         return new RagConfig
         {
             Enabled = instances.Any(item => item.Enabled),
-            Instances = instances,
+            Instances = [.. instances.Select(item => item.Copy())],
             EnabledRagInstanceIds = instances.Where(item => item.Enabled).Select(item => item.Id).ToList()
         };
     }
@@ -123,14 +159,24 @@ public sealed class ConfigurationService : IAgentConfigProvider, ILlmConfigProvi
         entity.AgentId = agentId;
         entity.TenantId = tenantId;
         entity.Config.TenantId = tenantId;
+        // 只补齐无租户的旧内联项，保存 Agent 时不能把已隔离的异租户记录改为本租户可用。
         foreach (McpServerConfig server in entity.Config.Mcp.Servers)
-            server.TenantId = tenantId;
+        {
+            if (string.IsNullOrEmpty(server.TenantId))
+                server.TenantId = tenantId;
+        }
+        // 用户、组、角色和租户按“或”匹配。仅为未设访问规则的实例补默认租户。
         foreach (RagInstanceConfig rag in entity.Config.Rag.Instances)
-            rag.AllowedTenantIds = [tenantId];
+            if (rag.AllowedTenantIds.Count == 0 && rag.AllowedUserIds.Count == 0
+                && rag.AllowedGroups.Count == 0 && rag.AllowedRoles.Count == 0)
+                rag.AllowedTenantIds = [tenantId];
         foreach (SkillInstanceConfig skill in entity.Config.Skills.Instances)
         {
-            skill.TenantId = tenantId;
-            skill.AllowedTenantIds = [tenantId];
+            if (string.IsNullOrEmpty(skill.TenantId))
+                skill.TenantId = tenantId;
+            if (skill.TenantId == tenantId && skill.AllowedTenantIds.Count == 0 && skill.AllowedUserIds.Count == 0
+                && skill.AllowedGroups.Count == 0 && skill.AllowedRoles.Count == 0)
+                skill.AllowedTenantIds = [tenantId];
         }
 
         AgentConfigEntity? saved = await _agents.UpsertAsync(

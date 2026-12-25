@@ -1,8 +1,14 @@
 name: openagent-app
 
+x-backend: &backend
+  networks: [openagent, infrastructure]
+  environment:
+    # Both backends load .env in full. Keep the Chat credential out of them.
+    OPENAGENT_CHAT_OIDC_CLIENT_SECRET: ""
+
 services:
   engine:
-    networks: [openagent, infrastructure]
+    <<: *backend
     image: ghcr.io/philfanzhou/openagent-engine:latest
     env_file:
       - ./.env
@@ -11,13 +17,13 @@ services:
       - engine-data-protection:/home/app/.aspnet/DataProtection-Keys
       - engine-sessions:/home/app/openagent-sessions
     healthcheck:
-      test: ["CMD-SHELL", "curl --fail --silent http://localhost:5208/health >/dev/null"]
+      test: ["CMD", "curl", "-q", "-fs", "--max-time", "2", "--noproxy", "*", "-o", "/dev/null", "http://127.0.0.1:5208/health"]
       interval: 5s
       timeout: 3s
       retries: 30
 
   router:
-    networks: [openagent, infrastructure]
+    <<: *backend
     image: ghcr.io/philfanzhou/openagent-router:latest
     read_only: true
     cap_drop: [ALL]
@@ -30,7 +36,7 @@ services:
       engine:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "curl --fail --silent http://localhost:5001/health >/dev/null"]
+      test: ["CMD", "curl", "-q", "-fs", "--max-time", "2", "--noproxy", "*", "-o", "/dev/null", "http://127.0.0.1:5001/health"]
       interval: 5s
       timeout: 3s
       retries: 30
@@ -39,14 +45,16 @@ services:
     image: ghcr.io/philfanzhou/openagent.chat:latest
     platform: linux/amd64
     env_file:
-      - ./chat/.env
+      - ./chat.keys
+      - path: ./chat/.env
+        required: false
     environment:
       OPENAGENT_ALLOW_INSECURE_TLS: "${OPENAGENT_ALLOW_INSECURE_TLS:-false}"
       OPENAGENT_CHAT_ROUTER_URL: http://router:5001
       OPENAGENT_CHAT_AUTH_MODE: ${Authentication__Mode:-Basic}
       OPENAGENT_CHAT_OIDC_ISSUER: ${Authentication__Authority:-}
       OPENAGENT_CHAT_OIDC_CLIENT_ID: ${Authentication__ClientId:-}
-      OPENAGENT_CHAT_OIDC_AUTO_LOGIN: "true"
+      OPENAGENT_CHAT_OIDC_AUTO_LOGIN: "${OPENAGENT_CHAT_OIDC_AUTO_LOGIN:-true}"
     depends_on:
       router:
         condition: service_healthy

@@ -159,9 +159,9 @@ jobs:
 
           使用方式见 docs/operations/deployment.md。Chat 由独立仓库发布，部署包不固定其版本。
           离线或指定版本部署时，将所选镜像在本地标记为主 Compose 中对应的完整 GHCR 名称和 latest 标签。
-          Preload the exact Nginx image and digest from deploy/nginx/docker-compose.yml before offline deployment.
+          离线部署前请在目标主机准备 nginx:latest 镜像。部署包要求 Docker Compose 2.24 或更高版本。
           先运行 scripts/deploy.sh init，填写各服务的 .env 与共享认证配置，再运行 scripts/deploy.sh。
-          请在 deploy/openagent/chat/.env 设置 Chat 的公开 HTTPS 地址。客户端 ID 复用共享 Authentication__ClientId。
+          请在 deploy/openagent/.env 设置 Chat 的公开 HTTPS 地址，旧 chat/.env 的同名项优先。客户端 ID 复用共享 Authentication__ClientId。
           联网跟随正式版时，确认两个仓库都已发布兼容的 latest，启动 Nginx 后使用下面的命令更新业务容器。
           docker compose -f deploy/openagent/docker-compose.yml up -d --pull always --wait
           升级 OpenCode 时先修改 Backend/opencode.version，并以

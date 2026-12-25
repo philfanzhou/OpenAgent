@@ -9,9 +9,12 @@ namespace OpenAgent.Contracts.Configuration;
 public sealed class LegacyBindings
 {
     public static async Task<LegacyBindings> LoadAsync(IAgentConfigRepository agents, string tenantId, CancellationToken cancellationToken)
+        => FromAgents(await agents.ListAsync(tenantId, cancellationToken).ConfigureAwait(false));
+
+    public static LegacyBindings FromAgents(IEnumerable<AgentConfigEntity> agents)
     {
         LegacyBindings bindings = new();
-        foreach (AgentConfigEntity entity in await agents.ListAsync(tenantId, cancellationToken).ConfigureAwait(false))
+        foreach (AgentConfigEntity entity in agents)
         {
             if (string.IsNullOrWhiteSpace(entity.AgentId))
             {

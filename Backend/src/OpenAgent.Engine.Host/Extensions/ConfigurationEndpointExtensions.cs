@@ -72,6 +72,8 @@ internal static class ConfigurationEndpointExtensions
     {
         string tenantId = RequireTenant(context);
         AccessScope scope = await AgentAccess.ScopeAsync(context, ownership, roles, cancellationToken).ConfigureAwait(false);
+        if (!AgentAccess.TrySelectAgent(context, scope, out var candidates))
+            return AgentNotFound(context, context.Request.Query["agentId"].ToString());
         List<AgentRagInstance> instances = [];
         foreach (AgentConfigEntity entity in await agentConfigs.ListAsync(tenantId, cancellationToken).ConfigureAwait(false))
         {
@@ -79,11 +81,15 @@ internal static class ConfigurationEndpointExtensions
             foreach (var instance in entity.Config.Rag.Instances)
             {
                 var owners = instance.AgentIds ?? [entity.AgentId];
-                if (!OwnershipRules.IsVisible(owners, scope.Accessible)) continue;
+                if (!OwnershipRules.IsVisible(owners, candidates.Accessible)) continue;
                 var visible = ConfigurationRedactor.RedactRag(instance);
-                visible.AgentIds = [.. OwnershipRules.VisibleOwners(owners, scope.Accessible)];
+                if (instance.AgentIds == null && !entity.Config.Rag.Enabled)
+                    visible.Enabled = false;
+                visible.AgentIds = [.. OwnershipRules.VisibleOwners(owners, candidates.Accessible)];
                 // 可调用共享资源，但不泄露无权管理的存储 Agent。
-                instances.Add(new AgentRagInstance(canEditSource ? entity.AgentId : string.Empty, visible));
+                instances.Add(new AgentRagInstance(canEditSource ? entity.AgentId : string.Empty, visible,
+                    canEditSource && owners.All(scope.Accessible.Contains) ? entity.CurrentVersion : null,
+                    instance.SelectionKey(entity.AgentId)));
             }
         }
         return TypedResults.Ok<IReadOnlyList<AgentRagInstance>>(instances);

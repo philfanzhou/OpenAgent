@@ -14,6 +14,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Moq;
 using OpenAgent.Contracts.Configuration;
+using OpenAgent.Contracts.Models;
 using OpenAgent.Engine.Config;
 using OpenAgent.Engine.Host.Endpoints.Admin;
 using OpenAgent.Engine.Host.Extensions;
@@ -24,6 +25,39 @@ namespace OpenAgent.Engine.Tests.Hosting;
 
 public partial class ConfigurationEndpointTests
 {
+    [Fact]
+    public async Task AgentConfig_PublishStatusRoundTripsAndRejectsUnknownValues()
+    {
+        await using var host = await OwnershipHost.StartAsync();
+        const string path = "/api/v1/admin/agents/support";
+        var agent = new AgentConfigEntity { AgentId = "support", Name = "Support" };
+        foreach (var (status, version) in new[]
+        {
+            (AgentPublishStatus.Draft, "1"),
+            (AgentPublishStatus.PendingReview, "2"),
+            (AgentPublishStatus.Published, "3"),
+            (AgentPublishStatus.Draft, "4")
+        })
+        {
+            agent.Status = status;
+            using var response = await host.Client.PutAsJsonAsync(path + "/config", agent);
+            response.EnsureSuccessStatusCode();
+            agent = (await response.Content.ReadFromJsonAsync<AgentConfigEntity>())!;
+            Assert.Equal(status, agent.Status);
+            Assert.Equal(version, agent.CurrentVersion);
+            var summary = Assert.Single((await host.Client.GetFromJsonAsync<AgentSummary[]>("/api/v1/admin/agents"))!);
+            Assert.Equal((int)status, summary.Status);
+            Assert.Equal(version, summary.CurrentVersion);
+        }
+
+        agent.Status = (AgentPublishStatus)99;
+        using var rejected = await host.Client.PutAsJsonAsync(path + "/config", agent);
+        Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+        var current = (await host.Client.GetFromJsonAsync<AgentConfigEntity>(path))!;
+        Assert.Equal(AgentPublishStatus.Draft, current.Status);
+        Assert.Equal("4", current.CurrentVersion);
+    }
+
     [Fact]
     public async Task ModelRoutes_PreserveTenantIsolationSecretsAndContextTokensContract()
     {

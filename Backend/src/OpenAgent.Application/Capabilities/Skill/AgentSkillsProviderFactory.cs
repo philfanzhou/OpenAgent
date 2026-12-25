@@ -158,10 +158,8 @@ internal sealed class AgentSkillsProviderFactory(
             : null;
 
     /// <summary>
-    /// 解析对本 Agent 可用的 Skill：目录项按归属（AgentOwnership）判定，通用与已归类的
-    /// 条目不需要 Agent 再保存绑定，未归类的条目沿用旧绑定 EnabledSkills。内联实例仅作
-    /// 存量兼容，沿用原规则（无绑定时全部启用，否则只取绑定点名的）；目录里已有同一 Id
-    /// 的可用条目时以目录为准。
+    /// 先按目录可用范围和历史归属过滤，再与当前 Agent 的选用清单取交集。
+    /// 缺少清单的旧配置沿用自动加载规则。选用清单不参与推导目录归属。
     /// </summary>
     private static async Task<IReadOnlyList<SkillInstanceConfig>> ResolveInstancesAsync(
         string agentId,
@@ -170,40 +168,43 @@ internal sealed class AgentSkillsProviderFactory(
         string? tenantId,
         CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(tenantId))
-        {
-            return [];
-        }
+        var selected = config.SelectedSkillIds?.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(tenantId) || selected is { Count: 0 }) return [];
 
         var resolved = new List<SkillInstanceConfig>();
         HashSet<string> seen = new(StringComparer.OrdinalIgnoreCase);
+        HashSet<string>? reserved = config.Instances.Count == 0 ? null : new(StringComparer.OrdinalIgnoreCase);
         var entries = await catalog.ListAsync(tenantId, cancellationToken).ConfigureAwait(false);
         LegacyBindings? legacy = agents != null && entries.Any(s => s.AgentIds == null && s.IsClassified != true)
             ? await LegacyBindings.LoadAsync(agents, tenantId, cancellationToken).ConfigureAwait(false) : null;
         foreach (SkillInstanceConfig skill in entries)
         {
-            if (!string.Equals(skill.TenantId, tenantId, StringComparison.Ordinal)
-                || !AgentOwnership.IsAvailable(
-                    skill, agentId, legacy != null ? AgentOwnership.Allows(legacy.SkillOwners(skill), agentId)
-                        : IsLegacyBound(config, skill.Id) || IsLegacyBound(config, skill.Name))
-                || !seen.Add(skill.Id))
+            if (!string.Equals(skill.TenantId, tenantId, StringComparison.Ordinal)) continue;
+            bool available = AgentOwnership.IsAvailable(skill, agentId,
+                legacy != null ? AgentOwnership.Allows(legacy.SkillOwners(skill), agentId)
+                    : IsLegacyBound(config, skill.Id) || IsLegacyBound(config, skill.Name));
+            // 不允许同 ID 或同名的旧副本补回受限目录项。仅无 Agent 仓储、无显式归属且
+            // 未设置选用名单的旧宿主保留原有未归类条目回退。
+            if (reserved != null && (available || selected != null || legacy != null || skill.AgentIds != null))
             {
-                continue;
+                if (!string.IsNullOrWhiteSpace(skill.Id)) reserved.Add(skill.Id);
+                if (!string.IsNullOrWhiteSpace(skill.Name)) reserved.Add(skill.Name);
             }
-            resolved.Add(skill);
+            if (available && (selected == null || selected.Contains(skill.Id)) && seen.Add(skill.Id))
+                resolved.Add(skill);
         }
 
-        bool noBindings = config.EnabledSkills.Count == 0;
         foreach (SkillInstanceConfig inline in config.Instances)
         {
             if (!string.Equals(inline.TenantId, tenantId, StringComparison.Ordinal)
                 || !string.Equals(inline.Type, SkillTypes.AgentSkill, StringComparison.OrdinalIgnoreCase)
-                || (!noBindings && !(IsLegacyBound(config, inline.Id) || IsLegacyBound(config, inline.Name)))
-                || !seen.Add(inline.Id))
-            {
+                || reserved!.Contains(inline.Id) || reserved.Contains(inline.Name)
+                || !AgentOwnership.IsAvailable(inline, agentId, legacyBound: true))
                 continue;
-            }
-            resolved.Add(inline);
+            bool useInline = selected != null
+                ? selected.Contains(inline.Id)
+                : config.EnabledSkills.Count == 0 || IsLegacyBound(config, inline.Id) || IsLegacyBound(config, inline.Name);
+            if (useInline && seen.Add(inline.Id)) resolved.Add(inline);
         }
         return resolved.AsReadOnly();
     }
