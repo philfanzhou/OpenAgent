@@ -119,6 +119,9 @@ public sealed class RuntimeAgentExecutor
         {
             throw new AgentException(AgentErrorCode.MissingRequiredField, "Query is required.");
         }
+        // 审计 span 必须先于任何审计写入开启：身份、提问、回答、附件都落在它上面。
+        // using 保证迭代器被提前放弃、取消或抛出时 span 也会被结束并导出。
+        using IDisposable auditTurn = AuditActivityEnrichment.BeginTurn();
         string agentId = await _conversations.ResolveAsync(request, user, cancellationToken).ConfigureAwait(false) ?? "default";
         TurnContext turn = new()
         {

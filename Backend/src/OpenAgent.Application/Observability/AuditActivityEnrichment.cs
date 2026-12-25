@@ -11,22 +11,83 @@ namespace OpenAgent.Application.Observability;
 /// trace 的 span 上如果没有这些标签，网关只能按时间把它们堆在一起，
 /// 无法还原成一次可检索的会话。
 ///
-/// 这里只写当前 Activity，不创建新的 span：轮次本身已经有 ASP.NET Core
-/// 或调用方创建的父级 Activity，多建一层只会淹没真正的层次结构。
+/// 优先写入当前 Activity（请求 span 或 OpenAgent.ConversationRun）；宿主没有建可导出的
+/// span 时由 <see cref="BeginTurn"/> 自建回合 span，保证对话内容不会因父级缺失而丢失。
 /// </remarks>
 public static class AuditActivityEnrichment
 {
     /// <summary>
-    /// 把 <paramref name="turn"/> 的审计属性写入当前 Activity。
+    /// 与宿主 OTLP 订阅（Engine.Hosting AddSource(OpenTelemetrySource)）同名：
+    /// 回合 span 必须可导出，审计内容才能到达审计网关。
+    /// </summary>
+    private static readonly ActivitySource TurnSource = new("OpenAgent.Engine");
+
+    /// <summary>
+    /// 确保本轮对话有一个可导出的审计 span 承载内容。
+    /// </summary>
+    /// <returns>用于结束该 span 的句柄；复用了宿主已有的 span、或未开启追踪时为空操作。</returns>
+    /// <remarks>
+    /// 旧实现把内容写到 <c>Activity.Current</c>。HTTP 请求 span 因任何原因缺失时
+    /// （<c>Activity.Current</c> 为 null，或为不具名的裸 Activity），整轮提问与回答会被
+    /// **静默丢弃**——审计台只剩工具 span，而工具 span 也没有父级可继承，各自成为独立 trace。
+    /// 线上日志表现为反复出现
+    /// "OTLP trace export is configured but the conversation turn audit identity could not be attached to a span."。
+    /// 审计内容不应依赖"碰巧有当前 Activity"。
+    /// <para>
+    /// 宿主已建了可导出的 span（请求 span，或 <c>OpenAgent.ConversationRun</c>）时直接复用，
+    /// 不新建层级——身份标签继续落在宿主的 span 上，既有行为与 span 结构保持不变。
+    /// 仅当没有可导出的当前 Activity 时才自建回合 span（作为根），保证内容一定有归属。
+    /// </para>
+    /// </remarks>
+    public static IDisposable BeginTurn()
+    {
+        if (Target() is not null)
+        {
+            return new TurnScope(null);
+        }
+
+        Activity? activity = TurnSource.StartActivity("OpenAgent.ConversationTurn", ActivityKind.Internal);
+        // 同时成为 Activity.Current：审计内容与工具 span 由此获得确定的归属，
+        // 工具 span 不再各自成为无父级的独立 trace。
+        Activity.Current = activity;
+        return new TurnScope(activity);
+    }
+
+    private sealed class TurnScope(Activity? activity) : IDisposable
+    {
+        public void Dispose()
+        {
+            if (activity is null)
+            {
+                return;
+            }
+
+            if (Activity.Current == activity)
+            {
+                Activity.Current = activity.Parent;
+            }
+            activity.Stop();
+        }
+    }
+
+    /// <summary>写入目标：当前 Activity（宿主已建的 span，或 <see cref="BeginTurn"/> 自建的回合 span）。</summary>
+    private static Activity? Target()
+    {
+        Activity? current = Activity.Current;
+        // A bare Activity uses the unnamed default source, which is absent from the host's OTLP subscription.
+        return current is null || current.Source.Name.Length == 0 ? null : current;
+    }
+
+    /// <summary>
+    /// 把 <paramref name="turn"/> 的审计属性写入本轮审计 span。
     /// 返回轮次身份是否写入具名来源的 Activity。
     /// </summary>
     public static bool Publish(TurnContext turn, string? username = null)
     {
         ArgumentNullException.ThrowIfNull(turn);
 
-        Activity? activity = Activity.Current;
-        // A bare Activity uses the unnamed default source, which is absent from the host's OTLP subscription.
-        if (activity is null || activity.Source.Name.Length == 0)
+        Activity? activity = Target();
+        if (activity is null)
         {
             return false;
         }
@@ -63,7 +124,7 @@ public static class AuditActivityEnrichment
     /// <summary>Uses the observation fields masked by the audit gateway.</summary>
     public static void PublishContent(string? query, string? response)
     {
-        Activity? activity = Activity.Current;
+        Activity? activity = Target();
         if (activity is null)
         {
             return;
@@ -91,7 +152,7 @@ public static class AuditActivityEnrichment
             return;
         }
 
-        Activity? activity = Activity.Current;
+        Activity? activity = Target();
         if (activity is null)
         {
             return;

@@ -53,9 +53,60 @@ public class AuditActivityEnrichmentTests
     }
 
     [Fact]
-    public void Publish_WithoutActivity_ReturnsFalse()
+    public void Publish_WithoutCurrentActivity_StillCarriesIdentityAndContentOnAnExportedSpan()
     {
-        // 无监听器时 Activity.Current 为 null——静默返回，不拖垮聊天。
+        // 回归（线上实证）：HTTP 请求 span 缺失时 Activity.Current 为 null。旧实现在这种
+        // 情况下静默丢弃整轮对话——审计台只剩工具 span，用户提问与模型回答永远到不了
+        // 审计链路，引擎日志反复出现
+        // "OTLP trace export is configured but the conversation turn audit identity could not be attached to a span."。
+        // 审计内容必须不依赖"碰巧有当前 Activity"：没有时就自建回合 span 承载。
+        List<Activity> stopped = [];
+        using ActivityListener listener = new()
+        {
+            ShouldListenTo = source => source.Name == "OpenAgent.Engine",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            ActivityStopped = stopped.Add,
+        };
+        ActivitySource.AddActivityListener(listener);
+        Activity? previous = Activity.Current;
+        Activity.Current = null;
+        try
+        {
+            using (AuditActivityEnrichment.BeginTurn())
+            {
+                TurnContext turn = new()
+                {
+                    TenantId = "tenant-1",
+                    UserId = "u-1",
+                    ConversationId = "conv-no-current",
+                    TraceId = "trace-no-current",
+                    AgentId = "cs-bot",
+                    ConversationType = ConversationType.User
+                };
+
+                Assert.True(AuditActivityEnrichment.Publish(turn, "sinzoli"));
+                AuditActivityEnrichment.PublishContent("FA近半年有哪些产品出现过 EOS 失效？", "MPQ70244FSGRHE 等 3 个");
+            }
+        }
+        finally
+        {
+            Activity.Current = previous;
+        }
+
+        Activity span = Assert.Single(stopped);
+        Assert.Equal("conv-no-current", span.GetTagItem(AuditAttributeNames.ConversationId));
+        Assert.Equal("u-1", span.GetTagItem(AuditAttributeNames.UserId));
+        Assert.Equal("cs-bot", span.GetTagItem(AuditAttributeNames.AgentId));
+        Assert.Equal("sinzoli", span.GetTagItem("openagent.username"));
+        Assert.Equal("FA近半年有哪些产品出现过 EOS 失效？", span.GetTagItem("langfuse.observation.input"));
+        Assert.Equal("MPQ70244FSGRHE 等 3 个", span.GetTagItem("langfuse.observation.output"));
+    }
+
+    [Fact]
+    public void Publish_WithoutListenerAndWithoutCurrentActivity_ReturnsFalseAndDropsNothingLoudly()
+    {
+        // 完全未开启追踪的部署：没有监听器，自建 span 也会是 null。此时返回 false
+        // 让调用方照旧上报"缺失身份"告警，并且不得抛出异常拖垮聊天。
         TurnContext turn = new()
         {
             TenantId = "tenant-1",
@@ -66,6 +117,7 @@ public class AuditActivityEnrichmentTests
         };
         Assert.False(AuditActivityEnrichment.Publish(turn, "sinzoli"));
         AuditActivityEnrichment.PublishContent("q", "a");
+        Assert.Null(Activity.Current);
     }
 
     [Fact]
