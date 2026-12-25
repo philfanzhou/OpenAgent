@@ -49,10 +49,12 @@ test('initial administrator is explicit, case-sensitive and only exported to Eng
 
 test('Chat origin follows the public port or an explicit HTTPS origin', () => {
   const form = complete({ serverName: 'chat.example.com alt.example.com', chatPort: '9443', clientId: 'chat-site' });
-  assert.deepEqual(outputMap(form).chat, {
-    OPENAGENT_CHAT_PUBLIC_ORIGIN: 'https://chat.example.com:9443',
-  });
-  assert.equal(outputMap({ ...form, chatOrigin: 'https://proxy.example.com/' }).chat.OPENAGENT_CHAT_PUBLIC_ORIGIN, 'https://proxy.example.com');
+  assert.equal(outputMap(form).shared.OPENAGENT_CHAT_PUBLIC_ORIGIN, 'https://chat.example.com:9443');
+  assert.equal(outputMap({ ...form, chatOrigin: 'https://proxy.example.com/' }).shared.OPENAGENT_CHAT_PUBLIC_ORIGIN, 'https://proxy.example.com');
+  assert.deepEqual(outputMap(form).chat, {});
+  const privateClient = outputMap({ ...form, chatClientSecret: 'test-private' });
+  assert.deepEqual(privateClient.chat, { OPENAGENT_CHAT_OIDC_CLIENT_SECRET: 'test-private' });
+  assert.equal(privateClient.shared.OPENAGENT_CHAT_OIDC_CLIENT_SECRET, undefined);
   assert.equal(outputMap(form).shared.Authentication__ClientId, 'chat-site');
   assert.equal(outputMap({ ...form, intentTimeout: '7000' }).router.RouterSettings__IntentRecognition__TimeoutMs, '7000');
 });
@@ -81,7 +83,7 @@ test('Basic mode switches fields and requires password without exporting JWT set
   form.basicPassword = ' secret ';
   const map = outputMap(form).shared;
   assert.equal(map.Authentication__Mode, 'Basic');
-  assert.deepEqual(Object.keys(outputMap(form).chat), ['OPENAGENT_CHAT_PUBLIC_ORIGIN']);
+  assert.deepEqual(outputMap({ ...form, chatClientSecret: 'not-used' }).chat, {});
   assert.equal(map.Authentication__ClientId, undefined);
   assert.equal(map.Authentication__Authority, undefined);
   assert.equal(map.Authentication__MetadataAddress, undefined);
@@ -121,6 +123,7 @@ test('real Compose parses generated files, preserves literal credentials and kee
       mkdirSync(join(dir, 'deploy', name), { recursive: true });
       cpSync(join(root, 'deploy', name, 'docker-compose.yml'), join(dir, 'deploy', name, 'docker-compose.yml'));
     }
+    cpSync(join(root, 'deploy/openagent/chat.keys'), join(dir, 'deploy/openagent/chat.keys'));
     const secret = `  p;$literal#'"\\tail  `;
     const form = complete({ clientId: 'site-client', pgPassword: secret, redisPassword: `p=$literal#'"\\tail`, s3SecretKey: secret, certDir: './certs with spaces', otlpHeaders: 'Authorization=Bearer $token#literal', tracesHeaders: 'Authorization=Bearer $trace#literal', intentKey: secret });
     const generated = buildEnvs(form);
@@ -149,6 +152,7 @@ test('real Compose parses generated files, preserves literal credentials and kee
     assert.equal(engine.OTEL_EXPORTER_OTLP_HEADERS, form.otlpHeaders);
     assert.equal(router.OTEL_EXPORTER_OTLP_TRACES_HEADERS, form.tracesHeaders);
     assert.deepEqual(services.chat.environment, {
+      OPENAGENT_ALLOW_INSECURE_TLS: 'false',
       OPENAGENT_CHAT_ROUTER_URL: 'http://router:5001', OPENAGENT_CHAT_PUBLIC_ORIGIN: 'https://localhost:8081',
       OPENAGENT_CHAT_AUTH_MODE: form.authMode, OPENAGENT_CHAT_OIDC_ISSUER: form.authority,
       OPENAGENT_CHAT_OIDC_CLIENT_ID: form.clientId, OPENAGENT_CHAT_OIDC_AUTO_LOGIN: 'true',

@@ -268,10 +268,10 @@ Redis 行为细节见 [Redis 集成](../overview/DataOwnership.md#redis-键与�
 
 | 位置 | 主要配置 |
 |---|---|
-| `deploy/openagent/.env` | Production、Redis、客户端 ID、JWT/Keycloak、Issuer/discovery、Audience；可选 Basic、API Key、CORS、OTLP 与服务版本 |
+| `deploy/openagent/.env` | Production、Redis、客户端 ID、JWT/Keycloak、Issuer/discovery、Audience、Chat 公开地址与可选登录配置、Basic、API Key、CORS、OTLP 与服务版本 |
 | `deploy/openagent/engine/.env` | 完整数据库连接串、迁移开关、S3 地址与凭据、文件资产、心跳；可选 bucket/region、分享基地址、Node TLS |
 | `deploy/openagent/router/.env` | Engine 内部地址、意图识别超时；可选 Intern-Decision 密钥 |
-| `deploy/openagent/chat/.env` | 浏览器访问 Chat 使用的完整 HTTPS 源，以及可选的 OIDC 客户端密钥、作用域、退出提示和响应签发方校验配置 |
+| `deploy/openagent/chat/.env` | 可选。Chat 的私有配置和同名覆盖项 |
 | `deploy/nginx/.env` | server name、入口端口、请求体上限、证书目录、维护模式目录 |
 
 只有 Nginx 文件由脚本做证书预检时 source；应用文件仅由 Compose 解析，连接串的分号不经过 shell 执行。
@@ -284,11 +284,11 @@ Redis 行为细节见 [Redis 集成](../overview/DataOwnership.md#redis-键与�
 
 Chat 使用 8080 端口，Nginx 宿主机端口仍由 `deploy/nginx/.env` 中的 `OPENAGENT_CHAT_PORT` 指定。Compose 只向 Chat 传入所需变量，不传后端密码或连接字符串。浏览器通过 `GET /auth/session` 获取登录方式。
 
-### Chat 环境变量迁移清单
+### Chat 环境变量及优先级
 
 1. 在共享 `deploy/openagent/.env` 中设置 `Authentication__Mode`。JwtBearer 模式复用 `Authentication__Authority`，将旧 Chat 客户端 ID 迁到 `Authentication__ClientId`。
-2. 将 `OPENAGENT_CHAT_PUBLIC_ORIGIN` 移到 `deploy/openagent/chat/.env`，与浏览器的 HTTPS 来源一致，包含非默认端口。
-3. 从共享文件删除所有旧的 `OPENAGENT_CHAT_*`，避免将私有变量传给 Engine 和 Router。主 Compose 固定连接 `http://router:5001`，使用公开客户端和 PKCE，默认启用一次静默登录。
+2. 共享文件中的 `OPENAGENT_CHAT_PUBLIC_ORIGIN` 与浏览器的 HTTPS 来源一致，包含非默认端口。主 Compose 通过 [chat.keys](../../deploy/openagent/chat.keys) 读取此项及可选的 OIDC 客户端密钥、作用域、退出提示、响应签发方校验、登录容量和上下文服务地址。若 `chat/.env` 也配置了其中某项，以专用文件为准。建议将 `OPENAGENT_CHAT_OIDC_CLIENT_SECRET` 放在专用文件中。即使写在共享文件中，Compose 也会在 Engine 和 Router 中清空该值。
+3. 认证模式、公开 Issuer、客户端 ID、出站 TLS 开关和 `OPENAGENT_CHAT_OIDC_AUTO_LOGIN` 由共享配置直接传入，优先于专用文件。主 Compose 固定连接 `http://router:5001`，默认启用一次静默登录。预览从 `.env.preview` 读取同一组配置，公开地址按分配的端口生成，不加载主实例的 `chat/.env`。
 
 独立开发保留 Chat 仓库的 `.env.local`。独立运行时使用 `OPENAGENT_CHAT_AUTH_MODE` 和 `OPENAGENT_CHAT_OIDC_ISSUER`，本地证书使用 `OPENAGENT_CHAT_TLS_CERT` 与 `OPENAGENT_CHAT_TLS_KEY`。
 

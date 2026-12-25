@@ -1,16 +1,16 @@
 # 部署指南
 
 应用栈由 Engine（.NET 10 + OpenCode ACP）、Router 和服务端 Chat 组成。
-基础设施配置与 Realm 保持不变。以下命令在 Linux、macOS 或 WSL 的仓库根目录执行，要求 Docker Compose >= 2.20。
+基础设施配置与 Realm 保持不变。以下命令在 Linux、macOS 或 WSL 的仓库根目录执行。[可选环境文件](https://docs.docker.com/compose/how-tos/environment-variables/set-environment-variables/#additional-information)要求 Docker Compose >= 2.24。
 
 ## 配置与启动
 
 ### 直接使用 Docker Compose
 
-先准备基础设施、证书及下表中的环境文件。首次部署将各目录的 `.env.example` 复制为同目录的 `.env`，限制为仅当前用户可读写。保留已有环境文件。
+先准备基础设施、证书及下表中的环境文件。首次部署将各目录的 `.env.example` 复制为同目录的 `.env`，限制为仅当前用户可读写。`chat/.env` 可省略。保留已有环境文件。
 
 - 在 `deploy/openagent/.env` 统一填写 Redis 和认证配置。Engine、Router 和 Chat 共用认证模式、公开 Issuer、客户端 ID 和[出站 TLS 证书校验开关](environment-variables.md#512-其他)。仅在容器需要独立发现地址时填写 `Authentication__MetadataAddress`。
-- 在 `engine/.env` 填写数据库及对象存储凭据，在 `chat/.env` 填写浏览器使用的 HTTPS 源。详见[服务端 Chat](#服务端-chat)。
+- 在 `engine/.env` 填写数据库及对象存储凭据，在共享 `.env` 填写浏览器使用的 HTTPS 源。详见[服务端 Chat](#服务端-chat)。
 - 在 `deploy/nginx/.env` 核对主机、端口和证书目录。首次部署先启动 Nginx，让它创建 `openagent` 网络。
 
 ```bash
@@ -44,24 +44,23 @@ scripts/deploy.sh all    # 先入口后应用，也可分别执行 nginx 或 app
 项目固定为 `openagent-nginx` / `openagent-app`；Nginx 管理 `openagent` 网络，应用以 external 方式加入。
 Engine/Router 另加入既有 `openagent-infrastructure` 网络。项目和网络名称固定。
 业务镜像使用 `ghcr.io/philfanzhou/` 下的 `openagent-engine:latest`、`openagent-router:latest` 和 `openagent.chat:latest`。
-Nginx 镜像摘要由 [Compose](../../deploy/nginx/docker-compose.yml) 锁定。准备好环境文件后，在联网主机执行
-`docker compose -f deploy/nginx/docker-compose.yml pull nginx`。离线部署前，用 `docker image inspect` 确认目标主机可解析完整镜像引用。
+Nginx 的 [Compose](../../deploy/nginx/docker-compose.yml) 固定使用 `nginx:latest`，该标签对应的镜像会随上游发布变化。更新前记录现用镜像摘要，联网时执行
+`docker compose -f deploy/nginx/docker-compose.yml pull nginx`。离线部署前，用 `docker image inspect nginx:latest` 确认目标主机已有该镜像。
 
 | 示例文件（以 deploy/ 为根） | 对应 .env 的用途 |
 |---|---|
-| [openagent/.env.example](../../deploy/openagent/.env.example) | Engine / Router 共用环境、Redis、认证、遥测 |
+| [openagent/.env.example](../../deploy/openagent/.env.example) | 共用环境、Redis、认证、遥测、Chat 公开地址与登录配置 |
 | [openagent/engine/.env.example](../../deploy/openagent/engine/.env.example) | 数据库、对象存储、心跳、Node/OpenCode TLS |
 | [openagent/router/.env.example](../../deploy/openagent/router/.env.example) | Engine 地址、意图识别超时和 Intern-Decision 密钥 |
-| [openagent/chat/.env.example](../../deploy/openagent/chat/.env.example) | Chat 公开地址 |
+| [openagent/chat/.env.example](../../deploy/openagent/chat/.env.example) | 可选的 Chat 私有配置，覆盖 [chat.keys](../../deploy/openagent/chat.keys) 中列出的同名项 |
 | [nginx/.env.example](../../deploy/nginx/.env.example) | 入口主机、端口、模板变量、证书目录与维护模式目录 |
 
-Engine 和 Router 先加载共享 `.env` 的全部变量，再加载各自的专用文件，同名项以专用文件为准。
-升级前先迁移旧版 Chat 客户端 ID，清理共享文件中遗留的 `OPENAGENT_CHAT_*`，将各服务的私有凭据移到对应子目录。
+Engine 和 Router 先加载共享 `.env`，再加载各自的专用文件，Compose 会清空这两个容器的 Chat 客户端密钥。Chat 只从共享文件读取指定配置，详见[环境变量指南](environment-variables.md#7-前端连接)。
 直接运行 Compose 时，避免在工作目录或 Shell 中设置同名变量。若根目录另有 `.env`，可进入 `deploy/openagent` 运行 `docker compose up -d --pull always --wait`。
 Nginx 的 `.env` 同时供 Compose 配置端口、挂载和容器模板使用。
 端口变量只控制宿主机发布端口；Nginx 容器内固定监听 Chat `8081`、Router `8082`、Engine `8083`，修改外部端口无需改模板。
 原生服务值可包含连接串分号；含 `$`、`#` 的值用单引号包裹，不要用 shell source 应用文件。
-修改运行配置后重新部署即可生效。数据库与 S3 密钥只注入 Engine。Chat 从共享文件只接收认证模式、公开签发方和客户端 ID。请勿在 Engine 或 Router 专用文件中覆盖这三项。
+修改运行配置后重新部署即可生效。数据库与 S3 密钥只注入 Engine。请勿在 Engine 或 Router 专用文件中覆盖共享的认证配置。
 
 ### 监听地址与容器地址
 
@@ -90,15 +89,13 @@ Engine 的 OpenCode 版本从 `Backend/opencode.version` 读取并经 `OPENCODE_
 
 主 Compose 直接启动 [OpenAgent.Chat](https://github.com/philfanzhou/OpenAgent.Chat)。在线部署、离线构建和预览统一使用 `ghcr.io/philfanzhou/openagent.chat:latest`（Linux amd64），ARM 主机需要 amd64 模拟支持。Nginx 固定转发至 `chat:8080`，Chat 通过 `http://router:5001` 访问 Router。浏览器只访问 Chat，凭据由服务端会话持有。
 
-1. 在 `deploy/openagent/chat/.env` 填写 `OPENAGENT_CHAT_PUBLIC_ORIGIN`，例如 `https://chat.example.com:8081`。包含对外非默认端口，不含路径。修改入口后同步更新此值。
+1. 在 `deploy/openagent/.env` 填写 `OPENAGENT_CHAT_PUBLIC_ORIGIN`，例如 `https://chat.example.com:8081`。包含对外非默认端口，不含路径。修改入口后同步更新此值。旧版 `chat/.env` 的同名项优先，改用共享配置时请删除该项。
 2. Basic 模式无需 OIDC 配置。JwtBearer 模式下，浏览器和 Chat 容器均需能访问并信任共享配置中的公开 Issuer。在共享文件的 `Authentication__ClientId` 填写已注册的客户端 ID，按公开源登记登录回调 `/auth/callback` 和退出回调 `/`。以上例为准，SSO 客户端的退出回调地址（`post_logout_redirect_uri`）应填写 `https://chat.example.com:8081/`，保留非默认端口和末尾斜杠。
-3. 从旧版本升级时，将旧 `OPENAGENT_CHAT_OIDC_CLIENT_ID` 的值迁到共享 `Authentication__ClientId`，确认三个服务使用同一客户端 ID。将 Chat 公开地址移至 `chat/.env`，清理共享文件中遗留的 `OPENAGENT_CHAT_*`。同步更新 Nginx 与应用，入口须指向 `chat:8080`。验证 Chat 的 `/health/live` 和实际登录。回滚需恢复配套的旧部署包和镜像。
+3. 从旧版本升级时，将旧 `OPENAGENT_CHAT_OIDC_CLIENT_ID` 的值迁到共享 `Authentication__ClientId`，确认三个服务使用同一客户端 ID。同步更新 Nginx 与应用，入口须指向 `chat:8080`。验证 Chat 的 `/health/live` 和实际登录。回滚需恢复配套的旧部署包和镜像。
 
 Chat 会话存于单个进程，重启后需要重新建立会话。
 
-主 Compose 和预览固定开启 OIDC 静默登录，标准部署的 `chat/.env` 只需填写公开地址。首次打开且没有 Chat 会话时，浏览器向企业 SSO 发起一次 `prompt=none` 请求。企业会话有效且无需交互时直接进入工作台。若需要输入密码、验证码或授权，返回 Chat 登录页，用户点击企业登录后再跳转。主动退出后暂停自动登录。Basic 模式不受影响。
-
-升级后，旧 `chat/.env` 中的自动登录开关不再生效，可删除。
+主 Compose 和预览默认开启 OIDC 静默登录，在共享环境文件中设置 `OPENAGENT_CHAT_OIDC_AUTO_LOGIN=false` 可关闭。旧 `chat/.env` 中的自动登录开关仍不生效。首次打开且没有 Chat 会话时，浏览器向企业 SSO 发起一次 `prompt=none` 请求。企业会话有效且无需交互时直接进入工作台。若需要输入密码、验证码或授权，返回 Chat 登录页，用户点击企业登录后再跳转。主动退出后暂停自动登录。Basic 模式不受影响。
 
 本地并行预览使用 `deploy/openagent/.env.preview`，沿用相同的认证键名，公开来源按端口生成。详见[本地预览](local-preview.md#并行预览实例)。
 版本规则与发版步骤见[版本与发布](releases.md)。

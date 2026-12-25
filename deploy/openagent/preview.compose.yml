@@ -96,6 +96,8 @@ services:
   chat:
     image: ghcr.io/philfanzhou/openagent.chat:latest
     platform: linux/amd64
+    env_file:
+      - ./chat.keys
     environment:
       OPENAGENT_CHAT_PUBLIC_ORIGIN: http://localhost:${PREVIEW_CHAT_PORT:-8090}
       OPENAGENT_ALLOW_INSECURE_TLS: *preview-tls
@@ -103,7 +105,7 @@ services:
       OPENAGENT_CHAT_AUTH_MODE: *preview-mode
       OPENAGENT_CHAT_OIDC_ISSUER: *preview-issuer
       OPENAGENT_CHAT_OIDC_CLIENT_ID: *preview-client
-      OPENAGENT_CHAT_OIDC_AUTO_LOGIN: "true"
+      OPENAGENT_CHAT_OIDC_AUTO_LOGIN: "${OPENAGENT_CHAT_OIDC_AUTO_LOGIN:-true}"
     # WSL 空闲关机后，下次启动 Docker 时自动拉回预览。
     restart: unless-stopped
     depends_on:
