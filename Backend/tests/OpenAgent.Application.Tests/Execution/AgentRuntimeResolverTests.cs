@@ -166,6 +166,27 @@ public sealed class AgentRuntimeResolverTests
         Assert.Equal(AgentErrorCode.MissingRequiredField, exception.ErrorCode);
     }
 
+    [Theory]
+    [InlineData("", "https://endpoint.test")]      // empty model id
+    [InlineData("model-1", "")]                    // empty endpoint
+    public async Task ResolveAsync_InvalidModelConfiguration_IsAClientError(string modelId, string endpoint)
+    {
+        // 配置缺字段属于 MissingRequiredField（400），不应被监控当成 500 服务故障。
+        AgentConfig config = new()
+        {
+            OpenCode = new OpenCodeConfig
+            {
+                Model = new OpenCodeModelConfig { ModelId = modelId, Endpoint = endpoint, ApiKey = "k" }
+            }
+        };
+        AgentRuntimeResolver resolver = CreateResolver(config, null);
+
+        AgentException exception = await Assert.ThrowsAsync<AgentException>(
+            () => resolver.ResolveAsync("agent-1", string.Empty, User(), CancellationToken.None));
+
+        Assert.Equal(AgentErrorCode.MissingRequiredField, exception.ErrorCode);
+    }
+
     [Fact]
     public async Task ResolveAsync_RestrictedAgent_ThrowsBeforeLoadingConfiguration()
     {

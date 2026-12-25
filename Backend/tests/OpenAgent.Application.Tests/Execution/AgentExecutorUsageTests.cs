@@ -23,6 +23,67 @@ namespace OpenAgent.Application.Tests.Runtime;
 public class AgentExecutorUsageTests
 {
     [Theory]
+    [InlineData(null)]
+    [InlineData("  ")]
+    public async Task ExecuteAsync_WithoutConversationId_ReturnsTheGeneratedConversationId(string? id)
+    {
+        // 同步调用方不传 conversationId 时，执行器会新建会话；若不回传，调用方就永远
+        // 无法续聊、查历史或停止——只能像以前那样靠"调完对比列表"去猜 ID。
+        var driver = new ScriptedRuntimeDriver([Content("ok")]);
+        await using TestRuntime runtime = CreateRuntime(driver);
+
+        AgentResponse response = await runtime.Executor.ExecuteAsync(
+            CreateRequest(id), User, CancellationToken.None);
+
+        Assert.False(string.IsNullOrWhiteSpace(response.ConversationId));
+        ConversationRecord record = (await runtime.Store.GetRecordAsync("tenant-1", response.ConversationId!))!;
+        Assert.Contains(record.Messages, message => message.Role == "assistant" && message.Content == "ok");
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_WithConversationId_EchoesItBack()
+    {
+        var driver = new ScriptedRuntimeDriver([Content("ok")]);
+        await using TestRuntime runtime = CreateRuntime(driver);
+
+        AgentResponse response = await runtime.Executor.ExecuteAsync(
+            CreateRequest("given-conversation"), User, CancellationToken.None);
+
+        Assert.Equal("given-conversation", response.ConversationId);
+    }
+
+    [Fact]
+    public void WithConversationId_PreservesEveryOtherField()
+    {
+        // 同步路径靠这个副本预生成会话 ID；漏掉 IdempotencyKey / ScopeId 会破坏委托调用的隔离语义。
+        AgentRequest original = new()
+        {
+            Query = "q", AgentId = "agent-1", LlmProfileId = "model-1", RuntimeId = "runtime-1",
+            ConversationType = ConversationType.User, TraceId = "trace-1", ClientType = ClientType.API,
+            IdempotencyKey = "idem-1", ScopeId = "scope-1",
+            ExternalContext = new Dictionary<string, string> { ["k"] = "v" }, FileIds = ["file-1"]
+        };
+
+        AgentRequest copy = original.WithConversationId("new-conversation");
+
+        Assert.Equal("new-conversation", copy.ConversationId);
+        Assert.Equal(original.TurnId, copy.TurnId);
+        Assert.Equal(original.Query, copy.Query);
+        Assert.Equal(original.AgentId, copy.AgentId);
+        Assert.Equal(original.LlmProfileId, copy.LlmProfileId);
+        Assert.Equal(original.RuntimeId, copy.RuntimeId);
+        Assert.Equal(original.ConversationType, copy.ConversationType);
+        Assert.Equal(original.TraceId, copy.TraceId);
+        Assert.Equal(original.ClientType, copy.ClientType);
+        Assert.Equal(original.IdempotencyKey, copy.IdempotencyKey);
+        Assert.Equal(original.ScopeId, copy.ScopeId);
+        Assert.Equal(original.ExternalContext, copy.ExternalContext);
+        Assert.Equal(original.FileIds, copy.FileIds);
+        // 原请求不被修改
+        Assert.Null(original.ConversationId);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task ExecuteAsync_RuntimeCompaction_PersistsAuditWithoutReplacingHistory(bool fails)
@@ -123,6 +184,7 @@ public class AgentExecutorUsageTests
             await runtime.Store.GetRecordAsync("tenant-1", "non-stream-conversation"));
         ConversationMessage assistant = Assert.Single(record.Messages, message => message.Role == "assistant");
 
+        Assert.Equal("non-stream-conversation", response.ConversationId);
         AssertUsage(response.TokenUsage);
         AssertUsage(assistant.TokenUsage);
         Assert.Equal("configured-model", response.ModelId);
@@ -289,13 +351,13 @@ public class AgentExecutorUsageTests
         TenantId = "tenant-1"
     };
 
-    private static AgentRequest CreateRequest(string conversationId) => new()
+    private static AgentRequest CreateRequest(string? conversationId) => new()
     {
         Query = "hello",
         AgentId = "test-agent",
         LlmProfileId = "test-model",
         ConversationId = conversationId,
-        TraceId = $"trace-{conversationId}"
+        TraceId = $"trace-{conversationId ?? "new"}"
     };
 
     private static TokenUsage CreateUsage() => new()

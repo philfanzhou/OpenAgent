@@ -137,11 +137,11 @@ internal sealed class AgentRuntimeResolver(
     {
         if (string.IsNullOrWhiteSpace(model.ModelId))
         {
-            throw new InvalidOperationException($"LLM model id is empty for agent '{agentId}'.");
+            throw new AgentException(AgentErrorCode.MissingRequiredField, $"LLM model id is empty for agent '{agentId}'.");
         }
         if (string.IsNullOrWhiteSpace(model.Endpoint))
         {
-            throw new InvalidOperationException($"LLM endpoint is empty for agent '{agentId}'.");
+            throw new AgentException(AgentErrorCode.MissingRequiredField, $"LLM endpoint is empty for agent '{agentId}'.");
         }
         if (model.ContextTokens <= 0)
         {
