@@ -31,6 +31,10 @@ public interface IAgentUserContext
     IReadOnlyDictionary<string, string> Claims { get; }
     IReadOnlyList<string> Audience { get; }
     SsoIdentity? SsoIdentity => null;
+    SsoIdentity? VerifiedBasicIdentity => null;
+    SsoIdentity? PlatformIdentity => SsoIdentity ?? VerifiedBasicIdentity;
+    bool IsApiKey => false;
+    bool IsDelegated => Claims.ContainsKey("oa.actor");
     bool IsAuthenticated { get; }
 }
 
@@ -45,5 +49,7 @@ public class AgentUserContext : IAgentUserContext
     public IReadOnlyDictionary<string, string> Claims { get; init; } = new Dictionary<string, string>();
     public IReadOnlyList<string> Audience { get; init; } = [];
     public SsoIdentity? SsoIdentity { get; init; }
+    public bool IsApiKey { get; init; }
+    public SsoIdentity? VerifiedBasicIdentity { get; init; }
     public bool IsAuthenticated { get; init; } = true;
 }

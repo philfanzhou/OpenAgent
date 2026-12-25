@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Microsoft.Extensions.Logging;
 
 namespace OpenAgent.Runtime.OpenCode;
 
@@ -71,10 +72,9 @@ internal sealed class OpenCodeSessionState : IAsyncDisposable
         return snapshot;
     }
 
-    internal async Task CommitAsync(OpenCodeAgentProcess process, CancellationToken ct)
+    /// <summary>Only the native resume pointer is optional. The caller has already committed platform history.</summary>
+    internal async Task<bool> TryCommitAsync(Snapshot snapshot, ILogger logger, string traceId, CancellationToken ct)
     {
-        Snapshot snapshot = new(process.Key, Path.GetFileName(process.SessionHome), process.SessionId!,
-            process.HistoryCheckpoint!, process.ToolSchema!, [.. process.ReportedCompactions], process.SharedKey, process.RuntimeMajor);
         string temporary = Path.Combine(_parent, "checkpoint-" + Guid.NewGuid().ToString("N") + ".tmp");
         try
         {
@@ -91,15 +91,34 @@ internal sealed class OpenCodeSessionState : IAsyncDisposable
                 stream.Flush(flushToDisk: true);
             }
             File.Move(temporary, ManifestPath, overwrite: true);
-            process.Persisted = true;
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            OpenCodeLog.CheckpointWriteFailed(logger, traceId, error.GetType().Name);
+            return false;
         }
         finally
         {
-            File.Delete(temporary);
+            TryDeleteFile(temporary, logger);
         }
     }
 
-    internal void Invalidate() => File.Delete(ManifestPath);
+    // Cleanup must not mask a platform commit failure or turn a saved response into a streaming error.
+    // TakeAsync still requires successful invalidation before changing any existing native session.
+    internal void Invalidate(ILogger logger) => TryDeleteFile(ManifestPath, logger);
+
+    private static void TryDeleteFile(string path, ILogger logger)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            OpenCodeLog.CleanupFailure(logger, "checkpoint", error.GetType().Name);
+        }
+    }
 
     public ValueTask DisposeAsync() => _lease.DisposeAsync();
     internal sealed record Snapshot(

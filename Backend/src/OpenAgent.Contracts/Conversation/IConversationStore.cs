@@ -2,6 +2,11 @@ namespace OpenAgent.Contracts.Conversation;
 
 public interface IConversationStore
 {
+    /// <summary>Read caller-owned state. Persistent stores project the header without loading history.</summary>
+    async Task<ConversationHeader?> GetHeaderAsync(
+        string tenantId, string conversationId, CancellationToken cancellationToken = default) =>
+        ConversationHeader.FromRecord(await GetRecordAsync(tenantId, conversationId, cancellationToken).ConfigureAwait(false));
+
     /// <summary>Reads the routing and ownership fields. Stores can override this to avoid loading history.</summary>
     async Task<ConversationMetadata?> GetMetadataAsync(
         string tenantId,

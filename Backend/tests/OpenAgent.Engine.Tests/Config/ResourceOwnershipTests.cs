@@ -29,16 +29,33 @@ public class ResourceOwnershipTests
         fixture.Mcp.Seed(Tenant, Server("hidden", ["agent-b"], true));
         fixture.Mcp.Seed(Tenant, Server("unassigned", null, null));
 
-        IReadOnlyList<McpServerConfig> listed = await fixture.Ownership.ListMcpAsync(Tenant, OnlyAgentA, CancellationToken.None);
+        var listed = await fixture.Ownership.ListMcpAsync(Tenant, OnlyAgentA, CancellationToken.None);
 
         Assert.Equal(["generic", "legacy", "shared", "unassigned"], listed.Select(server => server.Name));
         Assert.Equal([], listed[0].AgentIds);
         // 未归类但仍有旧绑定的 server 显示为归属 agent-a；响应里不出现无权限的 agent-b。
         Assert.Equal(["agent-a"], listed[1].AgentIds);
         Assert.Equal(["agent-a"], listed[2].AgentIds);
+        Assert.False(listed[2].CanEditDefinition);
+        Assert.True(listed[0].CanEditDefinition);
         Assert.Equal([], listed[3].AgentIds);
         Assert.Contains(await fixture.Ownership.ListMcpAsync(Tenant, AllAgents, CancellationToken.None),
             server => server.Name == "hidden");
+    }
+
+    [Fact]
+    public async Task AgentSelection_SkipsMcpWhenLegacyDefinitionBelongsToAnotherTenant()
+    {
+        Fixture fixture = new();
+        var server = Server("foreign", [], true);
+        server.TenantId = "tenant-b";
+        fixture.Mcp.Seed(Tenant, server);
+        fixture.Agents.Seed(Tenant, "agent-a", config => config.Mcp.SelectedServerIds = ["foreign"]);
+        var view = (await fixture.Agents.GetAsync(Tenant, "agent-a"))!;
+
+        Assert.Empty(await fixture.Ownership.ListMcpAsync(Tenant, OnlyAgentA, CancellationToken.None));
+        Assert.False(await fixture.Ownership.FilterAgentResourcesAsync(view, CancellationToken.None));
+        Assert.Empty(view.Config.Mcp.SelectedServerIds!);
     }
 
     [Fact]
@@ -71,17 +88,16 @@ public class ResourceOwnershipTests
     }
 
     [Fact]
-    public async Task SaveMcpAsync_WithOwnership_PreservesInaccessibleOwners()
+    public async Task SaveMcpAsync_RejectsSharedDefinitionEditsWhenAnyOwnerIsInaccessible()
     {
         Fixture fixture = new();
         fixture.Mcp.Seed(Tenant, Server("shared", ["agent-a", "agent-b"], true));
 
-        McpServerConfig saved = await NotNull(fixture.Ownership.SaveMcpAsync(
+        var error = await Assert.ThrowsAsync<ResourceOwnershipException>(() => fixture.Ownership.SaveMcpAsync(
             Tenant, new McpServerConfig { Name = "shared", Url = "https://edited.test", AgentIds = ["agent-a"] },
             OnlyAgentA, CancellationToken.None));
 
-        // 调用方看不到 agent-b，改归属时也不能把它去掉；响应里同样不出现它。
-        Assert.Equal(["agent-a"], saved.AgentIds);
+        Assert.True(error.Forbidden);
         Assert.Equal(["agent-a", "agent-b"], (await fixture.Mcp.GetAsync(Tenant, "shared"))!.AgentIds);
     }
 
@@ -116,11 +132,11 @@ public class ResourceOwnershipTests
         fixture.Agents.Seed(Tenant, "agent-a", config => config.Mcp.EnabledServerIds = ["legacy"]);
         fixture.Mcp.Seed(Tenant, Server("legacy", null, null));
 
-        McpServerConfig updated = await NotNull(fixture.Ownership.SetMcpAgentsAsync(
+        var updated = await NotNull(fixture.Ownership.SetMcpAgentsAsync(
             Tenant, "legacy", null, OnlyAgentA, CancellationToken.None));
 
         // 显式解除后不再回退到旧绑定。
-        Assert.NotNull(updated);
+        Assert.Equal([], updated.AgentIds);
         McpServerConfig stored = (await fixture.Mcp.GetAsync(Tenant, "legacy"))!;
         Assert.Equal([], stored.AgentIds);
         Assert.True(stored.IsClassified);
@@ -128,19 +144,27 @@ public class ResourceOwnershipTests
     }
 
     [Fact]
-    public async Task SetMcpAgentsAsync_ReclassifyingKeepsInaccessibleOwners()
+    public async Task SetMcpAgentsAsync_LegacyOwnersAreEffectiveAndHiddenOwnersArePreserved()
     {
         Fixture fixture = new();
         fixture.Agents.Seed(Tenant, "agent-a", config => config.Mcp.EnabledServerIds = ["legacy"]);
-        fixture.Agents.Seed(Tenant, "agent-b", config => config.Mcp.EnabledServerIds = ["legacy"]);
+        fixture.Agents.Seed(Tenant, "agent-b", config => config.Mcp.EnabledServerIds = ["LEGACY"]);
         fixture.Mcp.Seed(Tenant, Server("legacy", null, null));
 
-        McpServerConfig? updated = await fixture.Ownership.SetMcpAgentsAsync(
-            Tenant, "legacy", ["agent-a"], OnlyAgentA, CancellationToken.None);
-
-        // agent-b 的旧绑定不在调用方权限内，改归属时原样保留。
+        var shared = await fixture.Ownership.GetMcpAsync(Tenant, "legacy", AllAgents, default);
+        Assert.Equal(["agent-a", "agent-b"], shared!.AgentIds);
+        Assert.True(shared.CanEditDefinition);
+        var partial = await fixture.Ownership.GetMcpAsync(Tenant, "legacy", OnlyAgentA, default);
+        Assert.Equal(["agent-a"], partial!.AgentIds);
+        Assert.False(partial.CanEditDefinition);
+        var error = await Assert.ThrowsAsync<ResourceOwnershipException>(() =>
+            fixture.Ownership.SetMcpAgentsAsync(Tenant, "legacy", [], OnlyAgentA, default));
+        Assert.True(error.Forbidden);
+        Assert.Null((await fixture.Mcp.GetAsync(Tenant, "legacy"))!.AgentIds);
+        var updated = await fixture.Ownership.SetMcpAgentsAsync(Tenant, "legacy", ["agent-a"], OnlyAgentA, default);
         Assert.Equal(["agent-a"], updated!.AgentIds);
-        McpServerConfig stored = (await fixture.Mcp.GetAsync(Tenant, "legacy"))!;
+        Assert.False(updated.CanEditDefinition);
+        var stored = (await fixture.Mcp.GetAsync(Tenant, "legacy"))!;
         Assert.Equal(["agent-a", "agent-b"], stored.AgentIds);
         Assert.True(AgentOwnership.IsAvailable(stored, "agent-b", legacyBound: false));
     }
@@ -151,7 +175,7 @@ public class ResourceOwnershipTests
         Fixture fixture = new();
         fixture.Mcp.Seed(Tenant, Server("hidden", ["agent-b"], true));
 
-        McpServerConfig? updated = await fixture.Ownership.SetMcpAgentsAsync(
+        var updated = await fixture.Ownership.SetMcpAgentsAsync(
             Tenant, "hidden", [], OnlyAgentA, CancellationToken.None);
 
         Assert.Null(updated);
@@ -164,10 +188,9 @@ public class ResourceOwnershipTests
         Fixture fixture = new();
         fixture.Mcp.Seed(Tenant, Server("shared", ["agent-a", "agent-b"], true));
 
-        ResourceOwnershipException exception = await Assert.ThrowsAsync<ResourceOwnershipException>(
-            () => fixture.Ownership.DeleteMcpAsync(Tenant, "shared", OnlyAgentA, CancellationToken.None));
-
-        Assert.True(exception.Forbidden);
+        var error = await Assert.ThrowsAsync<ResourceOwnershipException>(() =>
+            fixture.Ownership.DeleteMcpAsync(Tenant, "shared", OnlyAgentA, CancellationToken.None));
+        Assert.True(error.Forbidden);
         Assert.NotNull(await fixture.Mcp.GetAsync(Tenant, "shared"));
     }
 

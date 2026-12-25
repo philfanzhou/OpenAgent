@@ -7,15 +7,19 @@ namespace OpenAgent.Engine.Host.Security;
 
 internal static class RoleAccessIdentity
 {
-    internal static SsoIdentity? ManagementIdentity(ClaimsPrincipal principal, IAgentUserContext user)
+    internal static (SsoIdentity? Sso, SsoIdentity? Basic) Resolve(ClaimsPrincipal principal, string? tenant)
     {
-        if (!user.IsAuthenticated) return null;
-        if (user.SsoIdentity != null) return user.SsoIdentity;
+        var sso = Read(principal);
+        return sso != null ? (sso, null) : (null, ReadBasic(principal, RequestIdentity.Subject(principal), tenant));
+    }
+
+    internal static SsoIdentity? ReadBasic(ClaimsPrincipal principal, string userId, string? tenantId)
+    {
         return principal.Identities.Any(identity => identity.IsAuthenticated
             && identity.AuthenticationType == BasicAuthenticationHandler.SchemeName
-            && identity.HasClaim("basic_verified", "true") && identity.HasClaim("tenant_id", user.TenantId ?? "")
-            && identity.HasClaim("sub", user.UserId))
-            ? new SsoIdentity("urn:openagent:basic", user.UserId) : null;
+            && identity.HasClaim("basic_verified", "true") && identity.HasClaim("tenant_id", tenantId ?? "")
+            && identity.HasClaim("sub", userId))
+            ? new SsoIdentity("urn:openagent:basic", userId) : null;
     }
 
     internal static SsoIdentity? Read(ClaimsPrincipal principal)
@@ -29,15 +33,11 @@ internal static class RoleAccessIdentity
             : null;
     }
 
-    internal static string DisplayName(ClaimsPrincipal principal, SsoIdentity sso)
+    internal static string LoginName(ClaimsPrincipal principal, SsoIdentity sso)
     {
         ClaimsIdentity? identity = GetBearerIdentity(principal);
-        string? username = identity?.FindFirst("preferred_username")?.Value
-            ?? identity?.FindFirst("username")?.Value
-            ?? (identity == null && sso.Issuer == "urn:openagent:basic" ? sso.Subject : null);
-        return username is { Length: <= 256 } && !string.IsNullOrWhiteSpace(username) && !username.Contains('\0')
-            ? username
-            : string.Empty;
+        return RequestIdentity.LoginName(identity)
+            ?? (identity == null && sso.Issuer == "urn:openagent:basic" ? sso.Subject : string.Empty);
     }
 
     // Only an email address the identity provider verified may be stored or matched with a pre-assignment.

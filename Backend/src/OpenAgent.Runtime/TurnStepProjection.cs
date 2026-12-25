@@ -32,7 +32,7 @@ internal static partial class TurnStepProjection
             if (plan == null || prior?.Plan?.SequenceEqual(plan) == true) return prior;
         }
         string? name = item.ToolName is { Length: > 0 and <= 100 } tool && ToolIdentifier().IsMatch(tool)
-            && !Sensitive().IsMatch(tool) ? tool : prior?.Name;
+            && !IsSensitive(tool) ? tool : prior?.Name;
         return new(kind, id, prior?.Sequence ?? steps.Count + 1, state, name, item.ToolCallId ?? prior?.ToolCallId, plan);
     }
 
@@ -53,7 +53,7 @@ internal static partial class TurnStepProjection
                 string label = text.GetString()!;
                 string? status = item.TryGetProperty("status", out var state) && state.ValueKind == JsonValueKind.String
                     ? state.GetString() : null;
-                result.Add(new(label.Length > 160 || Sensitive().IsMatch(label) ? "…" : label,
+                result.Add(new(label.Length > 160 || IsSensitive(label) ? "…" : label,
                     status is "completed" or "in_progress" or "pending" ? status : "unknown"));
             }
             return result;
@@ -64,6 +64,21 @@ internal static partial class TurnStepProjection
     [GeneratedRegex(@"^[\w.:-]+$")]
     private static partial Regex ToolIdentifier();
 
-    [GeneratedRegex(@"(?i)token|password|secret|api[-_ ]?key|authorization|bearer|sk-|private.key|system.prompt|系统提示|密钥|密码|[A-Za-z0-9_/-]{28,}|[\r\n]")]
+    [GeneratedRegex(@"(?i)token|password|secret|api[-_ ]?key|authorization|bearer|sk-|private.key|system.prompt|系统提示|密钥|密码|[\r\n]")]
     private static partial Regex Sensitive();
+
+    private static bool IsSensitive(string value)
+    {
+        if (Sensitive().IsMatch(value)) return true;
+        // Only exempt structured names made of short words. Never exempt opaque key material.
+        foreach (Match match in LongToken().Matches(value))
+            if (!StructuredName().IsMatch(match.Value)) return true;
+        return false;
+    }
+
+    [GeneratedRegex(@"[A-Za-z0-9_/-]{28,}")]
+    private static partial Regex LongToken();
+
+    [GeneratedRegex(@"^(?:[a-z]{2,16}(?:_{1,2}[a-z]{2,16}){2,}|[A-Za-z]{2,20}(?:/[A-Za-z]{2,20}){2,})$")]
+    private static partial Regex StructuredName();
 }

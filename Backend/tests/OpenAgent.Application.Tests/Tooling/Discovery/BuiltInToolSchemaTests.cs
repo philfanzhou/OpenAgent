@@ -75,7 +75,7 @@ public class BuiltInToolSchemaTests
             (_, _) => Task.FromResult<OpenAgent.Contracts.Capabilities.ToolResult>("ok")));
         var factory = new CapabilityToolFactory(
             [source],
-            new AgentAuthorizationGate(new AllowAllAgentAuthorizationService()),
+            new AllowAllAgentAuthorizationService(),
             NullLogger<CapabilityToolFactory>.Instance,
             new TestHostEnvironment { EnvironmentName = Environments.Development });
 
@@ -95,7 +95,7 @@ public class BuiltInToolSchemaTests
             (_, _) => Task.FromResult<OpenAgent.Contracts.Capabilities.ToolResult>("ok")));
         var factory = new CapabilityToolFactory(
             [source],
-            new AgentAuthorizationGate(new AllowAllAgentAuthorizationService()),
+            new AllowAllAgentAuthorizationService(),
             NullLogger<CapabilityToolFactory>.Instance,
             new TestHostEnvironment { EnvironmentName = Environments.Production });
 

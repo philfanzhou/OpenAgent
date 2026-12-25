@@ -15,7 +15,11 @@ public sealed record ConversationTurn(string Id, string TraceId, string Input, D
 
 public sealed record TurnPlanItem(string Step, string Status);
 public sealed record TurnStep(string Kind, string Id, int Sequence, string State,
-    string? Name = null, string? ToolCallId = null, IReadOnlyList<TurnPlanItem>? Plan = null);
+    string? Name = null, string? ToolCallId = null, IReadOnlyList<TurnPlanItem>? Plan = null)
+{
+    /// <summary>Observed interval between paired tool or approval events. Absent for incomplete or legacy steps.</summary>
+    public long? DurationMilliseconds { get; init; }
+}
 
 public interface IConversationTurnJournal
 {

@@ -28,6 +28,10 @@ internal sealed class ConversationQueryService : IConversationQueryService
         return _store.SoftDeleteAsync(tenantId, conversationId, cancellationToken);
     }
 
+    public Task<ConversationHeader?> GetHeaderAsync(
+        string tenantId, string conversationId, CancellationToken cancellationToken = default) =>
+        _store.GetHeaderAsync(tenantId, conversationId, cancellationToken);
+
     public async Task<ConversationRecord?> GetRecordAsync(
         string tenantId, string conversationId, CancellationToken cancellationToken = default)
     {

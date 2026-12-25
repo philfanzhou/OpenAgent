@@ -93,6 +93,18 @@ public class LoginThrottleTests
         Assert.False(throttle.IsLockedOut("admin", out _));
     }
 
+    [Theory]
+    [InlineData("unknown")]
+    [InlineData(" admin ")]
+    [InlineData("ADMIN")]
+    public void UnknownCredentialsCannotCreateOrLockAnAccount(string username)
+    {
+        var (throttle, _) = CreateThrottle(maxFailures: 1);
+        throttle.RecordFailure(username);
+        Assert.False(throttle.IsLockedOut(username, out _));
+        Assert.False(throttle.IsLockedOut("admin", out _));
+    }
+
     [Fact]
     public void RecordSuccess_ClearsFailureCount()
     {
@@ -180,6 +192,10 @@ public class LoginThrottleTests
         Assert.False(lockedResult.Succeeded);
         Assert.NotNull(lockedResult.Failure);
         Assert.Contains("temporarily locked", lockedResult.Failure.Message);
+        Assert.False(lockedContext.Response.Headers.ContainsKey("Retry-After"));
+        Assert.False(lockedContext.Response.Headers.ContainsKey("WWW-Authenticate"));
+        await lockedContext.ChallengeAsync(BasicAuthenticationHandler.SchemeName);
+        Assert.Equal(401, lockedContext.Response.StatusCode);
         string retryAfter = lockedContext.Response.Headers["Retry-After"].ToString();
         Assert.False(string.IsNullOrWhiteSpace(retryAfter));
         Assert.True(int.TryParse(retryAfter, out int seconds) && seconds is >= 1 and <= 300);
