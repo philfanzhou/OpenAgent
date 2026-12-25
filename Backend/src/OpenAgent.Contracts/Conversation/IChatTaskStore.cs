@@ -18,10 +18,12 @@ public interface IChatTaskStore
     Task InterruptUnfinishedAsync(CancellationToken ct);
 }
 
+public enum ChatTaskSignal { Missing, Live, Stopping, Unavailable }
+
 /// <summary>Ephemeral presence only. A missing signal never authorizes re-execution.</summary>
 public interface IChatTaskSignals
 {
-    Task WatchAsync(ChatTaskKey key, Action stop, CancellationToken ct);
-    Task<bool> RequestStopAsync(ChatTaskKey key, CancellationToken ct);
-    Task<bool?> ReadStopAsync(ChatTaskKey key, CancellationToken ct);
+    Task WatchAsync(ChatTaskKey key, Action stop, CancellationToken execution, CancellationToken ct);
+    Task<ChatTaskSignal> RequestStopAsync(ChatTaskKey key, CancellationToken ct);
+    Task<ChatTaskSignal[]> ReadAsync(IReadOnlyList<ChatTaskKey> keys, CancellationToken ct);
 }

@@ -12,7 +12,11 @@ internal static class RuntimeEndpoints
         group.MapGet("", async (IRuntimeProfileRepository repository, HttpContext context, CancellationToken ct) =>
         {
             var saved = await repository.ListAsync(Tenant(context), ct).ConfigureAwait(false);
-            RuntimeProfile[] profiles = [RuntimeProfile.OpenCode(), RuntimeProfile.Pi(),
+            foreach (var legacy in saved.Where(item => RuntimeProfile.IsBuiltIn(item.Id)))
+                context.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("RuntimeProfiles")
+                    .LogWarning("Saved runtime {RuntimeId} conflicts with a built-in id. Recreate the profile under a custom id.", legacy.Id);
+            var configured = context.RequestServices.GetService<OpenAgent.Contracts.Runtime.IConfiguredRuntimeProfiles>();
+            RuntimeProfile[] profiles = [RuntimeProfile.OpenCode(), .. configured?.ListForTenant(Tenant(context)) ?? [],
                 .. saved.Where(item => !RuntimeProfile.IsBuiltIn(item.Id))];
             return TypedResults.Ok(profiles);
         });

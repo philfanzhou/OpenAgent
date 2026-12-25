@@ -28,6 +28,8 @@ public sealed record ContextWindowSnapshot(long Used, long Size, string Source);
 
 public sealed record AgentStreamEvent
 {
+    [JsonIgnore]
+    public string? ResolvedAgentId { get; init; }
     public required AgentStreamEventType Type { get; init; }
     public TurnStep? Step { get; init; }
     public string? Status { get; init; }
@@ -44,6 +46,8 @@ public sealed record AgentStreamEvent
     public DateTimeOffset? ApprovalExpiresAt { get; init; }
     [JsonIgnore] public bool IsBridgedTool { get; init; }
     [JsonIgnore] public bool IsToolUpdate { get; init; }
+    /// <summary>从工具终态补发的调用信息，不能用作计时起点。</summary>
+    [JsonIgnore] public bool IsTerminalToolSnapshot { get; init; }
     [JsonIgnore] public bool ToolFailed { get; init; }
     public ContextWindowSnapshot? ContextWindow { get; init; }
     public TokenUsage? Usage { get; init; }

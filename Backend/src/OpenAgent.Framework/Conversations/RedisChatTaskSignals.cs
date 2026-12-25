@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using OpenAgent.Contracts.Conversation;
 using StackExchange.Redis;
@@ -7,43 +9,97 @@ namespace OpenAgent.Framework.Conversations;
 internal sealed class RedisChatTaskSignals(IConnectionMultiplexer connection, ILogger<RedisChatTaskSignals> logger)
     : IChatTaskSignals
 {
-    // TurnId is a server-generated globally unique key. The endpoint checks full ownership in PostgreSQL.
-    private static RedisKey Signal(ChatTaskKey key) => "openagent:task:" + key.TurnId;
-    private readonly IDatabase _db = connection.GetDatabase();
-
-    public async Task<bool?> ReadStopAsync(ChatTaskKey key, CancellationToken ct)
+    // Keep one owner's keys in the same Redis Cluster slot for MGET.
+    private static RedisKey Signal(ChatTaskKey key)
     {
-        RedisValue value = await _db.StringGetAsync(Signal(key)).WaitAsync(ct).ConfigureAwait(false);
-        return value.IsNull ? null : value == "stop";
+        static string Digest(string first, string second) =>
+            Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new[] { first, second })));
+        return $"openagent:task:{{{Digest(key.TenantId, key.UserId)}}}:{Digest(key.ConversationId, key.TurnId)}";
     }
 
-    public Task<bool> RequestStopAsync(ChatTaskKey key, CancellationToken ct) =>
-        _db.StringSetAsync(Signal(key), "stop", keepTtl: true, when: When.Exists).WaitAsync(ct);
+    private readonly IDatabase _db = connection.GetDatabase();
 
-    public async Task WatchAsync(ChatTaskKey key, Action stop, CancellationToken ct)
+    public async Task<ChatTaskSignal[]> ReadAsync(IReadOnlyList<ChatTaskKey> keys, CancellationToken ct)
     {
-        // Atomically refresh the presence without overwriting a concurrent stop.
+        var result = new ChatTaskSignal[keys.Count];
+        int offset = 0;
+        try
+        {
+            foreach (var batch in keys.Select(Signal).Chunk(128))
+            {
+                ct.ThrowIfCancellationRequested();
+                var values = await _db.StringGetAsync(batch).WaitAsync(ct).ConfigureAwait(false);
+                foreach (var value in values)
+                    result[offset++] = value.IsNull ? ChatTaskSignal.Missing
+                        : value == "stop" ? ChatTaskSignal.Stopping : ChatTaskSignal.Live;
+            }
+        }
+        catch (Exception error) when (Unavailable(error))
+        {
+            Array.Fill(result, ChatTaskSignal.Unavailable, offset, result.Length - offset);
+        }
+        return result;
+    }
+
+    public async Task<ChatTaskSignal> RequestStopAsync(ChatTaskKey key, CancellationToken ct)
+    {
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+            bool sent = await _db.StringSetAsync(Signal(key), "stop", keepTtl: true, when: When.Exists)
+                .WaitAsync(ct).ConfigureAwait(false);
+            return sent ? ChatTaskSignal.Stopping : ChatTaskSignal.Missing;
+        }
+        catch (Exception error) when (Unavailable(error))
+        {
+            return ChatTaskSignal.Unavailable;
+        }
+    }
+
+    public async Task WatchAsync(ChatTaskKey key, Action stop, CancellationToken execution, CancellationToken ct)
+    {
+        using var running = CancellationTokenSource.CreateLinkedTokenSource(execution, ct);
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(3));
+        while (!ct.IsCancellationRequested)
+        {
+            bool stopping = execution.IsCancellationRequested;
+            var token = stopping ? ct : running.Token;
+            try
+            {
+                if (await PulseAsync(key, stopping, token).ConfigureAwait(false)) stop();
+                await timer.WaitForNextTickAsync(token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        }
+    }
+
+    private async Task<bool> PulseAsync(ChatTaskKey key, bool stopping, CancellationToken ct)
+    {
         const string pulse = """
             local state = redis.call('GET', KEYS[1]) or 'live'
             redis.call('SET', KEYS[1], state, 'EX', 30)
             return state
             """;
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(3));
         try
         {
-            do
+            if (stopping)
             {
-                try
-                {
-                    var state = await _db.ScriptEvaluateAsync(pulse, [Signal(key)]).WaitAsync(ct).ConfigureAwait(false);
-                    if ((string?)state == "stop") { stop(); return; }
-                }
-                catch (Exception error) when (error is RedisException or TimeoutException or ObjectDisposedException)
-                {
-                    logger.LogWarning("Task heartbeat unavailable ({ErrorType}).", error.GetType().Name);
-                }
-            } while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false));
+                await _db.StringSetAsync(Signal(key), "stop", TimeSpan.FromSeconds(30)).WaitAsync(ct).ConfigureAwait(false);
+                return false;
+            }
+            var state = await _db.ScriptEvaluateAsync(pulse, [Signal(key)]).WaitAsync(ct).ConfigureAwait(false);
+            return (string?)state == "stop";
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception error) when (Unavailable(error))
+        {
+            return false;
+        }
+    }
+
+    private bool Unavailable(Exception error)
+    {
+        if (error is not (RedisException or TimeoutException or ObjectDisposedException)) return false;
+        logger.LogWarning("Task signals unavailable ({ErrorType}).", error.GetType().Name);
+        return true;
     }
 }

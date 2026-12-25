@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
+using OpenAgent.Contracts.Approvals;
 using OpenAgent.Contracts.Conversation;
 using OpenAgent.Contracts.Security;
 using OpenAgent.Framework.Entities;
@@ -96,6 +97,7 @@ public sealed class ConversationBranchTests
         Assert.True(created.Created);
         var replay = await Branches().CreateAsync("tenant", "source", request);
         Assert.False(replay.Created);
+        Assert.Equal(created.FileIds, replay.FileIds);
         Assert.Equal(created.ConversationId, replay.ConversationId);
 
         var copy = await Store(new()).GetRecordAsync("tenant", created.ConversationId!);
@@ -103,6 +105,26 @@ public sealed class ConversationBranchTests
         Assert.Equal(expected, string.Join(',', copy.Messages.Select(m => m.Content)));
         Assert.All(copy.Messages, m => { Assert.Null(m.ToolCallId); Assert.Null(m.TraceId); });
         Assert.Equal(6, (await Store(new()).GetRecordAsync("tenant", "source"))!.Messages.Count);
+    }
+
+    [Theory]
+    [InlineData(ToolApprovalState.Pending, ToolApprovalExecutionState.NotExecuted, true)]
+    [InlineData(ToolApprovalState.Approved, ToolApprovalExecutionState.NotExecuted, false)]
+    [InlineData(ToolApprovalState.Approved, ToolApprovalExecutionState.Executed, true)]
+    public async Task ExpirationOnlySettlesPendingApprovals(ToolApprovalState state, ToolApprovalExecutionState execution, bool allowed)
+    {
+        await Seed();
+        await using var db = factory.CreateDbContext();
+        db.ToolApprovals.Add(new ToolApprovalEntity
+        {
+            ApprovalId = "old", TenantId = "tenant", UserId = "owner", ConversationId = "source",
+            TurnId = "turn", ToolName = "example", CallId = "test", State = (int)state, Execution = (int)execution,
+            CreatedAt = DateTimeOffset.UtcNow.AddHours(-2), ExpiresAt = DateTimeOffset.UtcNow.AddHours(-1)
+        });
+        await db.SaveChangesAsync();
+        var result = await Branches().CreateAsync("tenant", "source", new("m5", "regenerate", Guid.NewGuid()));
+        Assert.Equal(allowed, result.Created);
+        if (!allowed) Assert.Equal("unconfirmed", result.Error);
     }
 
     [Fact]
@@ -140,8 +162,11 @@ public sealed class ConversationBranchTests
         Assert.Single(db.Conversations);
     }
 
-    [Fact]
-    public async Task VerifiedFilesAreLinkedToBothConversationsWithoutCopyingStorage()
+    [Theory]
+    [InlineData("branch", "m5")]
+    [InlineData("edit", "m4")]
+    [InlineData("regenerate", "m5")]
+    public async Task VerifiedFilesAreLinkedAndReplayedWithoutCopyingStorage(string operation, string messageId)
     {
         await Seed();
         await using var db = factory.CreateDbContext();
@@ -155,13 +180,49 @@ public sealed class ConversationBranchTests
             { ConversationId = "source", FileId = "attached" });
         db.MessageFileReferences.Add(new MessageFileReferenceEntity { MessageId = "m4", FileId = "attached" });
         await db.SaveChangesAsync();
-        var result = await Branches().CreateAsync("tenant", "source", new("m5", "branch", Guid.NewGuid()));
+        var request = new BranchRequest(messageId, operation, Guid.NewGuid());
+        var result = await Branches().CreateAsync("tenant", "source", request);
         Assert.True(result.Created);
+        var replay = await Branches().CreateAsync("tenant", "source", request);
+        Assert.False(replay.Created);
+        Assert.Equal(result.ConversationId, replay.ConversationId);
+        Assert.Equal(result.FileIds, replay.FileIds);
         Assert.Equal(2, await db.ConversationFileReferences.CountAsync());
-        Assert.Equal(2, await db.MessageFileReferences.CountAsync());
+        Assert.Equal(operation == "branch" ? 2 : 1, await db.MessageFileReferences.CountAsync());
         Assert.Single(db.FileAssets);
         var copy = await Store(new()).GetRecordAsync("tenant", result.ConversationId!);
-        Assert.Equal("attached", Assert.Single(copy!.Messages[2].FileIds));
+        if (operation == "branch")
+            Assert.Equal("attached", Assert.Single(copy!.Messages[2].FileIds));
+        else
+            Assert.Equal("attached", Assert.Single(replay.FileIds!));
+    }
+
+    [Fact]
+    public async Task RetryingDeletedBranchReportsConflict()
+    {
+        await Seed();
+        var request = new BranchRequest("m5", "branch", Guid.NewGuid());
+        var branch = await Branches().CreateAsync("tenant", "source", request);
+        await using var db = factory.CreateDbContext();
+        var row = await db.Conversations.SingleAsync(c => c.ConversationId == branch.ConversationId);
+        row.IsDeletedByUser = true;
+        await db.SaveChangesAsync();
+        Assert.Equal("request_conflict", (await Branches().CreateAsync("tenant", "source", request)).Error);
+    }
+
+    [Theory]
+    [InlineData(ConversationStatus.Completed)]
+    [InlineData(ConversationStatus.Failed)]
+    [InlineData(ConversationStatus.Cancelled)]
+    public async Task SettledAnchorSurvivesStoppedTurnButNotUnknownEffects(ConversationStatus status)
+    {
+        await Seed(status);
+        var branch = Branches(receipts: new Receipts("interrupted", "completed"));
+        var request = new BranchRequest("m4", "edit", Guid.NewGuid());
+        Assert.True((await branch.CreateAsync("tenant", "source", request)).Created);
+        var uncertain = Branches(receipts: new Receipts("interrupted", "unknown"));
+        Assert.Equal("unconfirmed", (await uncertain.CreateAsync("tenant", "source",
+            new("m4", "edit", Guid.NewGuid()))).Error);
     }
 
     [Fact]

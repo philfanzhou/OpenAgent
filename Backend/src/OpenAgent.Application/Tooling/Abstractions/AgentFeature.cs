@@ -7,7 +7,6 @@ namespace OpenAgent.Application.Tooling.Abstractions;
 internal sealed class AgentFeature : IAsyncDisposable
 {
     internal IReadOnlyList<AITool> Tools { get; init; } = [];
-    internal IReadOnlyList<AITool> InlineTools { get; init; } = [];
     internal IReadOnlyList<IAgentContextProvider> ContextProviders { get; init; } = [];
     internal IReadOnlyList<RuntimeSkill> Skills { get; init; } = [];
     internal IReadOnlyList<RuntimeMcpServer> McpServers { get; init; } = [];

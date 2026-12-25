@@ -10,7 +10,7 @@ RuntimeAgentExecutor 提供同步 ExecuteAsync 和流式 ExecuteStreamingAsync�
 
 1. Engine.Host 通过 Engine/Hosting 认证/错误管道、AgentUserContextMiddleware 与 EngineAdmissionMiddleware 建立身份并执行入口治理。
 2. ConversationAgentResolver 仅从会话路由元数据选择 Agent（不读取完整消息），IAgentRuntimeResolver 获取授权后的 Agent 配置和模型，创建 TurnContext。
-3. 授权后进入 Host 单例 TurnAdmission 的有界准入；等待期间不持有会话锁、不加载消息历史、不解析附件或准备工具。获准后，带附件时先确保会话，再通过 FileAssetRequestResolver 校验和解析文件。
+3. 授权后进入 Host 单例 TurnAdmission 的有界准入；等待期间不持有会话锁、不加载消息历史、不解析附件或准备工具。内存压力解除后，新请求与定时清扫均先调度已有的合资格等待者。准入前记录身份。绑定 Agent 的服务和委托请求（含 `oa.agent`）不向审计追踪写入问答，也不为审计读取附件正文。其他请求在准入前记录输入，获准后仅在追踪活动采集详情时读取审计附件，受轮次超时约束。日常文件处理仍先确保会话，再通过 FileAssetRequestResolver 校验和解析文件。
 4. RuntimePreparation 准备平台历史、能力、MCP 与 Skill；RuntimeAgentExecutor 调用 IAgentRuntimeDriver。生产驱动通过 SDK 启动 OpenCode ACP，不调用 AIAgent.RunAsync。
 5. AcpEventMapper 转换正文、reasoning、工具调用/结果与计划事件；平台保存会话成功后发出终态。ACP 未提供本轮计费 token 时保留 null，不作估算。作用域释放持有的资源。
 
@@ -92,7 +92,11 @@ RuntimeAgentExecutor.ExecuteStreamingAsync
 
 ### 跨 Engine 任务状态
 
-启用 Redis 会话缓存后，同一部署的 Engine 需共用 PostgreSQL 和 Redis。任务列表先按身份筛选数据库记录，再查询本机没有的未结束轮次。执行节点每三秒刷新存活信号，三十秒过期。停止请求只写已存在的信号，由执行节点按租户、账号、会话、轮次四项匹配并取消。requested 仅表示收到请求，最终状态以任务记录为准。未启用 Redis 时保持单节点行为。信号过期不触发接管或重放，网络分区时可能暂时显示中断。此机制不转发 SSE 和审批。
+启用 Redis 会话缓存后，同一部署的 Engine 需共用 PostgreSQL 和 Redis。任务列表按身份、会话和游标筛选后，每批最多读取 128 个远端信号。待审批数按账号统计，独立于当前页。执行节点每三秒刷新信号，三十秒过期。信号过期后，未结束的远端任务暂时显示为中断。
+
+远端停止请求只写已有信号，执行节点按租户、账号、会话和轮次匹配后取消。本机取消也会同步停止信号，清理期间持续续期。`requested` 仅表示收到请求，最终状态以数据库为准。Redis 读取失败时保留数据库状态，无法确认存活的远端任务不可停止，也不计入待审批数。远端停止写入无法确认时返回 HTTP 503，可重试。
+
+未启用 Redis 时保持单节点行为。信号过期不触发接管或重放，此机制不转发 SSE 和审批。
 
 ## 验证入口
 

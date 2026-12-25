@@ -33,10 +33,16 @@ internal sealed class EfConversationBranchStore(
         string targetId = Convert.ToHexStringLower(SHA256.HashData(key));
         var origin = new BranchSource(conversationId, request.MessageId, request.Operation);
         var existing = await durable.GetRecordAsync(tenantId, targetId, cancellationToken).ConfigureAwait(false);
-        if (existing != null) return Replay(existing, origin);
+        if (existing != null) return Replay(existing, origin, source);
+        // A deleted branch retains its key. Never revive it or report a transient write failure.
+        if (await durable.GetMetadataAsync(tenantId, targetId, cancellationToken).ConfigureAwait(false)
+            is { IsDeletedByUser: true } deleted && deleted.UserId == current.UserId)
+            return new(Error: "request_conflict");
 
         var turns = journal?.Read(tenantId, current.UserId, conversationId) ?? [];
-        if (source.Status != ConversationStatus.Completed || turns.Any(t => t.State is "queued" or "running" or "waiting_approval" or "interrupted"
+        // A stopped turn without uncertain effects does not invalidate earlier completed messages.
+        if (source.Status is not (ConversationStatus.Completed or ConversationStatus.Failed or ConversationStatus.Cancelled)
+            || turns.Any(t => t.State is "queued" or "running" or "waiting_approval"
                 || t.Steps?.Any(step => step.State is "unknown" or "running" or "waiting") == true
                 || t.Operations.Any(op => op.State is not ("completed" or "error"))))
             return new(Error: "unconfirmed");
@@ -56,7 +62,8 @@ internal sealed class EfConversationBranchStore(
 
         await using var db = await contexts.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         if (await db.ToolApprovals.AnyAsync(a => a.TenantId == tenantId && a.UserId == current.UserId
-                && a.ConversationId == conversationId && (a.State == (int)ToolApprovalState.Pending
+                && a.ConversationId == conversationId
+                && ((a.State == (int)ToolApprovalState.Pending && a.ExpiresAt > DateTimeOffset.UtcNow)
                     || (a.State == (int)ToolApprovalState.Approved && a.Execution == (int)ToolApprovalExecutionState.NotExecuted)),
                 cancellationToken).ConfigureAwait(false)) return new(Error: "unconfirmed");
 
@@ -120,12 +127,24 @@ internal sealed class EfConversationBranchStore(
         catch (DbUpdateException)
         {
             var winner = await durable.GetRecordAsync(tenantId, targetId, cancellationToken).ConfigureAwait(false);
-            return winner == null ? new(Error: "write_failed") : Replay(winner, origin);
+            if (winner != null) return Replay(winner, origin, source);
+            var prior = await durable.GetMetadataAsync(tenantId, targetId, cancellationToken).ConfigureAwait(false);
+            return new(Error: prior is { IsDeletedByUser: true } && prior.UserId == current.UserId
+                ? "request_conflict" : "write_failed");
         }
     }
 
-    private static BranchResult Replay(ConversationRecord existing, BranchSource source) =>
-        existing.BranchSource == source ? new(existing.ConversationId, source) : new(Error: "request_conflict");
+    private static BranchResult Replay(ConversationRecord existing, BranchSource origin, ConversationRecord source)
+    {
+        if (existing.BranchSource != origin) return new(Error: "request_conflict");
+        if (origin.Operation == "branch") return new(existing.ConversationId, origin, []);
+
+        // Edit and regenerate omit the original question from the copy. Recover its attachments on retry.
+        int anchor = source.Messages.FindIndex(message => message.MessageId == origin.MessageId);
+        int question = anchor < 0 ? -1 : source.Messages.FindLastIndex(anchor, message => message.Role == "user");
+        return question < 0 ? new(Error: "invalid_anchor")
+            : new(existing.ConversationId, origin, Files(source.Messages[question]));
+    }
 
     private static bool IsTextMessage(ConversationMessage m) =>
         m.Role is "user" or "assistant" && string.IsNullOrEmpty(m.ToolCallId) && string.IsNullOrEmpty(m.ToolName);

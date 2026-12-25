@@ -2,9 +2,10 @@ using System.Diagnostics;
 
 namespace OpenAgent.Application.Execution.Admission;
 
-internal sealed class AdmissionTicket(TurnAdmission owner, string tenant) : IDisposable
+internal sealed class AdmissionTicket(TurnAdmission owner, string tenant, string user) : IDisposable
 {
-    internal string Tenant { get; } = tenant;
+    internal (string Tenant, string User) Account { get; } = (tenant, user);
+    internal string Tenant => Account.Tenant;
     internal TaskCompletionSource Ready { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal LinkedListNode<AdmissionTicket>? Node { get; set; }
     internal long EnqueuedAt { get; } = Stopwatch.GetTimestamp();

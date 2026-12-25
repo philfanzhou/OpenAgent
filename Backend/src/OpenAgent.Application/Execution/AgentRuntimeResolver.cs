@@ -12,8 +12,8 @@ namespace OpenAgent.Application.Execution;
 internal sealed class AgentRuntimeResolver(
     IAgentConfigProvider configs,
     ILlmConfigProvider models,
-    AgentAuthorizationGate authorization,
-    IRoleAccessStore roles) : IAgentRuntimeResolver
+    IAgentAuthorizationService authorization,
+    IAgentAccessBoundary? boundary = null) : IAgentRuntimeResolver
 {
     public async Task<AgentRuntimeProfile> ResolveAsync(
         string agentId,
@@ -26,28 +26,26 @@ internal sealed class AgentRuntimeResolver(
             throw new ArgumentException("Agent id is required.", nameof(agentId));
         }
 
+        if (boundary?.Allows(userContext, agentId) == false)
+            throw new AgentException(
+                OpenAgent.Contracts.Requests.AgentErrorCode.PermissionDenied, "Agent access denied.");
         string tenantId = userContext.TenantId
             ?? throw new TenantDataIsolationException(
                 null,
                 null,
                 "TenantId is required but not provided");
-        if ((await roles.FindDeniedAgentsAsync(tenantId, userContext.SsoIdentity, [agentId], cancellationToken)
-                .ConfigureAwait(false)).Count > 0)
-        {
-            throw new AgentException(AgentErrorCode.PermissionDenied, "Agent access is restricted.");
-        }
+        await authorization.EnsureAgentAuthorizedAsync(
+                agentId,
+                userContext,
+                cancellationToken)
+            .ConfigureAwait(false);
         AgentConfig config = await configs.GetConfigAsync(
                 agentId,
                 tenantId,
                 cancellationToken)
             .ConfigureAwait(false)
             ?? throw new InvalidOperationException($"Agent configuration not found: {agentId}");
-        ValidateSkillTenant(agentId, config, userContext);
-        await authorization.EnsureAgentAuthorizedAsync(
-                agentId,
-                userContext,
-                cancellationToken)
-            .ConfigureAwait(false);
+        ValidateResourceTenant(agentId, config, userContext);
 
         // 模型解析顺序：请求显式选择的 llmProfileId 优先；未携带时依次回落到
         // Agent 的默认模型连接、OpenCode 内嵌模型；三者都没有才视为配置缺失。
@@ -56,6 +54,7 @@ internal sealed class AgentRuntimeResolver(
         {
             LlmProviderProfile? defaultProfile = await ResolveDefaultProfileAsync(
                 config, tenantId, cancellationToken).ConfigureAwait(false);
+            llmProfileId = defaultProfile?.Id ?? string.Empty;
             model = defaultProfile is not null
                 ? CreateExecutionModel(defaultProfile)
                 : CreateInlineModel(config);
@@ -82,6 +81,7 @@ internal sealed class AgentRuntimeResolver(
         {
             AgentId = agentId,
             Config = config,
+            LlmProfileId = llmProfileId,
             Model = model,
         };
     }
@@ -151,20 +151,23 @@ internal sealed class AgentRuntimeResolver(
         }
     }
 
-    private static void ValidateSkillTenant(
+    private static void ValidateResourceTenant(
         string agentId,
         AgentConfig config,
         IAgentUserContext userContext)
     {
-        bool hasSkillBinding = config.Skills.EnabledSkills.Count > 0
-            || config.Skills.Instances.Count > 0;
-        if (hasSkillBinding
+        bool hasBindings = config.Skills.EnabledSkills.Count > 0
+            || config.Skills.Instances.Count > 0
+            || config.Skills.SelectedSkillIds is { Count: > 0 }
+            || config.Mcp.SelectedServerIds is { Count: > 0 }
+            || config.Rag.SelectedInstanceKeys is { Count: > 0 };
+        if (hasBindings
             && !string.Equals(config.TenantId, userContext.TenantId, StringComparison.Ordinal))
         {
             throw new TenantDataIsolationException(
                 userContext.TenantId,
                 config.TenantId,
-                $"Agent '{agentId}' cannot use Skills from another tenant.");
+                $"Agent '{agentId}' cannot use resources from another tenant.");
         }
     }
 

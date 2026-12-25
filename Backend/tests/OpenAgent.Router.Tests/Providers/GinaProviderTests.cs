@@ -30,6 +30,31 @@ public class GinaProviderTests
         Assert.Equal("Bearer server-token", handler.Authorization);
     }
 
+    [Theory]
+    [InlineData("catalog", "/catalog")]
+    [InlineData("/catalog", "/catalog")]
+    [InlineData("  ", "/api/agentlist")]
+    public async Task GetAgentsAsync_WithServiceAuthorization_UsesConfiguredHeaderAndPath(
+        string configuredPath, string expectedPath)
+    {
+        RecordingHandler handler = new("[]");
+        IConfiguration settings = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["BaseUrl"] = "https://gina.example/root///",
+                ["AgentListPath"] = configuredPath,
+                ["ServerToken"] = "server-token",
+                ["ServiceHeaders:authorization"] = "Bearer service-header"
+            })
+            .Build();
+        using GinaProvider provider = new("gina", settings, handler);
+
+        await provider.GetAgentsAsync(RequestContext(), CancellationToken.None);
+
+        Assert.Equal($"https://gina.example/root{expectedPath}", handler.RequestUri);
+        Assert.Equal("Bearer service-header", handler.Authorization);
+    }
+
     [Fact]
     public async Task ConfigureRequestAsync_MapsRouterHeadersAndKeepsGinaChatPath()
     {
