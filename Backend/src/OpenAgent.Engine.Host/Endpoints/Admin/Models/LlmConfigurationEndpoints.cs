@@ -2,6 +2,8 @@ using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Models;
+using OpenAgent.Contracts.Requests;
+using OpenAgent.Contracts.Security;
 using OpenAgent.Engine.Config;
 using OpenAgent.Engine.Host.Endpoints;
 using OpenAgent.Engine.Host.Middleware;
@@ -81,10 +83,17 @@ internal static class LlmConfigurationEndpoints
         }
 
         profile.Id = id;
-        LlmProviderProfile saved = await configuration
-            .SaveLlmAsync(profile, RequireTenant(context), cancellationToken)
-            .ConfigureAwait(false);
-        return TypedResults.Ok(ConfigurationRedactor.RedactLlm(saved));
+        try
+        {
+            LlmProviderProfile saved = await configuration
+                .SaveLlmAsync(profile, RequireTenant(context), cancellationToken)
+                .ConfigureAwait(false);
+            return TypedResults.Ok(ConfigurationRedactor.RedactLlm(saved));
+        }
+        catch (AgentException error) when (error.ErrorCode == AgentErrorCode.InvalidRequest)
+        {
+            return TypedResults.Problem(AgentProblemDetails.Invalid(error.Message, context));
+        }
     }
 
     private static async Task<Results<NoContent, ProblemHttpResult>> DeleteModelAsync(
@@ -106,8 +115,7 @@ internal static class LlmConfigurationEndpoints
         CancellationToken cancellationToken)
     {
         if (!string.IsNullOrWhiteSpace(profile.Id)
-            && (string.IsNullOrWhiteSpace(profile.ApiKey)
-                || profile.ApiKey.StartsWith("***", StringComparison.Ordinal)))
+            && ConfigurationService.IsKeyPlaceholder(profile.ApiKey))
         {
             LlmProviderProfile? stored = await configuration.GetAsync(
                 RequireTenant(context),
@@ -115,6 +123,8 @@ internal static class LlmConfigurationEndpoints
                 cancellationToken).ConfigureAwait(false);
             if (stored != null)
             {
+                if (!ConfigurationService.CanReuseLlmKey(stored, profile))
+                    return TypedResults.Problem(AgentProblemDetails.Invalid(ConfigurationService.EndpointKeyError, context));
                 profile.ApiKey = stored.ApiKey;
             }
         }
