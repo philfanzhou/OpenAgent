@@ -1,7 +1,7 @@
-using Moq;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Options;
+using Moq;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Models;
 using OpenAgent.Engine.Config;
@@ -12,9 +12,21 @@ namespace OpenAgent.Engine.Tests.Config;
 public class ConfigurationServiceTests
 {
     [Fact]
+    public async Task ListAgentsAsync_IssuesOneSummaryQueryWithoutLoadingConfigurations()
+    {
+        var repository = new Mock<IAgentConfigRepository>(MockBehavior.Strict);
+        AgentSummary[] catalog = [new() { TenantId = "tenant-a", AgentId = "support" }];
+        repository.Setup(value => value.ListSummariesAsync("tenant-a", default)).ReturnsAsync(catalog);
+
+        Assert.Same(catalog, await CreateManager(repository.Object).ListAgentsAsync("tenant-a"));
+        repository.Verify(value => value.ListSummariesAsync("tenant-a", default), Times.Once);
+        repository.VerifyNoOtherCalls();
+    }
+
+    [Fact]
     public async Task ListAgentsAsync_DescribesInlineModelWithoutSerializingItsConfiguration()
     {
-        var repository = new Mock<IAgentConfigRepository>();
+        var repository = new Mock<IAgentConfigRepository> { CallBase = true };
         AgentConfigEntity embedded = new() { TenantId = "tenant-a", AgentId = "inline" };
         embedded.Config.OpenCode.Model = new() { ApiKey = "private-key", Endpoint = "https://private.example" };
         repository.Setup(r => r.ListAsync("tenant-a", default))
