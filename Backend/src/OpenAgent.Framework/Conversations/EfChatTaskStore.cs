@@ -84,7 +84,8 @@ internal sealed class EfChatTaskStore(IDbContextFactory<OpenAgentDbContext> cont
     {
         await using var db = await contexts.CreateDbContextAsync(ct).ConfigureAwait(false);
         var now = DateTimeOffset.UtcNow;
-        await db.ChatTasks.Where(row => row.EndedAt == null)
+        var cutoff = now - ExecutionRecoveryWindow.MaxAge;
+        await db.ChatTasks.Where(row => row.EndedAt == null && row.StartedAt < cutoff)
             .ExecuteUpdateAsync(set => set.SetProperty(row => row.State, "interrupted")
                 .SetProperty(row => row.ApprovalId, (string?)null).SetProperty(row => row.EndedAt, now), ct)
             .ConfigureAwait(false);

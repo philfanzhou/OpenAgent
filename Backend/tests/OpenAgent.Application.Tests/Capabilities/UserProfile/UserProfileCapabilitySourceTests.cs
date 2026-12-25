@@ -133,8 +133,7 @@ public class UserProfileCapabilitySourceTests
     private static CapabilityToolFactory CreateFactory(
         IAgentAuthorizationService? authorization = null)
     {
-        AgentAuthorizationGate gate = new(
-            authorization ?? new AllowAllAgentAuthorizationService());
+        var gate = authorization ?? new AllowAllAgentAuthorizationService();
         return new CapabilityToolFactory([new UserProfileCapabilitySource()], gate, NullLogger<CapabilityToolFactory>.Instance);
     }
 

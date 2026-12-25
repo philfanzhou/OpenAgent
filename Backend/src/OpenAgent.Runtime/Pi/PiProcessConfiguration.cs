@@ -96,14 +96,14 @@ internal static class PiProcessConfiguration
               pi.on('before_agent_start', () => {
                 pi.setActiveTools(pi.getActiveTools().filter(canUse));
               });
-              if (!hasMcpTools) {
-                // Pi still advertises a registered empty bridge in its MCP prompt section.
-                pi.on('context_with_system', ({messages}) => {
-                  for (const message of messages) {
-                    if (message.role === 'system' && message.sections) delete message.sections.mcp_servers;
-                  }
-                });
-              }
+              pi.on('context_with_system', ({messages}) => {
+                for (const message of messages) {
+                  if (message.role !== 'system' || !message.sections) continue;
+                  // Drop Pi's SDK documentation index, leaving the agent addendum intact.
+                  delete message.sections.docs;
+                  if (!hasMcpTools) delete message.sections.mcp_servers;
+                }
+              });
               pi.on('tool_call', event => {
                 if (!canUse(event.toolName)) return {block: true, reason: 'Tool is not enabled by the OpenAgent host'};
               });

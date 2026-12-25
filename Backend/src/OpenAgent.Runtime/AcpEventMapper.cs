@@ -55,8 +55,9 @@ internal sealed class AcpEventMapper(string? toolNamePrefix = null, string? sess
             case ToolCall call:
                 ToolState state = new(call.Name ?? call.Title, call.RawInput, call.Content, call.RawOutput);
                 _tools[call.ToolCallId] = state;
-                yield return Call(call.ToolCallId, state);
-                if (call.Status is CompletedStatus or FailedStatus)
+                bool terminalCall = call.Status is CompletedStatus or FailedStatus;
+                yield return Call(call.ToolCallId, state, terminalCall);
+                if (terminalCall)
                 {
                     state.Completed = true;
                     yield return Result(call.ToolCallId, state, call.Status == FailedStatus);
@@ -84,11 +85,12 @@ internal sealed class AcpEventMapper(string? toolNamePrefix = null, string? sess
                 {
                     current.Output = patch.RawOutput.IsNull ? null : patch.RawOutput.Value;
                 }
+                bool terminalUpdate = patch.Status.Value is CompletedStatus or FailedStatus;
                 if (first || previousName != current.Name || (patch.RawInput.IsDefined && previousInput != current.Input?.GetRawText()))
                 {
-                    yield return Call(patch.ToolCallId, current, isUpdate: true);
+                    yield return Call(patch.ToolCallId, current, terminalUpdate, isUpdate: true);
                 }
-                if (!current.Completed && patch.Status.Value is CompletedStatus or FailedStatus)
+                if (!current.Completed && terminalUpdate)
                 {
                     current.Completed = true;
                     yield return Result(patch.ToolCallId, current, patch.Status.Value == FailedStatus);
@@ -131,13 +133,14 @@ internal sealed class AcpEventMapper(string? toolNamePrefix = null, string? sess
         return output.ValueKind == JsonValueKind.String ? output.GetString() ?? string.Empty : output.GetRawText();
     }
 
-    private AgentStreamEvent Call(string id, ToolState tool, bool isUpdate = false) => new()
+    private AgentStreamEvent Call(string id, ToolState tool, bool terminal, bool isUpdate = false) => new()
     {
         Type = AgentStreamEventType.ToolCall,
         ToolCallId = id,
         ToolName = Name(tool.Name),
         IsBridgedTool = IsBridged(tool.Name),
         IsToolUpdate = isUpdate,
+        IsTerminalToolSnapshot = terminal,
         ToolArguments = tool.Input is { ValueKind: JsonValueKind.Object } input
             ? JsonSerializer.Deserialize<Dictionary<string, object?>>(input)
             : new Dictionary<string, object?>()

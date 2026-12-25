@@ -7,7 +7,7 @@ namespace OpenAgent.Framework;
 
 /// <summary>
 /// Redis implementation of the optional conversation hot cache. It contains a
-/// complete serialized record so a cache hit avoids database reads.
+/// complete serialized record so a validated hit avoids loading message history.
 /// </summary>
 internal sealed class RedisConversationCache(
     IConnectionMultiplexer connection,

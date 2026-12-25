@@ -8,10 +8,9 @@ using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Conversation;
 using OpenAgent.Contracts.Files;
 using OpenAgent.Contracts.Security;
-using OpenAgent.Application.Capabilities.Mcp;
 using OpenAgent.Capabilities.Rag;
-using OpenAgent.Application.Capabilities.Skill;
 using OpenAgent.Capabilities.UserProfile;
+using OpenAgent.Capabilities.Plan;
 using OpenAgent.Application.Conversation.Store;
 using OpenAgent.Application.Exten;
 using OpenAgent.Application.Tests.TestDoubles;
@@ -22,10 +21,8 @@ namespace OpenAgent.Application.Tests.Capabilities;
 
 public class CapabilityServiceRegistrationTests
 {
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task AddAgentApplication_ResolvesConsolidatedCapabilitySources(bool enabled)
+    [Fact]
+    public async Task AddAgentApplication_ResolvesConsolidatedCapabilitySources()
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -35,8 +32,7 @@ public class CapabilityServiceRegistrationTests
         services.AddSingleton(Mock.Of<IRoleAccessStore>());
         services.AddSingleton<IConversationStore, InMemoryConversationStore>();
         services.AddSingleton<IFileAssetRepository, EmptyFileAssetRepository>();
-        IConfiguration configuration = new ConfigurationBuilder().AddInMemoryCollection().Build();
-        if (!enabled) configuration["BuiltinTools:get_current_user_profile"] = "false";
+        IConfiguration configuration = new ConfigurationBuilder().Build();
         services.AddSingleton(configuration);
         services.AddAgentApplication(configuration);
 
@@ -47,10 +43,11 @@ public class CapabilityServiceRegistrationTests
             .GetRequiredService<IEnumerable<ICapabilitySource>>();
 
         Assert.Contains(sources, source => source is RagCapabilitySource);
-        Assert.Equal(enabled, sources.Any(source => source is UserProfileCapabilitySource));
+        Assert.Single(sources.OfType<UserProfileCapabilitySource>());
+        Assert.Single(sources.OfType<PlanCapabilitySource>());
         Assert.DoesNotContain(sources, source => source.GetType().Name.Contains("HttpSkill", StringComparison.Ordinal));
-        IEnumerable<OpenAgent.Application.Tooling.Abstractions.IAgentFeatureFactory> features = scope.ServiceProvider
-            .GetRequiredService<IEnumerable<OpenAgent.Application.Tooling.Abstractions.IAgentFeatureFactory>>();
+        IEnumerable<IAgentFeatureFactory> features = scope.ServiceProvider
+            .GetRequiredService<IEnumerable<IAgentFeatureFactory>>();
         Assert.Contains(features, feature => feature is OpenAgent.Application.Capabilities.Skill.AgentSkillsProviderFactory);
         Assert.Contains(features, feature => feature is OpenAgent.Application.Capabilities.Mcp.McpFeatureFactory);
     }

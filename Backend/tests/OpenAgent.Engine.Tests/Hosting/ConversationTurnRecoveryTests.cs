@@ -63,6 +63,7 @@ public sealed class ConversationTurnRecoveryTests
             } // closing only the browser stream keeps the producer alive
             var live = await client.GetFromJsonAsync<ConversationRecord>(Detail, ct);
             Assert.Equal("running", live!.Turns![1].State);
+            Assert.Equal("pending", live.Turns[1].Operations.Last().State);
             child.Kill(entireProcessTree: true);
             await child.WaitForExitAsync(ct);
 
@@ -80,7 +81,7 @@ public sealed class ConversationTurnRecoveryTests
                     Assert.Equal("interrupted", turn.State);
                     Assert.Collection(turn.Operations,
                         a => { Assert.Equal("create_a", a.Name); Assert.Equal("completed", a.State); Assert.Equal("TICKET-A", a.Result); },
-                        b => { Assert.Equal("create_b", b.Name); Assert.Equal("pending", b.State); Assert.Null(b.Result); });
+                        b => { Assert.Equal("create_b", b.Name); Assert.Equal("unknown", b.State); Assert.Null(b.Result); });
                 }
             }
             Assert.Single(await File.ReadAllLinesAsync(Path.Combine(root, "ticket-a"), ct));

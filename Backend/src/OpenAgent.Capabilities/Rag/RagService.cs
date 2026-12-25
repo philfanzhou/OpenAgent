@@ -160,13 +160,15 @@ internal sealed class RagService(
         IAgentUserContext userContext,
         RagConfig ragConfig)
     {
+        // 显式选用的实例已由配置服务按来源和授权筛选，不能再按旧 ID 从注册表补回。
+        if (ragConfig.SelectedInstanceKeys is { Count: 0 }) return [];
         var instances = new List<RagInstanceConfig>();
 
         if (ragConfig.Instances != null && ragConfig.Instances.Any())
         {
             instances.AddRange(ragConfig.Instances);
         }
-        else if (ragConfig.EnabledRagInstanceIds != null && ragConfig.EnabledRagInstanceIds.Any())
+        else if (ragConfig.SelectedInstanceKeys == null && ragConfig.EnabledRagInstanceIds is { Count: > 0 })
         {
             var allInstances = ragRegistry.GetAllInstances();
             var enabledSet = new HashSet<string>(ragConfig.EnabledRagInstanceIds, StringComparer.OrdinalIgnoreCase);

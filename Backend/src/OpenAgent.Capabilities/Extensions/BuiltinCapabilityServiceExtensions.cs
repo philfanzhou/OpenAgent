@@ -12,10 +12,8 @@ internal static class BuiltinCapabilityServiceExtensions
 {
     internal static IServiceCollection AddBuiltinCapabilityServices(this IServiceCollection services, IConfiguration configuration)
     {
-        if (configuration.GetValue("BuiltinTools:get_current_user_profile", true))
-            services.TryAddEnumerable(ServiceDescriptor.Scoped<ICapabilitySource, UserProfileCapabilitySource>());
-        if (configuration.GetValue("BuiltinTools:update_plan", true))
-            services.TryAddEnumerable(ServiceDescriptor.Scoped<ICapabilitySource, PlanCapabilitySource>());
+        services.TryAddEnumerable(ServiceDescriptor.Scoped<ICapabilitySource, UserProfileCapabilitySource>());
+        services.TryAddEnumerable(ServiceDescriptor.Scoped<ICapabilitySource, PlanCapabilitySource>());
         services.AddEmailServices(configuration);
         return services;
     }
