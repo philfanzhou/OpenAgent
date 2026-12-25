@@ -9,7 +9,8 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
-using Moq;
+using OpenAgent.Contracts.Files;
+using OpenAgent.Engine.Management.Skills;
 using OpenAgent.Contracts.Capabilities;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Models;
@@ -243,24 +244,10 @@ public partial class ConfigurationEndpointTests
     {
         await using OwnershipHost host = await OwnershipHost.StartAsync();
         host.Agents.Seed("tenant-a", "agent-a");
-        // 与真实实现一致：上传即写入目录，新 Skill 默认通用。
-        host.Packages.Setup(service => service.UploadAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
-                It.IsAny<string>(), It.IsAny<Stream>(), It.IsAny<CancellationToken>(), It.IsAny<SkillUploadScope>()))
-            .Returns(async (string tenantId, string _, string fileName, string _, Stream _, CancellationToken _, SkillUploadScope scope) =>
-            {
-                SkillInstanceConfig skill = new()
-                {
-                    Id = Path.GetFileNameWithoutExtension(fileName), Name = Path.GetFileNameWithoutExtension(fileName),
-                    TenantId = tenantId, Type = SkillTypes.AgentSkill, AgentIds = scope.AgentId is { } id ? [id] : [], IsClassified = true
-                };
-                await host.Skills.PublishAsync(skill);
-                return new SkillPackageUploadResult(skill);
-            });
-
-        using HttpResponseMessage owned = await host.UploadSkillAsync("lookup.zip", "agent-a");
+        using HttpResponseMessage owned = await host.UploadSkillAsync("lookup.md", "agent-a");
         owned.EnsureSuccessStatusCode();
         Assert.Equal(["agent-a"], (await owned.Content.ReadFromJsonAsync<SkillUploadResponse>())!.Skill!.AgentIds);
-        using HttpResponseMessage generic = await host.UploadSkillAsync("generic.zip");
+        using HttpResponseMessage generic = await host.UploadSkillAsync("generic.md");
         generic.EnsureSuccessStatusCode();
         Assert.Equal([], (await generic.Content.ReadFromJsonAsync<SkillUploadResponse>())!.Skill!.AgentIds);
 
@@ -282,7 +269,7 @@ public partial class ConfigurationEndpointTests
             new { agentIds = Array.Empty<string>() });
         Assert.Equal(HttpStatusCode.NotFound, invisible.StatusCode);
         // 归属里有无权限的 Agent 时不能上传给它。
-        using HttpResponseMessage deniedUpload = await host.UploadSkillAsync("denied.zip", "agent-a");
+        using HttpResponseMessage deniedUpload = await host.UploadSkillAsync("denied.md", "agent-a");
         Assert.Equal(HttpStatusCode.BadRequest, deniedUpload.StatusCode);
     }
 
@@ -379,7 +366,7 @@ public partial class ConfigurationEndpointTests
         internal InMemoryAgentConfigRepository Agents { get; } = new();
         internal InMemorySkillCatalogStore Skills { get; } = new();
         internal InMemoryLlmConfigRepository Llms { get; } = new();
-        internal Mock<ISkillPackageManagementService> Packages { get; } = new();
+        private readonly ScenarioObjectStore _objects = new(Path.Combine(Path.GetTempPath(), $"oa-skills-{Guid.NewGuid():N}"));
 
         internal static async Task<OwnershipHost> StartAsync()
         {
@@ -394,8 +381,8 @@ public partial class ConfigurationEndpointTests
             builder.Services.AddSingleton<ISkillCatalog>(host.Skills);
             builder.Services.AddSingleton(host.Llms);
             builder.Services.AddSingleton<ILlmConfigRepository>(host.Llms);
-            builder.Services.AddSingleton(host.Packages.Object);
-            builder.Services.AddSingleton<ISkillPackageManagementService>(host.Packages.Object);
+            builder.Services.AddSingleton<IFileObjectStore>(host._objects);
+            builder.Services.AddSingleton<ISkillPackageManagementService, SkillPackageManagementService>();
             InMemoryMcpConfigRepository mcp = new();
             builder.Services.AddSingleton(mcp);
             builder.Services.AddSingleton<IMcpConfigRepository>(mcp);
@@ -424,14 +411,18 @@ public partial class ConfigurationEndpointTests
             return host;
         }
 
-        internal async Task<HttpResponseMessage> UploadSkillAsync(string fileName, string? agentId = null)
+        internal async Task<HttpResponseMessage> UploadSkillAsync(
+            string fileName, string? agentId = null, string? status = null, string? currentVersion = null)
         {
             using MultipartFormDataContent form = new();
             if (agentId != null)
             {
                 form.Add(new StringContent(agentId), "agentId");
             }
-            form.Add(new StringContent("name: x\ndescription: x\n---\n# x"), "file", fileName);
+            if (status != null) form.Add(new StringContent(status), "status");
+            if (currentVersion != null) form.Add(new StringContent(currentVersion), "currentVersion");
+            string name = Path.GetFileNameWithoutExtension(fileName);
+            form.Add(new StringContent($"---\nname: {name}\ndescription: test\n---\n# Test"), "file", fileName);
             return await Client.PostAsync("/api/v1/admin/skills/packages", form);
         }
 
@@ -442,6 +433,7 @@ public partial class ConfigurationEndpointTests
             {
                 await _app.DisposeAsync();
             }
+            if (Directory.Exists(_objects.Root)) Directory.Delete(_objects.Root, recursive: true);
         }
     }
 

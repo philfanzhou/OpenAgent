@@ -224,8 +224,33 @@ public class RagConfig
     public List<RagInstanceConfig> Instances { get; set; } = new();
 }
 
-public class SkillInstanceConfig
+public enum SkillPublishStatus
 {
+    Draft = 0,
+    PendingReview = 1,
+    Published = 2
+}
+
+public class SkillInstanceConfig : IJsonOnDeserializing
+{
+    public SkillPublishStatus Status { get; set; } = SkillPublishStatus.Draft;
+    public string CurrentVersion { get; set; } = "1";
+
+    // 老目录没有发布字段，读取为已发布。JSON 携带的显式状态会覆盖此初值。
+    void IJsonOnDeserializing.OnDeserializing() => Status = SkillPublishStatus.Published;
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? CanEditDefinition { get; private set; }
+
+    /// <summary>仅在管理响应的副本上标记权限，避免将请求范围写入目录。</summary>
+    public SkillInstanceConfig ForViewer(IReadOnlyList<string> owners, IReadOnlySet<string> accessible)
+    {
+        var view = (SkillInstanceConfig)MemberwiseClone();
+        view.AgentIds = owners.Where(accessible.Contains).ToList();
+        view.CanEditDefinition = owners.All(accessible.Contains);
+        return view;
+    }
+
     public string TenantId { get; set; } = string.Empty;
     [JsonPropertyName("skillId")]
     public string Id { get; set; } = string.Empty;

@@ -1,4 +1,4 @@
-using OpenAgent.Contracts.Capabilities;
+using System.Globalization;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Skills;
 using OpenAgent.Engine.Abstractions;
@@ -28,17 +28,36 @@ internal sealed class SkillCatalogStore(ISkillDefinitionRepository repository) :
         return repository.GetAsync(tenantId, skillId, cancellationToken);
     }
 
-    public Task PublishAsync(SkillInstanceConfig skill, CancellationToken cancellationToken = default)
+    public async Task PublishAsync(
+        SkillInstanceConfig skill, SkillRevision? expected, CancellationToken cancellationToken = default)
     {
         ValidateKey(skill.TenantId, skill.Id);
-        return repository.UpsertAsync(skill, cancellationToken);
+        if (!Enum.IsDefined(skill.Status))
+            throw new ResourceOwnershipException("Skill 发布状态只能是草稿、待审核或已发布。");
+        long previous = 0;
+        if (expected != null && (!long.TryParse(expected.CurrentVersion, NumberStyles.None,
+                CultureInfo.InvariantCulture, out previous) || previous < 1 || previous == long.MaxValue))
+            throw Conflict();
+        skill.CurrentVersion = (previous + 1).ToString(CultureInfo.InvariantCulture);
+        if (!await repository.SaveAsync(skill, expected, cancellationToken).ConfigureAwait(false))
+            throw Conflict();
     }
 
-    public Task RemoveAsync(string tenantId, string skillId, CancellationToken cancellationToken = default)
+    public async Task RemoveAsync(
+        string tenantId, string skillId, SkillRevision expected, CancellationToken cancellationToken = default)
     {
         ValidateKey(tenantId, skillId);
-        return repository.DeleteAsync(tenantId, skillId, cancellationToken);
+        if (!await repository.DeleteAsync(tenantId, skillId, expected, cancellationToken).ConfigureAwait(false))
+            throw Conflict();
     }
+
+    internal static void CheckVersion(SkillInstanceConfig? skill, string? currentVersion)
+    {
+        if (currentVersion != null && skill?.CurrentVersion != currentVersion) throw Conflict();
+    }
+
+    internal static ResourceOwnershipException Conflict() =>
+        new("Skill 已更新，请刷新后重试。", conflict: true);
 
     private static void ValidateKey(string tenantId, string skillId)
     {

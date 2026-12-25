@@ -14,6 +14,7 @@ using OpenAgent.Contracts.Security;
 using OpenAgent.Engine.Abstractions;
 using OpenAgent.Engine.Config;
 using OpenAgent.Engine.Management.Skills;
+using OpenAgent.Engine.Tests.TestDoubles;
 using StackExchange.Redis;
 using Xunit;
 
@@ -173,7 +174,7 @@ public class SkillPackageManagementServiceTests
     [Fact]
     public async Task UploadAsync_ValidatesBeforeStorageAndPublishesWithFinalOwners()
     {
-        var catalog = new RecordingSkillCatalogStore();
+        var catalog = new InMemorySkillCatalogStore();
         var (service, _, store) = await CreateServiceAsync(catalog: catalog);
         Task<SkillPackageUploadResult> Upload(string accessible, string? target) => service.UploadAsync(
             "tenant", "user", "customer.zip", "application/zip", new MemoryStream(CreatePackage()), default,
@@ -194,7 +195,7 @@ public class SkillPackageManagementServiceTests
     [Fact]
     public async Task UploadAsync_PreservesLegacyOwnersBeforeRepublishing()
     {
-        var catalog = new RecordingSkillCatalogStore();
+        var catalog = new InMemorySkillCatalogStore();
         var (service, configs, _) = await CreateServiceAsync(catalog: catalog);
         var agent = (await configs.GetAgentAsync(AgentId, "tenant", default))!;
         agent.Config.Skills.EnabledSkills = ["customer-lookup"];
@@ -202,13 +203,41 @@ public class SkillPackageManagementServiceTests
         await catalog.PublishAsync(new SkillInstanceConfig
         {
             Id = "customer-lookup", Name = "customer-lookup", TenantId = "tenant",
-            Enabled = false, AllowedRoles = ["owner"]
+            Enabled = false, AllowedRoles = ["owner"], Status = SkillPublishStatus.Published,
+            ParametersJsonSchema = "{\"type\":\"object\"}"
         });
         var result = await service.UploadAsync("tenant", "user", "customer.zip", "application/zip",
             new MemoryStream(CreatePackage()), default, new SkillUploadScope(new HashSet<string> { AgentId }, null));
         Assert.Equal([AgentId], result.Skill.AgentIds);
         Assert.False(result.Skill.Enabled);
         Assert.Equal(["owner"], result.Skill.AllowedRoles);
+        Assert.Equal(SkillPublishStatus.Published, result.Skill.Status);
+        Assert.Equal("2", result.Skill.CurrentVersion);
+        Assert.Equal("{\"type\":\"object\"}", result.Skill.ParametersJsonSchema);
+    }
+
+    [Fact]
+    public async Task UploadAsync_ConcurrentEditProtectsWinnerAndDeletesOnlyLosingObjects()
+    {
+        var catalog = new InMemorySkillCatalogStore();
+        var (service, _, store) = await CreateServiceAsync(catalog: catalog);
+        Task<SkillPackageUploadResult> Upload() => service.UploadAsync(
+            "tenant", "user", "customer.zip", "application/zip", new MemoryStream(CreatePackage()), default);
+        var first = (await Upload()).Skill;
+        string[] keys = [.. store.Objects.Keys];
+        store.BeforeWrite = async () =>
+        {
+            var winner = (await catalog.GetAsync("tenant", first.Id))!;
+            winner.Status = SkillPublishStatus.PendingReview;
+            await catalog.PublishAsync(winner, SkillRevision.From(first));
+        };
+        var error = await Assert.ThrowsAsync<ResourceOwnershipException>(Upload);
+        Assert.True(error.Conflict);
+        var current = (await catalog.GetAsync("tenant", first.Id))!;
+        Assert.Equal((SkillPublishStatus.PendingReview, "2", first.ObjectKey), (current.Status, current.CurrentVersion, current.ObjectKey));
+        Assert.Equal(keys, store.Objects.Keys);
+        Assert.NotEmpty(store.DeletedObjectKeys);
+        Assert.Contains("Looks up customers", await service.ReadMarkdownAsync("tenant", current, default));
     }
 
     [Fact]
@@ -234,7 +263,7 @@ public class SkillPackageManagementServiceTests
     [Fact]
     public async Task UpdateMarkdownAsync_ReplacesMarkdownPreservingPackageFiles()
     {
-        var catalog = new RecordingSkillCatalogStore();
+        var catalog = new InMemorySkillCatalogStore();
         (SkillPackageManagementService service, _, RecordingObjectStore store) = await CreateServiceAsync(catalog: catalog);
         byte[] content = CreatePackage(archive =>
         {
@@ -261,7 +290,7 @@ public class SkillPackageManagementServiceTests
         Assert.NotNull(updated);
         Assert.Equal("Refreshed description", updated.Description);
         Assert.NotEqual(oldObjectKey, updated.ObjectKey);
-        Assert.Contains("Refreshed description", await service.ReadMarkdownAsync("tenant", "customer-lookup", default));
+        Assert.Contains("Refreshed description", await service.ReadMarkdownAsync("tenant", updated, default));
         Assert.Equal(updated, catalog.Published.Last());
         // 旧包对象（文件 + 索引）被清理：2 个文件 + 1 个索引 = 至少 3 个删除记录
         Assert.True(store.DeletedObjectKeys.Count >= 3);
@@ -270,7 +299,7 @@ public class SkillPackageManagementServiceTests
     [Fact]
     public async Task UpdateMarkdownAsync_RejectsNameChange()
     {
-        var catalog = new RecordingSkillCatalogStore();
+        var catalog = new InMemorySkillCatalogStore();
         (SkillPackageManagementService service, _, _) = await CreateServiceAsync(catalog: catalog);
         await service.UploadAsync(
             "tenant", "user", "customer.md", "text/markdown",
@@ -284,7 +313,7 @@ public class SkillPackageManagementServiceTests
     [Fact]
     public async Task UpdateMarkdownAsync_UnknownSkill_ReturnsNull()
     {
-        var catalog = new RecordingSkillCatalogStore();
+        var catalog = new InMemorySkillCatalogStore();
         (SkillPackageManagementService service, _, _) = await CreateServiceAsync(catalog: catalog);
 
         SkillInstanceConfig? result = await service.UpdateMarkdownAsync(
@@ -319,7 +348,7 @@ public class SkillPackageManagementServiceTests
         ConfigurationService Configs,
         RecordingObjectStore Store)> CreateServiceAsync(
         string tenantId = "tenant",
-        RecordingSkillCatalogStore? catalog = null)
+        InMemorySkillCatalogStore? catalog = null)
     {
         var redis = new UnavailableRedisConnectionProvider();
         var agents = new InMemoryAgentConfigRepository();
@@ -360,55 +389,24 @@ public class SkillPackageManagementServiceTests
         writer.Write(content);
     }
 
-    private sealed class RecordingSkillCatalogStore : ISkillCatalogStore
-    {
-        private Dictionary<string, SkillInstanceConfig> Skills { get; } = new(StringComparer.OrdinalIgnoreCase);
-
-        public List<SkillInstanceConfig> Published { get; } = [];
-
-        public Task<IReadOnlyList<SkillInstanceConfig>> ListAsync(
-            string tenantId,
-            CancellationToken cancellationToken = default) =>
-            Task.FromResult<IReadOnlyList<SkillInstanceConfig>>(
-                Skills.Values.Where(skill => skill.TenantId == tenantId).ToList());
-
-        public Task<SkillInstanceConfig?> GetAsync(
-            string tenantId,
-            string skillId,
-            CancellationToken cancellationToken = default) =>
-            Task.FromResult(Skills.GetValueOrDefault(Key(tenantId, skillId)));
-
-        public Task PublishAsync(SkillInstanceConfig skill, CancellationToken cancellationToken = default)
-        {
-            Skills[Key(skill.TenantId, skill.Id)] = skill;
-            Published.Add(skill);
-            return Task.CompletedTask;
-        }
-
-        public Task RemoveAsync(
-            string tenantId,
-            string skillId,
-            CancellationToken cancellationToken = default)
-        {
-            Skills.Remove(Key(tenantId, skillId));
-            return Task.CompletedTask;
-        }
-
-        private static string Key(string tenantId, string skillId) => $"{tenantId}/{skillId}";
-    }
-
     private sealed class RecordingObjectStore : IFileObjectStore
     {
         public Dictionary<string, byte[]> Objects { get; } = new(StringComparer.Ordinal);
         public List<FileObjectWriteRequest> WriteRequests { get; } = [];
         public string? LastReadObjectKey { get; private set; }
         public List<string> DeletedObjectKeys { get; } = [];
+        public Func<Task>? BeforeWrite { get; set; }
 
         public async Task<FileObjectReference> WriteAsync(
             FileObjectWriteRequest request,
             Stream content,
             CancellationToken cancellationToken)
         {
+            if (BeforeWrite is { } beforeWrite)
+            {
+                BeforeWrite = null;
+                await beforeWrite();
+            }
             await using var buffer = new MemoryStream();
             await content.CopyToAsync(buffer, cancellationToken);
             WriteRequests.Add(request);

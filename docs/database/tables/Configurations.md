@@ -21,6 +21,12 @@ Agent 与 LLM 配置以 PostgreSQL 为事实源，共用 `OpenAgentDbContext`，
 
 `LlmProviderProfile` 是这条资源的应用数据模型：一个租户可保存多份连接配置，执行请求通过 `llmProfileId` 选择其中一份。它不表示后台注册服务，也不绑定 Agent。`LlmConfig` 是运行时使用的连接参数，不保存显示名称等管理信息。
 
+## Skill 目录
+
+`openagent.skill_definitions.DefinitionJson` 内的 `Status` 记录草稿（0）、待审核（1）或已发布（2）。`CurrentVersion` 为十进制字符串，表示当前目录修订号。保存时校验读取到的版本和对象键，数据库按原 JSON 条件更新，避免覆盖并发提交。新建默认草稿和版本 1。旧 JSON 缺字段时按已发布和版本 1 读取，首次修改后为版本 2，无需迁移或批量回填。原 `Enabled` 和包内 `metadata.version` 保留各自含义。
+
+升级时应先完成全部 Engine 的更新，再允许写入 Skill。旧版后端能读取新记录，但重新保存时会丢弃这两个新字段。回滚期间应暂停目录写入。目录不保存历史版本的包。
+
 ## Agent 配置
 
 `openagent.agent_configurations` 的 TenantId、AgentId 为复合主键；Name、Description、Status、Instructions、Version、UpdatedAt 都是独立列，Version 用于乐观并发控制。通过工作台保存 Agent 配置时，服务端首次生成版本 1，之后每次成功保存递增 1。提交旧版本会返回 409，状态与版本保持不变。
