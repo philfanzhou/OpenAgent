@@ -35,8 +35,6 @@ public sealed class AgentRuntimeResolverTests
     {
         AgentRuntimeResolver resolver = CreateResolver(new AgentConfig(), null);
 
-        // 有意保持泛化的 InvalidOperationException（→ 500）而非 404：profileId 可能属于其他租户，
-        // 按 NotFound 区分会泄露其存在性；MODEL-04 SSE 场景固定了同一行为。
         InvalidOperationException exception = await Assert.ThrowsAsync<InvalidOperationException>(
             () => resolver.ResolveAsync("agent-1", "missing", User(), CancellationToken.None));
 

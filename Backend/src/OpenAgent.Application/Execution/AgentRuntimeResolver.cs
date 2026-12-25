@@ -44,8 +44,6 @@ internal sealed class AgentRuntimeResolver(
                 tenantId,
                 cancellationToken)
             .ConfigureAwait(false)
-            // 跨租户探测时 GetConfigAsync 同样返回 null；此处保持泛化的 InvalidOperationException，
-            // 不区分"不存在"与"存在于其他租户"，避免泄露 Agent 存在性（见 DifferentTenant 测试）。
             ?? throw new InvalidOperationException($"Agent configuration not found: {agentId}");
         ValidateSkillTenant(agentId, config, userContext);
 
@@ -67,8 +65,6 @@ internal sealed class AgentRuntimeResolver(
                     llmProfileId,
                     cancellationToken)
                 .ConfigureAwait(false)
-                // 有意保持泛化错误：profileId 可能属于其他租户，按 NotFound 区分会泄露其存在性。
-                // MODEL-04 场景测试固定了这里"流开始前失败、不触达模型、不创建会话"的安全属性。
                 ?? throw new InvalidOperationException($"LLM profile not found: {llmProfileId}");
             model = CreateExecutionModel(profile);
         }
