@@ -85,6 +85,26 @@ internal sealed class EfCoreSkillDefinitionRepository(
         await database.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }
 
+    public async Task<bool> TrySetEnabledAsync(SkillInstanceConfig expected, bool enabled, CancellationToken cancellationToken)
+    {
+        Validate(expected);
+        await using var database = await contexts.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        var rows = database.SkillDefinitions.Where(item => item.TenantId == expected.TenantId
+            && item.SkillId == expected.Id && item.Type == SkillTypes.AgentSkill);
+        var original = await rows.AsNoTracking().SingleOrDefaultAsync(cancellationToken).ConfigureAwait(false);
+        if (original == null) return false;
+
+        // Compare mapped snapshots first: older JSON may omit fields supplied by defaults.
+        var current = Map(original);
+        if (JsonSerializer.Serialize(current, JsonOptions) != JsonSerializer.Serialize(expected, JsonOptions))
+            return false;
+        current.Enabled = enabled;
+        string updated = JsonSerializer.Serialize(current, JsonOptions);
+        return await rows.Where(item => item.DefinitionJson == original.DefinitionJson)
+            .ExecuteUpdateAsync(set => set.SetProperty(item => item.DefinitionJson, updated)
+                .SetProperty(item => item.UpdatedAt, DateTimeOffset.UtcNow), cancellationToken).ConfigureAwait(false) == 1;
+    }
+
     public async Task<bool> DeleteAsync(
         string tenantId,
         string skillId,

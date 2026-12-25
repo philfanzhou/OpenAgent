@@ -7,14 +7,23 @@ internal static class ConfigurationRedactor
 {
     internal static AgentConfigEntity Redact(AgentConfigEntity entity)
     {
-        entity.Config.Mcp = RedactMcp(entity.Config.Mcp);
-        entity.Config.Rag.Instances = entity.Config.Rag.Instances
-            .Where(item => item.IsAvailableTo(entity.AgentId, entity.AgentId))
+        var rag = entity.Config.Rag;
+        var instances = rag.Instances.Where(item => item.IsAvailableTo(entity.AgentId, entity.AgentId))
             .Select(RedactRag).ToList();
-        foreach (var item in entity.Config.Rag.Instances.Where(item => item.AgentIds is { Count: > 0 }))
+        foreach (var item in instances.Where(item => item.AgentIds is { Count: > 0 }))
             item.AgentIds = [entity.AgentId];
-        entity.Config.OpenCode = RedactOpenCode(entity.Config.OpenCode);
-        return entity;
+        return new AgentConfigEntity
+        {
+            AgentId = entity.AgentId, TenantId = entity.TenantId, Name = entity.Name,
+            Description = entity.Description, CurrentVersion = entity.CurrentVersion, Status = entity.Status,
+            Config = new()
+            {
+                TenantId = entity.Config.TenantId, Instructions = entity.Config.Instructions,
+                Skills = entity.Config.Skills, ContextPolicy = entity.Config.ContextPolicy,
+                Mcp = RedactMcp(entity.Config.Mcp), OpenCode = RedactOpenCode(entity.Config.OpenCode),
+                Rag = new() { Enabled = rag.Enabled, EnabledRagInstanceIds = rag.EnabledRagInstanceIds, Instances = instances }
+            }
+        };
     }
 
     internal static OpenCodeConfig RedactOpenCode(OpenCodeConfig config)

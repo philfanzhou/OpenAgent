@@ -58,7 +58,7 @@ internal static class AgentConfigurationEndpoints
         // 无权限的 Agent 与不存在同样返回 404，不泄露其配置。
         if (entity == null || await IsDeniedAsync(roles, context, tenantId, agentId, cancellationToken).ConfigureAwait(false))
             return AgentNotFound(context, agentId);
-        return TypedResults.Ok(ConfigurationRedactor.Redact(entity));
+        return TypedResults.Ok(await RedactAsync(entity, context, cancellationToken).ConfigureAwait(false));
     }
 
     private static async Task<Results<Ok<AgentConfigEntity>, ProblemHttpResult>> SaveAgentAsync(
@@ -82,6 +82,23 @@ internal static class AgentConfigurationEndpoints
             return AgentAccess.Forbidden(context);
         if (entity.Config.Mcp.Servers.Any(item => item.Token != null || item.TokenHeader != null))
             return TypedResults.Problem(AgentProblemDetails.Invalid("请在 MCP 配置中管理 Token。", context));
+        // 只接受页面可见的原值。旧内联服务可以移除，目录绑定通过 MCP 接口单独管理。
+        var submitted = entity.Config.Mcp;
+        var visible = existing == null ? new McpConfig()
+            : (await RedactAsync(existing, context, cancellationToken).ConfigureAwait(false)).Config.Mcp;
+        static (string Name, string Url) Key(McpServerConfig server) => (server.Name, server.Url);
+        var retained = submitted.Servers.Select(Key).ToHashSet();
+        var removable = visible.Servers.Select(Key).ToHashSet();
+        if (submitted.EnabledServerIds.Except(visible.EnabledServerIds, StringComparer.OrdinalIgnoreCase).Any()
+            || !retained.IsSubsetOf(removable))
+            return TypedResults.Problem(AgentProblemDetails.Invalid("请在 MCP 配置中管理服务和绑定。", context));
+        removable.ExceptWith(retained);
+        var legacy = existing?.Config.Mcp ?? new McpConfig();
+        entity.Config.Mcp = new McpConfig
+        {
+            EnabledServerIds = legacy.EnabledServerIds,
+            Servers = legacy.Servers.Where(server => !removable.Contains(Key(server))).ToList()
+        };
         entity.TenantId = tenantId;
         entity.Config.TenantId = tenantId;
         // OpenCode 内嵌模型的密钥在响应中已脱敏：保存时空值/掩码不覆盖已存密钥。
@@ -128,7 +145,17 @@ internal static class AgentConfigurationEndpoints
         return saved == null
             ? TypedResults.Problem(AgentProblemDetails.Conflict(
                 "The agent configuration changed concurrently. Retry with a fresh If-Match version.", context))
-            : TypedResults.Ok(ConfigurationRedactor.Redact(saved));
+            : TypedResults.Ok(await RedactAsync(saved, context, cancellationToken).ConfigureAwait(false));
+    }
+
+    private static async Task<AgentConfigEntity> RedactAsync(
+        AgentConfigEntity entity, HttpContext context, CancellationToken cancellationToken)
+    {
+        var response = ConfigurationRedactor.Redact(entity);
+        if (response.Config.Mcp is { Servers.Count: > 0 } or { EnabledServerIds.Count: > 0 })
+            await context.RequestServices.GetRequiredService<ResourceOwnership>()
+                .FilterAgentMcpAsync(response, cancellationToken).ConfigureAwait(false);
+        return response;
     }
 
     // 默认模型连接必须存在于本租户；引用悬空只可能来自直接调用 API，执行时会回落到内嵌模型。

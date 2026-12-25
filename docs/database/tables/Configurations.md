@@ -34,13 +34,13 @@ Agent 与 LLM 配置以 PostgreSQL 为事实源，共用 `OpenAgentDbContext`，
 | 表 | 主键与约束 | 用途 |
 |---|---|---|
 | `access_roles` | `(TenantId, Id)`；同租户大小写归一后的角色名唯一 | 租户本地角色，包含按固定 ID 识别的内置 Admin |
-| `sso_user_roles` | `(TenantId, Id)`；`(TenantId, Issuer, Subject)` 唯一；可空 RoleId 按租户引用角色 | 已登录的 SSO 用户、显示用户名、身份提供方已验证的邮箱（可空）、角色和并发修订号 |
+| `sso_user_roles` | `(TenantId, Id)`；`(TenantId, Issuer, Subject)` 唯一；可空 RoleId 按租户引用角色 | 已登录的 SSO 用户、显示用户名、身份提供方已验证的邮箱（可空）、角色和并发修订号。用户名、邮箱或角色变化时递增修订号，防止沿用旧匹配结果授权 |
 | `sso_user_invitations` | `(TenantId, Id)`；`(TenantId, NormalizedLogin)` 唯一；RoleId 按租户引用角色 | 尚未登录用户的角色预分配。NormalizedLogin 是登录名或邮箱去除首尾空格并转为大写后的值，首次登录匹配成功后删除该行 |
-| `role_access_administrators` | `TenantId` 主键，与 UserId 共同引用租户内的 SSO 用户 | 初始管理员历史记录，每租户一条。当前管理权限取决于 sso_user_roles.RoleId 是否为该租户内置 Admin 的 ID |
+| `role_access_administrators` | `TenantId` 主键，与 UserId 共同引用租户内的登记用户 | 初始管理员历史记录，每租户最多一条。完成交接后删除初始用户时，在同一事务内移除此记录。当前管理权限取决于 sso_user_roles.RoleId 是否为该租户内置 Admin 的 ID |
 | `agent_role_policies` | `(TenantId, AgentId)` 引用 Agent 配置；含 Restricted 和修订号 | 保存单个 Agent 的访问模式。缺少记录时按租户公开 |
 | `agent_role_permissions` | `(TenantId, AgentId, RoleId)`；共同租户约束策略与角色 | 枚举受限 Agent 允许的角色 |
 
-迁移 `AddAgentRoleAccess` 建立角色和权限表，`AddRoleAccessAdministrator` 建立管理员表，`AddSsoUserInvitations` 建立预分配表并为 `sso_user_roles` 增加可空的 `Email` 列。用户登记、首次管理员写入和预分配生效使用同一个事务，按租户主键处理并发。预分配生效时先按读到的角色条件删除预分配行，再把角色写到尚无角色的用户记录，因此管理员直接设置的角色优先，管理员同时修改预分配时也不会写入过期的角色。应用迁移后，再升级 Engine 和 Router，最后更新 Chat 并配置受限 Agent。角色策略保存按修订号并发校验，变更访问模式与角色名单在同一事务落库。若要退回旧版本，先保留表及其数据，旧 Engine 会忽略这些角色规则和预分配；`AddSsoUserInvitations` 的 Down 会删除预分配表和邮箱列，执行前先导出需要保留的预分配。管理员操作与匹配规则见 [SSO 用户角色与 Agent 可见性](../../modules/security.md#平台用户角色与-agent-可见性)。
+迁移 `AddAgentRoleAccess` 建立角色和权限表，`AddRoleAccessAdministrator` 建立管理员表，`AddSsoUserInvitations` 建立预分配表并为 `sso_user_roles` 增加可空的 `Email` 列。用户登记、首次管理员写入和预分配生效使用同一个事务，按租户主键处理并发。登记时通过 `DELETE … RETURNING` 原子领取匹配的预分配，按创建时间与 ID 取最早一条的角色，只写到尚无角色的用户记录。应用迁移后，再升级 Engine 和 Router，最后更新 Chat 并配置受限 Agent。角色策略保存按修订号并发校验，变更访问模式与角色名单在同一事务落库。若要退回旧版本，先保留表及其数据，旧 Engine 会忽略这些角色规则和预分配；`AddSsoUserInvitations` 的 Down 会删除预分配表和邮箱列，执行前先导出需要保留的预分配。管理员操作与匹配规则见 [SSO 用户角色与 Agent 可见性](../../modules/security.md#平台用户角色与-agent-可见性)。
 
 ## 种子数据
 
@@ -75,7 +75,7 @@ Agent 与 LLM 配置以 PostgreSQL 为事实源，共用 `OpenAgentDbContext`，
 | 字段 | 位置 | 含义 |
 |---|---|---|
 | `DefaultLlmProfileId` | `agent_configurations.OpenCodeJson`，可空 | 聊天切到该 Agent 时默认使用的模型连接；不存在时运行时回落到内嵌模型 |
-| `AgentIds`、`IsClassified` | `mcp_configurations.DefinitionJson` 与 Skill 目录定义，均可空 | MCP server / Skill 的 Agent 归属：空数组通用，非空专属，`null` 且未归类时沿用旧绑定 |
-| `enabledServerIds`、`enabledSkills` | `agent_configurations.McpJson` / `SkillsJson` | 引入归属前的 Agent 绑定列表，保留不清理，供未归类条目继续生效；设置页原样回传 |
+| `AgentIds`、`IsClassified` | `mcp_configurations.DefinitionJson` 与 Skill 目录定义，均可空 | MCP server / Skill 的 Agent 归属：空数组通用，MCP 最多绑定一个 Agent，Skill 可绑定多个，`null` 且未归类时沿用旧绑定 |
+| `enabledServerIds`、`enabledSkills` | `agent_configurations.McpJson` / `SkillsJson` | 引入归属前的 Agent 绑定列表，保留不清理，供未归类条目继续生效。Agent 保存时保留原有 MCP 绑定 |
 
-四种取值的运行时语义见[资源归属](../../modules/capabilities.md#资源归属mcp--skill)。旧记录的 `AgentIds` 与 `IsClassified` 都是 `null`，升级后优先沿用旧绑定，无绑定则通用。迁移为 `AddRuntimeProfilesAndDurableLocalConfiguration`。迁移历史表固定为 `public.__EFMigrationsHistory`。
+各取值的运行时语义见[资源归属](../../modules/capabilities.md#资源归属mcp--skill)。旧记录的 `AgentIds` 与 `IsClassified` 都是 `null`，升级后优先沿用旧绑定，无绑定则通用。迁移为 `AddRuntimeProfilesAndDurableLocalConfiguration`。迁移历史表固定为 `public.__EFMigrationsHistory`。

@@ -42,6 +42,8 @@ RuntimePreparation
 
 ## Skill
 
+在设置页可直接启停目录中的 Skill（`PUT /api/v1/admin/skills/{skillId}/enabled`，请求体 `{"enabled":false}`）。操作需要对所有归属 Agent 有权限。停用后新轮次跳过该包，原有文件、绑定和访问规则保留，重新上传同名包仍保持停用。目录只保留当前包，`Sha256` 用于校验内容，旧安装接口返回的 `currentVersion` 属于 Agent 配置。
+
 OpenAgent 提供符合官方 Agent Skills 规范的 `SKILL.md` 包。Web 端支持上传 ZIP 或手动填写单文件 Markdown；两者都必须包含 `SKILL.md`。ZIP 在 OSS 中按目录文件对象保存，并由索引对象记录路径和哈希；执行时只 materialize 到请求级临时目录，不再重复解压 ZIP。
 
 包布局以 `SKILL.md` 位于包根为准（OpenCode 原生发现按 `.opencode/skills/<name>/SKILL.md` 解析，`read_skill_file` 也以包根为基点）。上传时若 ZIP 里整包被一层顶层目录包裹（"压缩文件夹"的常见产物），该包裹目录会从所有相对路径中剥掉；包裹内外混有文件时拒绝上传。归一化之前入库的旧记录在物化、在线编辑与脚本清单读取时做同样的剥前缀处理，无需迁移。
@@ -98,12 +100,13 @@ MCP server 与 Skill 目录条目都带 `AgentIds` 和 `IsClassified`（`McpServ
 | 取值 | 含义 | 运行时 |
 |---|---|---|
 | `AgentIds = []` | 通用 | 对租户内所有 Agent 可用 |
-| `AgentIds = [a, b]` | 专属 | 只对列出的 Agent 可用 |
+| `AgentIds = [a]` | 专属 | 仅 Agent a 可用 |
+| `AgentIds = [a, b]` | 多个归属 | Skill 仅列出的 Agent 可用。MCP 不再允许多选，存量多归属（含旧绑定）在管理员修正前暂停使用 |
 | `AgentIds = null` 且 `IsClassified != true` | 存量记录 | 按租户内所有 Agent 的 `Mcp.EnabledServerIds` / `Skills.EnabledSkills` 汇总绑定。存在绑定时仅绑定方可用，否则通用 |
 | `AgentIds = null` 且 `IsClassified = true` | 已解除绑定 | 恢复通用，不再读取旧绑定 |
 
-- 解析入口：`McpFeatureFactory` 用 `IMcpConfigRepository.ListAsync` 取租户全部 server 再按规则过滤；`AgentSkillsProviderFactory.ResolveInstancesAsync` 对 `ISkillCatalogStore` 做同样处理。内联的 `Mcp.Servers` / `Skills.Instances` 保留为存量兼容：MCP 仅在没有注册表或 `EnabledServerIds` 为空时并入；Skill 按 Agent、类型与 ACL 过滤后并入，同名目录条目优先。
-- 旧绑定列表（`EnabledServerIds` / `EnabledSkills`）保留不清理，设置页原样回传，未归类条目靠它继续生效。条目一旦被写入归属，`IsClassified` 即为 `true`，此后解除归属不会再回落到旧绑定。
+- 解析入口：`McpFeatureFactory` 用 `IMcpConfigRepository.ListAsync` 取租户全部 server 再按规则过滤；`AgentSkillsProviderFactory.ResolveInstancesAsync` 对 `ISkillCatalogStore` 做同样处理。内联的 `Mcp.Servers` / `Skills.Instances` 保留为存量兼容：MCP 仅在没有注册表或 `EnabledServerIds` 为空时并入，受自身归属约束，不能通过同名内联定义绕过目录授权。Skill 按 Agent、类型与 ACL 过滤后并入，同名目录条目优先。
+- 旧绑定列表（`EnabledServerIds` / `EnabledSkills`）保留不清理，未归类条目靠它继续生效。Agent 配置响应隐藏其他 Agent 的 MCP 及同名内联副本。整份保存 Agent 时保留库中的旧 MCP 配置，绑定通过独立目录修改。条目一旦被写入归属，`IsClassified` 即为 `true`，此后解除归属不会再回落到旧绑定。
 - 管理端的归属读写、合并规则与端点见 [Agent 归属](../integrations/mcp-server.md#agent-归属)；按当前用户权限的可见性过滤见[权限评估](security.md#管理端按-agent-权限过滤)。
 - Agent 的默认模型（`OpenCode.DefaultLlmProfileId`）不属于资源归属：它只决定聊天切到该 Agent 时默认使用哪条模型连接，解析顺序为请求里的 `llmProfileId` → Agent 默认 → 内联 `OpenCode.Model`，见 `Backend/src/OpenAgent.Application/Execution/AgentRuntimeResolver.cs`。
 

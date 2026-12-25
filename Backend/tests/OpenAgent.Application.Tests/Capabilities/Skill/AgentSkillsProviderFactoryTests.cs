@@ -160,6 +160,21 @@ public class AgentSkillsProviderFactoryTests
     }
 
     [Fact]
+    public async Task CreateAsync_DisabledCatalogSkillBlocksTheOldInlineCopyUntilReenabled()
+    {
+        var skill = FactoryFixture.CatalogSkill("skill-1", SkillName, []);
+        SkillsConfig config = new() { Instances = [FactoryFixture.NewInstance()] };
+        skill.Enabled = false;
+        await using var disabled = await new FactoryFixture().CreateRuntimeAsync([skill], config);
+        Assert.Empty(disabled.Skills);
+        Assert.DoesNotContain(disabled.Tools, tool => tool.Name == "read_skill_file");
+
+        skill.Enabled = true;
+        await using var enabled = await new FactoryFixture().CreateRuntimeAsync([skill], config);
+        Assert.Equal(SkillName, Assert.Single(enabled.Skills).Name);
+    }
+
+    [Fact]
     public async Task CreateAsync_UnavailableCatalogSkill_KeepsInlineInstanceWithSameId()
     {
         var fixture = new FactoryFixture();

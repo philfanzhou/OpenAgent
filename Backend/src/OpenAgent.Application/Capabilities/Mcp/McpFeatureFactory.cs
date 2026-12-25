@@ -41,14 +41,18 @@ internal sealed class McpFeatureFactory(
                 AgentOwnership.IsAvailable(
                     server,
                     agentId,
-                    legacy != null ? AgentOwnership.Allows(legacy.McpOwners(server.Name), agentId)
+                    legacy != null ? AgentOwnership.AllowsMcp(legacy.McpOwners(server.Name), agentId)
                         : config.Mcp.EnabledServerIds.Contains(server.Name, StringComparer.OrdinalIgnoreCase)));
+            // 先在可用目录项中去重，再阻止同名内联副本补回不可见的服务。
+            if (config.Mcp.Servers.Count != 0)
+                seen.UnionWith(persisted.Select(Name));
         }
         // Agent 仍带旧绑定 ID 时沿用原规则，内联 Servers 被忽略；没有 ID 的 Agent
         // （只配置了通用/归属 server，或无仓储可用的存量配置）才并入内联定义。
         if (!useRepository || config.Mcp.EnabledServerIds.Count == 0)
         {
-            AddAvailable(configured, seen, user.TenantId, config.Mcp.Servers, _ => true);
+            AddAvailable(configured, seen, user.TenantId, config.Mcp.Servers,
+                server => AgentOwnership.IsAvailable(server, agentId, legacyBound: true));
         }
 
         List<RuntimeMcpServer> servers = [];

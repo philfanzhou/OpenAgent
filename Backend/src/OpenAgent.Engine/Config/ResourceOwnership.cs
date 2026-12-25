@@ -5,10 +5,8 @@ using OpenAgent.Engine.Abstractions;
 namespace OpenAgent.Engine.Config;
 
 /// <summary>
-/// MCP server 与 Skill 目录项归属的管理侧读写。列表把尚未归类但仍靠旧绑定生效的条目换算成
-/// 有效归属，并隐藏归属 Agent 全部无权限的条目；写入以有效归属为基线合并，调用方只能改自己
-/// 有权限的 Agent 的归属。运行时是否可用由 Contracts 的 AgentOwnership 决定；响应里的归属只含
-/// 调用方可见的 Agent，不泄露受限 Agent 的存在。
+/// 目录项使用有效归属（含旧绑定）。MCP 独占，只允许管理全部归属的用户查看和修正存量冲突。
+/// Skill 可以共享，用户只能查看和修改自己有权限的归属。
 /// </summary>
 internal sealed class ResourceOwnership(
     IAgentConfigRepository agents,
@@ -23,6 +21,25 @@ internal sealed class ResourceOwnership(
         .Order(StringComparer.Ordinal)
         .ToArray();
 
+    // Agent 配置兼容旧客户端，但不能从旧 ID 或同名内联副本泄露已改归属的 MCP。
+    internal async Task FilterAgentMcpAsync(AgentConfigEntity response, CancellationToken cancellationToken)
+    {
+        var config = response.Config.Mcp;
+        var catalog = await mcp.ListAsync(response.TenantId, cancellationToken).ConfigureAwait(false);
+        var registered = catalog.Select(server => server.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        config.Servers.RemoveAll(server => registered.Contains(server.Name)
+            || !string.IsNullOrEmpty(server.TenantId) && server.TenantId != response.TenantId
+            || !AgentOwnership.IsAvailable(server, response.AgentId, legacyBound: true));
+        if (config.EnabledServerIds.Count == 0) return;
+        var legacy = await ReadLegacyBindingsAsync(response.TenantId, cancellationToken).ConfigureAwait(false);
+        foreach (var server in catalog)
+        {
+            var owners = OwnershipRules.Effective(server.AgentIds, server.IsClassified, legacy.McpOwners(server.Name));
+            if (!AgentOwnership.AllowsMcp(owners, response.AgentId))
+                config.EnabledServerIds.RemoveAll(id => string.Equals(server.Name, id, StringComparison.OrdinalIgnoreCase));
+        }
+    }
+
     internal async Task<IReadOnlyList<McpServerConfig>> ListMcpAsync(
         string tenantId,
         AccessScope scope,
@@ -32,76 +49,63 @@ internal sealed class ResourceOwnership(
         List<McpServerConfig> result = [];
         foreach (McpServerConfig server in await mcp.ListAsync(tenantId, cancellationToken).ConfigureAwait(false))
         {
-            // 空 TenantId 的存量 server 视为全局可见。
-            if (!string.IsNullOrEmpty(server.TenantId)
-                && !string.Equals(server.TenantId, tenantId, StringComparison.Ordinal))
+            if (VisibleMcpOwners(tenantId, server, legacy, scope) is { } owners)
             {
-                continue;
-            }
-            IReadOnlyList<string>? owners = OwnershipRules.Effective(
-                server.AgentIds, server.IsClassified, legacy.McpOwners(server.Name));
-            if (OwnershipRules.IsVisible(owners, scope.Accessible))
-            {
-                result.Add(Response(server, owners, scope));
+                result.Add(Response(server, owners));
             }
         }
         return result;
     }
 
-    /// <summary>不存在，或归属的 Agent 全部无权限时返回 null。</summary>
     internal async Task<McpServerConfig?> GetMcpAsync(
         string tenantId,
         string id,
         AccessScope scope,
         CancellationToken cancellationToken)
     {
-        (McpServerConfig Server, IReadOnlyList<string>? Owners)? found = await FindMcpAsync(
-            tenantId, id, scope, cancellationToken).ConfigureAwait(false);
-        return found is { } entry ? Response(entry.Server, entry.Owners, scope) : null;
+        var entry = await FindMcpAsync(tenantId, id, scope, cancellationToken).ConfigureAwait(false);
+        return entry is { } found ? Response(found.Server, found.Owners) : null;
     }
 
-    /// <summary>
-    /// 保存 server 定义。请求未携带归属（AgentIds 为 null）时保持已存归属不变，新建的 server
-    /// 视为通用；携带归属时按调用方的权限范围合并。已存在但对调用方不可见时返回 null。
-    /// </summary>
     internal async Task<McpServerConfig?> SaveMcpAsync(
         string tenantId,
         McpServerConfig server,
         AccessScope scope,
         CancellationToken cancellationToken,
-        IAgentSecretResolver? secrets = null)
+        IAgentSecretResolver? secrets = null,
+        bool? expectedExists = null)
     {
-        (McpServerConfig Server, IReadOnlyList<string>? Owners)? found = await FindMcpAsync(
-            tenantId, server.Name, scope, cancellationToken).ConfigureAwait(false);
-        if (found == null && await mcp.GetAsync(tenantId, server.Name, cancellationToken).ConfigureAwait(false) != null)
-        {
-            return null;
-        }
-        if (PrepareToken(server, found?.Server) is { } issue)
+        var stored = await mcp.GetCurrentAsync(tenantId, server.Name, cancellationToken).ConfigureAwait(false);
+        var owners = stored == null ? null :
+            await VisibleMcpOwnersAsync(tenantId, stored, scope, cancellationToken).ConfigureAwait(false);
+        if (stored != null && owners == null) return null;
+        // 新建不覆盖同名服务，编辑不把刚被删除的专属服务重建为通用。
+        if (expectedExists.HasValue && expectedExists.Value != (stored != null))
+            throw McpConflict();
+        if (PrepareToken(server, stored) is { } issue)
             throw new ResourceOwnershipException(issue);
         if (server.TokenHeader != null)
         {
-            server.Token = string.IsNullOrEmpty(server.Token) ? found!.Value.Server.Token
+            server.Token = string.IsNullOrEmpty(server.Token) ? stored!.Token
                 : await (secrets ?? throw new ResourceOwnershipException("无法安全保存 MCP Token。"))
                     .ProtectAsync(tenantId, server.Token, cancellationToken).ConfigureAwait(false);
         }
-        if (server.AgentIds == null && found is { } existing)
+        if (server.AgentIds == null && stored != null)
         {
-            // 未携带归属：保持已存归属不变（包括仍未归类的行）。
-            server.AgentIds = ToList(existing.Server.AgentIds);
-            server.IsClassified = existing.Server.IsClassified;
+            // 未携带归属时仍保留旧绑定，不能隐式变成通用。
+            server.AgentIds = ToList(stored.AgentIds);
+            server.IsClassified = stored.IsClassified;
         }
         else
         {
-            server.AgentIds = ToList(OwnershipRules.Merge(server.AgentIds ?? [], found?.Owners, scope));
-            server.IsClassified = true;
+            ApplyMcpOwners(server, server.AgentIds, owners, scope);
         }
         server.TenantId = tenantId;
-        await mcp.SaveAsync(tenantId, server, cancellationToken).ConfigureAwait(false);
-        return Response(server, server.AgentIds ?? found?.Owners, scope);
+        if (!await mcp.SaveAsync(tenantId, server, stored, cancellationToken).ConfigureAwait(false))
+            throw McpConflict();
+        return Response(server, server.AgentIds ?? owners);
     }
 
-    /// <summary>设置归属：空列表表示通用，null 同样恢复通用。</summary>
     internal async Task<McpServerConfig?> SetMcpAgentsAsync(
         string tenantId,
         string id,
@@ -109,46 +113,68 @@ internal sealed class ResourceOwnership(
         AccessScope scope,
         CancellationToken cancellationToken)
     {
-        (McpServerConfig Server, IReadOnlyList<string>? Owners)? found = await FindMcpAsync(
-            tenantId, id, scope, cancellationToken).ConfigureAwait(false);
-        if (found is not { } entry)
-        {
-            return null;
-        }
-        // GetAsync 返回带读缓存的共享实例，必须克隆后再改写。
+        var found = await FindMcpAsync(tenantId, id, scope, cancellationToken).ConfigureAwait(false);
+        if (found is not { } entry) return null;
         McpServerConfig updated = Clone(entry.Server);
-        Apply(updated, OwnershipRules.Merge(agentIds, entry.Owners, scope));
-        await mcp.SaveAsync(tenantId, updated, cancellationToken).ConfigureAwait(false);
-        return Response(updated, updated.AgentIds, scope);
+        ApplyMcpOwners(updated, agentIds, entry.Owners, scope);
+        if (!await mcp.SaveAsync(tenantId, updated, entry.Server, cancellationToken).ConfigureAwait(false))
+            throw McpConflict();
+        return updated;
     }
 
-    /// <summary>删除要求对全部归属的 Agent 都有权限，否则抛出 <see cref="ResourceOwnershipException"/>。</summary>
     internal async Task<bool> DeleteMcpAsync(
         string tenantId,
         string id,
         AccessScope scope,
         CancellationToken cancellationToken)
     {
-        (McpServerConfig Server, IReadOnlyList<string>? Owners)? found = await FindMcpAsync(
-            tenantId, id, scope, cancellationToken).ConfigureAwait(false);
-        if (found is not { } entry)
-        {
-            return false;
-        }
-        OwnershipRules.EnsureRemovable(entry.Owners, scope);
-        return await mcp.DeleteAsync(tenantId, id, cancellationToken).ConfigureAwait(false);
+        var found = await FindMcpAsync(tenantId, id, scope, cancellationToken).ConfigureAwait(false);
+        if (found is not { } entry) return false;
+        if (!await mcp.DeleteAsync(tenantId, entry.Server, cancellationToken).ConfigureAwait(false))
+            throw McpConflict();
+        return true;
     }
 
-    /// <summary>已读取的 server 对调用方是否可见：归属里至少有一个 Agent 有权限。</summary>
-    internal async Task<McpServerConfig?> VisibleMcpAsync(
-        string tenantId,
-        McpServerConfig server,
-        AccessScope scope,
-        CancellationToken cancellationToken)
+    private static ResourceOwnershipException McpConflict() =>
+        new("MCP 配置已更新，请刷新后重试。", conflict: true);
+
+    private static void ApplyMcpOwners(McpServerConfig server, IReadOnlyList<string>? requested,
+        IReadOnlyList<string>? existing, AccessScope scope)
     {
-        LegacyBindings legacy = await ReadLegacyBindingsAsync(tenantId, cancellationToken).ConfigureAwait(false);
+        if (requested is { Count: > 1 })
+            throw new ResourceOwnershipException("一个 MCP 最多只能绑定一个 Agent。");
+        if (requested is [var agentId])
+        {
+            if (!scope.Accessible.Contains(agentId))
+                throw new ResourceOwnershipException("指定的 Agent 不存在或不可用。");
+            if (existing is { Count: > 0 } && !existing.Contains(agentId, StringComparer.Ordinal))
+                throw new ResourceOwnershipException("MCP 已绑定其他 Agent，请先解除原绑定。", conflict: true);
+        }
+        server.AgentIds = [.. requested ?? []];
+        server.IsClassified = true;
+    }
+
+    // 缺少任一归属的访问权都不返回，不得把多归属冲突截断为一个看似可用的独占项。
+    private static IReadOnlyList<string>? VisibleMcpOwners(
+        string tenantId, McpServerConfig server, LegacyBindings legacy, AccessScope scope)
+    {
+        if (!string.IsNullOrEmpty(server.TenantId) && server.TenantId != tenantId) return null;
         var owners = OwnershipRules.Effective(server.AgentIds, server.IsClassified, legacy.McpOwners(server.Name));
-        return OwnershipRules.IsVisible(owners, scope.Accessible) ? Response(server, owners, scope) : null;
+        return owners.All(scope.Accessible.Contains) ? owners : null;
+    }
+
+    internal async Task<IReadOnlyList<string>?> VisibleMcpOwnersAsync(
+        string tenantId, McpServerConfig server, AccessScope scope, CancellationToken cancellationToken) =>
+        VisibleMcpOwners(tenantId, server,
+            await ReadLegacyBindingsAsync(tenantId, cancellationToken).ConfigureAwait(false), scope);
+
+    internal async Task<(McpServerConfig Server, IReadOnlyList<string> Owners)?> FindMcpAsync(
+        string tenantId, string id, AccessScope scope, CancellationToken cancellationToken)
+    {
+        var stored = await mcp.GetCurrentAsync(tenantId, id, cancellationToken).ConfigureAwait(false);
+        if (stored == null || stored.Name != id) return null;
+        var owners = await VisibleMcpOwnersAsync(tenantId, stored, scope, cancellationToken).ConfigureAwait(false);
+        return owners == null ? null : (stored, owners);
     }
 
     internal async Task<IReadOnlyList<SkillInstanceConfig>> ListSkillsAsync(
@@ -199,6 +225,29 @@ internal sealed class ResourceOwnership(
         CancellationToken cancellationToken) =>
         UpdateSkillAgentsAsync(tenantId, skillId, agentIds, append: false, scope, cancellationToken);
 
+    // 启停影响全部使用者。只改目录开关，保留原有包、ACL 和旧绑定的推导方式。
+    internal async Task<SkillInstanceConfig?> SetSkillEnabledAsync(
+        string tenantId,
+        string skillId,
+        bool enabled,
+        AccessScope scope,
+        CancellationToken cancellationToken)
+    {
+        var found = await FindSkillAsync(tenantId, skillId, scope, cancellationToken).ConfigureAwait(false);
+        if (found is not { } entry)
+            return null;
+
+        OwnershipRules.EnsureRemovable(entry.Owners, scope);
+        if (entry.Skill.Enabled != enabled)
+        {
+            if (!await skills.TrySetEnabledAsync(entry.Skill, enabled, cancellationToken).ConfigureAwait(false))
+                throw new ResourceOwnershipException("Skill 已更新，请刷新后重试。", conflict: true);
+            entry.Skill.Enabled = enabled;
+        }
+        entry.Skill.AgentIds = Visible(entry.Owners, scope.Accessible);
+        return entry.Skill;
+    }
+
     /// <summary>
     /// 删除前的检查：不可见返回 null；归属里有调用方无权限的 Agent 时抛出
     /// <see cref="ResourceOwnershipException"/>，避免连带删除别的 Agent 依赖的 Skill。
@@ -221,25 +270,6 @@ internal sealed class ResourceOwnership(
 
     private Task<LegacyBindings> ReadLegacyBindingsAsync(string tenantId, CancellationToken cancellationToken) =>
         LegacyBindings.LoadAsync(agents, tenantId, cancellationToken);
-
-    private async Task<(McpServerConfig Server, IReadOnlyList<string>? Owners)?> FindMcpAsync(
-        string tenantId,
-        string id,
-        AccessScope scope,
-        CancellationToken cancellationToken)
-    {
-        McpServerConfig? stored = await mcp.GetAsync(tenantId, id, cancellationToken).ConfigureAwait(false);
-        if (stored == null
-            || (!string.IsNullOrEmpty(stored.TenantId)
-                && !string.Equals(stored.TenantId, tenantId, StringComparison.Ordinal)))
-        {
-            return null;
-        }
-        LegacyBindings legacy = await ReadLegacyBindingsAsync(tenantId, cancellationToken).ConfigureAwait(false);
-        IReadOnlyList<string>? owners = OwnershipRules.Effective(
-            stored.AgentIds, stored.IsClassified, legacy.McpOwners(stored.Name));
-        return OwnershipRules.IsVisible(owners, scope.Accessible) ? (stored, owners) : null;
-    }
 
     private async Task<(SkillInstanceConfig Skill, IReadOnlyList<string>? Owners)?> FindSkillAsync(
         string tenantId,
@@ -285,23 +315,16 @@ internal sealed class ResourceOwnership(
     }
 
     // 写入即视为已归类：解除全部归属后不会再回落到 Agent 的旧绑定列表。
-    private static void Apply(McpServerConfig server, IReadOnlyList<string>? owners)
-    {
-        server.AgentIds = ToList(owners);
-        server.IsClassified = true;
-    }
-
     private static void Apply(SkillInstanceConfig skill, IReadOnlyList<string>? owners)
     {
         skill.AgentIds = ToList(owners);
         skill.IsClassified = true;
     }
 
-    // IMcpConfigRepository 的 GetAsync 返回带缓存的共享实例，响应必须用独立副本。
-    private static McpServerConfig Response(McpServerConfig server, IReadOnlyList<string>? owners, AccessScope scope)
+    private static McpServerConfig Response(McpServerConfig server, IReadOnlyList<string>? owners)
     {
         McpServerConfig response = Clone(server);
-        response.AgentIds = Visible(owners, scope.Accessible);
+        response.AgentIds = ToList(owners);
         return response;
     }
 

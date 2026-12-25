@@ -199,10 +199,16 @@ public class SkillPackageManagementServiceTests
         var agent = (await configs.GetAgentAsync(AgentId, "tenant", default))!;
         agent.Config.Skills.EnabledSkills = ["customer-lookup"];
         await configs.SaveAgentAsync(AgentId, "tenant", agent, agent.CurrentVersion);
-        await catalog.PublishAsync(new SkillInstanceConfig { Id = "customer-lookup", Name = "customer-lookup", TenantId = "tenant" });
+        await catalog.PublishAsync(new SkillInstanceConfig
+        {
+            Id = "customer-lookup", Name = "customer-lookup", TenantId = "tenant",
+            Enabled = false, AllowedRoles = ["owner"]
+        });
         var result = await service.UploadAsync("tenant", "user", "customer.zip", "application/zip",
             new MemoryStream(CreatePackage()), default, new SkillUploadScope(new HashSet<string> { AgentId }, null));
         Assert.Equal([AgentId], result.Skill.AgentIds);
+        Assert.False(result.Skill.Enabled);
+        Assert.Equal(["owner"], result.Skill.AllowedRoles);
     }
 
     [Fact]
@@ -378,6 +384,9 @@ public class SkillPackageManagementServiceTests
             Published.Add(skill);
             return Task.CompletedTask;
         }
+
+        public Task<bool> TrySetEnabledAsync(SkillInstanceConfig expected, bool enabled, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
 
         public Task RemoveAsync(
             string tenantId,

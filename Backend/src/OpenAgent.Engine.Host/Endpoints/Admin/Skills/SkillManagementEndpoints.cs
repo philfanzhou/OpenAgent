@@ -31,6 +31,10 @@ internal static class SkillManagementEndpoints
             .WithName("SetSkillAgents")
             .WithTags(AdminSkillsTag);
 
+        group.MapPut("/skills/{skillId}/enabled", SetSkillEnabledAsync)
+            .WithName("SetSkillEnabled")
+            .WithTags(AdminSkillsTag);
+
         group.MapGet("/skills/{skillId}/source", ReadSkillSourceAsync)
             .WithName("ReadSkillSource")
             .WithTags(AdminSkillsTag);
@@ -89,6 +93,27 @@ internal static class SkillManagementEndpoints
             AccessScope scope = await AgentAccess.ScopeAsync(context, ownership, roles, cancellationToken).ConfigureAwait(false);
             SkillInstanceConfig? skill = await ownership.SetSkillAgentsAsync(
                 RequireTenant(context), skillId, request.AgentIds, scope, cancellationToken).ConfigureAwait(false);
+            return skill == null ? SkillNotFound(context, skillId) : TypedResults.Ok(skill);
+        }
+        catch (ResourceOwnershipException exception)
+        {
+            return OwnershipProblem(exception, context);
+        }
+    }
+
+    private static async Task<Results<Ok<SkillInstanceConfig>, ProblemHttpResult>> SetSkillEnabledAsync(
+        string skillId,
+        [FromBody] SkillEnabledRequest request,
+        [FromServices] ResourceOwnership ownership,
+        [FromServices] IRoleAccessStore roles,
+        HttpContext context,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            AccessScope scope = await AgentAccess.ScopeAsync(context, ownership, roles, cancellationToken).ConfigureAwait(false);
+            var skill = await ownership.SetSkillEnabledAsync(
+                RequireTenant(context), skillId, request.Enabled, scope, cancellationToken).ConfigureAwait(false);
             return skill == null ? SkillNotFound(context, skillId) : TypedResults.Ok(skill);
         }
         catch (ResourceOwnershipException exception)
@@ -376,9 +401,11 @@ internal static class SkillManagementEndpoints
     }
 
     private static ProblemHttpResult OwnershipProblem(ResourceOwnershipException exception, HttpContext context) =>
-        exception.Forbidden
-            ? TypedResults.Problem(AgentProblemDetails.PermissionDenied(exception.Message, context))
-            : TypedResults.Problem(AgentProblemDetails.Invalid(exception.Message, context));
+        exception.Conflict
+            ? TypedResults.Problem(AgentProblemDetails.Conflict(exception.Message, context))
+            : exception.Forbidden
+                ? TypedResults.Problem(AgentProblemDetails.PermissionDenied(exception.Message, context))
+                : TypedResults.Problem(AgentProblemDetails.Invalid(exception.Message, context));
 
     private static ProblemHttpResult SkillNotFound(HttpContext context, string skillId) =>
         TypedResults.Problem(AgentProblemDetails.NotFound($"Skill '{skillId}' was not found.", context));

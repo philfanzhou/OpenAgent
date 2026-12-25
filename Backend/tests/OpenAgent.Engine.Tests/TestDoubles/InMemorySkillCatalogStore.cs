@@ -42,6 +42,17 @@ internal sealed class InMemorySkillCatalogStore : ISkillCatalogStore, ISkillDefi
     public Task UpsertAsync(SkillInstanceConfig skill, CancellationToken cancellationToken = default) =>
         PublishAsync(skill, cancellationToken);
 
+    public Task<bool> TrySetEnabledAsync(SkillInstanceConfig expected, bool enabled, CancellationToken cancellationToken)
+    {
+        var key = (expected.TenantId, expected.Id);
+        if (!_skills.TryGetValue(key, out var current)
+            || JsonSerializer.Serialize(current) != JsonSerializer.Serialize(expected))
+            return Task.FromResult(false);
+        var updated = Clone(current);
+        updated.Enabled = enabled;
+        return Task.FromResult(_skills.TryUpdate(key, updated, current));
+    }
+
     public Task RemoveAsync(string tenantId, string skillId, CancellationToken cancellationToken = default) =>
         DeleteAsync(tenantId, skillId, cancellationToken);
 

@@ -52,22 +52,70 @@ public partial class ConfigurationEndpointTests
 
         using HttpResponseMessage shared = await host.Client.PutAsJsonAsync("/api/v1/admin/mcp/shared",
             new McpServerConfig { Name = "shared", Url = "https://shared.test/mcp", AgentIds = ["agent-a", "agent-b"] });
-        shared.EnsureSuccessStatusCode();
-        Assert.Equal(["agent-a", "agent-b"], (await shared.Content.ReadFromJsonAsync<McpServerConfig>())!.AgentIds);
+        Assert.Equal(HttpStatusCode.BadRequest, shared.StatusCode);
+        const string root = "/api/v1/admin/mcp";
+        const string path = root + "/tools";
+        Assert.Equal(HttpStatusCode.BadRequest, (await host.Client.PutAsJsonAsync(path + "/agents",
+            new { agentIds = new[] { "agent-a", "agent-b" } })).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await host.Client.PutAsJsonAsync(path + "/agents",
+            new { agentIds = new[] { "agent-b" } })).StatusCode);
+        var takeover = new McpServerConfig { Name = "tools", Url = "https://other.test", AgentIds = ["agent-b"] };
+        Assert.Equal(HttpStatusCode.Conflict, (await host.Client.PutAsJsonAsync(path, takeover)).StatusCode);
+        Assert.Equal("tools", Assert.Single((await host.Client.GetFromJsonAsync<McpServerConfig[]>(root + "?agentId=agent-a"))!).Name);
+        Assert.Empty((await host.Client.GetFromJsonAsync<McpServerConfig[]>(root + "?agentId=agent-b"))!);
+        Assert.Equal(HttpStatusCode.NotFound, (await host.Client.GetAsync(path + "?agentId=agent-b")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await host.Client.PutAsJsonAsync(path + "/agents?agentId=agent-b",
+            new { agentIds = Array.Empty<string>() })).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await host.Client.GetAsync(root + "?agentId=agent-a&agentId=agent-b")).StatusCode);
 
         host.Denied.Add("agent-a");
-
-        // agent-a 变为受限后：只归属它的 server 消失、读不到也改不了；共享的 server 仍可见但不带 agent-a。
-        using JsonDocument listed = JsonDocument.Parse(await host.Client.GetStringAsync("/api/v1/admin/mcp"));
-        Assert.Equal("shared", Assert.Single(listed.RootElement.EnumerateArray()).GetProperty("name").GetString());
-        Assert.Equal("agent-b", Assert.Single(listed.RootElement[0].GetProperty("agentIds").EnumerateArray()).GetString());
-        Assert.Equal(HttpStatusCode.NotFound, (await host.Client.GetAsync("/api/v1/admin/mcp/tools")).StatusCode);
-        using HttpResponseMessage unassign = await host.Client.PutAsJsonAsync("/api/v1/admin/mcp/tools/agents",
+        Assert.Empty((await host.Client.GetFromJsonAsync<McpServerConfig[]>(root))!);
+        Assert.Equal(HttpStatusCode.NotFound, (await host.Client.GetAsync(root + "?agentId=agent-a")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await host.Client.GetAsync(path)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await host.Client.GetAsync(path + "/tools")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await host.Client.PutAsJsonAsync(path, takeover)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await host.Client.PostAsJsonAsync(McpTestRoute, takeover)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await host.Client.DeleteAsync(path)).StatusCode);
+        using HttpResponseMessage unassign = await host.Client.PutAsJsonAsync(path + "/agents",
             new { agentIds = Array.Empty<string>() });
         Assert.Equal(HttpStatusCode.NotFound, unassign.StatusCode);
-        using HttpResponseMessage denied = await host.Client.PutAsJsonAsync("/api/v1/admin/mcp/shared/agents",
-            new { agentIds = new[] { "agent-a" } });
-        Assert.Equal(HttpStatusCode.BadRequest, denied.StatusCode);
+    }
+
+    [Fact]
+    public async Task AgentConfig_DoesNotLeakOrOverwriteIndependentMcpBindings()
+    {
+        await using OwnershipHost host = await OwnershipHost.StartAsync();
+        host.Agents.Seed("tenant-a", "alpha");
+        host.Agents.Seed("tenant-a", "beta", config => config.Mcp = new()
+        {
+            EnabledServerIds = ["PRIVATE", "legacy"],
+            Servers = [new() { Name = "private", Url = "https://private.test" },
+                new() { Name = "inline", Url = "https://standalone.test" }]
+        });
+        using var assigned = await host.Client.PutAsJsonAsync("/api/v1/admin/mcp/private",
+            new McpServerConfig { Name = "private", Url = "https://private.test", AgentIds = ["alpha"] });
+        assigned.EnsureSuccessStatusCode();
+        host.Denied.Add("alpha");
+        const string path = "/api/v1/admin/agents/beta";
+        var agent = (await host.Client.GetFromJsonAsync<AgentConfigEntity>(path))!;
+        Assert.Equal("inline", Assert.Single(agent.Config.Mcp.Servers).Name);
+        Assert.Equal(["legacy"], agent.Config.Mcp.EnabledServerIds);
+        using var saved = await host.Client.PutAsJsonAsync(path + "/config", agent);
+        saved.EnsureSuccessStatusCode();
+        Assert.DoesNotContain("private", await saved.Content.ReadAsStringAsync(), StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(2, (await host.Agents.GetAsync("tenant-a", "beta"))!.Config.Mcp.Servers.Count);
+        agent.Config.Mcp.EnabledServerIds.Add("forged");
+        Assert.Equal(HttpStatusCode.BadRequest, (await host.Client.PutAsJsonAsync(path + "/config", agent)).StatusCode);
+        var current = (await host.Client.GetFromJsonAsync<AgentConfigEntity>(path))!;
+        current.Config.Mcp.EnabledServerIds.Add("PRIVATE");
+        Assert.Equal(HttpStatusCode.BadRequest, (await host.Client.PutAsJsonAsync(path + "/config", current)).StatusCode);
+        current.Config.Mcp.EnabledServerIds.Remove("PRIVATE");
+        current.Config.Mcp.Servers.Clear();
+        using var removed = await host.Client.PutAsJsonAsync(path + "/config", current);
+        removed.EnsureSuccessStatusCode();
+        var stored = (await host.Agents.GetAsync("tenant-a", "beta"))!.Config.Mcp;
+        Assert.Equal("private", Assert.Single(stored.Servers).Name);
+        Assert.Equal(["PRIVATE", "legacy"], stored.EnabledServerIds);
     }
 
     [Fact]
@@ -164,6 +212,39 @@ public partial class ConfigurationEndpointTests
     }
 
     [Fact]
+    public async Task SkillRoutes_EnableRequiresAllOwnersAndPreservesLegacyBindingsAndPackage()
+    {
+        await using OwnershipHost host = await OwnershipHost.StartAsync();
+        const string uri = "/api/v1/admin/skills/lookup/enabled";
+        host.Agents.Seed("tenant-a", "agent-a", config => config.Skills.EnabledSkills.Add("lookup"));
+        host.Agents.Seed("tenant-a", "agent-b", config => config.Skills.EnabledSkills.Add("lookup"));
+        host.Skills.Seed(new SkillInstanceConfig
+        {
+            Id = "lookup", Name = "lookup", TenantId = "tenant-a",
+            ObjectKey = "package/index", AllowedRoles = ["operator"]
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, (await host.Client.PutAsJsonAsync(uri, new { })).StatusCode);
+        host.Denied.Add("agent-b");
+        Assert.Equal(HttpStatusCode.Forbidden, (await host.Client.PutAsJsonAsync(uri, new { enabled = false })).StatusCode);
+        host.Denied.Add("agent-a");
+        Assert.Equal(HttpStatusCode.NotFound, (await host.Client.PutAsJsonAsync(uri, new { enabled = false })).StatusCode);
+        Assert.True((await host.Skills.GetAsync("tenant-a", "lookup"))!.Enabled);
+        host.Denied.Clear();
+        foreach (bool enabled in new[] { false, false, true })
+        {
+            using var response = await host.Client.PutAsJsonAsync(uri, new { enabled });
+            response.EnsureSuccessStatusCode();
+            var item = await response.Content.ReadFromJsonAsync<SkillInstanceConfig>();
+            Assert.Equal(["agent-a", "agent-b"], item!.AgentIds);
+            var stored = await host.Skills.GetAsync("tenant-a", "lookup");
+            Assert.Equal(enabled, stored!.Enabled);
+            Assert.Null(stored.AgentIds);
+            Assert.Equal("package/index", stored.ObjectKey);
+            Assert.Equal(["operator"], stored.AllowedRoles);
+        }
+    }
+
+    [Fact]
     public async Task RagRoutes_ListInstancesOnlyForAccessibleAgents()
     {
         await using OwnershipHost host = await OwnershipHost.StartAsync();
@@ -224,6 +305,7 @@ public partial class ConfigurationEndpointTests
             {
                 Id = id, Name = id, TenantId = "tenant-a", Type = SkillTypes.AgentSkill, AgentIds = owners
             });
+            if (owners.Count > 1) continue; // MCP 不支持多个 Agent 共享。
             using var response = await host.Client.PutAsJsonAsync($"/api/v1/admin/mcp/{id}",
                 new McpServerConfig { Name = id, Url = "https://example.test/mcp", AgentIds = owners });
             response.EnsureSuccessStatusCode();
@@ -235,7 +317,8 @@ public partial class ConfigurationEndpointTests
             string url = $"/api/v1/admin/{resource}";
             string visible = await host.Client.GetStringAsync(url);
             Assert.Contains("common", visible, StringComparison.Ordinal);
-            Assert.Contains("shared", visible, StringComparison.Ordinal);
+            if (resource == "mcp") Assert.DoesNotContain("shared", visible, StringComparison.Ordinal);
+            else Assert.Contains("shared", visible, StringComparison.Ordinal);
             Assert.DoesNotContain("hidden", visible, StringComparison.Ordinal);
             Assert.DoesNotContain("beta", visible, StringComparison.Ordinal);
             host.Denied.Add("alpha");
@@ -336,6 +419,12 @@ public partial class ConfigurationEndpointTests
 
         public Task<UserRolePage> ListUsersAsync(string tenantId, string? search, Guid? roleId, bool unassigned, int skip,
             int take, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        public Task<IReadOnlyList<UserRoleAssignment>> MatchUsersAsync(string tenantId, string login,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        public Task<RoleAccessWriteResult> DeleteUserAsync(string tenantId, Guid userId, long expectedRevision,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
 
         public Task<UserRoleSummary> SummarizeUsersAsync(string tenantId, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();

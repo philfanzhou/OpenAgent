@@ -21,13 +21,14 @@ internal sealed class InMemoryMcpConfigRepository : IMcpConfigRepository
             .OrderBy(server => server.Name, StringComparer.Ordinal)
             .ToArray());
 
-    public Task SaveAsync(string tenantId, McpServerConfig server, CancellationToken cancellationToken = default)
+    public Task<bool> SaveAsync(string tenantId, McpServerConfig server, McpServerConfig? expected, CancellationToken cancellationToken = default)
     {
+        if (_servers.GetValueOrDefault((tenantId, server.Name)) != expected) return Task.FromResult(false);
         server.TenantId = tenantId;
         _servers[(tenantId, server.Name)] = server;
-        return Task.CompletedTask;
+        return Task.FromResult(true);
     }
 
-    public Task<bool> DeleteAsync(string tenantId, string id, CancellationToken cancellationToken = default) =>
-        Task.FromResult(_servers.Remove((tenantId, id)));
+    public Task<bool> DeleteAsync(string tenantId, McpServerConfig expected, CancellationToken cancellationToken = default) =>
+        Task.FromResult(_servers.GetValueOrDefault((tenantId, expected.Name)) == expected && _servers.Remove((tenantId, expected.Name)));
 }

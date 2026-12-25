@@ -59,6 +59,11 @@ public interface ISkillPackageManagementService
 
 public sealed record SkillMarkdownUpdateRequest(string Markdown, List<string>? AgentIds = null);
 
+public sealed record SkillEnabledRequest
+{
+    public required bool Enabled { get; init; }
+}
+
 public sealed record SkillPackageInstallResult(
     SkillInstanceConfig? Skill,
     string? CurrentVersion,

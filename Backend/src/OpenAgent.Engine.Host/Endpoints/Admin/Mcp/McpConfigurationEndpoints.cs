@@ -14,37 +14,55 @@ internal static class McpConfigurationEndpoints
 {
     private const string AdminMcpTag = "Admin MCP";
 
-    internal static void MapMcpConfigurationEndpoints(this RouteGroupBuilder group)
+    internal static void MapMcpConfigurationEndpoints(this RouteGroupBuilder parent)
     {
-        group.MapGet("/mcp/{id}/tools", McpToolEndpoints.ListAsync);
-        group.MapPut("/mcp/{id}/tools", McpToolEndpoints.SetAsync);
-        group.MapPost("/mcp/{id}/tools/test", McpToolEndpoints.TestAsync);
-        group.MapGet("/mcp", ListMcpAsync)
+        var group = parent.MapGroup("/mcp").AddEndpointFilter(LimitToAgentAsync);
+        group.MapGet("/{id}/tools", McpToolEndpoints.ListAsync);
+        group.MapPut("/{id}/tools", McpToolEndpoints.SetAsync);
+        group.MapPost("/{id}/tools/test", McpToolEndpoints.TestAsync);
+        group.MapGet("", ListMcpAsync)
             .WithName("ListMcpServers")
             .WithTags(AdminMcpTag);
 
-        group.MapGet("/mcp/{id}", GetMcpAsync)
+        group.MapGet("/{id}", GetMcpAsync)
             .WithName("GetMcpServer")
             .WithTags(AdminMcpTag);
 
-        group.MapPut("/mcp/{id}", SaveMcpAsync)
+        group.MapPut("/{id}", SaveMcpAsync)
             .WithName("SaveMcpServer")
             .WithTags(AdminMcpTag);
 
-        group.MapPut("/mcp/{id}/agents", SetMcpAgentsAsync)
+        group.MapPut("/{id}/agents", SetMcpAgentsAsync)
             .WithName("SetMcpServerAgents")
             .WithTags(AdminMcpTag);
 
-        group.MapDelete("/mcp/{id}", DeleteMcpAsync)
+        group.MapDelete("/{id}", DeleteMcpAsync)
             .WithName("DeleteMcpServer")
             .WithTags(AdminMcpTag);
 
-        group.MapPost("/mcp/test-connection", TestMcpAsync)
+        group.MapPost("/test-connection", TestMcpAsync)
             .WithName("TestMcpConnection")
             .WithTags(AdminMcpTag);
     }
 
-    // 归属 Agent 全部无权限的 server 不出现在列表里；响应里的 agentIds 只含当前用户可见的 Agent。
+    // 同一用户可管理多个 Agent。指定 Agent 后，整个 MCP 请求（含工具和诊断）
+    // 只能看见通用配置和该 Agent 的独占配置。
+    private static async ValueTask<object?> LimitToAgentAsync(
+        EndpointFilterInvocationContext invocation, EndpointFilterDelegate next)
+    {
+        var context = invocation.HttpContext;
+        if (context.Request.Query.TryGetValue("agentId", out var values))
+        {
+            var scope = await AgentAccess.ScopeAsync(context,
+                context.RequestServices.GetRequiredService<ResourceOwnership>(),
+                context.RequestServices.GetRequiredService<IRoleAccessStore>(), context.RequestAborted).ConfigureAwait(false);
+            if (values.Count != 1 || values[0] is not { } agentId || !scope.Accessible.Contains(agentId))
+                return TypedResults.Problem(AgentProblemDetails.NotFound("指定的 Agent 不存在或不可用。", context));
+            context.Features.Set(scope with { Accessible = new HashSet<string>(StringComparer.Ordinal) { agentId } });
+        }
+        return await next(invocation).ConfigureAwait(false);
+    }
+
     private static async Task<Results<Ok<IReadOnlyList<McpServerConfig>>, ProblemHttpResult>> ListMcpAsync(
         [FromServices] ResourceOwnership ownership,
         [FromServices] IRoleAccessStore roles,
@@ -75,6 +93,7 @@ internal static class McpConfigurationEndpoints
     private static async Task<Results<Ok<McpServerConfig>, ProblemHttpResult>> SaveMcpAsync(
         string id,
         [FromBody] McpServerConfig server,
+        [FromQuery] bool? expectedExists,
         [FromServices] ResourceOwnership ownership,
         [FromServices] IRoleAccessStore roles,
         HttpContext context,
@@ -94,7 +113,7 @@ internal static class McpConfigurationEndpoints
             AccessScope scope = await AgentAccess.ScopeAsync(context, ownership, roles, cancellationToken).ConfigureAwait(false);
             McpServerConfig? saved = await ownership
                 .SaveMcpAsync(RequireTenant(context), server, scope, cancellationToken,
-                    context.RequestServices.GetService<IAgentSecretResolver>()).ConfigureAwait(false);
+                    context.RequestServices.GetService<IAgentSecretResolver>(), expectedExists).ConfigureAwait(false);
             // 已存在但对当前用户不可见的 server 与不存在同样返回 404。
             return saved == null
                 ? McpServerNotFound(context, id)
@@ -154,7 +173,7 @@ internal static class McpConfigurationEndpoints
         HttpContext context,
         CancellationToken cancellationToken)
     {
-        _ = RequireTenant(context);
+        string tenant = RequireTenant(context);
         if (string.IsNullOrWhiteSpace(server.Url)
             || !Uri.TryCreate(server.Url, UriKind.Absolute, out Uri? endpoint)
             || (endpoint.Scheme != Uri.UriSchemeHttp && endpoint.Scheme != Uri.UriSchemeHttps))
@@ -167,10 +186,21 @@ internal static class McpConfigurationEndpoints
             return TypedResults.Problem(AgentProblemDetails.Invalid("MCP protocolVersion must be a date in yyyy-MM-dd format.", context));
 
         McpServerConfig? existing = null;
-        if (server.TokenHeader is "Authorization" or "X-API-Key" && string.IsNullOrWhiteSpace(server.Token)
-            && !string.IsNullOrWhiteSpace(server.Name))
-            existing = await McpToolEndpoints.ServerAsync(context, server.Name, cancellationToken).ConfigureAwait(false);
-        if (ResourceOwnership.PrepareToken(server, existing) is { } issue)
+        if (!string.IsNullOrWhiteSpace(server.Name))
+        {
+            existing = await context.RequestServices.GetRequiredService<IMcpConfigRepository>()
+                .GetCurrentAsync(tenant, server.Name, cancellationToken).ConfigureAwait(false);
+            if (existing != null)
+            {
+                var ownership = context.RequestServices.GetRequiredService<ResourceOwnership>();
+                var scope = await AgentAccess.ScopeAsync(context, ownership,
+                    context.RequestServices.GetRequiredService<IRoleAccessStore>(), cancellationToken).ConfigureAwait(false);
+                var owners = await ownership.VisibleMcpOwnersAsync(tenant, existing, scope, cancellationToken).ConfigureAwait(false);
+                if (owners is not { Count: <= 1 }) return McpServerNotFound(context, server.Name);
+            }
+        }
+        // 草稿只有显式选用原认证方式时才可复用已有凭据。
+        if (ResourceOwnership.PrepareToken(server, server.TokenHeader == null ? null : existing) is { } issue)
             return TypedResults.Problem(AgentProblemDetails.Invalid(issue, context));
         McpCredential? credential = null;
         if (server.TokenHeader != null)
@@ -184,8 +214,8 @@ internal static class McpConfigurationEndpoints
     }
 
     private static ProblemHttpResult OwnershipProblem(ResourceOwnershipException exception, HttpContext context) =>
-        exception.Forbidden
-            ? TypedResults.Problem(AgentProblemDetails.PermissionDenied(exception.Message, context))
+        exception.Conflict
+            ? TypedResults.Problem(AgentProblemDetails.Conflict(exception.Message, context))
             : TypedResults.Problem(AgentProblemDetails.Invalid(exception.Message, context));
 
     private static ProblemHttpResult McpServerNotFound(HttpContext context, string id) =>
