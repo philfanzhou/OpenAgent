@@ -34,12 +34,6 @@ internal sealed class SkillCatalogStore(ISkillDefinitionRepository repository) :
         return repository.UpsertAsync(skill, cancellationToken);
     }
 
-    public Task<bool> TrySetEnabledAsync(SkillInstanceConfig expected, bool enabled, CancellationToken cancellationToken)
-    {
-        ValidateKey(expected.TenantId, expected.Id);
-        return repository.TrySetEnabledAsync(expected, enabled, cancellationToken);
-    }
-
     public Task RemoveAsync(string tenantId, string skillId, CancellationToken cancellationToken = default)
     {
         ValidateKey(tenantId, skillId);

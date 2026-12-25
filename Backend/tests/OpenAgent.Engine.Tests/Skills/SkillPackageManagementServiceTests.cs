@@ -385,9 +385,6 @@ public class SkillPackageManagementServiceTests
             return Task.CompletedTask;
         }
 
-        public Task<bool> TrySetEnabledAsync(SkillInstanceConfig expected, bool enabled, CancellationToken cancellationToken) =>
-            throw new NotSupportedException();
-
         public Task RemoveAsync(
             string tenantId,
             string skillId,

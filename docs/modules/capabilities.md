@@ -42,7 +42,7 @@ RuntimePreparation
 
 ## Skill
 
-在设置页可直接启停目录中的 Skill（`PUT /api/v1/admin/skills/{skillId}/enabled`，请求体 `{"enabled":false}`）。操作需要对所有归属 Agent 有权限。停用后新轮次跳过该包，原有文件、绑定和访问规则保留，重新上传同名包仍保持停用。目录只保留当前包，`Sha256` 用于校验内容，旧安装接口返回的 `currentVersion` 属于 Agent 配置。
+设置页展示 Skill 原有的启用状态并支持按状态筛选。同名包重新上传时保留已有状态和访问规则。目录只保留当前包，`Sha256` 用于校验内容，旧安装接口返回的 `currentVersion` 属于 Agent 配置。
 
 OpenAgent 提供符合官方 Agent Skills 规范的 `SKILL.md` 包。Web 端支持上传 ZIP 或手动填写单文件 Markdown；两者都必须包含 `SKILL.md`。ZIP 在 OSS 中按目录文件对象保存，并由索引对象记录路径和哈希；执行时只 materialize 到请求级临时目录，不再重复解压 ZIP。
 

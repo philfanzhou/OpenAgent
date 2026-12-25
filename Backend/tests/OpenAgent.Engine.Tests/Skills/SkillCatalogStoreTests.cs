@@ -17,10 +17,9 @@ public class SkillCatalogStoreTests
         Assert.Same(skill, await catalog.GetAsync("tenant-a", "lookup"));
         Assert.Contains(skill, await catalog.ListAsync("tenant-a"));
         await catalog.PublishAsync(CreateSkill("tenant-a", "updated"));
-        Assert.True(await catalog.TrySetEnabledAsync(skill, false, default));
         await catalog.RemoveAsync("tenant-a", "lookup");
 
-        Assert.Equal(["get", "list", "upsert", "enabled", "delete"], repository.Calls);
+        Assert.Equal(["get", "list", "upsert", "delete"], repository.Calls);
     }
 
     [Theory]
@@ -74,12 +73,6 @@ public class SkillCatalogStoreTests
         {
             Calls.Add("upsert");
             return Task.CompletedTask;
-        }
-
-        public Task<bool> TrySetEnabledAsync(SkillInstanceConfig expected, bool enabled, CancellationToken cancellationToken)
-        {
-            Calls.Add("enabled");
-            return Task.FromResult(true);
         }
 
         public Task<bool> DeleteAsync(string tenantId, string skillId, CancellationToken cancellationToken = default)

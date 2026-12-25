@@ -225,29 +225,6 @@ internal sealed class ResourceOwnership(
         CancellationToken cancellationToken) =>
         UpdateSkillAgentsAsync(tenantId, skillId, agentIds, append: false, scope, cancellationToken);
 
-    // 启停影响全部使用者。只改目录开关，保留原有包、ACL 和旧绑定的推导方式。
-    internal async Task<SkillInstanceConfig?> SetSkillEnabledAsync(
-        string tenantId,
-        string skillId,
-        bool enabled,
-        AccessScope scope,
-        CancellationToken cancellationToken)
-    {
-        var found = await FindSkillAsync(tenantId, skillId, scope, cancellationToken).ConfigureAwait(false);
-        if (found is not { } entry)
-            return null;
-
-        OwnershipRules.EnsureRemovable(entry.Owners, scope);
-        if (entry.Skill.Enabled != enabled)
-        {
-            if (!await skills.TrySetEnabledAsync(entry.Skill, enabled, cancellationToken).ConfigureAwait(false))
-                throw new ResourceOwnershipException("Skill 已更新，请刷新后重试。", conflict: true);
-            entry.Skill.Enabled = enabled;
-        }
-        entry.Skill.AgentIds = Visible(entry.Owners, scope.Accessible);
-        return entry.Skill;
-    }
-
     /// <summary>
     /// 删除前的检查：不可见返回 null；归属里有调用方无权限的 Agent 时抛出
     /// <see cref="ResourceOwnershipException"/>，避免连带删除别的 Agent 依赖的 Skill。

@@ -212,39 +212,6 @@ public partial class ConfigurationEndpointTests
     }
 
     [Fact]
-    public async Task SkillRoutes_EnableRequiresAllOwnersAndPreservesLegacyBindingsAndPackage()
-    {
-        await using OwnershipHost host = await OwnershipHost.StartAsync();
-        const string uri = "/api/v1/admin/skills/lookup/enabled";
-        host.Agents.Seed("tenant-a", "agent-a", config => config.Skills.EnabledSkills.Add("lookup"));
-        host.Agents.Seed("tenant-a", "agent-b", config => config.Skills.EnabledSkills.Add("lookup"));
-        host.Skills.Seed(new SkillInstanceConfig
-        {
-            Id = "lookup", Name = "lookup", TenantId = "tenant-a",
-            ObjectKey = "package/index", AllowedRoles = ["operator"]
-        });
-        Assert.Equal(HttpStatusCode.BadRequest, (await host.Client.PutAsJsonAsync(uri, new { })).StatusCode);
-        host.Denied.Add("agent-b");
-        Assert.Equal(HttpStatusCode.Forbidden, (await host.Client.PutAsJsonAsync(uri, new { enabled = false })).StatusCode);
-        host.Denied.Add("agent-a");
-        Assert.Equal(HttpStatusCode.NotFound, (await host.Client.PutAsJsonAsync(uri, new { enabled = false })).StatusCode);
-        Assert.True((await host.Skills.GetAsync("tenant-a", "lookup"))!.Enabled);
-        host.Denied.Clear();
-        foreach (bool enabled in new[] { false, false, true })
-        {
-            using var response = await host.Client.PutAsJsonAsync(uri, new { enabled });
-            response.EnsureSuccessStatusCode();
-            var item = await response.Content.ReadFromJsonAsync<SkillInstanceConfig>();
-            Assert.Equal(["agent-a", "agent-b"], item!.AgentIds);
-            var stored = await host.Skills.GetAsync("tenant-a", "lookup");
-            Assert.Equal(enabled, stored!.Enabled);
-            Assert.Null(stored.AgentIds);
-            Assert.Equal("package/index", stored.ObjectKey);
-            Assert.Equal(["operator"], stored.AllowedRoles);
-        }
-    }
-
-    [Fact]
     public async Task RagRoutes_ListInstancesOnlyForAccessibleAgents()
     {
         await using OwnershipHost host = await OwnershipHost.StartAsync();
