@@ -67,6 +67,7 @@ internal static class AgentConfigurationEndpoints
         [FromServices] IRoleAccessStore roles,
         string agentId,
         [FromBody] AgentConfigEntity entity,
+        [FromQuery] bool? createOnly,
         HttpContext context,
         CancellationToken cancellationToken)
     {
@@ -80,6 +81,8 @@ internal static class AgentConfigurationEndpoints
         if (!string.IsNullOrWhiteSpace(entity.TenantId)
             && !string.Equals(entity.TenantId, tenantId, StringComparison.Ordinal))
             return AgentAccess.Forbidden(context);
+        if (createOnly == true && existing != null)
+            return TypedResults.Problem(AgentProblemDetails.Conflict("Agent ID 已存在，请更换 ID 或编辑已有 Agent。", context));
         if (!Enum.IsDefined(entity.Status))
             return TypedResults.Problem(AgentProblemDetails.Invalid("发布状态只能是草稿、待审核或已发布。", context));
         if (entity.Config.Mcp.Servers.Any(item => item.Token != null || item.TokenHeader != null))

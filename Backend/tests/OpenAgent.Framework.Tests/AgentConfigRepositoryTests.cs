@@ -61,6 +61,18 @@ public class AgentConfigRepositoryTests
     }
 
     [Fact]
+    public async Task UpsertAsync_MissingVersion_CannotReplaceConcurrentCreation()
+    {
+        await using ServiceProvider services = CreateServices();
+        IAgentConfigRepository repository = CreateRepository(services);
+        Assert.Null(await repository.GetAsync("tenant-a", "support"));
+        await repository.UpsertAsync("tenant-a", "support", CreateEntity("winner"), null);
+
+        Assert.Null(await repository.UpsertAsync("tenant-a", "support", CreateEntity("late"), null));
+        Assert.Equal("winner", (await repository.GetAsync("tenant-a", "support"))!.Config.Instructions);
+    }
+
+    [Fact]
     public async Task UpsertAsync_StaleVersion_PreservesCurrentConfiguration()
     {
         await using ServiceProvider services = CreateServices();

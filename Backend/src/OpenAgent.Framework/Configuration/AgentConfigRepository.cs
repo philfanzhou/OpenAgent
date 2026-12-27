@@ -94,8 +94,8 @@ internal sealed class AgentConfigRepository(
 
         string? currentVersion = current?.Version.ToString(
             System.Globalization.CultureInfo.InvariantCulture);
-        if (!string.IsNullOrWhiteSpace(expectedVersion)
-            && !string.Equals(currentVersion, expectedVersion, StringComparison.Ordinal))
+        if (string.IsNullOrWhiteSpace(expectedVersion) ? current != null
+            : !string.Equals(currentVersion, expectedVersion, StringComparison.Ordinal))
         {
             return null;
         }

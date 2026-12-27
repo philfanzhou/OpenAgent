@@ -217,6 +217,21 @@ public sealed class ConfigurationService : IAgentConfigProvider, ILlmConfigProvi
         return profile;
     }
 
+    // 新建不读取或继承同名配置的密钥。只有插入成功后才刷新缓存。
+    internal async Task<LlmProviderProfile?> TryCreateLlmAsync(
+        string id, LlmProviderProfile profile, string tenantId, CancellationToken cancellationToken = default)
+    {
+        LlmProviderProfile stored = CopyProfile(profile);
+        stored.Id = id;
+        stored.TenantId = tenantId;
+        stored.ApiKey = string.IsNullOrWhiteSpace(profile.ApiKey) || profile.ApiKey.StartsWith("***", StringComparison.Ordinal)
+            ? string.Empty : await _secrets.ProtectAsync(tenantId, profile.ApiKey, cancellationToken).ConfigureAwait(false);
+        if (!await _models.TryCreateAsync(tenantId, stored, cancellationToken).ConfigureAwait(false))
+            return null;
+        await WriteCacheAsync(BuildCacheKey("llm", tenantId, stored.Id), stored).ConfigureAwait(false);
+        return stored;
+    }
+
     internal async Task<LlmProviderProfile> SaveLlmAsync(
         LlmProviderProfile profile, string tenantId, CancellationToken cancellationToken = default)
     {
