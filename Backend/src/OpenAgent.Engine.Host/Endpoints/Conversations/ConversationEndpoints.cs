@@ -113,11 +113,6 @@ internal static class ConversationEndpoints
         if (!usable)
             return TypedResults.Problem(AgentProblemDetails.NotFound("Agent was not found.", context));
 
-        string? title = request?.Title?.Trim();
-        int titleLength = options.Value.TitleTruncateLength;
-        if (!string.IsNullOrEmpty(title) && title.Length > titleLength)
-            title = title[..titleLength];
-
         ConversationRecord record = new()
         {
             ConversationId = Guid.NewGuid().ToString(),
@@ -129,7 +124,7 @@ internal static class ConversationEndpoints
             Status = ConversationStatus.Completed,
             Version = 1,
             MessageCount = 0,
-            Title = string.IsNullOrEmpty(title) ? null : title,
+            Title = ConversationStoreOptions.TruncateTitle(request?.Title?.Trim(), options.Value.TitleTruncateLength),
             Messages = []
         };
         if (!await store.CreateAsync(record, cancellationToken).ConfigureAwait(false))
@@ -224,10 +219,18 @@ internal static class ConversationEndpoints
             CreatedAt = run.StartedAt
         };
         List<ConversationMessage> messages = [.. record.Messages];
-        string inputId = run.Request.TraceId + "-input";
-        if (!messages.Any(message => string.Equals(message.MessageId, inputId, StringComparison.Ordinal)
-            || (string.Equals(message.Role, "user", StringComparison.Ordinal)
-                && string.Equals(message.TraceId, run.Request.TraceId, StringComparison.Ordinal))))
+        string turnId = run.Request.TurnId.ToString("N");
+        // Trace IDs can repeat. Only fall back to the input and start time for legacy rows without a turn ID.
+        bool IsCurrentInput(ConversationMessage message)
+        {
+            if (message.Role != "user") return false;
+            if (message.Metadata?.Extensions?.GetValueOrDefault("turnId") is { Length: > 0 } storedTurnId)
+                return storedTurnId == turnId;
+            return message.Timestamp >= run.StartedAt && message.TraceId == run.Request.TraceId
+                && message.Content == run.Request.Query;
+        }
+
+        if (!messages.Any(IsCurrentInput))
         {
             List<MessageFileMetadata> attachments = [];
             FileAssetScope scope = new()
@@ -249,7 +252,7 @@ internal static class ConversationEndpoints
 
             messages.Add(new ConversationMessage
             {
-                MessageId = inputId,
+                MessageId = run.Request.TraceId + "-input",
                 Sequence = messages.Count == 0 ? 1 : messages.Max(message => message.Sequence) + 1,
                 Role = "user",
                 Content = run.Request.Query,
@@ -259,7 +262,7 @@ internal static class ConversationEndpoints
                 Metadata = new ConversationMessageMetadata
                 {
                     Files = attachments.Count == 0 ? null : attachments,
-                    Extensions = new() { ["turnId"] = run.Request.TurnId.ToString("N") }
+                    Extensions = new() { ["turnId"] = turnId }
                 }
             });
         }
