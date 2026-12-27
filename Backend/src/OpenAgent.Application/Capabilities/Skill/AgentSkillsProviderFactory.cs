@@ -49,16 +49,34 @@ internal sealed class AgentSkillsProviderFactory(
         IAgentUserContext user,
         CancellationToken cancellationToken)
     {
-        var skills = new List<RuntimeSkill>();
-        List<string> descriptions = [];
-        List<SkillPackageCache.Lease> leases = [];
-
         IReadOnlyList<SkillInstanceConfig> instances = await ResolveInstancesAsync(
             agentId,
             config.Skills,
             catalog, agents, config.TenantId == user.TenantId ? config.TurnBindings : null,
             user.TenantId,
             cancellationToken).ConfigureAwait(false);
+        List<SkillPackageCache.Lease> leases = [];
+        try
+        {
+            return await BuildRuntimeAsync(agentId, user, instances, leases, cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            // 只有成功返回的运行时才会由轮次释放。
+            AgentSkillsRuntime.ReleaseLeases(leases);
+            throw;
+        }
+    }
+
+    private async Task<AgentSkillsRuntime> BuildRuntimeAsync(
+        string agentId,
+        IAgentUserContext user,
+        IReadOnlyList<SkillInstanceConfig> instances,
+        List<SkillPackageCache.Lease> leases,
+        CancellationToken cancellationToken)
+    {
+        var skills = new List<RuntimeSkill>();
+        List<string> descriptions = [];
         foreach (SkillInstanceConfig instance in instances.Where(IsEnabledObjectPackage))
         {
             // 可用集合已由 ResolveInstancesAsync 按归属与旧绑定判定，这里只做调用授权。
@@ -89,14 +107,7 @@ internal sealed class AgentSkillsProviderFactory(
                 : directoryName + " — " + instance.Description.Trim());
         }
 
-        if (skills.Count == 0)
-        {
-            foreach (SkillPackageCache.Lease lease in leases)
-            {
-                lease.Dispose();
-            }
-            return AgentSkillsRuntime.Empty;
-        }
+        if (skills.Count == 0) return AgentSkillsRuntime.Empty;
 
         Dictionary<string, string> roots = skills.ToDictionary(
             skill => skill.Name, skill => skill.Path, StringComparer.Ordinal);
