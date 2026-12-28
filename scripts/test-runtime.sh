@@ -17,7 +17,9 @@ if [ "$suite" != sse ]; then
         --logger "trx;LogFileName=runtime.trx" --results-directory "$results" || status=$?
 fi
 if [ "$suite" != runtime ]; then
+    # 全部 SSE 场景按方法名并行分片；OPENAGENT_SCENARIO_SHARDS=1 可回到单进程串行。
     OPENAGENT_TEST_PYTHON=python3 \
-        sh scripts/test-scenarios.sh all --no-build --require --results "$results" || status=$?
+        sh scripts/test-scenarios.sh all --no-build --require --results "$results" \
+            --shards "${OPENAGENT_SCENARIO_SHARDS:-4}" || status=$?
 fi
 exit "$status"
