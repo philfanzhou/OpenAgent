@@ -80,8 +80,11 @@ internal static class McpConnectionDiagnostic
         {
             throw;
         }
-        catch (Exception) when (deadline.IsCancellationRequested)
+        catch (Exception exception) when (deadline.IsCancellationRequested
+            || exception is OperationCanceledException or TimeoutException)
         {
+            // SDK 的 ConnectionTimeout/InitializationTimeout 与 deadline 同为 limit：计时器竞争或调度延迟下
+            // SDK 可能先以取消/超时异常结束（此时 deadline 尚未标记），同样归为诊断超时而非通用初始化失败。
             result.Error = $"MCP connection test timed out after {limit.TotalSeconds:0} seconds.";
         }
         catch (HttpRequestException exception)
