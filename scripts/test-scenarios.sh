@@ -24,8 +24,8 @@ while [ $# -gt 0 ]; do
     shift
 done
 case "$SHARDS" in
-    [1-6]) ;;
-    *) echo "--shards 必须是 1..6: $SHARDS" >&2; exit 2 ;;
+    [1-7]) ;;
+    *) echo "--shards 必须是 1..7: $SHARDS" >&2; exit 2 ;;
 esac
 if [ "$SHARDS" -gt 1 ] && [ "$TARGET" != all ]; then
     echo "--shards 仅支持 all 目标: $TARGET" >&2; exit 2
@@ -49,15 +49,17 @@ build() {
 
 # 全量 SSE 场景分片过滤：按方法名划分，各分片独立 dotnet test 进程并行执行；
 # 429/500 退避重试与 45 秒轮次超时等待较久的场景各自独占一片（等待期间几乎不占 CPU），其余按业务域
-# 分成耗时接近的三片。覆盖完整性由 scenario-summary.py --require 按覆盖矩阵核对，遗漏场景或失败都会使门禁失败。
+# 分成耗时接近的四片（与 4 核并行度一致，避免过多进程互相争用）。覆盖完整性由 scenario-summary.py --require
+# 按覆盖矩阵核对，遗漏场景或失败都会使门禁失败。
 shard_filter() {
     case "$1" in
         1) echo "FullyQualifiedName~OpenCodeSseTests.Scenario_Model_ProviderRateLimitIsClassifiedWithoutLeakingRemoteBodies" ;;
         2) echo "FullyQualifiedName~OpenCodeSseTests.Scenario_Model_ProviderServerErrorIsClassifiedWithoutLeakingRemoteBodies" ;;
         3) echo "FullyQualifiedName~OpenCodeSseTests.Scenario_Model_TurnTimeoutStopsTheRunAndRuntimeRecovers" ;;
         4) echo "FullyQualifiedName~OpenCodeSseTests.HttpSse_|FullyQualifiedName~OpenCodeSseTests.Scenario_Model_ProviderAuthFailureIsClassified|(FullyQualifiedName~OpenCodeSseTests.Scenario_Model_&FullyQualifiedName!~OpenCodeSseTests.Scenario_Model_Provider&FullyQualifiedName!~OpenCodeSseTests.Scenario_Model_TurnTimeout)" ;;
-        5) echo "FullyQualifiedName~OpenCodeSseTests.Scenario_Permission_|FullyQualifiedName~OpenCodeSseTests.Scenario_Mcp_|FullyQualifiedName~OpenCodeSseTests.Scenario_Rag_" ;;
-        6) echo "FullyQualifiedName~OpenCodeSseTests.Scenario_Skill_|FullyQualifiedName~OpenCodeSseTests.Scenario_File_|FullyQualifiedName~OpenCodeSseTests.Scenario_Combined_|FullyQualifiedName~OpenCodeSseTests.Scenario_Conversation_" ;;
+        5) echo "FullyQualifiedName~OpenCodeSseTests.Scenario_Permission_|FullyQualifiedName~OpenCodeSseTests.Scenario_File_|FullyQualifiedName~OpenCodeSseTests.Scenario_Mcp_" ;;
+        6) echo "FullyQualifiedName~OpenCodeSseTests.Scenario_Rag_|FullyQualifiedName~OpenCodeSseTests.Scenario_Conversation_" ;;
+        7) echo "FullyQualifiedName~OpenCodeSseTests.Scenario_Skill_|FullyQualifiedName~OpenCodeSseTests.Scenario_Combined_" ;;
     esac
 }
 
