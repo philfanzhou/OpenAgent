@@ -40,10 +40,17 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           # Compare the tested merge tree to its base. Unknown changes run the full gate.
-          if git diff --quiet --no-renames "$BASE" HEAD -- . ':!docs/**' ':!deploy/**' ':!README.md' ':!AGENTS.md' &&
+          # Only exclude unit-test projects that Engine.Tests and Runtime.Tests neither reference nor link sources from.
+          if git diff --quiet --no-renames "$BASE" HEAD -- . \
+              ':!docs/**' ':!deploy/**' ':!README.md' ':!AGENTS.md' \
+              ':!Backend/tests/OpenAgent.Framework.Tests/**' \
+              ':!Backend/tests/OpenAgent.Contracts.Tests/**' \
+              ':!Backend/tests/OpenAgent.Architecture.Tests/**' \
+              ':!Backend/tests/OpenAgent.Runtime.Acp.Tests/**' \
+              ':!Backend/tests/OpenAgent.Router.Tests/**' &&
              git diff --quiet "$BASE" HEAD -- docs/operations/scenario-regression.md; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
-            echo "Runtime regression skipped for documentation or deployment-only changes." >> "$GITHUB_STEP_SUMMARY"
+            echo "Runtime regression skipped for documentation, deployment, or unrelated unit-test-only changes." >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Read pinned OpenCode version
