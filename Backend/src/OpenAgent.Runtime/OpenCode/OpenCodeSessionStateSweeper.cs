@@ -24,6 +24,9 @@ internal sealed class OpenCodeSessionStateSweeper : IHostedService
     /// <summary>当前时间；测试拨快时钟来推进保留期与静默期，不必改文件系统时间。</summary>
     internal Func<DateTime> UtcNow { get; init; } = static () => DateTime.UtcNow;
 
+    /// <summary>首轮回收前的启动延迟；默认 20 秒，测试可缩短。</summary>
+    internal TimeSpan InitialDelay { get; init; } = StartupDelay;
+
     public OpenCodeSessionStateSweeper(IOptions<OpenCodeOptions> options, ILogger<OpenCodeSessionStateSweeper> logger)
     {
         _options = options.Value;
@@ -53,7 +56,7 @@ internal sealed class OpenCodeSessionStateSweeper : IHostedService
     {
         try
         {
-            await Task.Delay(StartupDelay, ct).ConfigureAwait(false);
+            await Task.Delay(InitialDelay, ct).ConfigureAwait(false);
             while (!ct.IsCancellationRequested)
             {
                 try
