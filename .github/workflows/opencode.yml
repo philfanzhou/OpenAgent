@@ -11,7 +11,7 @@ jobs:
   gate:
     name: OpenCode runtime regression gate (${{ matrix.suite }})
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
