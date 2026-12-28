@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using Microsoft.Extensions.Primitives;
 using OpenAgent.Contracts.Security;
 using OpenAgent.Router.Observability;
 using OpenAgent.Router.Options;
@@ -24,7 +25,8 @@ internal sealed class IdempotencyMiddleware(
             return;
         }
 
-        string? clientKey = context.Request.Headers["Idempotency-Key"].FirstOrDefault();
+        StringValues keyValues = context.Request.Headers["Idempotency-Key"];
+        string? clientKey = keyValues.Count > 0 ? keyValues[0] : null;
         if (string.IsNullOrWhiteSpace(clientKey))
         {
             await next(context).ConfigureAwait(false);

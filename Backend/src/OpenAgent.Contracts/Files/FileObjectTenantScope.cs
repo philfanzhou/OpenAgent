@@ -9,7 +9,9 @@ public static class FileObjectTenantScope
     public static string CreatePartition(string tenantId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
-        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(tenantId))).ToLowerInvariant();
+        Span<byte> hash = stackalloc byte[32];
+        SHA256.HashData(Encoding.UTF8.GetBytes(tenantId), hash);
+        return Convert.ToHexStringLower(hash);
     }
 
     public static bool ContainsTenantPartition(string objectKey, string tenantId)
@@ -27,15 +29,34 @@ public static class FileObjectTenantScope
 
     public static bool ContainsTenantSharedPartition(string objectKey, string tenantId)
     {
-        if (!ContainsTenantPartition(objectKey, tenantId))
+        if (string.IsNullOrWhiteSpace(objectKey) || string.IsNullOrWhiteSpace(tenantId))
         {
             return false;
         }
 
         string normalized = objectKey.Replace('\\', '/');
-        return !normalized
-            .Split('/', StringSplitOptions.RemoveEmptyEntries)
-            .Contains("users", StringComparer.OrdinalIgnoreCase);
+        if (!normalized.Contains($"/tenants/{CreatePartition(tenantId)}/", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        ReadOnlySpan<char> remaining = normalized.AsSpan();
+        while (remaining.Length > 0)
+        {
+            int slash = remaining.IndexOf('/');
+            ReadOnlySpan<char> segment = slash >= 0 ? remaining[..slash] : remaining;
+            remaining = slash >= 0 ? remaining[(slash + 1)..] : [];
+            if (segment.IsEmpty)
+            {
+                continue;
+            }
+            if (segment.Equals("users", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     public static void EnsureTenantPartition(string objectKey, string tenantId)

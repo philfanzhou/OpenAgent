@@ -100,24 +100,31 @@ internal sealed class AgentSelectionService(
         IReadOnlyList<AgentCatalogEntry> entries,
         CancellationToken cancellationToken)
     {
-        AgentCatalogEntry[] candidates = entries
-            .Where(entry => !string.Equals(
+        List<AgentCatalogEntry> candidateList = new(entries.Count);
+        foreach (AgentCatalogEntry entry in entries)
+        {
+            if (!string.Equals(
                 entry.Agent.AgentId,
                 _options.AgentId,
                 StringComparison.OrdinalIgnoreCase))
-            .ToArray();
+            {
+                candidateList.Add(entry);
+            }
+        }
+        AgentCatalogEntry[] candidates = candidateList.ToArray();
         if (_options.Enabled)
         {
+            AgentSummary[] agentCandidates = new AgentSummary[candidates.Length];
+            for (int i = 0; i < candidates.Length; i++)
+            {
+                agentCandidates[i] = candidates[i].Agent;
+            }
             string? selectedAgentId = await intentAgentSelector.SelectAsync(
                 requestContext,
                 message,
-                candidates.Select(entry => entry.Agent).ToArray(),
+                agentCandidates,
                 cancellationToken).ConfigureAwait(false);
-            AgentCatalogEntry? selected = candidates.FirstOrDefault(entry =>
-                string.Equals(
-                    entry.Agent.AgentId,
-                    selectedAgentId,
-                    StringComparison.OrdinalIgnoreCase));
+            AgentCatalogEntry? selected = FindByAgentId(candidates, selectedAgentId);
             if (selected != null)
             {
                 return (selected, "intent");
@@ -126,11 +133,21 @@ internal sealed class AgentSelectionService(
 
         AgentCatalogEntry? fallback = string.IsNullOrWhiteSpace(_options.FallbackAgentId)
             ? null
-            : candidates.FirstOrDefault(entry => string.Equals(
-                entry.Agent.AgentId,
-                _options.FallbackAgentId,
-                StringComparison.OrdinalIgnoreCase));
+            : FindByAgentId(candidates, _options.FallbackAgentId);
         return (fallback, fallback == null ? "unavailable" : "fallback");
+    }
+
+    private static AgentCatalogEntry? FindByAgentId(AgentCatalogEntry[] candidates, string? agentId)
+    {
+        for (int i = 0; i < candidates.Length; i++)
+        {
+            if (string.Equals(candidates[i].Agent.AgentId, agentId, StringComparison.OrdinalIgnoreCase))
+            {
+                return candidates[i];
+            }
+        }
+
+        return null;
     }
 
     private async Task<ConversationProviderAffinity?> EnsureConversationBindingAsync(
