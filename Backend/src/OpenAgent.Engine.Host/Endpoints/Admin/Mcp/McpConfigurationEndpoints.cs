@@ -151,6 +151,7 @@ internal static class McpConfigurationEndpoints
 
     private static async Task<Results<Ok<McpConnectionTestResult>, ProblemHttpResult>> TestMcpAsync(
         [FromBody] McpServerConfig server,
+        [FromServices] IConfiguration configuration,
         HttpContext context,
         CancellationToken cancellationToken)
     {
@@ -179,8 +180,10 @@ internal static class McpConfigurationEndpoints
                 ? await McpToolEndpoints.CredentialAsync(context, existing!, cancellationToken).ConfigureAwait(false)
                 : new McpCredential(server.TokenHeader, server.Token);
         }
+        int? timeoutSeconds = configuration.GetValue<int?>("Mcp:ConnectionTestTimeoutSeconds");
+        TimeSpan? timeout = timeoutSeconds is > 0 ? TimeSpan.FromSeconds(timeoutSeconds.Value) : null;
         return TypedResults.Ok(await McpConnectionDiagnostic.TestAsync(
-            endpoint, server.Type, server.ProtocolVersion, cancellationToken, credential: credential).ConfigureAwait(false));
+            endpoint, server.Type, server.ProtocolVersion, cancellationToken, credential: credential, timeout: timeout).ConfigureAwait(false));
     }
 
     private static ProblemHttpResult OwnershipProblem(ResourceOwnershipException exception, HttpContext context) =>
