@@ -15,13 +15,23 @@ namespace OpenAgent.Engine.Tests.Hosting;
 /// <summary>模型场景：默认/指定连接、拒绝、Profile 切换、并发、401/429/500、超时取消、流中断与真实请求工具表。</summary>
 public sealed partial class OpenCodeSseTests
 {
-    [ScenarioTheory]
+    [ScenarioFact]
     [Trait("TestCategory", "model"), Trait("Scenario", "MODEL-09")]
-    [InlineData(401, "llmauthfailed", "LlmAuthFailed")]
-    [InlineData(429, "llmquotaexceeded", "LlmQuotaExceeded")]
+    public Task Scenario_Model_ProviderAuthFailureIsClassifiedWithoutLeakingRemoteBodies() =>
+        AssertProviderErrorAsync(401, "llmauthfailed", "LlmAuthFailed");
+
+    [ScenarioFact]
+    [Trait("TestCategory", "model"), Trait("Scenario", "MODEL-09")]
+    public Task Scenario_Model_ProviderRateLimitIsClassifiedWithoutLeakingRemoteBodies() =>
+        AssertProviderErrorAsync(429, "llmquotaexceeded", "LlmQuotaExceeded");
+
     // 未识别形态的 provider 错误沿用通用执行失败码：SSE type 仍带分类，持久化消息只记 Failed 状态（Code 为空）。
-    [InlineData(500, "pipelineexecutionfailed", null)]
-    public async Task Scenario_Model_ProviderErrorsAreClassifiedWithoutLeakingRemoteBodies(int status, string type, string? code)
+    [ScenarioFact]
+    [Trait("TestCategory", "model"), Trait("Scenario", "MODEL-09")]
+    public Task Scenario_Model_ProviderServerErrorIsClassifiedWithoutLeakingRemoteBodies() =>
+        AssertProviderErrorAsync(500, "pipelineexecutionfailed", null);
+
+    private async Task AssertProviderErrorAsync(int status, string type, string? code)
     {
         await using ScenarioModel model = await ScenarioModel.StartAsync(call =>
         {
