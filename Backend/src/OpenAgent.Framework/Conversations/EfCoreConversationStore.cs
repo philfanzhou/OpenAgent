@@ -517,31 +517,48 @@ internal sealed class EfCoreConversationStore(
             return Array.Empty<ConversationMessage>();
         }
 
-        string[] messageIds = entities.Select(item => item.MessageId).ToArray();
-        Dictionary<string, IReadOnlyList<string>> fileIds = (await context.MessageFileReferences.AsNoTracking()
-            .Where(item => messageIds.Contains(item.MessageId))
-            .ToListAsync(cancellationToken).ConfigureAwait(false))
-            .GroupBy(item => item.MessageId, StringComparer.Ordinal)
-            .ToDictionary(
-                group => group.Key,
-                group => (IReadOnlyList<string>)group.Select(item => item.FileId).ToList(),
-                StringComparer.Ordinal);
-        return entities.Select(entity => new ConversationMessage
+        string[] messageIds = new string[entities.Count];
+        for (int index = 0; index < messageIds.Length; index++)
         {
-            MessageId = entity.MessageId,
-            Sequence = entity.Sequence,
-            Role = entity.Role,
-            Content = entity.Content,
-            ToolCallId = entity.ToolCallId,
-            ToolName = entity.ToolName,
-            IdempotencyKey = entity.IdempotencyKey,
-            Timestamp = entity.Timestamp,
-            TraceId = entity.TraceId,
-            Metadata = ConversationMessageMetadataJson.Deserialize(entity.MetadataJson, logger),
-            FileIds = fileIds.GetValueOrDefault(entity.MessageId, Array.Empty<string>()),
-            TokenUsage = CreateTokenUsage(entity),
-            ModelId = entity.ModelId
-        }).ToList().AsReadOnly();
+            messageIds[index] = entities[index].MessageId;
+        }
+        List<MessageFileReferenceEntity> references = await context.MessageFileReferences.AsNoTracking()
+            .Where(item => messageIds.Contains(item.MessageId))
+            .ToListAsync(cancellationToken).ConfigureAwait(false);
+        Dictionary<string, List<string>> fileIds = new(StringComparer.Ordinal);
+        foreach (MessageFileReferenceEntity reference in references)
+        {
+            if (!fileIds.TryGetValue(reference.MessageId, out List<string>? files))
+            {
+                files = [];
+                fileIds.Add(reference.MessageId, files);
+            }
+            files.Add(reference.FileId);
+        }
+        List<ConversationMessage> messages = new(entities.Count);
+        for (int index = 0; index < entities.Count; index++)
+        {
+            ConversationMessageEntity entity = entities[index];
+            messages.Add(new ConversationMessage
+            {
+                MessageId = entity.MessageId,
+                Sequence = entity.Sequence,
+                Role = entity.Role,
+                Content = entity.Content,
+                ToolCallId = entity.ToolCallId,
+                ToolName = entity.ToolName,
+                IdempotencyKey = entity.IdempotencyKey,
+                Timestamp = entity.Timestamp,
+                TraceId = entity.TraceId,
+                Metadata = ConversationMessageMetadataJson.Deserialize(entity.MetadataJson, logger),
+                FileIds = fileIds.TryGetValue(entity.MessageId, out List<string>? ids)
+                    ? ids
+                    : Array.Empty<string>(),
+                TokenUsage = CreateTokenUsage(entity),
+                ModelId = entity.ModelId
+            });
+        }
+        return messages.AsReadOnly();
     }
 
     private static OpenAgent.Contracts.Requests.TokenUsage? CreateTokenUsage(
