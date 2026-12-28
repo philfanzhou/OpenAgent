@@ -98,13 +98,16 @@ internal sealed class AgentForwarder(
             RecordOutcome(succeeded: false);
             throw;
         }
-        RouterLog.ProviderForwardingResponse(
-            logger,
-            provider.Id,
-            action ?? "chat",
-            context.Response.StatusCode,
-            RouterHttpLog.FormatResponseHeaders(context.Response.Headers),
-            traceId);
+        if (logger.IsEnabled(LogLevel.Information))
+        {
+            RouterLog.ProviderForwardingResponse(
+                logger,
+                provider.Id,
+                action ?? "chat",
+                context.Response.StatusCode,
+                RouterHttpLog.FormatResponseHeaders(context.Response.Headers),
+                traceId);
+        }
         bool succeeded = error == ForwarderError.None;
         // 客户端主动断开 SSE（用户停止生成、页面关闭）表现为各类 *Canceled 且
         // RequestAborted 触发：这是正常结束，不应计为下游故障。
@@ -179,14 +182,17 @@ internal sealed class AgentForwarder(
             request,
             target,
             cancellationToken).ConfigureAwait(false);
-        RouterLog.ProviderForwardingRequest(
-            logger,
-            provider.Id,
-            action ?? "chat",
-            request.Method.Method,
-            request.RequestUri?.ToString() ?? string.Empty,
-            RouterHttpLog.FormatRequestHeaders(request),
-            traceId);
+        if (logger.IsEnabled(LogLevel.Information))
+        {
+            RouterLog.ProviderForwardingRequest(
+                logger,
+                provider.Id,
+                action ?? "chat",
+                request.Method.Method,
+                request.RequestUri?.ToString() ?? string.Empty,
+                RouterHttpLog.FormatRequestHeaders(request),
+                traceId);
+        }
     }
 
 }

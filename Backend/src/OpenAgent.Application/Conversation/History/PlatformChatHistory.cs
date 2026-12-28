@@ -148,9 +148,13 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
         // 避免失败/取消路径把同一调用重复持久化成多行。
         if (!string.IsNullOrWhiteSpace(callId))
         {
-            _streamedToolMessages.RemoveAll(message =>
-                message.Contents.OfType<FunctionCallContent>().Any(call =>
-                    string.Equals(call.CallId, callId, StringComparison.Ordinal)));
+            for (int index = _streamedToolMessages.Count - 1; index >= 0; index--)
+            {
+                if (HasFunctionCallWithId(_streamedToolMessages[index], callId))
+                {
+                    _streamedToolMessages.RemoveAt(index);
+                }
+            }
         }
         _streamedToolMessages.Add(new ChatMessage(
             ChatRole.Assistant,
@@ -568,11 +572,13 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
     private static List<ChatMessage> RepairToolHistory(IReadOnlyList<ChatMessage> messages)
     {
         HashSet<string> responded = [];
-        foreach (ChatMessage message in messages)
+        for (int messageIndex = 0; messageIndex < messages.Count; messageIndex++)
         {
-            foreach (FunctionResultContent result in message.Contents.OfType<FunctionResultContent>())
+            IList<AIContent> contents = messages[messageIndex].Contents;
+            for (int contentIndex = 0; contentIndex < contents.Count; contentIndex++)
             {
-                if (!string.IsNullOrWhiteSpace(result.CallId))
+                if (contents[contentIndex] is FunctionResultContent result
+                    && !string.IsNullOrWhiteSpace(result.CallId))
                 {
                     responded.Add(result.CallId);
                 }
@@ -581,45 +587,70 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
 
         HashSet<string> announced = new(StringComparer.Ordinal);
         var repaired = new List<ChatMessage>(messages.Count);
-        foreach (ChatMessage message in messages)
+        for (int messageIndex = 0; messageIndex < messages.Count; messageIndex++)
         {
-            List<FunctionCallContent> calls = message.Contents.OfType<FunctionCallContent>().ToList();
-            if (message.Role != ChatRole.Assistant || calls.Count == 0)
+            ChatMessage message = messages[messageIndex];
+            if (message.Role != ChatRole.Assistant)
             {
                 repaired.Add(message);
                 continue;
             }
 
-            List<FunctionCallContent> retained = calls
-                .Where(call => !string.IsNullOrWhiteSpace(call.CallId)
-                    && announced.Add(call.CallId)
-                    && responded.Contains(call.CallId))
-                .ToList();
+            List<FunctionCallContent>? calls = null;
+            IList<AIContent> contents = message.Contents;
+            for (int contentIndex = 0; contentIndex < contents.Count; contentIndex++)
+            {
+                if (contents[contentIndex] is FunctionCallContent call)
+                {
+                    calls ??= [];
+                    calls.Add(call);
+                }
+            }
+            if (calls is null)
+            {
+                repaired.Add(message);
+                continue;
+            }
+
+            List<FunctionCallContent>? retained = null;
+            for (int callIndex = 0; callIndex < calls.Count; callIndex++)
+            {
+                FunctionCallContent call = calls[callIndex];
+                if (string.IsNullOrWhiteSpace(call.CallId)
+                    || !announced.Add(call.CallId)
+                    || !responded.Contains(call.CallId))
+                {
+                    continue;
+                }
+                retained ??= [];
+                retained.Add(call);
+            }
 
             // Consecutive assistant rows are fragments of one turn's parallel calls;
             // fold each fragment's non-call contents and retained calls into the block
             // emitted before it so the responses that follow apply to all of them.
             if (repaired.Count > 0
                 && repaired[^1].Role == ChatRole.Assistant
-                && repaired[^1].Contents.OfType<FunctionCallContent>().Any())
+                && HasFunctionCall(repaired[^1].Contents))
             {
                 var merged = new List<AIContent>(repaired[^1].Contents);
-                foreach (AIContent content in message.Contents)
+                for (int contentIndex = 0; contentIndex < contents.Count; contentIndex++)
                 {
+                    AIContent content = contents[contentIndex];
                     if (content is not FunctionCallContent)
                     {
                         merged.Add(content);
                     }
                 }
-                foreach (FunctionCallContent call in retained)
+                if (retained is not null)
                 {
-                    merged.Add(call);
+                    merged.AddRange(retained);
                 }
                 repaired[^1] = new ChatMessage(ChatRole.Assistant, merged);
                 continue;
             }
 
-            if (retained.Count == 0)
+            if (retained is null)
             {
                 continue;
             }
@@ -627,19 +658,19 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
             if (retained.Count < calls.Count)
             {
                 ChatMessage rebuilt = new(message.Role, Array.Empty<AIContent>());
-                foreach (AIContent content in message.Contents)
+                for (int contentIndex = 0; contentIndex < contents.Count; contentIndex++)
                 {
+                    AIContent content = contents[contentIndex];
                     if (content is not FunctionCallContent)
                     {
                         rebuilt.Contents.Add(content);
                     }
                 }
 
-                foreach (FunctionCallContent call in retained)
+                for (int callIndex = 0; callIndex < retained.Count; callIndex++)
                 {
-                    rebuilt.Contents.Add(call);
+                    rebuilt.Contents.Add(retained[callIndex]);
                 }
-
                 repaired.Add(rebuilt);
                 continue;
             }
@@ -650,6 +681,32 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
         return repaired;
     }
 
+    private static bool HasFunctionCall(IList<AIContent> contents)
+    {
+        for (int index = 0; index < contents.Count; index++)
+        {
+            if (contents[index] is FunctionCallContent)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool HasFunctionCallWithId(ChatMessage message, string callId)
+    {
+        IList<AIContent> contents = message.Contents;
+        for (int index = 0; index < contents.Count; index++)
+        {
+            if (contents[index] is FunctionCallContent call
+                && string.Equals(call.CallId, callId, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /// <summary>暂存响应；会话锁持续持有到平台提交完成。</summary>
     internal void StageCompletion(IReadOnlyList<ChatMessage> responseMessages)
     {
@@ -658,18 +715,25 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
         RecordUser();
         _responseStart = _pending.Count;
         HashSet<string> recordedCallIds = new(StringComparer.Ordinal);
-        foreach (FunctionCallContent call in responseMessages
-            .SelectMany(message => message.Contents.OfType<FunctionCallContent>()))
+        for (int messageIndex = 0; messageIndex < responseMessages.Count; messageIndex++)
         {
-            if (call.Exception != null || string.IsNullOrWhiteSpace(call.Name))
+            IList<AIContent> contents = responseMessages[messageIndex].Contents;
+            for (int contentIndex = 0; contentIndex < contents.Count; contentIndex++)
             {
-                continue;
+                if (contents[contentIndex] is not FunctionCallContent call)
+                {
+                    continue;
+                }
+                if (call.Exception != null || string.IsNullOrWhiteSpace(call.Name))
+                {
+                    continue;
+                }
+                if (!string.IsNullOrWhiteSpace(call.CallId) && !recordedCallIds.Add(call.CallId))
+                {
+                    continue;
+                }
+                EngineMeter.RecordCapabilityCall(call.Name);
             }
-            if (!string.IsNullOrWhiteSpace(call.CallId) && !recordedCallIds.Add(call.CallId))
-            {
-                continue;
-            }
-            EngineMeter.RecordCapabilityCall(call.Name);
         }
         List<ConversationMessage> responses = AgentMessageAdapter.ToStored(
             responseMessages,

@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Security.Cryptography;
 using OpenAgent.Contracts.Runtime;
 using OpenAgent.Contracts.Requests;
@@ -23,12 +24,13 @@ internal sealed class WorkspaceFiles : IRuntimeWorkspaceFiles
     internal static async Task<RuntimeFilePreparation?> PrepareAsync(string workspace, RuntimeInvocation invocation, CancellationToken ct)
     {
         int index = 0;
+        string? uploads = null;
         foreach (RuntimeMessage message in invocation.Messages)
         {
             foreach (RuntimeAttachment attachment in message.Attachments ?? [])
             {
                 ct.ThrowIfCancellationRequested();
-                string uploads = Path.Combine(workspace, "uploads");
+                uploads ??= Path.Combine(workspace, "uploads");
                 EnsureDirectory(uploads);
                 FileInfo target = new(Path.Combine(uploads, $"attachment-{++index}{ExtensionFor(attachment.MediaType)}"));
                 if (target.Exists || target.LinkTarget is not null) OpenCodeWorkspace.RejectLink(target);
@@ -39,13 +41,54 @@ internal sealed class WorkspaceFiles : IRuntimeWorkspaceFiles
             : await invocation.PrepareFilesAsync(new WorkspaceFiles(workspace), ct).ConfigureAwait(false);
     }
 
-    private static string ExtensionFor(string mediaType) => mediaType.Split(';', 2)[0].Trim().ToLowerInvariant() switch
+    private static string ExtensionFor(string mediaType)
     {
-        "image/png" => ".png",
-        "image/jpeg" => ".jpg",
-        "image/webp" => ".webp",
-        _ => ".bin"
-    };
+        ReadOnlySpan<char> value = mediaType.AsSpan();
+        int semicolon = value.IndexOf(';');
+        if (semicolon >= 0)
+        {
+            value = value[..semicolon];
+        }
+        value = value.Trim();
+        if (EqualsAsciiIgnoreCase(value, "image/png"))
+        {
+            return ".png";
+        }
+        if (EqualsAsciiIgnoreCase(value, "image/jpeg"))
+        {
+            return ".jpg";
+        }
+        if (EqualsAsciiIgnoreCase(value, "image/webp"))
+        {
+            return ".webp";
+        }
+        return ".bin";
+    }
+
+    private static bool EqualsAsciiIgnoreCase(ReadOnlySpan<char> value, ReadOnlySpan<char> expected)
+    {
+        if (value.Length != expected.Length)
+        {
+            return false;
+        }
+        for (int index = 0; index < value.Length; index++)
+        {
+            char character = value[index];
+            if (character == expected[index])
+            {
+                continue;
+            }
+            if (character is >= 'A' and <= 'Z')
+            {
+                character = (char)(character + ('a' - 'A'));
+            }
+            if (character != expected[index])
+            {
+                return false;
+            }
+        }
+        return true;
+    }
 
     public async Task<RuntimeWorkspaceFile> RestoreAsync(
         RuntimeFile file, string? outputPath, Func<Stream, CancellationToken, Task> copy, CancellationToken cancellationToken)
@@ -112,11 +155,28 @@ internal sealed class WorkspaceFiles : IRuntimeWorkspaceFiles
 
     private static string InputPath(RuntimeFile file)
     {
-        if (string.IsNullOrEmpty(file.FileId) || file.FileId.Any(character => !char.IsAsciiLetterOrDigit(character) && character is not '-' and not '_'))
+        if (!IsValidFileId(file.FileId))
         {
             throw InvalidPath();
         }
         return $"inputs/{file.FileId}/{SafeName(file.FileName)}";
+    }
+
+    private static bool IsValidFileId(string fileId)
+    {
+        if (string.IsNullOrEmpty(fileId))
+        {
+            return false;
+        }
+        for (int index = 0; index < fileId.Length; index++)
+        {
+            char character = fileId[index];
+            if (!char.IsAsciiLetterOrDigit(character) && character is not '-' and not '_')
+            {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static async Task<bool> MatchesAsync(Stream content, RuntimeFile file, CancellationToken cancellationToken) =>
@@ -144,47 +204,54 @@ internal sealed class WorkspaceFiles : IRuntimeWorkspaceFiles
             {
                 throw new AgentException(AgentErrorCode.InvalidRequest, "The output file is empty or exceeds the file size limit.");
             }
-            byte[] buffer = new byte[65536];
-            while (true)
+            byte[] buffer = ArrayPool<byte>.Shared.Rent(65536);
+            try
             {
-                int count = await source.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
-                if (count == 0)
+                while (true)
                 {
-                    break;
+                    int count = await source.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+                    if (count == 0)
+                    {
+                        break;
+                    }
+                    if (count > maxBytes - snapshot.Length)
+                    {
+                        throw new AgentException(AgentErrorCode.InvalidRequest, "The output file exceeds the file size limit.");
+                    }
+                    await snapshot.WriteAsync(buffer.AsMemory(0, count), cancellationToken).ConfigureAwait(false);
                 }
-                if (count > maxBytes - snapshot.Length)
+                snapshot.Position = 0;
+                string hash = Convert.ToHexStringLower(await SHA256.HashDataAsync(snapshot, cancellationToken).ConfigureAwait(false));
+                source.Position = 0;
+                using IncrementalHash verifier = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                long verifiedLength = 0;
+                while (true)
                 {
-                    throw new AgentException(AgentErrorCode.InvalidRequest, "The output file exceeds the file size limit.");
+                    int count = await source.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+                    if (count == 0)
+                    {
+                        break;
+                    }
+                    verifiedLength += count;
+                    if (verifiedLength > length)
+                    {
+                        throw new AgentException(AgentErrorCode.InvalidRequest, "The output file changed while being exported.");
+                    }
+                    verifier.AppendData(buffer, 0, count);
                 }
-                await snapshot.WriteAsync(buffer.AsMemory(0, count), cancellationToken).ConfigureAwait(false);
+                string verified = Convert.ToHexStringLower(verifier.GetHashAndReset());
+                _ = ResolveOutputPath(relativePath, createParents: false);
+                if (length != snapshot.Length || source.Length != length || File.GetLastWriteTimeUtc(path) != modified || hash != verified)
+                {
+                    throw new AgentException(AgentErrorCode.InvalidRequest, "The output file changed while being exported. Finish writing it before retrying.");
+                }
+                snapshot.Position = 0;
+                return new RuntimeOutputFile(Path.GetRelativePath(_workspace, path).Replace('\\', '/'), Path.GetFileName(path), length, hash, snapshot);
             }
-            snapshot.Position = 0;
-            string hash = Convert.ToHexStringLower(await SHA256.HashDataAsync(snapshot, cancellationToken).ConfigureAwait(false));
-            source.Position = 0;
-            using IncrementalHash verifier = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            long verifiedLength = 0;
-            while (true)
+            finally
             {
-                int count = await source.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
-                if (count == 0)
-                {
-                    break;
-                }
-                verifiedLength += count;
-                if (verifiedLength > length)
-                {
-                    throw new AgentException(AgentErrorCode.InvalidRequest, "The output file changed while being exported.");
-                }
-                verifier.AppendData(buffer, 0, count);
+                ArrayPool<byte>.Shared.Return(buffer);
             }
-            string verified = Convert.ToHexStringLower(verifier.GetHashAndReset());
-            _ = ResolveOutputPath(relativePath, createParents: false);
-            if (length != snapshot.Length || source.Length != length || File.GetLastWriteTimeUtc(path) != modified || hash != verified)
-            {
-                throw new AgentException(AgentErrorCode.InvalidRequest, "The output file changed while being exported. Finish writing it before retrying.");
-            }
-            snapshot.Position = 0;
-            return new RuntimeOutputFile(Path.GetRelativePath(_workspace, path).Replace('\\', '/'), Path.GetFileName(path), length, hash, snapshot);
         }
         catch
         {
@@ -196,14 +263,21 @@ internal sealed class WorkspaceFiles : IRuntimeWorkspaceFiles
     private string ResolveOutputPath(string relative, bool createParents)
     {
         if (string.IsNullOrWhiteSpace(relative) || relative.Length > 1024 || Path.IsPathRooted(relative)
-            || relative.Contains('\\') || relative.Contains(':') || relative.Any(char.IsControl))
+            || relative.Contains('\\') || relative.Contains(':') || ContainsControlCharacter(relative))
         {
             throw InvalidPath();
         }
         string[] segments = relative.Split('/');
-        if (segments.Length < 2 || segments[0] != "outputs" || segments.Any(segment => segment is "" or "." or ".."))
+        if (segments.Length < 2 || segments[0] != "outputs")
         {
             throw InvalidPath();
+        }
+        for (int index = 1; index < segments.Length; index++)
+        {
+            if (segments[index] is "" or "." or "..")
+            {
+                throw InvalidPath();
+            }
         }
         OpenCodeWorkspace.RejectLink(new DirectoryInfo(_workspace));
         string path = _workspace;
@@ -227,10 +301,30 @@ internal sealed class WorkspaceFiles : IRuntimeWorkspaceFiles
         return path;
     }
 
+    private static bool ContainsControlCharacter(string value)
+    {
+        for (int index = 0; index < value.Length; index++)
+        {
+            if (char.IsControl(value[index]))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static string SafeName(string name)
     {
-        string safe = new(name.Select(character => char.IsControl(character)
-            || "<>:\"/\\|?*".Contains(character) ? '_' : character).ToArray());
+        ArgumentNullException.ThrowIfNull(name);
+        char[] characters = new char[name.Length];
+        for (int index = 0; index < name.Length; index++)
+        {
+            char character = name[index];
+            characters[index] = char.IsControl(character) || "<>:\"/\\|?*".Contains(character)
+                ? '_'
+                : character;
+        }
+        string safe = new string(characters);
         safe = safe.Trim().TrimEnd('.');
         if (safe.Length > 120)
         {
