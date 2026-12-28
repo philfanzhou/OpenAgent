@@ -114,14 +114,8 @@ public sealed class AgentExceptionMapper
                 instance, traceId,
                 ("approvalToken", approval.ApprovalToken ?? string.Empty),
                 ("actionDescription", approval.ActionDescription))),
-            RuntimeAdmissionException admission => (MapAgentErrorCode(admission.ErrorCode), AgentProblemDetails.Create(
-                $"{AgentProblemDetails.TypePrefix}/{AgentProblemDetails.ToSymbolicName(admission.ErrorCode)}",
-                admission.ErrorCode.ToString(), MapAgentErrorCode(admission.ErrorCode), admission.Message,
-                instance, traceId, ("errorCode", (int)admission.ErrorCode), ("retryAfterSeconds", admission.RetryAfterSeconds))),
-            AgentException agent => (MapAgentErrorCode(agent.ErrorCode), AgentProblemDetails.Create(
-                $"{AgentProblemDetails.TypePrefix}/{AgentProblemDetails.ToSymbolicName(agent.ErrorCode)}",
-                agent.ErrorCode.ToString(), MapAgentErrorCode(agent.ErrorCode), agent.Message,
-                instance, traceId, ("errorCode", (int)agent.ErrorCode))),
+            RuntimeAdmissionException admission => MapRuntimeAdmission(admission, traceId, instance),
+            AgentException agent => MapAgentException(agent, traceId, instance),
             TimeoutException => (504, AgentProblemDetails.Create(
                 $"{AgentProblemDetails.TypePrefix}/timeout", "GatewayTimeout", 504,
                 string.IsNullOrWhiteSpace(exception.Message)
@@ -154,6 +148,30 @@ public sealed class AgentExceptionMapper
             extensions));
     }
 
+    private static (int StatusCode, ProblemDetails ProblemDetails) MapRuntimeAdmission(
+        RuntimeAdmissionException admission,
+        string traceId,
+        string? instance)
+    {
+        int statusCode = MapAgentErrorCode(admission.ErrorCode);
+        return (statusCode, AgentProblemDetails.Create(
+            $"{AgentProblemDetails.TypePrefix}/{AgentProblemDetails.ToSymbolicName(admission.ErrorCode)}",
+            admission.ErrorCode.ToString(), statusCode, admission.Message,
+            instance, traceId, ("errorCode", (int)admission.ErrorCode), ("retryAfterSeconds", admission.RetryAfterSeconds)));
+    }
+
+    private static (int StatusCode, ProblemDetails ProblemDetails) MapAgentException(
+        AgentException agent,
+        string traceId,
+        string? instance)
+    {
+        int statusCode = MapAgentErrorCode(agent.ErrorCode);
+        return (statusCode, AgentProblemDetails.Create(
+            $"{AgentProblemDetails.TypePrefix}/{AgentProblemDetails.ToSymbolicName(agent.ErrorCode)}",
+            agent.ErrorCode.ToString(), statusCode, agent.Message,
+            instance, traceId, ("errorCode", (int)agent.ErrorCode)));
+    }
+
     private static (int StatusCode, ProblemDetails ProblemDetails) MapHttpRequestException(
         HttpRequestException exception,
         string traceId,
@@ -168,13 +186,13 @@ public sealed class AgentExceptionMapper
             >= HttpStatusCode.BadRequest and < HttpStatusCode.InternalServerError => (int)exception.StatusCode.Value,
             _ => 503
         };
-        string title = statusCode switch
+        (string title, string typeSlug) = statusCode switch
         {
-            401 => "ProviderUnauthorized",
-            403 => "ProviderForbidden",
-            404 => "ProviderNotFound",
-            429 => "ProviderRateLimited",
-            _ => "DependencyUnavailable"
+            401 => ("ProviderUnauthorized", "providerunauthorized"),
+            403 => ("ProviderForbidden", "providerforbidden"),
+            404 => ("ProviderNotFound", "providernotfound"),
+            429 => ("ProviderRateLimited", "providerratelimited"),
+            _ => ("DependencyUnavailable", "dependencyunavailable")
         };
         // provider 的 HttpRequestException.Message 不含密钥类内容，保留在 detail 供排查；
         // instance 统一为请求路径（RFC 7807 语义）。
@@ -182,7 +200,7 @@ public sealed class AgentExceptionMapper
             ? "The model provider request failed."
             : $"The model provider request failed. {exception.Message}";
         return (statusCode, AgentProblemDetails.Create(
-            $"{AgentProblemDetails.TypePrefix}/{title.ToLowerInvariant()}",
+            $"{AgentProblemDetails.TypePrefix}/{typeSlug}",
             title,
             statusCode,
             detail,
@@ -228,6 +246,7 @@ public sealed class AgentExceptionHandlerMiddleware
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
     };
+    private static readonly string DoneErrorJson = JsonSerializer.Serialize(new { done = true, status = "error" }, SseJsonOptions);
 
     private readonly RequestDelegate _next;
     private readonly ILogger<AgentExceptionHandlerMiddleware> _logger;
@@ -310,7 +329,7 @@ public sealed class AgentExceptionHandlerMiddleware
 
         // camelCase 序列化错误载荷：前端 parseSseBlock 读取 detail/title/traceId（小写）。
         string error = JsonSerializer.Serialize(payload, SseJsonOptions);
-        string done = JsonSerializer.Serialize(new { done = true, status = "error" }, SseJsonOptions);
+        string done = DoneErrorJson;
         await context.Response.WriteAsync($"event: error\ndata: {error}\n\n", CancellationToken.None).ConfigureAwait(false);
         await context.Response.WriteAsync($"event: done\ndata: {done}\n\n", CancellationToken.None).ConfigureAwait(false);
         await context.Response.Body.FlushAsync(CancellationToken.None).ConfigureAwait(false);

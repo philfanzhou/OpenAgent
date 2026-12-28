@@ -1,6 +1,7 @@
 using OpenAgent.Contracts.Conversation;
 using OpenAgent.Contracts.Security;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Primitives;
 using OpenAgent.Contracts.Requests;
 using OpenAgent.Application.Execution;
 using OpenAgent.Engine.Host.Endpoints;
@@ -36,7 +37,7 @@ internal static class AgentChatEndpoints
         var user = context.GetAgentRequest().User;
         if (!user.Claims.TryGetValue(AgentClaimTypes.Agent, out var agent)) return;
         var id = OpenAgent.Engine.Hosting.ChatRequestContext.ReadString(request.Context, "conversationId")
-            ?? context.Request.Headers["X-Conversation-Id"].FirstOrDefault();
+            ?? FirstOrNull(context.Request.Headers["X-Conversation-Id"]);
         if (id == null) return;
         var store = context.RequestServices.GetRequiredService<IConversationQueryService>();
         var record = await store.GetRecordAsync(user.TenantId!, id, ct).ConfigureAwait(false);
@@ -44,6 +45,9 @@ internal static class AgentChatEndpoints
             || record.TenantId != user.TenantId || record.UserId != user.UserId || record.AgentId != agent)
             throw new AgentException(AgentErrorCode.NotFound, "Conversation was not found.");
     }
+
+    private static string? FirstOrNull(StringValues values) =>
+        values.Count > 0 ? values[0] : null;
 
     private static async Task<ChatResponse> ExecuteAsync(
         [FromBody] ChatRequest request,
