@@ -53,7 +53,7 @@ TRX 与 `summary.md` 输出到 `Backend/tests/OpenAgent.Engine.Tests/bin/scenari
 ## CI
 
 - **backend 作业**（`ci.yml`）：`sh scripts/test-scenarios.sh unit --no-build --require`，Release 构建后逐测试项目运行默认套件，上传各项目 TRX 与 `summary.md`，并以 `--require` 核对 unit 层场景。
-- **OpenCode 回归门禁**（`opencode.yml`）从同一个 `runtime-test-runner` 构建阶段并行启动三个隔离环境：Runtime.Tests 的 `OpenCodeKeepAliveTests` 集合、Runtime.Tests 其余全部用例（两个互补过滤器跨进程绕开进程内集合串行锁，合计覆盖全部 Runtime.Tests 用例），以及全部必测 SSE 场景。SSE 场景按方法名拆成 4 个分片并行运行（`--shards 4`）：provider 退避重试等待较久的场景独占一片，其余按业务域分组，SSE 各分片 TRX 汇总到同一 `summary.md`，`--require` 仍核对全部映射用例。CI 禁用三个测试阶段的缓存，`runtime-test-results` 导出 `runtime-keepalive.trx`、`runtime-rest.trx`、SSE TRX、退出码和汇总。任一套件失败、退出码缺失、TRX 或汇总缺失都会使门禁失败，已有报告仍会上传。本地 `docker build --target runtime-tests` 先运行 Runtime.Tests 再运行分片后的 SSE 场景。
+- **OpenCode 回归门禁**（`opencode.yml`）从同一个 `runtime-test-runner` 构建阶段并行启动**四个**隔离测试阶段（在 4 vCPU runner 上严格限制最多 4 个 `dotnet test` 进程并发，避免冷启动饥饿）：Runtime.Tests 的 `OpenCodeKeepAliveTests`、Runtime.Tests 其余用例、SSE `model` 分类（含约 175s 低 CPU 的 OpenCode 退避等待）和其余 SSE 分类。两个 SSE TRX 由 `sse-summary` 阶段合并后用 `scenario-summary.py --layer runtime --require` 核对完整覆盖矩阵。CI 禁用四个测试阶段的缓存，`runtime-test-results` 导出各套件 TRX、退出码与合并 `summary.md`。任一套件失败、退出码缺失、TRX 或汇总缺失都会使门禁失败，已有报告仍会上传。本地 `docker build --target runtime-tests` 仍先运行 Runtime.Tests 再运行分片后的 SSE 场景。
 - 仅修改 `docs/`、`deploy/`、根目录 `README.md` 或 `AGENTS.md` 的 PR 仍运行后端和部署检查，跳过真实运行时回归。覆盖矩阵 `docs/operations/scenario-regression.md` 有变更、无法确认改动范围、推送到 dev/main 或发布时均运行完整门禁。
 - CI 不调用付费模型。
 

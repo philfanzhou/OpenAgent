@@ -2,7 +2,7 @@
 # CI selects one suite per isolated BuildKit stage. Local runs default to both.
 set -eu
 suite=${1:-all}
-case "$suite" in all|runtime|runtime-keepalive|runtime-rest|sse) ;; *) echo "Unknown suite: $suite" >&2; exit 2 ;; esac
+case "$suite" in all|runtime|runtime-keepalive|runtime-rest|sse|sse-model|sse-rest) ;; *) echo "Unknown suite: $suite" >&2; exit 2 ;; esac
 results=/tmp/sse-results
 mkdir -p "$results"
 # BuildKit can inject its own Unix socket. The test host only accepts HTTP(S) collectors.
@@ -32,5 +32,16 @@ if [ "$suite" = all ] || [ "$suite" = sse ]; then
     OPENAGENT_TEST_PYTHON=python3 \
         sh scripts/test-scenarios.sh all --no-build --require --results "$results" \
             --shards "${OPENAGENT_SCENARIO_SHARDS:-4}" || status=$?
+fi
+if [ "$suite" = sse-model ]; then
+    OPENAGENT_TEST_PYTHON=python3 \
+        sh scripts/test-scenarios.sh model --no-build --require --results "$results" || status=$?
+fi
+if [ "$suite" = sse-rest ]; then
+    OPENAGENT_REQUIRE_SCENARIOS=1 \
+        dotnet test Backend/tests/OpenAgent.Engine.Tests --configuration "${CONFIGURATION:-Debug}" --no-build --no-restore --nologo \
+            --filter "FullyQualifiedName~OpenCodeSseTests&TestCategory!=model" \
+            --logger "trx;LogFileName=opencode-sse-rest.trx" --results-directory "$results" \
+            --logger "console;verbosity=normal" || status=$?
 fi
 exit "$status"

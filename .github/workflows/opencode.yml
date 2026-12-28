@@ -64,7 +64,8 @@ jobs:
           no-cache-filters: |
             runtime-keepalive-suite
             runtime-rest-suite
-            sse-suite
+            sse-model-suite
+            sse-rest-suite
           build-args: |
             OPENCODE_VERSION=${{ env.OPENCODE_VERSION }}
           push: false
@@ -78,13 +79,13 @@ jobs:
         run: |
           status=0
           if [ -s summary.md ]; then cat summary.md >> "$GITHUB_STEP_SUMMARY"; fi
-          for suite in runtime-keepalive runtime-rest sse; do
+          for suite in runtime-keepalive runtime-rest sse-model sse-rest summary; do
             if [[ "$(cat "$suite.exit")" != 0 ]]; then
               echo "::error::$suite failed or did not report a result"
               status=1
             fi
           done
-          for report in runtime-keepalive.trx runtime-rest.trx opencode-sse.trx summary.md; do
+          for report in runtime-keepalive.trx runtime-rest.trx scenario-model.trx opencode-sse-rest.trx summary.md; do
             if [[ ! -s "$report" ]]; then
               echo "::error::Missing or empty $report"
               status=1
