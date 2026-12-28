@@ -54,16 +54,15 @@ COPY --from=pi /opt/pi /opt/pi
 RUN chown -R ${APP_UID}:${APP_UID} /src /home/app
 ENV HOME=/home/app
 USER $APP_UID
-# 只编译目标 RID 的测试输出：不带 RID 会把全部平台的原生库与 Windows PDB 一起复制进 bin
-# （约 500MB 的缓存层）；CI 容器只需要目标平台的运行时资产，输出目录保持不变以便 --no-build。
+# 只编译目标 RID 的 Runtime.Tests 输出（SSE 套件所需的 Engine.Tests 在 sse-suite 阶段单独编译）：
+# 不带 RID 会把全部平台的原生库与 Windows PDB 一起复制进 bin（约 500MB 的缓存层）；
+# CI 容器只需要目标平台的运行时资产，输出目录保持不变以便 --no-build。
 ARG TARGETARCH
 RUN case "${TARGETARCH}" in \
       amd64) rid=linux-x64 ;; \
       arm64) rid=linux-arm64 ;; \
       *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
     esac \
-    && dotnet build Backend/tests/OpenAgent.Engine.Tests --no-restore --nologo \
-        -p:RuntimeIdentifier="${rid}" -p:SelfContained=false -p:AppendRuntimeIdentifierToOutputPath=false \
     && dotnet build Backend/tests/OpenAgent.Runtime.Tests --no-restore --nologo \
         -p:RuntimeIdentifier="${rid}" -p:SelfContained=false -p:AppendRuntimeIdentifierToOutputPath=false
 # 文档与测试脚本位于编译之后：仅修改它们时不会使测试项目的编译缓存层失效。
@@ -76,6 +75,15 @@ FROM runtime-test-runner AS runtime-suite
 RUN status=0; sh scripts/test-runtime.sh runtime || status=$?; echo "$status" > /tmp/sse-results/runtime.exit
 
 FROM runtime-test-runner AS sse-suite
+# Engine.Tests 只被 SSE 套件使用：放在本阶段（CI 已禁用该阶段缓存）编译，避免 runtime 作业编译并缓存/导出它。
+ARG TARGETARCH
+RUN case "${TARGETARCH}" in \
+      amd64) rid=linux-x64 ;; \
+      arm64) rid=linux-arm64 ;; \
+      *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac \
+    && dotnet build Backend/tests/OpenAgent.Engine.Tests --no-restore --nologo \
+        -p:RuntimeIdentifier="${rid}" -p:SelfContained=false -p:AppendRuntimeIdentifierToOutputPath=false
 RUN status=0; sh scripts/test-runtime.sh sse || status=$?; echo "$status" > /tmp/sse-results/sse.exit
 
 FROM scratch AS runtime-test-results
@@ -91,6 +99,14 @@ COPY --from=sse-suite /tmp/sse-results/ /
 
 # Local builds still fail directly when either suite fails.
 FROM runtime-test-runner AS runtime-tests
+ARG TARGETARCH
+RUN case "${TARGETARCH}" in \
+      amd64) rid=linux-x64 ;; \
+      arm64) rid=linux-arm64 ;; \
+      *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac \
+    && dotnet build Backend/tests/OpenAgent.Engine.Tests --no-restore --nologo \
+        -p:RuntimeIdentifier="${rid}" -p:SelfContained=false -p:AppendRuntimeIdentifierToOutputPath=false
 RUN sh scripts/test-runtime.sh
 
 # 显式选择才构建的容量测试目标：生产镜像不安装 ps，也不运行负载测试。
