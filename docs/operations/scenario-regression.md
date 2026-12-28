@@ -30,8 +30,8 @@ export OPENAGENT_TEST_OPENCODE=/absolute/path/to/opencode     # 版本见 Backen
 export OPENAGENT_TEST_PI_ACP=/absolute/path/to/pi-acp         # Pi 切换用例需要
 sh scripts/test-scenarios.sh all --require
 
-# 全部 SSE 场景按方法名拆成 6 个并行分片运行（1–6；默认串行）
-sh scripts/test-scenarios.sh all --shards 6 --require
+# 全部 SSE 场景按方法名拆成 7 个并行分片运行（1–7；默认串行）
+sh scripts/test-scenarios.sh all --shards 7 --require
 
 # 只跑一类
 sh scripts/test-scenarios.sh permission --require
@@ -53,7 +53,7 @@ TRX 与 `summary.md` 输出到 `Backend/tests/OpenAgent.Engine.Tests/bin/scenari
 ## CI
 
 - **backend 作业**（`ci.yml`）：`sh scripts/test-scenarios.sh unit --no-build --require`，Release 构建后并行运行各测试项目的默认套件（独立 `dotnet test` 进程与 TRX），上传各项目 TRX 与 `summary.md`，并以 `--require` 核对 unit 层场景。
-- **OpenCode 回归门禁**（`opencode.yml`）用两个并行作业分别构建 `runtime-results` 与 `sse-results` 目标（共享 `runtime-test-runner` 构建阶段），在独立 runner 上分别运行 `scripts/test-runtime.sh runtime` 与 `scripts/test-runtime.sh sse`，消除两个套件争用同一 runner 的 CPU。Runtime.Tests 按方法名拆成 `OpenCodeKeepAliveTests` 与其余两片并行执行，各自写 `runtime*.trx`，任一片失败或报告缺失都会使门禁失败。MODEL-09 的 401/429/500 是三个独立场景用例，SSE 场景按方法名拆成 6 个分片并行运行（`--shards 6`）：429、500 与 45 秒超时的 MODEL-12 各自独占一片，其余模型与 `HttpSse_*`、权限/MCP/RAG、Skill/文件/组合/会话各成一组，各分片 TRX 汇总到同一 `summary.md`，`--require` 仍核对全部映射用例。CI 禁用两个测试阶段的缓存，两个目标仅导出各自报告和退出码；PR 只读缓存，非 PR 只由 runtime 作业写入 registry 缓存。任一套件失败、退出码缺失、TRX 或汇总缺失都会使门禁失败，已有报告仍会上传。本地 `docker build --target runtime-tests` 先运行 Runtime.Tests 再运行分片后的 SSE 场景，`runtime-test-results` 目标继续合并导出两份报告。
+- **OpenCode 回归门禁**（`opencode.yml`）用两个并行作业分别构建 `runtime-results` 与 `sse-results` 目标（共享 `runtime-test-runner` 构建阶段），在独立 runner 上分别运行 `scripts/test-runtime.sh runtime` 与 `scripts/test-runtime.sh sse`，消除两个套件争用同一 runner 的 CPU。Runtime.Tests 按方法名拆成 `OpenCodeKeepAliveTests` 与其余两片并行执行，各自写 `runtime*.trx`，任一片失败或报告缺失都会使门禁失败。MODEL-09 的 401/429/500 是三个独立场景用例，SSE 场景按方法名拆成 7 个分片并行运行（`--shards 7`）：429、500 与 45 秒超时的 MODEL-12 各自独占一片，其余拆成模型与 `HttpSse_*`、权限/文件/MCP、RAG/会话、Skill/组合四个耗时接近的小片，各分片 TRX 汇总到同一 `summary.md`，`--require` 仍核对全部映射用例。CI 禁用两个测试阶段的缓存，两个目标仅导出各自报告和退出码；PR 只读缓存，非 PR 只由 runtime 作业写入 registry 缓存。任一套件失败、退出码缺失、TRX 或汇总缺失都会使门禁失败，已有报告仍会上传。本地 `docker build --target runtime-tests` 先运行 Runtime.Tests 再运行分片后的 SSE 场景，`runtime-test-results` 目标继续合并导出两份报告。
 - 仅修改 `docs/`、`deploy/`、根目录 `README.md` 或 `AGENTS.md`，或仅修改与 `Engine.Tests`/`Runtime.Tests` 无引用与源码链接的单元测试项目（`Framework.Tests`、`Contracts.Tests`、`Architecture.Tests`、`Runtime.Acp.Tests`、`Router.Tests`）的 PR，仍运行后端和部署检查并跳过真实运行时回归（`opencode` 作业快速成功收尾）。覆盖矩阵 `docs/operations/scenario-regression.md` 有变更、其他测试目录或共享源码/脚本有变更、无法确认改动范围、推送到 dev/main 或发布时均运行完整门禁。
 - CI 不调用付费模型。
 
