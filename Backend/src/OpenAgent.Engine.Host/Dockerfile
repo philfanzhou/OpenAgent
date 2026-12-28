@@ -71,6 +71,13 @@ FROM scratch AS runtime-test-results
 COPY --from=runtime-suite /tmp/sse-results/ /
 COPY --from=sse-suite /tmp/sse-results/ /
 
+# CI 将两个套件拆为独立作业并行运行，各自只导出自己的报告和退出码。
+FROM scratch AS runtime-results
+COPY --from=runtime-suite /tmp/sse-results/ /
+
+FROM scratch AS sse-results
+COPY --from=sse-suite /tmp/sse-results/ /
+
 # Local builds still fail directly when either suite fails.
 FROM runtime-test-runner AS runtime-tests
 RUN sh scripts/test-runtime.sh
