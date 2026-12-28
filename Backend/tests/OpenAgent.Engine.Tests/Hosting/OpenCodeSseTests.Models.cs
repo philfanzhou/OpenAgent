@@ -93,7 +93,9 @@ public sealed partial class OpenCodeSseTests
             await call.TextAsync("runtime-recovered");
         }
         await using ScenarioModel model = await ScenarioModel.StartAsync(Respond);
-        await using ScenarioHost host = await StartScenarioHostAsync(model, options: new(TurnTimeoutSeconds: 10, NoKeepAlive: true));
+        // 分片并行时 OpenCode 冷启动可能明显变慢；把轮次超时放宽到 45 秒，仍远低于默认值 1800 秒，
+        // 且先确认请求到达模型再判定超时，避免把冷启动误判为超时路径。
+        await using ScenarioHost host = await StartScenarioHostAsync(model, options: new(TurnTimeoutSeconds: 45, NoKeepAlive: true));
         ScenarioIdentity member = Grant(host, "member");
 
         SseResult timeout = await host.StreamAsync(member, "model-timeout", "HANG-MARKER forever");
