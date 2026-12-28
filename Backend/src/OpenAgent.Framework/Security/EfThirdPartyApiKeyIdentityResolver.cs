@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
@@ -14,8 +15,21 @@ public sealed class EfThirdPartyApiKeyIdentityResolver(
         string apiKey,
         CancellationToken cancellationToken = default)
     {
-        string keyHash = Convert.ToHexString(
-            SHA256.HashData(Encoding.UTF8.GetBytes(apiKey)));
+        int apiKeyByteCount = Encoding.UTF8.GetByteCount(apiKey);
+        byte[]? rented = null;
+        Span<byte> utf8 = apiKeyByteCount <= 512 ? stackalloc byte[512] : (rented = ArrayPool<byte>.Shared.Rent(apiKeyByteCount));
+        string keyHash;
+        try
+        {
+            int written = Encoding.UTF8.GetBytes(apiKey.AsSpan(), utf8);
+            Span<byte> hash = stackalloc byte[32];
+            SHA256.HashData(utf8[..written], hash);
+            keyHash = Convert.ToHexString(hash);
+        }
+        finally
+        {
+            if (rented is not null) ArrayPool<byte>.Shared.Return(rented);
+        }
         await using OpenAgentDbContext database = await contexts
             .CreateDbContextAsync(cancellationToken)
             .ConfigureAwait(false);

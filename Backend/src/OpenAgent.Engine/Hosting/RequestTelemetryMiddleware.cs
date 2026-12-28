@@ -3,10 +3,11 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Primitives;
 
 namespace OpenAgent.Engine.Hosting;
 
-internal sealed class RequestTelemetryMiddleware(
+internal sealed partial class RequestTelemetryMiddleware(
     RequestDelegate next,
     IOptions<AgentHostOptions> hostOptions,
     ILogger<RequestTelemetryMiddleware> logger)
@@ -90,25 +91,14 @@ internal sealed class RequestTelemetryMiddleware(
             activity?.SetTag("openagent.route", route);
             activity?.SetTag(
                 "openagent.agent.id",
-                context.Response.Headers["X-OpenAgent-Selected-Agent-Id"].FirstOrDefault());
+                FirstOrNull(context.Response.Headers["X-OpenAgent-Selected-Agent-Id"]));
             if (failure == null)
             {
-                logger.LogInformation(
-                    "Request completed. Method={Method}, Route={Route}, StatusCode={StatusCode}, DurationMs={DurationMs}",
-                    method,
-                    route,
-                    statusCode,
-                    durationMs);
+                RequestCompletedLog(logger, method, route, statusCode, durationMs);
             }
             else
             {
-                logger.LogError(
-                    failure,
-                    "Request failed. Method={Method}, Route={Route}, StatusCode={StatusCode}, DurationMs={DurationMs}",
-                    method,
-                    route,
-                    statusCode,
-                    durationMs);
+                RequestFailedLog(logger, failure, method, route, statusCode, durationMs);
             }
         }
     }
@@ -133,21 +123,31 @@ internal sealed class RequestTelemetryMiddleware(
         {
             if (failure != null)
             {
-                logger.LogError(
-                    failure,
-                    "Health probe failed. Method={Method}, Path={Path}, StatusCode={StatusCode}",
-                    context.Request.Method,
-                    context.Request.Path.Value,
-                    StatusCodes.Status500InternalServerError);
+                HealthProbeFailedLog(
+                    logger, failure, context.Request.Method, context.Request.Path.Value, StatusCodes.Status500InternalServerError);
             }
             else if (context.Response.StatusCode >= StatusCodes.Status400BadRequest)
             {
-                logger.LogWarning(
-                    "Health probe unhealthy. Method={Method}, Path={Path}, StatusCode={StatusCode}",
-                    context.Request.Method,
-                    context.Request.Path.Value,
-                    context.Response.StatusCode);
+                HealthProbeUnhealthyLog(logger, context.Request.Method, context.Request.Path.Value, context.Response.StatusCode);
             }
         }
     }
+
+    private static string? FirstOrNull(StringValues values) => values.Count > 0 ? values[0] : null;
+
+    [LoggerMessage(EventId = 0, Level = LogLevel.Information,
+        Message = "Request completed. Method={Method}, Route={Route}, StatusCode={StatusCode}, DurationMs={DurationMs}")]
+    private static partial void RequestCompletedLog(ILogger logger, string method, string route, int statusCode, double durationMs);
+
+    [LoggerMessage(EventId = 0, Level = LogLevel.Error,
+        Message = "Request failed. Method={Method}, Route={Route}, StatusCode={StatusCode}, DurationMs={DurationMs}")]
+    private static partial void RequestFailedLog(ILogger logger, Exception? exception, string method, string route, int statusCode, double durationMs);
+
+    [LoggerMessage(EventId = 0, Level = LogLevel.Error,
+        Message = "Health probe failed. Method={Method}, Path={Path}, StatusCode={StatusCode}")]
+    private static partial void HealthProbeFailedLog(ILogger logger, Exception? exception, string method, string? path, int statusCode);
+
+    [LoggerMessage(EventId = 0, Level = LogLevel.Warning,
+        Message = "Health probe unhealthy. Method={Method}, Path={Path}, StatusCode={StatusCode}")]
+    private static partial void HealthProbeUnhealthyLog(ILogger logger, string method, string? path, int statusCode);
 }
