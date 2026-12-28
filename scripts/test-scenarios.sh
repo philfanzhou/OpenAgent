@@ -70,13 +70,22 @@ case "$TARGET" in
         RESULTS=$(CDPATH= cd -- "$RESULTS" && pwd)
         rm -f "$RESULTS/unit/summary.md"
         build "$ROOT/Backend/OpenAgent.sln"
-        set --
+        # 各测试项目互不共享状态（随机端口与 GUID 临时目录），并行启动独立 dotnet test 进程并各自写 TRX。
+        pids=""
         for project in "$ROOT"/Backend/tests/*/*.csproj; do
             name=$(basename "$project" .csproj)
             rm -f "$RESULTS/unit/$name.trx"
-            set -- "$@" "$RESULTS/unit/$name.trx"
             dotnet test "$project" --no-build --configuration "$CONFIGURATION" --nologo \
-                --logger "trx;LogFileName=$name.trx" --results-directory "$RESULTS/unit" || status=$?
+                --logger "trx;LogFileName=$name.trx" --results-directory "$RESULTS/unit" &
+            pids="$pids $!"
+        done
+        for pid in $pids; do
+            wait "$pid" || status=$?
+        done
+        set --
+        for project in "$ROOT"/Backend/tests/*/*.csproj; do
+            name=$(basename "$project" .csproj)
+            set -- "$@" "$RESULTS/unit/$name.trx"
         done
         python3 "$SUMMARY" --layer unit $STRICT --markdown "$RESULTS/unit/summary.md" "$@"
         ;;
