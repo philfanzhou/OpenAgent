@@ -51,13 +51,24 @@ FROM build AS runtime-test-runner
 COPY --from=opencode /opencode /usr/local/bin/opencode
 COPY --from=opencode /usr/local/bin/node /usr/local/bin/node
 COPY --from=pi /opt/pi /opt/pi
-COPY docs/operations/scenario-regression.md docs/operations/
-COPY scripts/scenario-summary.py scripts/test-scenarios.sh scripts/test-runtime.sh scripts/
 RUN chown -R ${APP_UID}:${APP_UID} /src /home/app
 ENV HOME=/home/app
 USER $APP_UID
-RUN dotnet build Backend/tests/OpenAgent.Engine.Tests --no-restore --nologo \
-    && dotnet build Backend/tests/OpenAgent.Runtime.Tests --no-restore --nologo
+# 只编译目标 RID 的测试输出：不带 RID 会把全部平台的原生库与 Windows PDB 一起复制进 bin
+# （约 500MB 的缓存层）；CI 容器只需要目标平台的运行时资产，输出目录保持不变以便 --no-build。
+ARG TARGETARCH
+RUN case "${TARGETARCH}" in \
+      amd64) rid=linux-x64 ;; \
+      arm64) rid=linux-arm64 ;; \
+      *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac \
+    && dotnet build Backend/tests/OpenAgent.Engine.Tests --no-restore --nologo \
+        -p:RuntimeIdentifier="${rid}" -p:SelfContained=false -p:AppendRuntimeIdentifierToOutputPath=false \
+    && dotnet build Backend/tests/OpenAgent.Runtime.Tests --no-restore --nologo \
+        -p:RuntimeIdentifier="${rid}" -p:SelfContained=false -p:AppendRuntimeIdentifierToOutputPath=false
+# 文档与测试脚本位于编译之后：仅修改它们时不会使测试项目的编译缓存层失效。
+COPY docs/operations/scenario-regression.md docs/operations/
+COPY scripts/scenario-summary.py scripts/test-scenarios.sh scripts/test-runtime.sh scripts/
 CMD ["sh", "scripts/test-runtime.sh"]
 
 # Independent stages share the compiled runner. Defer failure until CI has both reports.
