@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Security.Cryptography;
 using OpenAgent.Contracts.Runtime;
 using OpenAgent.Contracts.Requests;
@@ -203,47 +204,54 @@ internal sealed class WorkspaceFiles : IRuntimeWorkspaceFiles
             {
                 throw new AgentException(AgentErrorCode.InvalidRequest, "The output file is empty or exceeds the file size limit.");
             }
-            byte[] buffer = new byte[65536];
-            while (true)
+            byte[] buffer = ArrayPool<byte>.Shared.Rent(65536);
+            try
             {
-                int count = await source.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
-                if (count == 0)
+                while (true)
                 {
-                    break;
+                    int count = await source.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+                    if (count == 0)
+                    {
+                        break;
+                    }
+                    if (count > maxBytes - snapshot.Length)
+                    {
+                        throw new AgentException(AgentErrorCode.InvalidRequest, "The output file exceeds the file size limit.");
+                    }
+                    await snapshot.WriteAsync(buffer.AsMemory(0, count), cancellationToken).ConfigureAwait(false);
                 }
-                if (count > maxBytes - snapshot.Length)
+                snapshot.Position = 0;
+                string hash = Convert.ToHexStringLower(await SHA256.HashDataAsync(snapshot, cancellationToken).ConfigureAwait(false));
+                source.Position = 0;
+                using IncrementalHash verifier = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                long verifiedLength = 0;
+                while (true)
                 {
-                    throw new AgentException(AgentErrorCode.InvalidRequest, "The output file exceeds the file size limit.");
+                    int count = await source.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+                    if (count == 0)
+                    {
+                        break;
+                    }
+                    verifiedLength += count;
+                    if (verifiedLength > length)
+                    {
+                        throw new AgentException(AgentErrorCode.InvalidRequest, "The output file changed while being exported.");
+                    }
+                    verifier.AppendData(buffer, 0, count);
                 }
-                await snapshot.WriteAsync(buffer.AsMemory(0, count), cancellationToken).ConfigureAwait(false);
+                string verified = Convert.ToHexStringLower(verifier.GetHashAndReset());
+                _ = ResolveOutputPath(relativePath, createParents: false);
+                if (length != snapshot.Length || source.Length != length || File.GetLastWriteTimeUtc(path) != modified || hash != verified)
+                {
+                    throw new AgentException(AgentErrorCode.InvalidRequest, "The output file changed while being exported. Finish writing it before retrying.");
+                }
+                snapshot.Position = 0;
+                return new RuntimeOutputFile(Path.GetRelativePath(_workspace, path).Replace('\\', '/'), Path.GetFileName(path), length, hash, snapshot);
             }
-            snapshot.Position = 0;
-            string hash = Convert.ToHexStringLower(await SHA256.HashDataAsync(snapshot, cancellationToken).ConfigureAwait(false));
-            source.Position = 0;
-            using IncrementalHash verifier = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            long verifiedLength = 0;
-            while (true)
+            finally
             {
-                int count = await source.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
-                if (count == 0)
-                {
-                    break;
-                }
-                verifiedLength += count;
-                if (verifiedLength > length)
-                {
-                    throw new AgentException(AgentErrorCode.InvalidRequest, "The output file changed while being exported.");
-                }
-                verifier.AppendData(buffer, 0, count);
+                ArrayPool<byte>.Shared.Return(buffer);
             }
-            string verified = Convert.ToHexStringLower(verifier.GetHashAndReset());
-            _ = ResolveOutputPath(relativePath, createParents: false);
-            if (length != snapshot.Length || source.Length != length || File.GetLastWriteTimeUtc(path) != modified || hash != verified)
-            {
-                throw new AgentException(AgentErrorCode.InvalidRequest, "The output file changed while being exported. Finish writing it before retrying.");
-            }
-            snapshot.Position = 0;
-            return new RuntimeOutputFile(Path.GetRelativePath(_workspace, path).Replace('\\', '/'), Path.GetFileName(path), length, hash, snapshot);
         }
         catch
         {
