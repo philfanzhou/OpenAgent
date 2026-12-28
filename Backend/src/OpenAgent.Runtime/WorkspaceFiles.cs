@@ -23,12 +23,13 @@ internal sealed class WorkspaceFiles : IRuntimeWorkspaceFiles
     internal static async Task<RuntimeFilePreparation?> PrepareAsync(string workspace, RuntimeInvocation invocation, CancellationToken ct)
     {
         int index = 0;
+        string? uploads = null;
         foreach (RuntimeMessage message in invocation.Messages)
         {
             foreach (RuntimeAttachment attachment in message.Attachments ?? [])
             {
                 ct.ThrowIfCancellationRequested();
-                string uploads = Path.Combine(workspace, "uploads");
+                uploads ??= Path.Combine(workspace, "uploads");
                 EnsureDirectory(uploads);
                 FileInfo target = new(Path.Combine(uploads, $"attachment-{++index}{ExtensionFor(attachment.MediaType)}"));
                 if (target.Exists || target.LinkTarget is not null) OpenCodeWorkspace.RejectLink(target);
@@ -39,13 +40,54 @@ internal sealed class WorkspaceFiles : IRuntimeWorkspaceFiles
             : await invocation.PrepareFilesAsync(new WorkspaceFiles(workspace), ct).ConfigureAwait(false);
     }
 
-    private static string ExtensionFor(string mediaType) => mediaType.Split(';', 2)[0].Trim().ToLowerInvariant() switch
+    private static string ExtensionFor(string mediaType)
     {
-        "image/png" => ".png",
-        "image/jpeg" => ".jpg",
-        "image/webp" => ".webp",
-        _ => ".bin"
-    };
+        ReadOnlySpan<char> value = mediaType.AsSpan();
+        int semicolon = value.IndexOf(';');
+        if (semicolon >= 0)
+        {
+            value = value[..semicolon];
+        }
+        value = value.Trim();
+        if (EqualsAsciiIgnoreCase(value, "image/png"))
+        {
+            return ".png";
+        }
+        if (EqualsAsciiIgnoreCase(value, "image/jpeg"))
+        {
+            return ".jpg";
+        }
+        if (EqualsAsciiIgnoreCase(value, "image/webp"))
+        {
+            return ".webp";
+        }
+        return ".bin";
+    }
+
+    private static bool EqualsAsciiIgnoreCase(ReadOnlySpan<char> value, ReadOnlySpan<char> expected)
+    {
+        if (value.Length != expected.Length)
+        {
+            return false;
+        }
+        for (int index = 0; index < value.Length; index++)
+        {
+            char character = value[index];
+            if (character == expected[index])
+            {
+                continue;
+            }
+            if (character is >= 'A' and <= 'Z')
+            {
+                character = (char)(character + ('a' - 'A'));
+            }
+            if (character != expected[index])
+            {
+                return false;
+            }
+        }
+        return true;
+    }
 
     public async Task<RuntimeWorkspaceFile> RestoreAsync(
         RuntimeFile file, string? outputPath, Func<Stream, CancellationToken, Task> copy, CancellationToken cancellationToken)
@@ -112,11 +154,28 @@ internal sealed class WorkspaceFiles : IRuntimeWorkspaceFiles
 
     private static string InputPath(RuntimeFile file)
     {
-        if (string.IsNullOrEmpty(file.FileId) || file.FileId.Any(character => !char.IsAsciiLetterOrDigit(character) && character is not '-' and not '_'))
+        if (!IsValidFileId(file.FileId))
         {
             throw InvalidPath();
         }
         return $"inputs/{file.FileId}/{SafeName(file.FileName)}";
+    }
+
+    private static bool IsValidFileId(string fileId)
+    {
+        if (string.IsNullOrEmpty(fileId))
+        {
+            return false;
+        }
+        for (int index = 0; index < fileId.Length; index++)
+        {
+            char character = fileId[index];
+            if (!char.IsAsciiLetterOrDigit(character) && character is not '-' and not '_')
+            {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static async Task<bool> MatchesAsync(Stream content, RuntimeFile file, CancellationToken cancellationToken) =>
