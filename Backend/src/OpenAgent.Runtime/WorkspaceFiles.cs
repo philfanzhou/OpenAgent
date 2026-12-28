@@ -263,14 +263,21 @@ internal sealed class WorkspaceFiles : IRuntimeWorkspaceFiles
     private string ResolveOutputPath(string relative, bool createParents)
     {
         if (string.IsNullOrWhiteSpace(relative) || relative.Length > 1024 || Path.IsPathRooted(relative)
-            || relative.Contains('\\') || relative.Contains(':') || relative.Any(char.IsControl))
+            || relative.Contains('\\') || relative.Contains(':') || ContainsControlCharacter(relative))
         {
             throw InvalidPath();
         }
         string[] segments = relative.Split('/');
-        if (segments.Length < 2 || segments[0] != "outputs" || segments.Any(segment => segment is "" or "." or ".."))
+        if (segments.Length < 2 || segments[0] != "outputs")
         {
             throw InvalidPath();
+        }
+        for (int index = 1; index < segments.Length; index++)
+        {
+            if (segments[index] is "" or "." or "..")
+            {
+                throw InvalidPath();
+            }
         }
         OpenCodeWorkspace.RejectLink(new DirectoryInfo(_workspace));
         string path = _workspace;
@@ -294,10 +301,30 @@ internal sealed class WorkspaceFiles : IRuntimeWorkspaceFiles
         return path;
     }
 
+    private static bool ContainsControlCharacter(string value)
+    {
+        for (int index = 0; index < value.Length; index++)
+        {
+            if (char.IsControl(value[index]))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static string SafeName(string name)
     {
-        string safe = new(name.Select(character => char.IsControl(character)
-            || "<>:\"/\\|?*".Contains(character) ? '_' : character).ToArray());
+        ArgumentNullException.ThrowIfNull(name);
+        char[] characters = new char[name.Length];
+        for (int index = 0; index < name.Length; index++)
+        {
+            char character = name[index];
+            characters[index] = char.IsControl(character) || "<>:\"/\\|?*".Contains(character)
+                ? '_'
+                : character;
+        }
+        string safe = new string(characters);
         safe = safe.Trim().TrimEnd('.');
         if (safe.Length > 120)
         {
