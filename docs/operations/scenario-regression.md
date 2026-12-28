@@ -30,8 +30,8 @@ export OPENAGENT_TEST_OPENCODE=/absolute/path/to/opencode     # 版本见 Backen
 export OPENAGENT_TEST_PI_ACP=/absolute/path/to/pi-acp         # Pi 切换用例需要
 sh scripts/test-scenarios.sh all --require
 
-# 全部 SSE 场景按方法名拆成 4 个并行分片运行（1–4；默认串行）
-sh scripts/test-scenarios.sh all --shards 4 --require
+# 全部 SSE 场景按方法名拆成 5 个并行分片运行（1–5；默认串行）
+sh scripts/test-scenarios.sh all --shards 5 --require
 
 # 只跑一类
 sh scripts/test-scenarios.sh permission --require
@@ -53,7 +53,7 @@ TRX 与 `summary.md` 输出到 `Backend/tests/OpenAgent.Engine.Tests/bin/scenari
 ## CI
 
 - **backend 作业**（`ci.yml`）：`sh scripts/test-scenarios.sh unit --no-build --require`，Release 构建后逐测试项目运行默认套件，上传各项目 TRX 与 `summary.md`，并以 `--require` 核对 unit 层场景。
-- **OpenCode 回归门禁**（`opencode.yml`）用两个并行作业分别构建 `runtime-results` 与 `sse-results` 目标（共享 `runtime-test-runner` 构建阶段），在独立 runner 上分别运行 `scripts/test-runtime.sh runtime` 与 `scripts/test-runtime.sh sse`，消除两个套件争用同一 runner 的 CPU。SSE 场景按方法名拆成 4 个分片并行运行（`--shards 4`）：provider 退避重试等待较久的场景独占一片，其余按业务域分组，各分片 TRX 汇总到同一 `summary.md`，`--require` 仍核对全部映射用例。CI 禁用两个测试阶段的缓存，两个目标仅导出各自报告和退出码；PR 只读缓存，非 PR 只由 runtime 作业写入 registry 缓存。任一套件失败、退出码缺失、TRX 或汇总缺失都会使门禁失败，已有报告仍会上传。本地 `docker build --target runtime-tests` 先运行 Runtime.Tests 再运行分片后的 SSE 场景，`runtime-test-results` 目标继续合并导出两份报告。
+- **OpenCode 回归门禁**（`opencode.yml`）用两个并行作业分别构建 `runtime-results` 与 `sse-results` 目标（共享 `runtime-test-runner` 构建阶段），在独立 runner 上分别运行 `scripts/test-runtime.sh runtime` 与 `scripts/test-runtime.sh sse`，消除两个套件争用同一 runner 的 CPU。MODEL-09 的 401/429/500 是三个独立场景用例，SSE 场景按方法名拆成 5 个分片并行运行（`--shards 5`）：429 与 500 退避重试等待较久的用例各自独占一片，其余按业务域分组，各分片 TRX 汇总到同一 `summary.md`，`--require` 仍核对全部映射用例。CI 禁用两个测试阶段的缓存，两个目标仅导出各自报告和退出码；PR 只读缓存，非 PR 只由 runtime 作业写入 registry 缓存。任一套件失败、退出码缺失、TRX 或汇总缺失都会使门禁失败，已有报告仍会上传。本地 `docker build --target runtime-tests` 先运行 Runtime.Tests 再运行分片后的 SSE 场景，`runtime-test-results` 目标继续合并导出两份报告。
 - 仅修改 `docs/`、`deploy/`、根目录 `README.md` 或 `AGENTS.md` 的 PR 仍运行后端和部署检查，跳过真实运行时回归。覆盖矩阵 `docs/operations/scenario-regression.md` 有变更、无法确认改动范围、推送到 dev/main 或发布时均运行完整门禁。
 - CI 不调用付费模型。
 
@@ -100,7 +100,7 @@ TRX 与 `summary.md` 输出到 `Backend/tests/OpenAgent.Engine.Tests/bin/scenari
 | MODEL-04 | 不存在或他租户的 Profile 在触达模型前失败 | runtime | 2 | `Scenario_Model_UnknownOrForeignProfileFailsBeforeAnyModelCall` |
 | MODEL-07 | 会话中途切换 Profile 并保留历史 | runtime | 1 | `Scenario_Model_SwitchingProfileMidConversationKeepsHistory` |
 | MODEL-08 | 缺少 model.invoke 在触达模型前被拒 | runtime | 1 | `Scenario_Model_WithoutModelInvokeScope_IsDeniedBeforeContactingProvider` |
-| MODEL-09 | provider 401/429/500 的分类、脱敏与重试心跳 | runtime | 3 | `Scenario_Model_ProviderErrorsAreClassifiedWithoutLeakingRemoteBodies` |
+| MODEL-09 | provider 401/429/500 的分类、脱敏与重试心跳 | runtime | 1 | `Scenario_Model_ProviderAuthFailureIsClassifiedWithoutLeakingRemoteBodies`, `Scenario_Model_ProviderRateLimitIsClassifiedWithoutLeakingRemoteBodies`, `Scenario_Model_ProviderServerErrorIsClassifiedWithoutLeakingRemoteBodies` |
 | MODEL-10 | 上下文超限分类与持久化原因 | unit | 1 | `ContextOverflowStreamingTests` |
 | MODEL-11 | 连接/TLS/模型不存在等 provider 错误分类且不泄露原文 | unit | 1 | `OpenCodeErrorClassifierTests.Classify_NeverLeaksRawProviderBodyAndKeepsNoInnerException` |
 | MODEL-12 | 轮次超时停止运行时并在下一轮恢复 | runtime | 1 | `Scenario_Model_TurnTimeoutStopsTheRunAndRuntimeRecovers` |
