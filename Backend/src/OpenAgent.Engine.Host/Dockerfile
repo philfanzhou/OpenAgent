@@ -60,16 +60,31 @@ RUN dotnet build Backend/tests/OpenAgent.Engine.Tests --no-restore --nologo \
     && dotnet build Backend/tests/OpenAgent.Runtime.Tests --no-restore --nologo
 CMD ["sh", "scripts/test-runtime.sh"]
 
-# Independent stages share the compiled runner. Defer failure until CI has both reports.
+# Independent stages share the compiled runner. Defer failure until CI has all reports.
 FROM runtime-test-runner AS runtime-suite
 RUN status=0; sh scripts/test-runtime.sh runtime || status=$?; echo "$status" > /tmp/sse-results/runtime.exit
 
-FROM runtime-test-runner AS sse-suite
-RUN status=0; sh scripts/test-runtime.sh sse || status=$?; echo "$status" > /tmp/sse-results/sse.exit
+# MODEL-09 provider retry cases spend ~175s in OpenCode backoff sleeps; isolate them from the rest.
+FROM runtime-test-runner AS sse-model-suite
+RUN status=0; sh scripts/test-runtime.sh sse-model || status=$?; echo "$status" > /tmp/sse-results/sse-model.exit
+
+FROM runtime-test-runner AS sse-rest-suite
+RUN status=0; sh scripts/test-runtime.sh sse-rest || status=$?; echo "$status" > /tmp/sse-results/sse-rest.exit
+
+FROM runtime-test-runner AS sse-summary
+COPY --from=sse-model-suite /tmp/sse-results/ /tmp/sse-results/
+COPY --from=sse-rest-suite /tmp/sse-results/ /tmp/sse-results/
+RUN mkdir -p /tmp/sse-summary; status=0; \
+    python3 scripts/scenario-summary.py --layer runtime --require \
+      --markdown /tmp/sse-summary/summary.md \
+      /tmp/sse-results/scenario-model.trx /tmp/sse-results/opencode-sse-rest.trx || status=$?; \
+    echo "$status" > /tmp/sse-summary/summary.exit
 
 FROM scratch AS runtime-test-results
 COPY --from=runtime-suite /tmp/sse-results/ /
-COPY --from=sse-suite /tmp/sse-results/ /
+COPY --from=sse-model-suite /tmp/sse-results/ /
+COPY --from=sse-rest-suite /tmp/sse-results/ /
+COPY --from=sse-summary /tmp/sse-summary/ /
 
 # Local builds still fail directly when either suite fails.
 FROM runtime-test-runner AS runtime-tests

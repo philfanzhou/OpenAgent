@@ -63,7 +63,8 @@ jobs:
           outputs: type=local,dest=${{ runner.temp }}/runtime-results
           no-cache-filters: |
             runtime-suite
-            sse-suite
+            sse-model-suite
+            sse-rest-suite
           build-args: |
             OPENCODE_VERSION=${{ env.OPENCODE_VERSION }}
           push: false
@@ -71,19 +72,19 @@ jobs:
           # PR 只读缓存；dev 推送/发布 tag 才写入 registry 缓存（同一 tag），避免每个 PR 上传数 GB 反拖慢门禁。
           cache-to: "${{ github.event_name != 'pull_request' && 'type=registry,ref=ghcr.io/philfanzhou/openagent-engine:buildcache,mode=max' || '' }}"
 
-      - name: Check both suites and publish scenario summary
+      - name: Check all suites and publish scenario summary
         if: steps.scope.outputs.skip != 'true'
         working-directory: ${{ runner.temp }}/runtime-results
         run: |
           status=0
           if [ -s summary.md ]; then cat summary.md >> "$GITHUB_STEP_SUMMARY"; fi
-          for suite in runtime sse; do
+          for suite in runtime sse-model sse-rest summary; do
             if [[ "$(cat "$suite.exit")" != 0 ]]; then
               echo "::error::$suite failed or did not report a result"
               status=1
             fi
           done
-          for report in runtime.trx opencode-sse.trx summary.md; do
+          for report in runtime.trx scenario-model.trx opencode-sse-rest.trx summary.md; do
             if [[ ! -s "$report" ]]; then
               echo "::error::Missing or empty $report"
               status=1
