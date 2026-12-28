@@ -46,16 +46,26 @@ public sealed class AcpStreamTransport : IAcpTransport
     public async Task<byte[]?> ReadAsync(CancellationToken cancellationToken = default)
     {
         EnterOperation(isRead: true);
+        CancellationTokenSource? linked = null;
+        CancellationToken token = cancellationToken;
+        if (!cancellationToken.CanBeCanceled)
+        {
+            token = _lifetime.Token;
+        }
+        else if (cancellationToken != _lifetime.Token)
+        {
+            linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
+            token = linked.Token;
+        }
+
         try
         {
-            using CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource(
-                cancellationToken, _lifetime.Token);
             while (true)
             {
-                linked.Token.ThrowIfCancellationRequested();
+                token.ThrowIfCancellationRequested();
                 if (_offset == _count)
                 {
-                    _count = await _input.ReadAsync(_buffer, linked.Token).ConfigureAwait(false);
+                    _count = await _input.ReadAsync(_buffer, token).ConfigureAwait(false);
                     _offset = 0;
                     if (_count == 0)
                     {
@@ -83,17 +93,37 @@ public sealed class AcpStreamTransport : IAcpTransport
                     throw new InvalidDataException("ACP message exceeds MaxMessageBytes.");
                 }
 
+                if (newline >= 0 && _line.Length == 0)
+                {
+                    int messageLength = trailingCr ? length - 1 : length;
+                    byte[] direct = messageLength == 0 ? [] : new byte[messageLength];
+                    if (messageLength > 0)
+                    {
+                        Buffer.BlockCopy(_buffer, _offset, direct, 0, messageLength);
+                    }
+
+                    _offset = end + 1;
+                    return direct;
+                }
+
                 _line.Write(_buffer, _offset, length);
                 _offset = newline < 0 ? end : end + 1;
                 if (newline >= 0)
                 {
-                    byte[] message = _line.ToArray();
-                    _line.SetLength(0);
-                    if (message.Length > 0 && message[^1] == (byte)'\r')
+                    int messageLength = (int)_line.Length;
+                    byte[] buffer = _line.GetBuffer();
+                    if (messageLength > 0 && buffer[messageLength - 1] == (byte)'\r')
                     {
-                        Array.Resize(ref message, message.Length - 1);
+                        messageLength--;
                     }
 
+                    byte[] message = messageLength == 0 ? [] : new byte[messageLength];
+                    if (messageLength > 0)
+                    {
+                        Buffer.BlockCopy(buffer, 0, message, 0, messageLength);
+                    }
+
+                    _line.SetLength(0);
                     return message;
                 }
             }
@@ -109,6 +139,7 @@ public sealed class AcpStreamTransport : IAcpTransport
         }
         finally
         {
+            linked?.Dispose();
             ExitOperation(isRead: true);
         }
     }
@@ -128,37 +159,54 @@ public sealed class AcpStreamTransport : IAcpTransport
                 throw new InvalidDataException("ACP message exceeds MaxMessageBytes.");
             }
 
-            using CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource(
-                cancellationToken, _lifetime.Token);
-            await _writer.WaitAsync(linked.Token).ConfigureAwait(false);
+            CancellationTokenSource? linked = null;
+            CancellationToken token = cancellationToken;
+            if (!cancellationToken.CanBeCanceled)
+            {
+                token = _lifetime.Token;
+            }
+            else if (cancellationToken != _lifetime.Token)
+            {
+                linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
+                token = linked.Token;
+            }
+
             try
             {
-                lock (_gate)
-                {
-                    ThrowIfUnavailable();
-                }
-
-                cancellationToken.ThrowIfCancellationRequested();
+                await _writer.WaitAsync(token).ConfigureAwait(false);
                 try
                 {
-                    // 帧开始写入后只响应连接关闭，调用方取消不能把 JSON 截成半包。
-                    await _output.WriteAsync(message, _lifetime.Token).ConfigureAwait(false);
-                    await _output.WriteAsync(Newline, _lifetime.Token).ConfigureAwait(false);
-                    await _output.FlushAsync(_lifetime.Token).ConfigureAwait(false);
+                    lock (_gate)
+                    {
+                        ThrowIfUnavailable();
+                    }
+
+                    cancellationToken.ThrowIfCancellationRequested();
+                    try
+                    {
+                        // 帧开始写入后只响应连接关闭，调用方取消不能把 JSON 截成半包。
+                        await _output.WriteAsync(message, _lifetime.Token).ConfigureAwait(false);
+                        await _output.WriteAsync(Newline, _lifetime.Token).ConfigureAwait(false);
+                        await _output.FlushAsync(_lifetime.Token).ConfigureAwait(false);
+                    }
+                    catch (ObjectDisposedException) when (_lifetime.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception exception) when (exception is not OperationCanceledException)
+                    {
+                        _ = StartClosing(exception);
+                        throw;
+                    }
                 }
-                catch (ObjectDisposedException) when (_lifetime.IsCancellationRequested)
+                finally
                 {
-                    throw;
-                }
-                catch (Exception exception) when (exception is not OperationCanceledException)
-                {
-                    _ = StartClosing(exception);
-                    throw;
+                    _writer.Release();
                 }
             }
             finally
             {
-                _writer.Release();
+                linked?.Dispose();
             }
         }
         finally
