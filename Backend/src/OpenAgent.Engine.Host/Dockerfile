@@ -29,7 +29,26 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends libfontconfig1 python3 procps \
     && rm -rf /var/lib/apt/lists/*
 
-COPY Backend/ Backend/
+# 先只复制解决方案与项目文件还原 NuGet：后续 Backend 源码变化不会使还原层失效。
+COPY Backend/OpenAgent.sln Backend/Directory.Build.props Backend/Directory.Packages.props Backend/
+COPY Backend/src/OpenAgent.Application/OpenAgent.Application.csproj Backend/src/OpenAgent.Application/
+COPY Backend/src/OpenAgent.Capabilities/OpenAgent.Capabilities.csproj Backend/src/OpenAgent.Capabilities/
+COPY Backend/src/OpenAgent.Contracts/OpenAgent.Contracts.csproj Backend/src/OpenAgent.Contracts/
+COPY Backend/src/OpenAgent.Engine.Host/OpenAgent.Engine.Host.csproj Backend/src/OpenAgent.Engine.Host/
+COPY Backend/src/OpenAgent.Engine/OpenAgent.Engine.csproj Backend/src/OpenAgent.Engine/
+COPY Backend/src/OpenAgent.Framework/OpenAgent.Framework.csproj Backend/src/OpenAgent.Framework/
+COPY Backend/src/OpenAgent.Router/OpenAgent.Router.csproj Backend/src/OpenAgent.Router/
+COPY Backend/src/OpenAgent.Runtime.Acp/OpenAgent.Runtime.Acp.csproj Backend/src/OpenAgent.Runtime.Acp/
+COPY Backend/src/OpenAgent.Runtime/OpenAgent.Runtime.csproj Backend/src/OpenAgent.Runtime/
+COPY Backend/tests/OpenAgent.Application.Tests/OpenAgent.Application.Tests.csproj Backend/tests/OpenAgent.Application.Tests/
+COPY Backend/tests/OpenAgent.Architecture.Tests/OpenAgent.Architecture.Tests.csproj Backend/tests/OpenAgent.Architecture.Tests/
+COPY Backend/tests/OpenAgent.Capabilities.Tests/OpenAgent.Capabilities.Tests.csproj Backend/tests/OpenAgent.Capabilities.Tests/
+COPY Backend/tests/OpenAgent.Contracts.Tests/OpenAgent.Contracts.Tests.csproj Backend/tests/OpenAgent.Contracts.Tests/
+COPY Backend/tests/OpenAgent.Engine.Tests/OpenAgent.Engine.Tests.csproj Backend/tests/OpenAgent.Engine.Tests/
+COPY Backend/tests/OpenAgent.Framework.Tests/OpenAgent.Framework.Tests.csproj Backend/tests/OpenAgent.Framework.Tests/
+COPY Backend/tests/OpenAgent.Router.Tests/OpenAgent.Router.Tests.csproj Backend/tests/OpenAgent.Router.Tests/
+COPY Backend/tests/OpenAgent.Runtime.Acp.Tests/OpenAgent.Runtime.Acp.Tests.csproj Backend/tests/OpenAgent.Runtime.Acp.Tests/
+COPY Backend/tests/OpenAgent.Runtime.Tests/OpenAgent.Runtime.Tests.csproj Backend/tests/OpenAgent.Runtime.Tests/
 # 不带 RID 的 publish 会把 SkiaSharp 全平台原生库与 Windows PDB（约 490MB）一并复制进输出，
 # 因此按 BuildKit 的目标平台选择 RID；其余架构没有 .NET 运行时，直接失败。
 ARG TARGETARCH
@@ -38,7 +57,15 @@ RUN case "${TARGETARCH}" in \
       arm64) rid=linux-arm64 ;; \
       *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
     esac \
-    && dotnet restore Backend/OpenAgent.sln --runtime "${rid}" \
+    && dotnet restore Backend/OpenAgent.sln --runtime "${rid}"
+
+# 源码变化只使发布层失效；还原产物（obj/project.assets.json）来自上层。
+COPY Backend/ Backend/
+RUN case "${TARGETARCH}" in \
+      amd64) rid=linux-x64 ;; \
+      arm64) rid=linux-arm64 ;; \
+      *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac \
     && dotnet publish Backend/src/OpenAgent.Engine.Host/OpenAgent.Engine.Host.csproj \
         --configuration Release \
         --runtime "${rid}" \
