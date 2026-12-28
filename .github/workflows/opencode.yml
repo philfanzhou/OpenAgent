@@ -67,6 +67,9 @@ jobs:
       - name: Set up Docker Buildx
         if: steps.scope.outputs.skip != 'true'
         uses: docker/setup-buildx-action@v4
+        with:
+          # 一次性 runner 在作业结束后回收容器；跳过 post 步骤逐个删除 builder，节省约 5~18s。
+          cleanup: false
 
       - name: Run ${{ matrix.suite }} suite
         if: steps.scope.outputs.skip != 'true'
