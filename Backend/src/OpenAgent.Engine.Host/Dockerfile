@@ -60,15 +60,19 @@ RUN dotnet build Backend/tests/OpenAgent.Engine.Tests --no-restore --nologo \
     && dotnet build Backend/tests/OpenAgent.Runtime.Tests --no-restore --nologo
 CMD ["sh", "scripts/test-runtime.sh"]
 
-# Independent stages share the compiled runner. Defer failure until CI has both reports.
-FROM runtime-test-runner AS runtime-suite
-RUN status=0; sh scripts/test-runtime.sh runtime || status=$?; echo "$status" > /tmp/sse-results/runtime.exit
+# Independent stages share the compiled runner. Defer failure until CI has all reports.
+FROM runtime-test-runner AS runtime-keepalive-suite
+RUN status=0; sh scripts/test-runtime.sh runtime-keepalive || status=$?; echo "$status" > /tmp/sse-results/runtime-keepalive.exit
+
+FROM runtime-test-runner AS runtime-rest-suite
+RUN status=0; sh scripts/test-runtime.sh runtime-rest || status=$?; echo "$status" > /tmp/sse-results/runtime-rest.exit
 
 FROM runtime-test-runner AS sse-suite
 RUN status=0; sh scripts/test-runtime.sh sse || status=$?; echo "$status" > /tmp/sse-results/sse.exit
 
 FROM scratch AS runtime-test-results
-COPY --from=runtime-suite /tmp/sse-results/ /
+COPY --from=runtime-keepalive-suite /tmp/sse-results/ /
+COPY --from=runtime-rest-suite /tmp/sse-results/ /
 COPY --from=sse-suite /tmp/sse-results/ /
 
 # Local builds still fail directly when either suite fails.
