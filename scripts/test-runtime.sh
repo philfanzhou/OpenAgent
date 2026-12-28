@@ -13,8 +13,19 @@ export OPENAGENT_TEST_PI_ACP=/opt/pi/node_modules/.bin/openma-pi-acp
 test -x "$OPENAGENT_TEST_PI_ACP" || { echo "Missing Pi ACP adapter: $OPENAGENT_TEST_PI_ACP" >&2; exit 1; }
 status=0
 if [ "$suite" != sse ]; then
+    # 真实 OpenCode 测试在同一进程内按集合串行；拆成 KeepAlive 与其余两片并行执行，各自写 TRX。
+    pids=""
     dotnet test Backend/tests/OpenAgent.Runtime.Tests --configuration "${CONFIGURATION:-Debug}" --no-build --no-restore --nologo \
-        --logger "trx;LogFileName=runtime.trx" --results-directory "$results" || status=$?
+        --filter "FullyQualifiedName~OpenCodeKeepAliveTests" \
+        --logger "trx;LogFileName=runtime.trx" --results-directory "$results" &
+    pids="$pids $!"
+    dotnet test Backend/tests/OpenAgent.Runtime.Tests --configuration "${CONFIGURATION:-Debug}" --no-build --no-restore --nologo \
+        --filter "FullyQualifiedName!~OpenCodeKeepAliveTests" \
+        --logger "trx;LogFileName=runtime-2.trx" --results-directory "$results" &
+    pids="$pids $!"
+    for pid in $pids; do
+        wait "$pid" || status=$?
+    done
 fi
 if [ "$suite" != runtime ]; then
     # 全部 SSE 场景按方法名并行分片；OPENAGENT_SCENARIO_SHARDS=1 可回到单进程串行。
