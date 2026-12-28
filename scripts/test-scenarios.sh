@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# sh scripts/test-scenarios.sh [目标] [--no-build] [--require] [--results DIR]
+# sh scripts/test-scenarios.sh [目标] [--no-build] [--require] [--results DIR] [--shards N]
 # 运行条件与覆盖矩阵见 docs/operations/scenario-regression.md。
 set -eu
 
@@ -12,15 +12,24 @@ BUILD=1
 REQUIRE="${OPENAGENT_REQUIRE_SCENARIOS:-0}"
 RESULTS="$ROOT/Backend/tests/OpenAgent.Engine.Tests/bin/scenario-results"
 CONFIGURATION="${CONFIGURATION:-Debug}"
+SHARDS=1
 while [ $# -gt 0 ]; do
     case "$1" in
         --no-build) BUILD=0 ;;
         --require) REQUIRE=1 ;;
         --results) RESULTS="$2"; shift ;;
+        --shards) SHARDS="$2"; shift ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
     shift
 done
+case "$SHARDS" in
+    [1-4]) ;;
+    *) echo "--shards 必须是 1..4: $SHARDS" >&2; exit 2 ;;
+esac
+if [ "$SHARDS" -gt 1 ] && [ "$TARGET" != all ]; then
+    echo "--shards 仅支持 all 目标: $TARGET" >&2; exit 2
+fi
 
 # 场景只使用本地脚本模型。
 unset OPENAGENT_RUN_LIVE_MODEL OPENAGENT_TEST_GLM_KEY
@@ -36,6 +45,18 @@ build() {
     if [ "$BUILD" = 1 ]; then
         dotnet build "$1" --configuration "$CONFIGURATION" --nologo -v q
     fi
+}
+
+# 全量 SSE 场景分片过滤：按方法名划分，各分片独立 dotnet test 进程并行执行；
+# 退避重试等待较久的 provider 错误场景独占一片，其余按业务域分成耗时接近的三片。
+# 覆盖完整性由 scenario-summary.py --require 按覆盖矩阵核对，遗漏场景或失败都会使门禁失败。
+shard_filter() {
+    case "$1" in
+        1) echo "FullyQualifiedName~OpenCodeSseTests.Scenario_Model_ProviderErrorsAreClassifiedWithoutLeakingRemoteBodies" ;;
+        2) echo "FullyQualifiedName~OpenCodeSseTests.HttpSse_|(FullyQualifiedName~OpenCodeSseTests.Scenario_Model_&FullyQualifiedName!~OpenCodeSseTests.Scenario_Model_ProviderErrorsAreClassifiedWithoutLeakingRemoteBodies)" ;;
+        3) echo "FullyQualifiedName~OpenCodeSseTests.Scenario_Permission_|FullyQualifiedName~OpenCodeSseTests.Scenario_Mcp_|FullyQualifiedName~OpenCodeSseTests.Scenario_Rag_" ;;
+        4) echo "FullyQualifiedName~OpenCodeSseTests.Scenario_Skill_|FullyQualifiedName~OpenCodeSseTests.Scenario_File_|FullyQualifiedName~OpenCodeSseTests.Scenario_Combined_|FullyQualifiedName~OpenCodeSseTests.Scenario_Conversation_" ;;
+    esac
 }
 
 case "$TARGET" in
@@ -61,22 +82,44 @@ case "$TARGET" in
     all|permission|model|skill|mcp|rag|file|session|combined)
         mkdir -p "$RESULTS"
         RESULTS=$(CDPATH= cd -- "$RESULTS" && pwd)
-        filter="FullyQualifiedName~OpenCodeSseTests"
-        name=opencode-sse
-        summary=summary
-        set --
-        if [ "$TARGET" != all ]; then
-            filter="$filter&TestCategory=$TARGET"
-            name="scenario-$TARGET"
-            summary="summary-$TARGET"
-            set -- --category "$TARGET"
-        fi
-        rm -f "$RESULTS/$name.trx" "$RESULTS/$summary.md"
+        rm -f "$RESULTS"/opencode-sse*.trx "$RESULTS/summary.md" "$RESULTS"/scenario-*.trx "$RESULTS"/summary-*.md
         build "$ENGINE_TESTS"
-        dotnet test "$ENGINE_TESTS" --no-build --configuration "$CONFIGURATION" --nologo \
-            --filter "$filter" --logger "trx;LogFileName=$name.trx" \
-            --results-directory "$RESULTS" --logger "console;verbosity=normal" || status=$?
-        python3 "$SUMMARY" --layer runtime $STRICT "$@" --markdown "$RESULTS/$summary.md" "$RESULTS/$name.trx"
+        if [ "$TARGET" = all ] && [ "$SHARDS" -gt 1 ]; then
+            pids=""
+            shard=1
+            while [ "$shard" -le "$SHARDS" ]; do
+                filter=$(shard_filter "$shard")
+                name=opencode-sse
+                if [ "$shard" -gt 1 ]; then
+                    name="opencode-sse-$shard"
+                fi
+                dotnet test "$ENGINE_TESTS" --no-build --configuration "$CONFIGURATION" --nologo \
+                    --filter "$filter" --logger "trx;LogFileName=$name.trx" \
+                    --results-directory "$RESULTS" --logger "console;verbosity=normal" &
+                pids="$pids $!"
+                shard=$((shard + 1))
+            done
+            for pid in $pids; do
+                wait "$pid" || status=$?
+            done
+            python3 "$SUMMARY" --layer runtime $STRICT --markdown "$RESULTS/summary.md" "$RESULTS"/opencode-sse*.trx
+        else
+            filter="FullyQualifiedName~OpenCodeSseTests"
+            name=opencode-sse
+            summary=summary
+            set --
+            if [ "$TARGET" != all ]; then
+                filter="$filter&TestCategory=$TARGET"
+                name="scenario-$TARGET"
+                summary="summary-$TARGET"
+                set -- --category "$TARGET"
+            fi
+            rm -f "$RESULTS/$name.trx" "$RESULTS/$summary.md"
+            dotnet test "$ENGINE_TESTS" --no-build --configuration "$CONFIGURATION" --nologo \
+                --filter "$filter" --logger "trx;LogFileName=$name.trx" \
+                --results-directory "$RESULTS" --logger "console;verbosity=normal" || status=$?
+            python3 "$SUMMARY" --layer runtime $STRICT "$@" --markdown "$RESULTS/$summary.md" "$RESULTS/$name.trx"
+        fi
         ;;
     *) echo "unknown target: $TARGET (all|permission|model|skill|mcp|rag|file|session|combined|unit|manifest)" >&2; exit 2 ;;
 esac

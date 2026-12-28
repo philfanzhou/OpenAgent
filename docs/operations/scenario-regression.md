@@ -30,6 +30,9 @@ export OPENAGENT_TEST_OPENCODE=/absolute/path/to/opencode     # 版本见 Backen
 export OPENAGENT_TEST_PI_ACP=/absolute/path/to/pi-acp         # Pi 切换用例需要
 sh scripts/test-scenarios.sh all --require
 
+# 全部 SSE 场景按方法名拆成 4 个并行分片运行（1–4；默认串行）
+sh scripts/test-scenarios.sh all --shards 4 --require
+
 # 只跑一类
 sh scripts/test-scenarios.sh permission --require
 sh scripts/test-scenarios.sh combined --require
@@ -50,7 +53,7 @@ TRX 与 `summary.md` 输出到 `Backend/tests/OpenAgent.Engine.Tests/bin/scenari
 ## CI
 
 - **backend 作业**（`ci.yml`）：`sh scripts/test-scenarios.sh unit --no-build --require`，Release 构建后逐测试项目运行默认套件，上传各项目 TRX 与 `summary.md`，并以 `--require` 核对 unit 层场景。
-- **OpenCode 回归门禁**（`opencode.yml`）从同一个 `runtime-test-runner` 构建阶段并行启动两个隔离环境，分别用 `scripts/test-runtime.sh` 运行 Runtime.Tests 和全部必测 SSE 场景。CI 禁用两个测试阶段的缓存，`runtime-test-results` 仅导出报告和退出码。任一套件失败、退出码缺失、TRX 或汇总缺失都会使门禁失败，已有报告仍会上传。本地 `docker build --target runtime-tests` 默认串行运行两组测试。
+- **OpenCode 回归门禁**（`opencode.yml`）从同一个 `runtime-test-runner` 构建阶段并行启动两个隔离环境，分别用 `scripts/test-runtime.sh` 运行 Runtime.Tests 和全部必测 SSE 场景。SSE 场景按方法名拆成 4 个分片并行运行（`--shards 4`）：provider 退避重试等待较久的场景独占一片，其余按业务域分组，各分片 TRX 汇总到同一 `summary.md`，`--require` 仍核对全部映射用例。CI 禁用两个测试阶段的缓存，`runtime-test-results` 仅导出报告和退出码。任一套件失败、退出码缺失、TRX 或汇总缺失都会使门禁失败，已有报告仍会上传。本地 `docker build --target runtime-tests` 先运行 Runtime.Tests 再运行分片后的 SSE 场景。
 - 仅修改 `docs/`、`deploy/`、根目录 `README.md` 或 `AGENTS.md` 的 PR 仍运行后端和部署检查，跳过真实运行时回归。覆盖矩阵 `docs/operations/scenario-regression.md` 有变更、无法确认改动范围、推送到 dev/main 或发布时均运行完整门禁。
 - CI 不调用付费模型。
 
