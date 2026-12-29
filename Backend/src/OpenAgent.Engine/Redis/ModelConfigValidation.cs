@@ -5,7 +5,7 @@ namespace OpenAgent.Engine.Redis;
 internal static class ModelConfigValidation
 {
     internal static bool IsValid(OpenCodeModelConfig model) =>
-        IsValidConnection(model.ModelId, model.Endpoint, model.ContextTokens, model.Format);
+        Enum.IsDefined(model.Modality) && IsValidConnection(model.ModelId, model.Endpoint, model.ContextTokens, model.Format);
 
     internal static bool IsValid(LlmProviderProfile profile) =>
         !string.IsNullOrWhiteSpace(profile.TenantId)

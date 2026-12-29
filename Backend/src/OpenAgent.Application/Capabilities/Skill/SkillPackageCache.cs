@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -125,8 +126,7 @@ internal sealed class SkillPackageCache
                 throw;
             }
         }
-        string id = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(
-            tenantId + "\0" + objectKey + "\0" + packageSha256)));
+        string id = CreatePackageId(tenantId, objectKey, packageSha256);
         Lease? acquired = TryAcquire(id);
         if (acquired is not null)
         {
@@ -162,6 +162,34 @@ internal sealed class SkillPackageCache
         {
             TryDelete(staging);
             throw;
+        }
+    }
+
+    private static string CreatePackageId(string tenantId, string objectKey, string packageSha256)
+    {
+        tenantId ??= string.Empty;
+        objectKey ??= string.Empty;
+        packageSha256 ??= string.Empty;
+        int byteCount = Encoding.UTF8.GetByteCount(tenantId)
+            + 1
+            + Encoding.UTF8.GetByteCount(objectKey)
+            + 1
+            + Encoding.UTF8.GetByteCount(packageSha256);
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(byteCount);
+        try
+        {
+            int offset = Encoding.UTF8.GetBytes(tenantId, buffer);
+            buffer[offset++] = 0;
+            offset += Encoding.UTF8.GetBytes(objectKey, buffer.AsSpan(offset));
+            buffer[offset++] = 0;
+            offset += Encoding.UTF8.GetBytes(packageSha256, buffer.AsSpan(offset));
+            Span<byte> digest = stackalloc byte[32];
+            SHA256.HashData(buffer.AsSpan(0, offset), digest);
+            return Convert.ToHexStringLower(digest);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
         }
     }
 

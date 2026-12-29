@@ -10,6 +10,7 @@ internal sealed class FileExchangeCapabilitySource(FileExchangeContext exchange)
 {
     private const string InvalidArgumentsCode = "invalid_arguments";
     private const string FileExchangeFailedCode = "file_exchange_failed";
+    private static readonly JsonSerializerOptions ImportJsonOptions = new(JsonSerializerDefaults.Web);
 
     public Task<IReadOnlyList<CapabilityDefinition>> DiscoverAsync(
         string agentId, AgentConfig config, IAgentUserContext user, CancellationToken cancellationToken)
@@ -67,7 +68,7 @@ internal sealed class FileExchangeCapabilitySource(FileExchangeContext exchange)
         try
         {
             return JsonSerializer.Serialize(await exchange.ImportAsync(value!.ToString()!, ct).ConfigureAwait(false),
-                new JsonSerializerOptions(JsonSerializerDefaults.Web));
+                ImportJsonOptions);
         }
         catch (AgentException error)
         {

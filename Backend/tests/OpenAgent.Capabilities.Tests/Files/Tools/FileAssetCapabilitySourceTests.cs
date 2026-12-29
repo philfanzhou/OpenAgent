@@ -537,6 +537,7 @@ public class FileAssetCapabilitySourceTests
             service,
             shares,
             objects,
+            Options.Create(effective),
             Options.Create(new FileShareOptions()));
         var context = new FileAssetExecutionContext();
         if (setScope)

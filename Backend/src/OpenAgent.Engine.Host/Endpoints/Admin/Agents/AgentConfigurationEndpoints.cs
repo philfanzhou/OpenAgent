@@ -134,6 +134,8 @@ internal static class AgentConfigurationEndpoints
         };
         entity.TenantId = tenantId;
         entity.Config.TenantId = tenantId;
+        if (entity.Config.OpenCode.Model is { } inline && !Enum.IsDefined(inline.Modality))
+            return TypedResults.Problem(AgentProblemDetails.Invalid("内嵌模型的输入模态无效。", context));
         // OpenCode 内嵌模型的密钥在响应中已脱敏：保存时空值/掩码不覆盖已存密钥。
         if (entity.Config.OpenCode.Model is { } openCodeModel
             && ConfigurationService.IsKeyPlaceholder(openCodeModel.ApiKey))

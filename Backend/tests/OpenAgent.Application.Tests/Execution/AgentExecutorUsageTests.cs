@@ -1,5 +1,6 @@
 using OpenAgent.Capabilities.Tests.TestDoubles;
 using OpenAgent.Contracts.Capabilities;
+using System.Diagnostics;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -22,6 +23,65 @@ namespace OpenAgent.Application.Tests.Runtime;
 
 public class AgentExecutorUsageTests
 {
+    [Fact]
+    public async Task ExecuteAsync_WithoutConversationId_ReturnsTheGeneratedConversationId()
+    {
+        // 同步调用方不传 conversationId 时，执行器会新建会话；若不回传，调用方就永远
+        // 无法续聊、查历史或停止——只能像以前那样靠"调完对比列表"去猜 ID。
+        var driver = new ScriptedRuntimeDriver([Content("ok")]);
+        await using TestRuntime runtime = CreateRuntime(driver);
+
+        AgentResponse response = await runtime.Executor.ExecuteAsync(
+            CreateRequest(null), User, CancellationToken.None);
+
+        Assert.False(string.IsNullOrWhiteSpace(response.ConversationId));
+        ConversationRecord record = (await runtime.Store.GetRecordAsync("tenant-1", response.ConversationId!))!;
+        Assert.Contains(record.Messages, message => message.Role == "assistant" && message.Content == "ok");
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_WithConversationId_EchoesItBack()
+    {
+        var driver = new ScriptedRuntimeDriver([Content("ok")]);
+        await using TestRuntime runtime = CreateRuntime(driver);
+
+        AgentResponse response = await runtime.Executor.ExecuteAsync(
+            CreateRequest("given-conversation"), User, CancellationToken.None);
+
+        Assert.Equal("given-conversation", response.ConversationId);
+    }
+
+    [Fact]
+    public void WithConversationId_PreservesEveryOtherField()
+    {
+        // 同步路径靠这个副本预生成会话 ID；漏掉 IdempotencyKey / ScopeId 会破坏委托调用的隔离语义。
+        AgentRequest original = new()
+        {
+            Query = "q", AgentId = "agent-1", LlmProfileId = "model-1", RuntimeId = "runtime-1",
+            ConversationType = ConversationType.User, TraceId = "trace-1", ClientType = ClientType.API,
+            IdempotencyKey = "idem-1", ScopeId = "scope-1",
+            ExternalContext = new Dictionary<string, string> { ["k"] = "v" }, FileIds = ["file-1"]
+        };
+
+        AgentRequest copy = original.WithConversationId("new-conversation");
+
+        Assert.Equal("new-conversation", copy.ConversationId);
+        Assert.Equal(original.TurnId, copy.TurnId);
+        Assert.Equal(original.Query, copy.Query);
+        Assert.Equal(original.AgentId, copy.AgentId);
+        Assert.Equal(original.LlmProfileId, copy.LlmProfileId);
+        Assert.Equal(original.RuntimeId, copy.RuntimeId);
+        Assert.Equal(original.ConversationType, copy.ConversationType);
+        Assert.Equal(original.TraceId, copy.TraceId);
+        Assert.Equal(original.ClientType, copy.ClientType);
+        Assert.Equal(original.IdempotencyKey, copy.IdempotencyKey);
+        Assert.Equal(original.ScopeId, copy.ScopeId);
+        Assert.Equal(original.ExternalContext, copy.ExternalContext);
+        Assert.Equal(original.FileIds, copy.FileIds);
+        // 原请求不被修改
+        Assert.Null(original.ConversationId);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -102,6 +162,47 @@ public class AgentExecutorUsageTests
 
         RuntimeInvocation invocation = Assert.Single(driver.Invocations);
         Assert.Contains(invocation.Tools, tool => tool.Name == "get_current_user_profile");
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_NoParentActivity_ExportsReplyAcrossIteratorSuspensions()
+    {
+        const string conversation = "fallback-audit-executor";
+        var exported = new System.Collections.Concurrent.ConcurrentQueue<Activity>();
+        using ActivityListener listener = new()
+        {
+            ShouldListenTo = source => source.Name == "OpenAgent.Engine",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            ActivityStopped = span =>
+            {
+                if (Equals(span.GetTagItem(AuditAttributeNames.ConversationId), conversation))
+                    exported.Enqueue(span);
+            }
+        };
+        ActivitySource.AddActivityListener(listener);
+        var driver = new ScriptedRuntimeDriver([
+            Content("first"),
+            new AgentStreamEvent { Type = AgentStreamEventType.ToolCall, ToolCallId = "a", ToolName = "search" },
+            new AgentStreamEvent { Type = AgentStreamEventType.ToolResult, ToolCallId = "a", Content = "found" },
+            Content(" second")
+        ]);
+        await using TestRuntime runtime = CreateRuntime(driver);
+        Activity? previous = Activity.Current;
+        Activity.Current = null;
+        try
+        {
+            await runtime.Executor.ExecuteAsync(CreateRequest(conversation), User, CancellationToken.None);
+            Assert.Null(Activity.Current);
+        }
+        finally
+        {
+            Activity.Current = previous;
+        }
+
+        Activity turn = Assert.Single(exported, span => span.OperationName == "OpenAgent.ConversationTurn");
+        Assert.Equal("hello", turn.GetTagItem("langfuse.observation.input"));
+        Assert.Equal("first second", turn.GetTagItem("langfuse.observation.output"));
+        Assert.Equal(turn.SpanId, Assert.Single(exported, span => span.DisplayName == "search").ParentSpanId);
     }
 
     [Fact]
@@ -289,13 +390,13 @@ public class AgentExecutorUsageTests
         TenantId = "tenant-1"
     };
 
-    private static AgentRequest CreateRequest(string conversationId) => new()
+    private static AgentRequest CreateRequest(string? conversationId) => new()
     {
         Query = "hello",
         AgentId = "test-agent",
         LlmProfileId = "test-model",
         ConversationId = conversationId,
-        TraceId = $"trace-{conversationId}"
+        TraceId = $"trace-{conversationId ?? "new"}"
     };
 
     private static TokenUsage CreateUsage() => new()

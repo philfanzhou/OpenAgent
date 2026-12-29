@@ -17,6 +17,11 @@ public sealed class OpenCodeOptions
     /// </summary>
     public int SessionStateRetentionDays { get; set; } = 14;
     public int RequestTimeoutSeconds { get; set; } = 30;
+    /// <summary>
+    /// 并发闸门排队等待秒数；0（默认）表示沿用 <see cref="RequestTimeoutSeconds"/>。
+    /// 与 ACP 启动/请求超时解耦，避免为缩短排队超时而误伤冷启动。
+    /// </summary>
+    public int QueueTimeoutSeconds { get; set; }
     public int TurnTimeoutSeconds { get; set; } = 1800;
     public int MaxConcurrentTurns { get; set; } = 8;
     public int MaxPromptCharacters { get; set; } = 2 * 1024 * 1024;

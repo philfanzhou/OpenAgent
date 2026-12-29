@@ -70,35 +70,43 @@ internal static partial class ConversationMessageMetadataJson
             ConversationMessageMetadata metadata = new();
             foreach (JsonProperty property in parsed.RootElement.EnumerateObject())
             {
-                switch (property.Name.ToLowerInvariant())
+                string name = property.Name;
+                if (name.Equals("llmprofileid", StringComparison.OrdinalIgnoreCase))
                 {
-                    case "llmprofileid":
-                        metadata.LlmProfileId = ReadString(property, metadata, logger);
-                        break;
-                    case "contextwindow":
-                        metadata.ContextWindow = ReadObject<Contracts.Requests.ContextWindowSnapshot>(property, metadata, logger);
-                        break;
-                    case FilesKey:
-                        metadata.Files = ReadFiles(property, metadata, logger);
-                        break;
-                    case ReasoningKey:
-                        metadata.Reasoning = ReadString(property, metadata, logger);
-                        break;
-                    case ExecutionStatusKey:
-                        metadata.ExecutionStatus = ReadString(property, metadata, logger);
-                        break;
-                    case ErrorKey:
-                        metadata.Error = ReadObject<MessageErrorMetadata>(property, metadata, logger);
-                        break;
-                    case ToolArgumentsKey:
-                        metadata.ToolArguments = ReadString(property, metadata, logger);
-                        break;
-                    case ExtensionsKey when property.Value.ValueKind == JsonValueKind.Object:
-                        ReadExtensions(property, metadata);
-                        break;
-                    default:
-                        PreserveUnknown(property, metadata);
-                        break;
+                    metadata.LlmProfileId = ReadString(property, metadata, logger);
+                }
+                else if (name.Equals("contextwindow", StringComparison.OrdinalIgnoreCase))
+                {
+                    metadata.ContextWindow = ReadObject<Contracts.Requests.ContextWindowSnapshot>(property, metadata, logger);
+                }
+                else if (name.Equals(FilesKey, StringComparison.OrdinalIgnoreCase))
+                {
+                    metadata.Files = ReadFiles(property, metadata, logger);
+                }
+                else if (name.Equals(ReasoningKey, StringComparison.OrdinalIgnoreCase))
+                {
+                    metadata.Reasoning = ReadString(property, metadata, logger);
+                }
+                else if (name.Equals(ExecutionStatusKey, StringComparison.OrdinalIgnoreCase))
+                {
+                    metadata.ExecutionStatus = ReadString(property, metadata, logger);
+                }
+                else if (name.Equals(ErrorKey, StringComparison.OrdinalIgnoreCase))
+                {
+                    metadata.Error = ReadObject<MessageErrorMetadata>(property, metadata, logger);
+                }
+                else if (name.Equals(ToolArgumentsKey, StringComparison.OrdinalIgnoreCase))
+                {
+                    metadata.ToolArguments = ReadString(property, metadata, logger);
+                }
+                else if (name.Equals(ExtensionsKey, StringComparison.OrdinalIgnoreCase)
+                    && property.Value.ValueKind == JsonValueKind.Object)
+                {
+                    ReadExtensions(property, metadata);
+                }
+                else
+                {
+                    PreserveUnknown(property, metadata);
                 }
             }
 
@@ -121,17 +129,29 @@ internal static partial class ConversationMessageMetadataJson
         ILogger logger)
     {
         // 旧形态把附件数组二次序列化成字符串；新形态直接是数组。
-        string payload = property.Value.ValueKind == JsonValueKind.String
-            ? property.Value.GetString() ?? string.Empty
-            : property.Value.GetRawText();
+        if (property.Value.ValueKind == JsonValueKind.String)
+        {
+            string payload = property.Value.GetString() ?? string.Empty;
+            try
+            {
+                return JsonSerializer.Deserialize<List<MessageFileMetadata>>(payload, Options);
+            }
+            catch (JsonException exception)
+            {
+                LogValueParseFailure(logger, exception, property.Name);
+                PreserveUnknownValue(metadata, property.Name, payload);
+                return null;
+            }
+        }
+
         try
         {
-            return JsonSerializer.Deserialize<List<MessageFileMetadata>>(payload, Options);
+            return property.Value.Deserialize<List<MessageFileMetadata>>(Options);
         }
         catch (JsonException exception)
         {
             LogValueParseFailure(logger, exception, property.Name);
-            PreserveUnknownValue(metadata, property.Name, payload);
+            PreserveUnknownValue(metadata, property.Name, property.Value.GetRawText());
             return null;
         }
     }
@@ -165,8 +185,7 @@ internal static partial class ConversationMessageMetadataJson
         {
             try
             {
-                return JsonSerializer.Deserialize<T>(
-                    property.Value.GetRawText(), Options);
+                return property.Value.Deserialize<T>(Options);
             }
             catch (JsonException exception)
             {

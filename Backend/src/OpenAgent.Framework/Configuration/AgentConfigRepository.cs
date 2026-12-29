@@ -43,6 +43,35 @@ internal sealed class AgentConfigRepository(
         string? tenantId = null,
         CancellationToken cancellationToken = default)
     {
+        var entities = await ListRowsAsync(tenantId, summariesOnly: false, cancellationToken).ConfigureAwait(false);
+        return entities.Select(Map).ToList().AsReadOnly();
+    }
+
+    public async Task<IReadOnlyList<AgentSummary>> ListSummariesAsync(
+        string tenantId, CancellationToken cancellationToken = default)
+    {
+        ValidateTenantId(tenantId);
+        var entities = await ListRowsAsync(tenantId, summariesOnly: true, cancellationToken).ConfigureAwait(false);
+        return entities.Select(item =>
+        {
+            var model = JsonSerializer.Deserialize<OpenCodeConfig>(item.OpenCodeJson, JsonOptions);
+            return new AgentSummary
+            {
+                TenantId = item.TenantId,
+                AgentId = item.AgentId,
+                Name = item.Name,
+                Description = item.Description,
+                Status = (int)item.Status,
+                CurrentVersion = item.Version.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                HasEmbeddedModel = model?.Model != null,
+                DefaultLlmProfileId = model?.DefaultLlmProfileId
+            };
+        }).ToArray();
+    }
+
+    private async Task<List<AgentConfigurationEntity>> ListRowsAsync(
+        string? tenantId, bool summariesOnly, CancellationToken cancellationToken)
+    {
         await using OpenAgentDbContext database = await contexts
             .CreateDbContextAsync(cancellationToken)
             .ConfigureAwait(false);
@@ -52,9 +81,22 @@ internal sealed class AgentConfigRepository(
             query = query.Where(item => item.TenantId == tenantId);
         }
 
-        List<AgentConfigurationEntity> entities = await query
-            .OrderBy(item => item.AgentId)
-            .ToListAsync(cancellationToken)
+        query = query.OrderBy(item => item.AgentId);
+        if (summariesOnly)
+        {
+            query = query.Select(item => new AgentConfigurationEntity
+            {
+                TenantId = item.TenantId,
+                AgentId = item.AgentId,
+                Name = item.Name,
+                Description = item.Description,
+                Status = item.Status,
+                Version = item.Version,
+                OpenCodeJson = item.OpenCodeJson
+            });
+        }
+
+        List<AgentConfigurationEntity> entities = await query.ToListAsync(cancellationToken)
             .ConfigureAwait(false);
         if (tenantId != null && entities.All(item => item.AgentId != "default"))
         {
@@ -62,7 +104,7 @@ internal sealed class AgentConfigRepository(
             entities.Add(await CreateDefaultAsync(database, tenantId, cancellationToken).ConfigureAwait(false));
             entities.Sort((left, right) => string.CompareOrdinal(left.AgentId, right.AgentId));
         }
-        return entities.Select(Map).ToList().AsReadOnly();
+        return entities;
     }
 
     public async Task<AgentConfigEntity?> UpsertAsync(

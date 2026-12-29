@@ -82,15 +82,6 @@ internal static partial class EngineLog
     [LoggerMessage(EventId = 4052, Level = LogLevel.Information, Message = "Detected listening port after app start: {Port}")]
     public static partial void PortDetected(ILogger logger, int port);
 
-    [LoggerMessage(EventId = 4053, Level = LogLevel.Information, Message = "Engine registered after port detection.")]
-    public static partial void EngineRegisteredAfterPortDetection(ILogger logger);
-
-    public static void InitialRegistrationFailed(ILogger logger, Exception exception) =>
-        InitialRegistrationFailedCore(logger, exception, exception.GetType().FullName ?? UnknownExceptionType);
-
-    [LoggerMessage(EventId = 4054, Level = LogLevel.Warning, Message = "Initial registration after port detection failed. ExceptionType={ExceptionType}")]
-    private static partial void InitialRegistrationFailedCore(ILogger logger, Exception exception, string exceptionType);
-
     [LoggerMessage(EventId = 4055, Level = LogLevel.Information, Message = "Engine heartbeat service starting...")]
     public static partial void HeartbeatServiceStarting(ILogger logger);
 

@@ -76,6 +76,7 @@ RuntimeAgentExecutor.ExecuteStreamingAsync
   AgentExceptionHandlerMiddleware 捕获异常 → 映射为 HTTP 错误响应（ProblemDetails）
 ```
 
+- 聊天请求可省略 `fileIds`，显式传入 `null` 或使用非字符串类型的上下文标识会返回 400。未选择模型且 Agent 没有可用的默认模型连接或内嵌模型时返回 400，指定的 Agent 或模型配置不存在时返回 404。
 - 流式路径由共享中间件在响应已开始时写 error/done，未开始时返回 ProblemDetails；HTTP 状态码映射属宿主层。
 - 预算按字符计（≈4 字符/token），非精确 token 计数。
 

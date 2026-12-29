@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol;
@@ -287,14 +288,14 @@ public partial class ConfigurationEndpointTests
     public async Task McpTest_TimeoutCancelsOutboundRequestAndReturnsSafeFailure()
     {
         await using McpTestServer server = await McpTestServer.StartAsync();
-        await using McpAdminHost admin = await McpAdminHost.StartAsync();
+        await using McpAdminHost admin = await McpAdminHost.StartAsync(timeoutSeconds: 2);
         var stopwatch = Stopwatch.StartNew();
         McpConnectionTestResult result = await admin.TestAsync(new McpServerConfig { Url = server.BaseUrl + "/stall" });
         Assert.False(result.Success);
         Assert.False(result.Connected);
         Assert.Contains("timed out", result.Error, StringComparison.OrdinalIgnoreCase);
-        Assert.InRange(result.LatencyMs, 14000, 22000);
-        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(25));
+        Assert.InRange(result.LatencyMs, 1800, 8000);
+        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(10));
         await server.StalledRequestCancelled.Task.WaitAsync(TimeSpan.FromSeconds(5));
     }
 
@@ -316,12 +317,12 @@ public partial class ConfigurationEndpointTests
     public async Task McpTest_SessionCleanupUsesTheSameDeadline()
     {
         await using McpTestServer server = await McpTestServer.StartAsync(stallCleanup: true);
-        await using McpAdminHost admin = await McpAdminHost.StartAsync();
+        await using McpAdminHost admin = await McpAdminHost.StartAsync(timeoutSeconds: 2);
         var stopwatch = Stopwatch.StartNew();
         McpConnectionTestResult result = await admin.TestAsync(new McpServerConfig { Url = server.Url() });
         Assert.True(result.Connected);
-        Assert.InRange(result.LatencyMs, 0, 22000);
-        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(25));
+        Assert.InRange(result.LatencyMs, 0, 8000);
+        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(10));
         Assert.True(server.StalledRequestStarted.Task.IsCompleted);
         await server.StalledRequestCancelled.Task.WaitAsync(TimeSpan.FromSeconds(5));
     }
@@ -548,9 +549,14 @@ public partial class ConfigurationEndpointTests
         // 归属判定与端点共用同一个 Agent 目录，测试里按需补充 Setup。
         internal Mock<IAgentConfigRepository> Agents { get; } = agents;
 
-        internal static async Task<McpAdminHost> StartAsync(Action<IServiceCollection>? configure = null)
+        internal static async Task<McpAdminHost> StartAsync(Action<IServiceCollection>? configure = null, int? timeoutSeconds = null)
         {
             WebApplicationBuilder builder = WebApplication.CreateBuilder();
+            if (timeoutSeconds is { } configuredSeconds)
+                builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["Mcp:ConnectionTestTimeoutSeconds"] = configuredSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                });
             builder.WebHost.UseUrls("http://127.0.0.1:0");
             builder.Logging.ClearProviders();
             var repository = new Mock<IMcpConfigRepository>(MockBehavior.Strict);

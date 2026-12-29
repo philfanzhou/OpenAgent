@@ -141,6 +141,7 @@ public sealed class SseToolStreamingTests
         holdUntilCancelled: true);
         await using StreamingHost host = await StreamingHost.StartAsync(driver);
         List<string> received = [];
+        bool sawContent = false;
         using var requestCancellation = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         try
         {
@@ -163,9 +164,17 @@ public sealed class SseToolStreamingTests
                     break;
                 }
                 received.Add(line);
-                if (line.Contains("部分内容", StringComparison.Ordinal))
+                if (line.StartsWith("data:", StringComparison.Ordinal))
                 {
-                    break;
+                    using JsonDocument frame = JsonDocument.Parse(line[5..].Trim());
+                    if (frame.RootElement.ValueKind == JsonValueKind.Object &&
+                        frame.RootElement.TryGetProperty("content", out JsonElement content) &&
+                        content.ValueKind == JsonValueKind.String &&
+                        content.GetString() == "部分内容")
+                    {
+                        sawContent = true;
+                        break;
+                    }
                 }
             }
 
@@ -175,6 +184,8 @@ public sealed class SseToolStreamingTests
         {
             // 读取端随取消抛出属预期。
         }
+
+        Assert.True(sawContent, "Expected content frame before cancelling: " + string.Join("\n", received));
 
         using var propagation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         ConversationRecord? record = null;

@@ -31,7 +31,19 @@ public sealed partial class OpenCodeSseTests
         {
             if (call.ToolResults.Length == 0)
             {
-                return call.CallAsync(call.Tool(tool), arguments);
+                string? target = call.TryTool(tool);
+                if (target is not null)
+                {
+                    return call.CallAsync(target, arguments);
+                }
+                // 运行时会在主轮次外并发发起会话标题等不携带场景工具的辅助请求；
+                // 它们不属于场景步骤，返回普通文本结束请求，避免把辅助请求误判为脚本失败。
+                if (call.ToolNames.Count == 0)
+                {
+                    return call.TextAsync("Local test");
+                }
+                throw new InvalidOperationException(
+                    $"Model request did not expose the expected tool '{tool}': {string.Join(", ", call.ToolNames)}");
             }
             observe(ScenarioScripts.ToolText(call.LastToolResult));
             return call.TextAsync(reply);
@@ -286,8 +298,13 @@ public sealed partial class OpenCodeSseTests
         RuntimeToolBridge bridge = host.Services.GetRequiredService<OpenAgent.Runtime.RuntimeToolBridge>();
         RuntimeTool echo = new("echo", "Echo", """{"type":"object"}""", (_, _) => Task.FromResult("BRIDGE-OK"));
         using CancellationTokenSource turn = new();
-        await using RuntimeToolLease first = await bridge.RegisterAsync([echo], turn.Token, "bridge-turn-1", "member", "member", "default");
-        await using RuntimeToolLease second = await bridge.RegisterAsync([], turn.Token, "bridge-turn-2", "member", "member", "default");
+        static TurnContext Identity(string conversationId) => new()
+        {
+            TenantId = ScenarioWorld.TenantA, UserId = "member", AgentId = "default",
+            ConversationId = conversationId, TraceId = Guid.NewGuid().ToString("N")
+        };
+        await using RuntimeToolLease first = await bridge.RegisterAsync([echo], turn.Token, Identity("bridge-turn-1"), "member");
+        await using RuntimeToolLease second = await bridge.RegisterAsync([], turn.Token, Identity("bridge-turn-2"), "member");
 
         string? bearer = first.Server.Headers!.Single(header => header.Name == "Authorization").Value;
         string? otherBearer = second.Server.Headers!.Single(header => header.Name == "Authorization").Value;

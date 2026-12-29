@@ -23,17 +23,38 @@ internal static partial class TurnStepProjection
             _ => ("", null, "")
         };
         if (string.IsNullOrWhiteSpace(id)) return null;
-        TurnStep? prior = steps.FirstOrDefault(step => step.Kind == kind && step.Id == id);
+        TurnStep? prior = null;
+        for (int index = 0; index < steps.Count; index++)
+        {
+            TurnStep candidate = steps[index];
+            if (candidate.Kind == kind && candidate.Id == id)
+            {
+                prior = candidate;
+                break;
+            }
+        }
         if (prior is { State: not ("running" or "waiting" or "snapshot") }) return prior;
         IReadOnlyList<TurnPlanItem>? plan = null;
         if (kind == "plan")
         {
             plan = ParsePlan(item.Content);
-            if (plan == null || prior?.Plan?.SequenceEqual(plan) == true) return prior;
+            if (plan == null || PlanMatches(prior?.Plan, plan)) return prior;
         }
         string? name = item.ToolName is { Length: > 0 and <= 100 } tool && ToolIdentifier().IsMatch(tool)
             && !IsSensitive(tool) ? tool : prior?.Name;
         return new(kind, id, prior?.Sequence ?? steps.Count + 1, state, name, item.ToolCallId ?? prior?.ToolCallId, plan);
+    }
+
+    private static bool PlanMatches(IReadOnlyList<TurnPlanItem>? existing, IReadOnlyList<TurnPlanItem> plan)
+    {
+        if (existing is null) return false;
+        if (ReferenceEquals(existing, plan)) return true;
+        if (existing.Count != plan.Count) return false;
+        for (int index = 0; index < existing.Count; index++)
+        {
+            if (!Equals(existing[index], plan[index])) return false;
+        }
+        return true;
     }
 
     private static IReadOnlyList<TurnPlanItem>? ParsePlan(string? json)
@@ -46,8 +67,13 @@ internal static partial class TurnStepProjection
             if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("plan", out var items)
                 || items.ValueKind != JsonValueKind.Array) return null;
             List<TurnPlanItem> result = [];
-            foreach (var item in items.EnumerateArray().Take(64))
+            int visited = 0;
+            foreach (JsonElement item in items.EnumerateArray())
             {
+                if (visited++ >= 64)
+                {
+                    break;
+                }
                 if (item.ValueKind != JsonValueKind.Object || !item.TryGetProperty("step", out var text)
                     || text.ValueKind != JsonValueKind.String) continue;
                 string label = text.GetString()!;

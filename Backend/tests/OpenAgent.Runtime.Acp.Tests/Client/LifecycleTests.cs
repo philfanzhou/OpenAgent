@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using OpenAgent.Runtime.Acp.Agent;
 using OpenAgent.Runtime.Acp.Client;
@@ -185,6 +186,69 @@ public sealed class LifecycleTests
         await Assert.ThrowsAnyAsync<IOException>(() => turn.Completion);
         Assert.Contains("buffer", client.Connection.Failure!.Message);
     }
+    [Fact]
+    public async Task BufferedByteLimit_AcceptsUpdateAtExactSerializedSize()
+    {
+        var (a, b) = DuplexTransport.Pair();
+        await using AcpAgentHost host = new(b, Handlers with
+        {
+            NewSession = (_, _, _) => Task.FromResult(new SessionResponse("byte-limit")),
+            Prompt = async (r, ctx, ct) => { await ctx.UpdateAsync(r.SessionId, new AgentMessageChunk(new TextContent("早到🥐")), ct); return new("end_turn"); }
+        });
+        int expectedBytes = Encoding.UTF8.GetByteCount(AcpJson.Element(
+            new SessionNotification("byte-limit", new AgentMessageChunk(new TextContent("早到🥐")))).GetRawText());
+        await using AcpClient client = new(a, options: new() { MaxBufferedBytes = expectedBytes });
+        await client.InitializeAsync();
+        await using AcpSession session = await client.NewSessionAsync(new(Path.GetTempPath(), []));
+        await using AcpPromptTurn turn = await session.StartPromptAsync([new TextContent("limit")]);
+        Assert.Equal("end_turn", (await turn.Completion).StopReason);
+        await using var reader = session.ReadUpdatesAsync().GetAsyncEnumerator();
+        Assert.True(await reader.MoveNextAsync());
+        Assert.Equal("早到🥐", Assert.IsType<TextContent>(Assert.IsType<AgentMessageChunk>(reader.Current.Update).Content).Text);
+    }
+
+    [Fact]
+    public async Task BufferedByteLimit_RejectsUpdateOneByteOverLimit()
+    {
+        var (a, b) = DuplexTransport.Pair();
+        await using AcpAgentHost host = new(b, Handlers with
+        {
+            NewSession = (_, _, _) => Task.FromResult(new SessionResponse("byte-limit")),
+            Prompt = async (r, ctx, ct) => { await ctx.UpdateAsync(r.SessionId, new AgentMessageChunk(new TextContent("早到🥐")), ct); return new("end_turn"); }
+        });
+        int expectedBytes = Encoding.UTF8.GetByteCount(AcpJson.Element(
+            new SessionNotification("byte-limit", new AgentMessageChunk(new TextContent("早到🥐")))).GetRawText());
+        await using AcpClient client = new(a, options: new() { MaxBufferedBytes = expectedBytes - 1 });
+        await client.InitializeAsync();
+        await using AcpSession session = await client.NewSessionAsync(new(Path.GetTempPath(), []));
+        await using AcpPromptTurn turn = await session.StartPromptAsync([new TextContent("limit")]);
+        await Assert.ThrowsAnyAsync<IOException>(() => turn.Completion);
+        Assert.Contains("buffer", client.Connection.Failure!.Message);
+    }
+
+    [Fact]
+    public async Task BufferedByteLimit_AccumulatesRepeatedUpdateSizes()
+    {
+        var (a, b) = DuplexTransport.Pair();
+        await using AcpAgentHost host = new(b, Handlers with
+        {
+            NewSession = (_, _, _) => Task.FromResult(new SessionResponse("byte-limit")),
+            Prompt = async (r, ctx, ct) =>
+            {
+                for (int i = 0; i < 3; i++) await ctx.UpdateAsync(r.SessionId, new AgentMessageChunk(new TextContent("x")), ct);
+                return new("end_turn");
+            }
+        });
+        int oneUpdate = Encoding.UTF8.GetByteCount(AcpJson.Element(
+            new SessionNotification("byte-limit", new AgentMessageChunk(new TextContent("x")))).GetRawText());
+        await using AcpClient client = new(a, options: new() { MaxBufferedBytes = oneUpdate * 2 });
+        await client.InitializeAsync();
+        await using AcpSession session = await client.NewSessionAsync(new(Path.GetTempPath(), []));
+        await using AcpPromptTurn turn = await session.StartPromptAsync([new TextContent("limit")]);
+        await Assert.ThrowsAnyAsync<IOException>(() => turn.Completion);
+        Assert.Contains("buffer", client.Connection.Failure!.Message);
+    }
+
     [Fact]
     public async Task SharedConnection_UnconfirmedCancellationPreservesSibling()
     {

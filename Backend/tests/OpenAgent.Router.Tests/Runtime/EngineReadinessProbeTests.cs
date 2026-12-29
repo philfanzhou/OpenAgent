@@ -43,7 +43,9 @@ public class EngineReadinessProbeTests
         IConfiguration configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
-                ["RouterSettings:ServiceDiscovery:ReadinessTimeoutMs"] = "500"
+                // 并行运行各测试项目时 runner CPU 竞争会放大本地回环响应延迟；放宽探测超时避免误判，
+                // 不可达用例仍靠连接拒绝立即返回 false。
+                ["RouterSettings:ServiceDiscovery:ReadinessTimeoutMs"] = "5000"
             })
             .Build();
         return new EngineReadinessProbe(
