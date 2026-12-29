@@ -96,6 +96,46 @@ public class AgentForwarderTests
     }
 
     [Theory]
+    [InlineData(null, 300)]
+    [InlineData("chat", 300)]
+    [InlineData("stream", 120)]
+    public async Task ForwardAsync_SelectsConfigurableRequestTimeoutForSyncCalls(string? action, int seconds)
+    {
+        // 同步 /chat 的超时此前硬编码 100 秒，判卷/整卷分析等结构化任务会 504；
+        // 现在与流式空闲超时一样走 RouterSettings:Routing:RequestTimeoutSeconds，流式不受影响。
+        RecordingProvider provider = new()
+        {
+            Target = new AgentForwardingTarget(
+                "http://localhost:5208", new Uri("http://localhost:5208/api/v1/agent/chat"))
+        };
+        using ServiceProvider services = new ServiceCollection()
+            .AddSingleton<IAgentUserContext>(new AgentUserContext { UserId = "user-1", IsAuthenticated = true })
+            .BuildServiceProvider();
+        DefaultHttpContext context = new() { RequestServices = services };
+        IConfigurationRoot config = new ConfigurationBuilder().AddInMemoryCollection().Build();
+        config["RouterSettings:Routing:RequestTimeoutSeconds"] = "300";
+        FixedResultForwarder transport = new(ForwarderError.None);
+        using AgentForwarder forwarder = new(
+            transport, NullLogger<AgentForwarder>.Instance, new StubEndpointHealthTracker(), config);
+
+        await forwarder.ForwardAsync(context, provider, action, CancellationToken.None);
+
+        Assert.Equal(TimeSpan.FromSeconds(seconds), transport.ActivityTimeout);
+    }
+
+    [Fact]
+    public async Task ForwardAsync_RequestTimeoutClampsToMinimum()
+    {
+        ForwarderRequestConfig probe = AgentForwarder.CreateRequestConfig(
+            new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["RouterSettings:Routing:RequestTimeoutSeconds"] = "1"
+            }).Build());
+
+        Assert.Equal(TimeSpan.FromSeconds(16), probe.ActivityTimeout);
+    }
+
+    [Theory]
     [InlineData("stream", 245)]
     [InlineData("StReAm", 245)]
     [InlineData("stream/", 245)]

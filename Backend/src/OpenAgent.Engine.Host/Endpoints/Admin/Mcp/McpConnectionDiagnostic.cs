@@ -12,12 +12,13 @@ internal static class McpConnectionDiagnostic
 
     internal static async Task<McpConnectionTestResult> TestAsync(
         Uri endpoint, McpServerType type, string? protocolVersion, CancellationToken cancellationToken,
-        ToolInvocation? invocation = null, McpCredential? credential = null)
+        ToolInvocation? invocation = null, McpCredential? credential = null, TimeSpan? timeout = null)
     {
+        TimeSpan limit = timeout ?? Timeout;
         var result = new McpConnectionTestResult();
         var stopwatch = Stopwatch.StartNew();
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(Timeout);
+        deadline.CancelAfter(limit);
         // Apply the same deadline to transport cleanup (including HTTP session DELETE), not just RPC calls.
         using var httpClient = new HttpClient(new DeadlineHandler(deadline.Token, endpoint, credential)
         {
@@ -30,14 +31,14 @@ internal static class McpConnectionDiagnostic
                 Endpoint = endpoint,
                 Name = "MCP connection diagnostic",
                 TransportMode = type == McpServerType.SSE ? HttpTransportMode.Sse : HttpTransportMode.StreamableHttp,
-                ConnectionTimeout = Timeout
+                ConnectionTimeout = limit
             }, httpClient);
             await using McpClient client = await McpClient.CreateAsync(transport, new McpClientOptions
             {
                 ClientInfo = new() { Name = "OpenAgent connection diagnostic", Version = "1" },
                 // A specified version is an exact requirement in the SDK, not a best-effort HTTP header.
                 ProtocolVersion = protocolVersion,
-                InitializationTimeout = Timeout
+                InitializationTimeout = limit
             }, cancellationToken: deadline.Token).ConfigureAwait(false);
             result.Connected = true;
             result.ServerName = client.ServerInfo.Name;
@@ -79,9 +80,12 @@ internal static class McpConnectionDiagnostic
         {
             throw;
         }
-        catch (Exception) when (deadline.IsCancellationRequested)
+        catch (Exception exception) when (deadline.IsCancellationRequested
+            || exception is OperationCanceledException or TimeoutException)
         {
-            result.Error = "MCP connection test timed out after 15 seconds.";
+            // SDK 的 ConnectionTimeout/InitializationTimeout 与 deadline 同为 limit：计时器竞争或调度延迟下
+            // SDK 可能先以取消/超时异常结束（此时 deadline 尚未标记），同样归为诊断超时而非通用初始化失败。
+            result.Error = $"MCP connection test timed out after {limit.TotalSeconds:0} seconds.";
         }
         catch (HttpRequestException exception)
         {

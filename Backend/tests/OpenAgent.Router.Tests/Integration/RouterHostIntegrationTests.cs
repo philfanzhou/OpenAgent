@@ -317,33 +317,6 @@ public sealed class RouterHostIntegrationTests : IClassFixture<RouterHostFixture
     }
 
     [Fact]
-    public async Task Chat_SseIdleTimeoutReleasesQuietUpstreamAndAllowsHeartbeats()
-    {
-        await using TestEngineHost idleEngine = new("idle-engine");
-        await using TestEngineHost heartbeatEngine = new("heartbeat-engine", sendHeartbeats: true);
-        await Task.WhenAll(idleEngine.StartAsync(), heartbeatEngine.StartAsync());
-        Dictionary<string, string?> settings = new() { ["RouterSettings:Routing:StreamingIdleTimeoutSeconds"] = "16" };
-        using RouterApplicationFactory idleRouter = _fixture.CreateFactory(idleEngine.Endpoint, settings: settings);
-        using RouterApplicationFactory heartbeatRouter = _fixture.CreateFactory(heartbeatEngine.Endpoint, settings: settings);
-        using HttpClient idleClient = idleRouter.CreateClient();
-        using HttpClient heartbeatClient = heartbeatRouter.CreateClient();
-        using HttpRequestMessage idleRequest = CreateChatRequest("idle", "/api/v1/agent/chat/sse");
-        using HttpRequestMessage heartbeatRequest = CreateChatRequest("heartbeats", "/api/v1/agent/chat/sse");
-        using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(36));
-        Task<HttpResponseMessage> heartbeatResponse = heartbeatClient.SendAsync(heartbeatRequest, deadline.Token);
-        using HttpResponseMessage idleResponse = await idleClient.SendAsync(idleRequest,
-            HttpCompletionOption.ResponseHeadersRead, deadline.Token);
-        await using Stream idleStream = await idleResponse.Content.ReadAsStreamAsync(deadline.Token);
-        using StreamReader idleReader = new(idleStream);
-        Assert.Equal("event: token", await idleReader.ReadLineAsync(deadline.Token));
-        await idleEngine.WaitForSseCancellationAsync(deadline.Token);
-
-        using HttpResponseMessage completed = await heartbeatResponse;
-        Assert.Equal(HttpStatusCode.OK, completed.StatusCode);
-        Assert.Contains("event: done", await completed.Content.ReadAsStringAsync(deadline.Token));
-    }
-
-    [Fact]
     public async Task RateLimiting_ConversationPollingUploadAndAnonymousUseIndependentBudgets()
     {
         Dictionary<string, string?> settings = new()

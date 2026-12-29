@@ -19,11 +19,17 @@ public sealed class OpenCodeAdmissionTests
         await using RuntimeFixture runtime = new(model.Endpoint, settings =>
         {
             settings["OpenCode:MaxConcurrentTurns"] = "1";
-            settings["OpenCode:RequestTimeoutSeconds"] = "3";
+            settings["OpenCode:QueueTimeoutSeconds"] = "3";
         });
         using CancellationTokenSource cancel = new(TimeSpan.FromSeconds(45));
         Task active = runtime.CollectAsync(runtime.Request, cancel.Token);
-        await started.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        Task winner = await Task.WhenAny(started.Task, active).WaitAsync(TimeSpan.FromSeconds(30));
+        if (winner != started.Task)
+        {
+            // 首轮若在到达模型前失败（例如启动异常），直接抛出真实异常而不是等满 30 秒超时。
+            await active;
+            throw new InvalidOperationException("Active turn completed before reaching the model.");
+        }
         RuntimeAdmissionException error = await Assert.ThrowsAsync<RuntimeAdmissionException>(() => runtime.CollectAsync(runtime.Request));
         Assert.Equal(AgentErrorCode.RuntimeQueueTimeout, error.ErrorCode);
         using CancellationTokenSource waiting = new(TimeSpan.FromMilliseconds(50));

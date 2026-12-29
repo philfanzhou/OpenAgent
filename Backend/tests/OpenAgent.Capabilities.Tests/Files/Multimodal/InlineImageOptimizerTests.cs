@@ -252,6 +252,41 @@ public sealed class InlineImageOptimizerTests
         Assert.Equal(4, rotated.Height);
     }
 
+    [Theory]
+    [InlineData("image/png")]
+    [InlineData("IMAGE/PNG")]
+    [InlineData(" image/PNG ; charset=utf-8")]
+    [InlineData("image/webp;q=0.9")]
+    [InlineData("  image/jpeg  ")]
+    [InlineData("")]
+    [InlineData("image/svg+xml")]
+    [InlineData("IMAGE/\u0130;x")]
+    [InlineData("image/PNG;charset=中文")]
+    [InlineData("image/png ")]
+    [InlineData("\uD800")]
+    [InlineData("\u00A0image/png")]
+    [InlineData("\u0001image/png\u0001")]
+    public void NormalizeMediaType_MatchesLegacyExpression(string input)
+    {
+        Assert.Equal(input.Split(';', 2)[0].Trim().ToLowerInvariant(), InlineImageOptimizer.NormalizeMediaType(input));
+    }
+
+    [Fact]
+    public void NormalizeMediaType_AlreadyNormalized_ReturnsSameInstance()
+    {
+        const string mediaType = "image/png";
+        Assert.Same(mediaType, InlineImageOptimizer.NormalizeMediaType(mediaType));
+    }
+
+    [Fact]
+    public void Optimize_MediaTypeWithParameters_ReturnsOriginalBytesForSmallImage()
+    {
+        byte[] source = CreateImage(SKEncodedImageFormat.Png, 800, 600);
+        InlineImageOptimizer optimizer = CreateOptimizer(maxLongEdge: 1568);
+
+        Assert.Same(source, optimizer.Optimize(CreateAsset("IMAGE/PNG; charset=utf-8"), source));
+    }
+
     private static SKBitmap CreateQuad(SKColor topLeft, SKColor topRight, SKColor bottomLeft, SKColor bottomRight)
     {
         var bitmap = new SKBitmap(new SKImageInfo(2, 2, SKColorType.Bgra8888, SKAlphaType.Opaque));

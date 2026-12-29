@@ -10,6 +10,7 @@ public static class TenantIdentityResolver
     private const string TenantIdClaimType = "tenant_id";
     private const string TenantIdAliasClaimType = "tid";
     private const string ConflictingTenantClaimsMessage = "Authenticated identity contains conflicting tenant claims.";
+    private const string ConflictingTenantHeadersMessage = "Request contains conflicting tenant headers.";
 
     public static string? Resolve(
         ClaimsPrincipal principal,
@@ -30,28 +31,53 @@ public static class TenantIdentityResolver
         return claimTenantId;
     }
 
-    public static string? ResolveClaimsOnly(ClaimsPrincipal principal) => ResolveSingle(
-        principal.Claims
-            .Where(claim => claim.Type is TenantIdClaimType or TenantIdAliasClaimType)
-            .Select(claim => claim.Value),
-        ConflictingTenantClaimsMessage);
-
-    private static string? ResolveHeader(IHeaderDictionary headers) => ResolveSingle(
-        headers["X-Tenant-Id"].Concat(headers["X-TenantId"]),
-        "Request contains conflicting tenant headers.");
-
-    private static string? ResolveSingle(IEnumerable<string?> values, string conflictMessage)
+    public static string? ResolveClaimsOnly(ClaimsPrincipal principal)
     {
-        string[] distinct = values
-            .Where(value => !string.IsNullOrWhiteSpace(value))
-            .Select(value => value!.Trim())
-            .Distinct(StringComparer.Ordinal)
-            .ToArray();
-        if (distinct.Length > 1)
+        string? resolved = null;
+        foreach (Claim claim in principal.Claims)
+        {
+            if (claim.Type is TenantIdClaimType or TenantIdAliasClaimType)
+            {
+                Merge(ref resolved, claim.Value, ConflictingTenantClaimsMessage);
+            }
+        }
+
+        return resolved;
+    }
+
+    private static string? ResolveHeader(IHeaderDictionary headers)
+    {
+        string? resolved = null;
+        foreach (string? value in headers["X-Tenant-Id"])
+        {
+            Merge(ref resolved, value, ConflictingTenantHeadersMessage);
+        }
+
+        foreach (string? value in headers["X-TenantId"])
+        {
+            Merge(ref resolved, value, ConflictingTenantHeadersMessage);
+        }
+
+        return resolved;
+    }
+
+    private static void Merge(ref string? resolved, string? value, string conflictMessage)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return;
+        }
+
+        string trimmed = value.Trim();
+        if (resolved is null)
+        {
+            resolved = trimmed;
+            return;
+        }
+
+        if (!string.Equals(resolved, trimmed, StringComparison.Ordinal))
         {
             throw new AgentException(AgentErrorCode.TenantMismatch, conflictMessage);
         }
-
-        return distinct.SingleOrDefault();
     }
 }

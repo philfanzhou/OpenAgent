@@ -1,6 +1,8 @@
 using System.Security.Cryptography;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using OpenAgent.Runtime.OpenCode;
@@ -224,11 +226,30 @@ public sealed class OpenCodeSessionStateSweeperTests : IDisposable
             ["OpenCode:WorkspaceRoot"] = Path.Combine(_root, "hosted-temporary"),
             ["OpenCode:KeepAliveSeconds"] = "0"
         };
-        using IHost host = new HostBuilder().ConfigureServices(services => services.AddOpenCodeRuntime(
-            new ConfigurationBuilder().AddInMemoryCollection(settings).Build())).Build();
+        using IHost host = new HostBuilder().ConfigureServices(services =>
+        {
+            services.AddOpenCodeRuntime(new ConfigurationBuilder().AddInMemoryCollection(settings).Build());
+            ServiceDescriptor? registered = services.FirstOrDefault(d =>
+                d.ServiceType == typeof(IHostedService) && d.ImplementationType == typeof(OpenCodeSessionStateSweeper));
+            if (registered is not null)
+            {
+                services.Remove(registered);
+            }
+            services.AddSingleton<IHostedService>(sp => new OpenCodeSessionStateSweeper(
+                sp.GetRequiredService<IOptions<OpenCodeOptions>>(),
+                sp.GetRequiredService<ILogger<OpenCodeSessionStateSweeper>>())
+            {
+                InitialDelay = TimeSpan.FromMilliseconds(200)
+            });
+        }).Build();
 
         await host.StartAsync();
-        await Task.Delay(TimeSpan.FromSeconds(23));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while (Directory.Exists(expired))
+        {
+            timeout.Token.ThrowIfCancellationRequested();
+            await Task.Delay(50, timeout.Token);
+        }
         await host.StopAsync();
 
         Assert.False(Directory.Exists(expired));

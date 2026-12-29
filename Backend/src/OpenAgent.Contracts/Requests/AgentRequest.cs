@@ -6,7 +6,7 @@ namespace OpenAgent.Contracts.Requests;
 public class AgentRequest
 {
     /// <summary>Server-generated identity for this execution, independent of the caller trace.</summary>
-    [JsonIgnore] public Guid TurnId { get; } = Guid.NewGuid();
+    [JsonIgnore] public Guid TurnId { get; private init; } = Guid.NewGuid();
     public required string Query { get; init; }
     public string? AgentId { get; init; }
     public string? LlmProfileId { get; init; }
@@ -20,6 +20,27 @@ public class AgentRequest
     public Dictionary<string, string>? ExternalContext { get; init; }
     [JsonIgnore]
     public IReadOnlyList<string> FileIds { get; init; } = Array.Empty<string>();
+
+    /// <summary>
+    /// 返回一份仅替换了 ConversationId 的副本，其余字段原样保留。
+    /// 执行器在未指定会话时据此预先生成 ID 并显式传入，使回传给调用方的 ID 与持久化的一致。
+    /// </summary>
+    public AgentRequest WithConversationId(string conversationId) => new()
+    {
+        TurnId = TurnId,
+        Query = Query,
+        AgentId = AgentId,
+        LlmProfileId = LlmProfileId,
+        RuntimeId = RuntimeId,
+        ConversationId = conversationId,
+        ConversationType = ConversationType,
+        TraceId = TraceId,
+        ClientType = ClientType,
+        IdempotencyKey = IdempotencyKey,
+        ScopeId = ScopeId,
+        ExternalContext = ExternalContext,
+        FileIds = FileIds
+    };
 }
 
 public enum ClientType

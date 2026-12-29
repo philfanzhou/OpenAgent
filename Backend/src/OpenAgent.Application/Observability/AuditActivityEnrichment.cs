@@ -11,22 +11,36 @@ namespace OpenAgent.Application.Observability;
 /// trace 的 span 上如果没有这些标签，网关只能按时间把它们堆在一起，
 /// 无法还原成一次可检索的会话。
 ///
-/// 这里只写当前 Activity，不创建新的 span：轮次本身已经有 ASP.NET Core
-/// 或调用方创建的父级 Activity，多建一层只会淹没真正的层次结构。
+/// 优先写入当前 Activity（请求 span 或 OpenAgent.ConversationRun）；宿主没有建可导出的
+/// span 时由 <see cref="BeginTurn"/> 自建回合 span，保证对话内容不会因父级缺失而丢失。
 /// </remarks>
 public static class AuditActivityEnrichment
 {
+    private static readonly ActivitySource TurnSource = new("OpenAgent.Engine");
+
+    /// <summary>仅在宿主没有具名 span 时启动本轮 span，调用方只负责结束自己创建的 Activity。</summary>
+    internal static Activity? BeginTurn() => Target() is null
+        ? TurnSource.StartActivity("OpenAgent.ConversationTurn", ActivityKind.Internal)
+        : null;
+
+    /// <summary>写入目标：当前 Activity（宿主已建的 span，或 <see cref="BeginTurn"/> 自建的回合 span）。</summary>
+    private static Activity? Target()
+    {
+        Activity? current = Activity.Current;
+        // A bare Activity uses the unnamed default source, which is absent from the host's OTLP subscription.
+        return current is null || current.Source.Name.Length == 0 ? null : current;
+    }
+
     /// <summary>
-    /// 把 <paramref name="turn"/> 的审计属性写入当前 Activity。
+    /// 把 <paramref name="turn"/> 的审计属性写入本轮审计 span。
     /// 返回轮次身份是否写入具名来源的 Activity。
     /// </summary>
     public static bool Publish(TurnContext turn, string? username = null)
     {
         ArgumentNullException.ThrowIfNull(turn);
 
-        Activity? activity = Activity.Current;
-        // A bare Activity uses the unnamed default source, which is absent from the host's OTLP subscription.
-        if (activity is null || activity.Source.Name.Length == 0)
+        Activity? activity = Target();
+        if (activity is null)
         {
             return false;
         }
@@ -63,7 +77,7 @@ public static class AuditActivityEnrichment
     /// <summary>Uses the observation fields masked by the audit gateway.</summary>
     public static void PublishContent(string? query, string? response)
     {
-        Activity? activity = Activity.Current;
+        Activity? activity = Target();
         if (activity is null)
         {
             return;
@@ -91,7 +105,7 @@ public static class AuditActivityEnrichment
             return;
         }
 
-        Activity? activity = Activity.Current;
+        Activity? activity = Target();
         if (activity is null)
         {
             return;
