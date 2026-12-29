@@ -13,10 +13,19 @@ internal sealed class TenantEntryCache
     private static readonly TimeSpan TimeToLive = TimeSpan.FromSeconds(30);
     private readonly ConcurrentDictionary<(string TenantId, string Id), KeyState> _keys = new();
 
-    public async Task<T?> GetOrAddAsync<T>(
+    public Task<T?> GetOrAddAsync<T>(
         string tenantId,
         string id,
         Func<CancellationToken, Task<T?>> read,
+        CancellationToken cancellationToken) where T : class =>
+        GetOrAddAsync<T, Func<CancellationToken, Task<T?>>>(
+            tenantId, id, read, static (callback, ct) => callback(ct), cancellationToken);
+
+    public async Task<T?> GetOrAddAsync<T, TState>(
+        string tenantId,
+        string id,
+        TState readState,
+        Func<TState, CancellationToken, Task<T?>> read,
         CancellationToken cancellationToken) where T : class
     {
         KeyState state = _keys.GetOrAdd((tenantId, id), _ => new KeyState());
@@ -29,7 +38,7 @@ internal sealed class TenantEntryCache
             }
             generation = state.Generation;
         }
-        T? value = await read(cancellationToken).ConfigureAwait(false);
+        T? value = await read(readState, cancellationToken).ConfigureAwait(false);
         lock (state)
         {
             // 代次不变才允许发布：期间发生过失效（保存/删除）就丢弃本次读取，

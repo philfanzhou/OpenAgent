@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.AI;
 using OpenAgent.Contracts.Conversation;
@@ -11,6 +12,7 @@ internal static class AgentMessageAdapter
     private const string AssistantRole = "assistant";
     private const string ToolRole = "tool";
     private const string SummaryRole = "summary";
+    private static readonly Dictionary<string, FileAssetContent> EmptyInlineImages = new(StringComparer.Ordinal);
 
     internal static ChatMessage CreateUser(
         string input,
@@ -19,8 +21,9 @@ internal static class AgentMessageAdapter
         bool textOnlyModel = false)
     {
         ChatMessage message = new(Microsoft.Extensions.AI.ChatRole.User, input);
-        Dictionary<string, FileAssetContent> images = (inlineImages ?? [])
-            .ToDictionary(item => item.Asset.FileId, StringComparer.Ordinal);
+        Dictionary<string, FileAssetContent> images = inlineImages is { Count: > 0 }
+            ? inlineImages.ToDictionary(item => item.Asset.FileId, StringComparer.Ordinal)
+            : EmptyInlineImages;
         AddFiles(message, files, images, textOnlyModel);
         return message;
     }
@@ -44,14 +47,21 @@ internal static class AgentMessageAdapter
     /// <summary>Maps a stored role name to the provider chat role.</summary>
     private static Microsoft.Extensions.AI.ChatRole? MapRole(ConversationMessage message)
     {
-        return message.Role.ToLowerInvariant() switch
+        string role = message.Role;
+        if (string.Equals(role, UserRole, StringComparison.OrdinalIgnoreCase))
         {
-            UserRole => Microsoft.Extensions.AI.ChatRole.User,
-            AssistantRole => Microsoft.Extensions.AI.ChatRole.Assistant,
-            ToolRole => Microsoft.Extensions.AI.ChatRole.Tool,
-            SummaryRole => Microsoft.Extensions.AI.ChatRole.Assistant,
-            _ => null
-        };
+            return Microsoft.Extensions.AI.ChatRole.User;
+        }
+        if (string.Equals(role, AssistantRole, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(role, SummaryRole, StringComparison.OrdinalIgnoreCase))
+        {
+            return Microsoft.Extensions.AI.ChatRole.Assistant;
+        }
+        if (string.Equals(role, ToolRole, StringComparison.OrdinalIgnoreCase))
+        {
+            return Microsoft.Extensions.AI.ChatRole.Tool;
+        }
+        return null;
     }
 
     /// <summary>Tells whether a stored message cannot form a valid request message.</summary>
@@ -88,48 +98,59 @@ internal static class AgentMessageAdapter
             StringComparison.OrdinalIgnoreCase)
                 ? $"[Conversation summary]\n{message.Content}"
                 : message.Content;
-        var contents = new List<AIContent>();
-        if (!string.IsNullOrEmpty(content))
+        if (role == Microsoft.Extensions.AI.ChatRole.Tool)
         {
-            contents.Add(new TextContent(content));
+            return new ChatMessage(role, [new FunctionResultContent(
+                message.ToolCallId!,
+                message.Content)]);
         }
-
-        var chatMessage = new ChatMessage(role, contents);
-        if (role == Microsoft.Extensions.AI.ChatRole.Tool
-            && !string.IsNullOrEmpty(message.ToolCallId))
-        {
-            chatMessage.Contents.Clear();
-            chatMessage.Contents.Add(new FunctionResultContent(
-                message.ToolCallId,
-                message.Content));
-        }
-        else if (role == Microsoft.Extensions.AI.ChatRole.Assistant
+        if (role == Microsoft.Extensions.AI.ChatRole.Assistant
             && !string.IsNullOrEmpty(message.ToolCallId)
             && !string.IsNullOrEmpty(message.ToolName))
         {
+            List<AIContent> contents = new(2);
+            if (!string.IsNullOrEmpty(content))
+            {
+                contents.Add(new TextContent(content));
+            }
             IDictionary<string, object?>? arguments = ParseArguments(
                 message.Metadata?.ToolArguments);
-            chatMessage.Contents.Add(new FunctionCallContent(
+            contents.Add(new FunctionCallContent(
                 message.ToolCallId,
                 message.ToolName,
                 arguments));
+            AppendReasoning(contents, message);
+            return new ChatMessage(role, contents);
         }
-        else if (role == Microsoft.Extensions.AI.ChatRole.Assistant
+        if (role == Microsoft.Extensions.AI.ChatRole.Assistant
             && string.IsNullOrWhiteSpace(content))
         {
             // 中止/失败时可能存储正文为空、仅含 reasoning 元数据的 assistant 消息；
             // 空正文的 assistant 消息会让部分模型拒绝续接请求，加载历史时跳过。
             return null;
         }
-
         if (role == Microsoft.Extensions.AI.ChatRole.Assistant
             && message.Metadata?.Reasoning is string reasoning
             && !string.IsNullOrWhiteSpace(reasoning))
         {
-            chatMessage.Contents.Add(new TextReasoningContent(reasoning));
+            return new ChatMessage(role,
+            [
+                new TextContent(content),
+                new TextReasoningContent(reasoning)
+            ]);
         }
+        return string.IsNullOrEmpty(content)
+            ? new ChatMessage(role, new List<AIContent>())
+            : new ChatMessage(role, content);
+    }
 
-        return chatMessage;
+    private static void AppendReasoning(List<AIContent> contents, ConversationMessage message)
+    {
+        if (message.Metadata?.Reasoning is string reasoning
+            && !string.IsNullOrWhiteSpace(reasoning))
+        {
+            contents.Add(new TextReasoningContent(reasoning));
+        }
     }
 
     internal static IEnumerable<ConversationMessage> ToStored(
@@ -137,7 +158,7 @@ internal static class AgentMessageAdapter
         ref int nextSequence)
     {
         var result = new List<ConversationMessage>();
-        var toolNames = new Dictionary<string, string>(StringComparer.Ordinal);
+        Dictionary<string, string>? toolNames = null;
         foreach (ChatMessage message in messages)
         {
             bool isSummary = message.AdditionalProperties?.TryGetValue(
@@ -170,24 +191,39 @@ internal static class AgentMessageAdapter
                 continue;
             }
 
-            List<FunctionCallContent> calls = message.Contents
-                .OfType<FunctionCallContent>()
-                .ToList();
-            List<FunctionResultContent> functionResults = message.Contents
-                .OfType<FunctionResultContent>()
-                .ToList();
-            string text = message.Text ?? string.Empty;
-            string reasoning = string.Concat(message.Contents
-                .OfType<TextReasoningContent>()
-                .Select(content => content.Text));
+            List<FunctionCallContent>? calls = null;
+            List<FunctionResultContent>? functionResults = null;
+            StringBuilder? reasoningBuilder = null;
+            for (int index = 0; index < message.Contents.Count; index++)
+            {
+                AIContent content = message.Contents[index];
+                if (content is FunctionCallContent call)
+                {
+                    calls ??= [];
+                    calls.Add(call);
+                }
+                else if (content is FunctionResultContent functionResult)
+                {
+                    functionResults ??= [];
+                    functionResults.Add(functionResult);
+                }
+                else if (content is TextReasoningContent reasoningContent)
+                {
+                    reasoningBuilder ??= new StringBuilder();
+                    reasoningBuilder.Append(reasoningContent.Text);
+                }
+            }
 
+            string text = message.Text ?? string.Empty;
+            string reasoning = reasoningBuilder?.ToString() ?? string.Empty;
             if (!string.IsNullOrEmpty(text)
                 || !string.IsNullOrEmpty(reasoning)
-                || (calls.Count == 0 && functionResults.Count == 0))
+                || ((calls?.Count ?? 0) == 0 && (functionResults?.Count ?? 0) == 0))
             {
-                FunctionCallContent? firstCall = calls.FirstOrDefault();
+                FunctionCallContent? firstCall = calls is { Count: > 0 } ? calls[0] : null;
                 if (firstCall != null && !string.IsNullOrWhiteSpace(firstCall.CallId))
                 {
+                    toolNames ??= new(StringComparer.Ordinal);
                     toolNames[firstCall.CallId] = firstCall.Name;
                 }
                 result.Add(CreateStored(
@@ -201,36 +237,44 @@ internal static class AgentMessageAdapter
 
             // 若 text 或 reasoning 非空，第一个 tool_call 已随上面的消息一并存储，需跳过；
             // 仅当两者都为空（纯 tool_call 消息）时才全部展开，避免重复存储同一调用。
-            foreach (FunctionCallContent call in calls.Skip(
-                string.IsNullOrEmpty(text) && string.IsNullOrEmpty(reasoning) ? 0 : 1))
+            if (calls is not null)
             {
-                if (!string.IsNullOrWhiteSpace(call.CallId))
+                int start = string.IsNullOrEmpty(text) && string.IsNullOrEmpty(reasoning) ? 0 : 1;
+                for (int index = start; index < calls.Count; index++)
                 {
-                    toolNames[call.CallId] = call.Name;
+                    FunctionCallContent call = calls[index];
+                    if (!string.IsNullOrWhiteSpace(call.CallId))
+                    {
+                        toolNames ??= new(StringComparer.Ordinal);
+                        toolNames[call.CallId] = call.Name;
+                    }
+                    result.Add(CreateStored(
+                        nextSequence++,
+                        AssistantRole,
+                        string.Empty,
+                        call.CallId,
+                        call.Name,
+                        CreateToolMetadata(call)));
                 }
-                result.Add(CreateStored(
-                    nextSequence++,
-                    AssistantRole,
-                    string.Empty,
-                    call.CallId,
-                    call.Name,
-                    CreateToolMetadata(call)));
             }
 
-            foreach (FunctionResultContent functionResult in functionResults)
+            if (functionResults is not null)
             {
-                string? toolName = string.IsNullOrWhiteSpace(functionResult.CallId)
-                    ? null
-                    : toolNames.GetValueOrDefault(functionResult.CallId);
-                result.Add(CreateStored(
-                    nextSequence++,
-                    ToolRole,
-                    // MCP 多内容块结果是 AIContent 集合：直接 ToString 只剩类型名，
-                    // 持久化后下一轮会原样回喂模型，触发空参重试循环。
-                    ToolResultText.Render(functionResult.Result) ?? string.Empty,
-                    functionResult.CallId,
-                    toolName,
-                    metadata: null));
+                foreach (FunctionResultContent functionResult in functionResults)
+                {
+                    string? toolName = string.IsNullOrWhiteSpace(functionResult.CallId)
+                        ? null
+                        : toolNames?.GetValueOrDefault(functionResult.CallId);
+                    result.Add(CreateStored(
+                        nextSequence++,
+                        ToolRole,
+                        // MCP 多内容块结果是 AIContent 集合：直接 ToString 只剩类型名，
+                        // 持久化后下一轮会原样回喂模型，触发空参重试循环。
+                        ToolResultText.Render(functionResult.Result) ?? string.Empty,
+                        functionResult.CallId,
+                        toolName,
+                        metadata: null));
+                }
             }
         }
 
@@ -245,14 +289,21 @@ internal static class AgentMessageAdapter
             return null;
         }
 
-        return new ConversationMessageMetadata
+        List<MessageFileMetadata> items = new(files.Count);
+        for (int index = 0; index < files.Count; index++)
         {
-            Files = files.Select(file => new MessageFileMetadata(
+            FileAsset file = files[index];
+            items.Add(new MessageFileMetadata(
                 file.FileId,
                 file.FileName,
                 file.MediaType,
                 file.Length,
-                file.ObjectKey)).ToList()
+                file.ObjectKey));
+        }
+
+        return new ConversationMessageMetadata
+        {
+            Files = items
         };
     }
 
@@ -282,13 +333,27 @@ internal static class AgentMessageAdapter
                     : new Dictionary<string, string>(message.Metadata.Extensions, StringComparer.Ordinal)
             };
         metadata.Files = fileMetadata.Files;
+        HashSet<string> seen = new(StringComparer.Ordinal);
+        List<string> fileIds = new(message.FileIds.Count + files.Count);
+        foreach (string fileId in message.FileIds)
+        {
+            if (seen.Add(fileId))
+            {
+                fileIds.Add(fileId);
+            }
+        }
+        for (int index = 0; index < files.Count; index++)
+        {
+            string fileId = files[index].FileId;
+            if (seen.Add(fileId))
+            {
+                fileIds.Add(fileId);
+            }
+        }
         return message with
         {
             Metadata = metadata,
-            FileIds = message.FileIds
-                .Concat(files.Select(file => file.FileId))
-                .Distinct(StringComparer.Ordinal)
-                .ToArray()
+            FileIds = fileIds.ToArray()
         };
     }
 

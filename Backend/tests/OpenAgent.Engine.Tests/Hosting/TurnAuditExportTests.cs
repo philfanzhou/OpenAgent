@@ -5,6 +5,7 @@ using System.Diagnostics.Metrics;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -19,6 +20,8 @@ using OpenAgent.Contracts.Requests;
 using OpenAgent.Contracts.Runtime;
 using OpenAgent.Engine.Hosting;
 using OpenAgent.Runtime;
+using OpenAgent.Application.Execution;
+using OpenAgent.Application.Observability;
 using OpenTelemetry.Trace;
 using Xunit;
 using StreamingHost = OpenAgent.Engine.Tests.Hosting.SseToolStreamingTests.StreamingHost;
@@ -216,6 +219,119 @@ public sealed class TurnAuditExportTests
         Assert.Equal(LogLevel.Warning, Assert.Single(host.Logs, log => log.EventId.Id == 4080).Level);
     }
 
+    [Fact]
+    public async Task ChatStream_ExportsTurnSpan_ThatOwnsIdentityAndContent_AndParentsToolSpans()
+    {
+        // 回归（两项修复共用这条端到端守护）：
+        // 审计台依赖一个携带提问/回答的 span 来展示对话。修复前内容寄生在
+        // Activity.Current（HTTP 请求 span）上——请求 span 缺失时整轮对话被静默丢弃，
+        // 工具 span 也各自成为无父级的独立 trace（线上即此现象）。
+        // 执行器复用宿主 span，或在其缺失时自建回合 span，让工具 span 挂到同一轮次。
+        // "Activity.Current 为 null" 这一条件由 AuditActivityEnrichmentTests 直接覆盖。
+        await using OtlpTestCollector collector = await OtlpTestCollector.StartAsync();
+        Dictionary<string, object?> arguments = new() { ["query"] = "EOS" };
+        ScriptedRuntimeDriver inner = new([
+            new AgentStreamEvent
+            {
+                Type = AgentStreamEventType.ToolCall, ToolCallId = "c1", ToolName = "search", ToolArguments = arguments
+            },
+            new AgentStreamEvent { Type = AgentStreamEventType.ToolResult, ToolCallId = "c1", ToolName = "search", Content = "{\"results\":[]}" },
+            new AgentStreamEvent { Type = AgentStreamEventType.Content, Content = "Final answer" },
+        ]);
+        await using StreamingHost host = await StartHostAsync(inner, collector.Endpoint);
+        await CreateConversationAsync(host, ConversationId);
+        var frames = await host.PostStreamAsync(ConversationId, message: "FA近半年有哪些产品出现过 EOS 失效？");
+        Assert.Single(frames, frame => frame.Event == "done");
+        Assert.DoesNotContain(host.Logs, log => log.EventId.Id == MissingIdentityEvent);
+
+        OtlpTracePayload.Span[] spans = [];
+        for (int attempt = 0; attempt < 25; attempt++)
+        {
+            Assert.True(host.Services.GetRequiredService<TracerProvider>().ForceFlush(5000));
+            spans = collector.Requests.Where(request => request.Path == "/v1/traces")
+                .SelectMany(request => OtlpTracePayload.Read(request.Body)).ToArray();
+            if (spans.Any(span => span.Tags.ContainsKey("langfuse.observation.input")
+                    && span.Tags["langfuse.observation.input"].StartsWith("FA近半年", StringComparison.Ordinal))
+                && spans.Any(span => span.Name == "search")) break;
+            await Task.Delay(40);
+        }
+
+        OtlpTracePayload.Span turn = Assert.Single(spans,
+            span => span.Tags.GetValueOrDefault("langfuse.observation.input") == "FA近半年有哪些产品出现过 EOS 失效？");
+        Assert.Equal("Final answer", turn.Tags.GetValueOrDefault("langfuse.observation.output"));
+        Assert.Equal(ConversationId, turn.Tags.GetValueOrDefault(AuditAttributeNames.ConversationId));
+        Assert.Equal("user-1", turn.Tags.GetValueOrDefault(AuditAttributeNames.UserId));
+
+        OtlpTracePayload.Span tool = Assert.Single(spans, span => span.Name == "search");
+        Assert.Equal(turn.TraceId, tool.TraceId);
+        Assert.Equal(turn.SpanId, tool.ParentId);
+        Assert.Equal(ConversationId, tool.Tags.GetValueOrDefault(AuditAttributeNames.ConversationId));
+
+        // 工具入参必须是可读 JSON，而不是 .NET 类型名（另一项修复的端到端守护）。
+        string? toolInput = tool.Tags.GetValueOrDefault("langfuse.observation.input");
+        Assert.NotNull(toolInput);
+        Assert.DoesNotContain("System.Collections.Generic", toolInput);
+        using JsonDocument parsedToolInput = JsonDocument.Parse(toolInput);
+        Assert.Equal("EOS", parsedToolInput.RootElement.GetProperty("query").GetString());
+    }
+
+    [Fact]
+    public async Task TurnSpan_WithoutCurrentActivity_IsStillExportedWithQueryAndReply()
+    {
+        // 线上实证的缺陷：执行器在后台线程上运行，宿主没有建请求 / ConversationRun span 时
+        // Activity.Current 为 null。旧实现此时静默丢弃整轮提问与回答（引擎日志反复出现
+        // "the conversation turn audit identity could not be attached to a span"），审计台只剩工具 span。
+        // 修复后 BeginTurn 自建回合 span。这里在真实 TracerProvider + OTLP 导出管线下复现该条件，
+        // 断言自建 span 连同提问与回答确实被导出，而不只是存在于内存里。
+        await using OtlpTestCollector collector = await OtlpTestCollector.StartAsync();
+        await using StreamingHost host = await StartHostAsync(
+            new ScriptedRuntimeDriver([new AgentStreamEvent { Type = AgentStreamEventType.Content, Content = "unused" }]),
+            collector.Endpoint);
+        TracerProvider tracer = host.Services.GetRequiredService<TracerProvider>();
+
+        Activity? previous = Activity.Current;
+        Activity.Current = null;
+        try
+        {
+            using (AuditActivityEnrichment.BeginTurn())
+            {
+                TurnContext turn = new()
+                {
+                    TenantId = "tenant-1",
+                    UserId = "user-1",
+                    ConversationId = "no-current-activity",
+                    TraceId = "trace-no-current-activity",
+                    AgentId = "default",
+                    ConversationType = ConversationType.User
+                };
+                Assert.True(AuditActivityEnrichment.Publish(turn, "sinzoli"));
+                AuditActivityEnrichment.PublishContent("FA近半年有哪些产品出现过 EOS 失效？", "Reply");
+            }
+        }
+        finally
+        {
+            Activity.Current = previous;
+        }
+
+        OtlpTracePayload.Span[] spans = [];
+        for (int attempt = 0; attempt < 25; attempt++)
+        {
+            Assert.True(tracer.ForceFlush(5000));
+            spans = collector.Requests.Where(request => request.Path == "/v1/traces")
+                .SelectMany(request => OtlpTracePayload.Read(request.Body)).ToArray();
+            if (spans.Any(span => span.Tags.GetValueOrDefault("langfuse.observation.input")
+                    == "FA近半年有哪些产品出现过 EOS 失效？")) break;
+            await Task.Delay(40);
+        }
+
+        OtlpTracePayload.Span exported = Assert.Single(spans,
+            span => span.Tags.GetValueOrDefault("langfuse.observation.input") == "FA近半年有哪些产品出现过 EOS 失效？");
+        Assert.Equal("OpenAgent.ConversationTurn", exported.Name);
+        Assert.Equal("Reply", exported.Tags.GetValueOrDefault("langfuse.observation.output"));
+        Assert.Equal("no-current-activity", exported.Tags.GetValueOrDefault(AuditAttributeNames.ConversationId));
+        Assert.Equal("user-1", exported.Tags.GetValueOrDefault(AuditAttributeNames.UserId));
+        Assert.Equal("sinzoli", exported.Tags.GetValueOrDefault("openagent.username"));
+    }
     private static string SetTraceParent(HttpRequestMessage request)
     {
         string traceId = ActivityTraceId.CreateRandom().ToHexString();

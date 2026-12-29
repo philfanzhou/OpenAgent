@@ -60,8 +60,13 @@ public sealed class RuntimeAgentExecutor
     {
         StringBuilder content = new();
         AgentStreamEvent? usage = null;
-        await foreach (AgentStreamEvent item in ExecuteEventsAsync(request, user, "sync", cancellationToken).ConfigureAwait(false))
+        // 未指定会话时在此生成并显式传入，使执行器内的 turn.ConversationId 与回传值必然一致；
+        // 不依赖流式事件携带，也不改写驱动层的终态事件（SSE 契约由回归门禁守护）。
+        string conversationId = request.ConversationId ?? Guid.NewGuid().ToString("N");
+        AgentRequest executionRequest = request.ConversationId is null ? request.WithConversationId(conversationId) : request;
+        await foreach (AgentStreamEvent item in ExecuteEventsAsync(executionRequest, user, "sync", cancellationToken).ConfigureAwait(false))
         {
+            if (!string.IsNullOrEmpty(item.ConversationId)) conversationId = item.ConversationId;
             if (item.Type == AgentStreamEventType.Content)
             {
                 content.Append(item.Content);
@@ -77,6 +82,7 @@ public sealed class RuntimeAgentExecutor
             TokenUsage = usage?.Usage,
             ModelId = usage?.ModelId,
             TraceId = usage?.TraceId,
+            ConversationId = conversationId,
             Success = true
         };
     }
@@ -119,6 +125,25 @@ public sealed class RuntimeAgentExecutor
         {
             throw new AgentException(AgentErrorCode.MissingRequiredField, "Query is required.");
         }
+        using Activity? auditTurn = AuditActivityEnrichment.BeginTurn();
+        await foreach (var item in ExecuteTurnAsync(request, user, measurement, cancellationToken).ConfigureAwait(false))
+        {
+            try
+            {
+                yield return item;
+            }
+            finally
+            {
+                // 再次 MoveNext / Dispose 时会恢复消费者的执行上下文。继续轮次前重新挂上自建 span。
+                if (auditTurn is not null) Activity.Current = auditTurn;
+            }
+        }
+    }
+
+    private async IAsyncEnumerable<AgentStreamEvent> ExecuteTurnAsync(
+        AgentRequest request, IAgentUserContext user, EngineMeter.EngineExecutionMeasurement measurement,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
         string agentId = await _conversations.ResolveAsync(request, user, cancellationToken).ConfigureAwait(false) ?? "default";
         TurnContext turn = new()
         {
@@ -321,6 +346,7 @@ public sealed class RuntimeAgentExecutor
                 Type = AgentStreamEventType.Usage,
                 ModelId = profile.Model.ModelId,
                 TraceId = turn.TraceId,
+                ConversationId = turn.ConversationId,
                 Usage = usage
             };
         }

@@ -37,6 +37,7 @@ public static class RuntimeServiceExtensions
                 && Path.IsPathFullyQualified(options.SessionStateRoot)
                 && options.Arguments is not null
                 && options.RequestTimeoutSeconds is > 0 and <= 3600
+                && options.QueueTimeoutSeconds is >= 0 and <= 3600
                 && options.TurnTimeoutSeconds is > 0 and <= 86400
                 && options.MaxConcurrentTurns is > 0 and <= 128
                 && options.MaxPromptCharacters > 0

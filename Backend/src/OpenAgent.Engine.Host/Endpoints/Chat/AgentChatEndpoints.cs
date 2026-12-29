@@ -61,7 +61,8 @@ internal static class AgentChatEndpoints
         {
             Message = response.Content,
             Usage = response.TokenUsage,
-            ModelId = response.ModelId
+            ModelId = response.ModelId,
+            ConversationId = response.ConversationId
         };
     }
 
@@ -83,7 +84,8 @@ internal static class AgentChatEndpoints
         {
             Message = response.Content,
             Usage = response.TokenUsage,
-            ModelId = response.ModelId
+            ModelId = response.ModelId,
+            ConversationId = response.ConversationId
         };
     }
 

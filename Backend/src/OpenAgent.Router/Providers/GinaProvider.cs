@@ -54,22 +54,28 @@ internal sealed class GinaProvider : IAgentProvider, IDisposable
             HttpMethod.Get,
             $"{_baseUrl}{_agentListPath}",
             requestContext);
-        RouterLog.ProviderHttpRequest(
-            _logger,
-            Id,
-            "get_agents",
-            request.Method.Method,
-            request.RequestUri?.ToString() ?? string.Empty,
-            RouterHttpLog.FormatRequestHeaders(request));
+        if (_logger.IsEnabled(LogLevel.Information))
+        {
+            RouterLog.ProviderHttpRequest(
+                _logger,
+                Id,
+                "get_agents",
+                request.Method.Method,
+                request.RequestUri?.ToString() ?? string.Empty,
+                RouterHttpLog.FormatRequestHeaders(request));
+        }
         using HttpResponseMessage response = await _httpClient.SendAsync(
             request,
             cancellationToken).ConfigureAwait(false);
-        RouterLog.ProviderHttpResponse(
-            _logger,
-            Id,
-            "get_agents",
-            (int)response.StatusCode,
-            RouterHttpLog.FormatResponseHeaders(response));
+        if (_logger.IsEnabled(LogLevel.Information))
+        {
+            RouterLog.ProviderHttpResponse(
+                _logger,
+                Id,
+                "get_agents",
+                (int)response.StatusCode,
+                RouterHttpLog.FormatResponseHeaders(response));
+        }
         string responseBody = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
         if (_logger.IsEnabled(LogLevel.Debug))
         {

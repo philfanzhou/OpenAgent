@@ -92,7 +92,9 @@ internal class InlineImageOptimizer
     /// </summary>
     private byte[] ProcessInlineImage(FileAsset asset, byte[] data, int maxLongEdge)
     {
-        VerifyContent(asset, data, out int width, out int height, out SKEncodedOrigin origin);
+        // One native copy of the bytes serves both header sniffing and decoding.
+        using SKData sourceData = SKData.CreateCopy(data);
+        VerifyContent(asset, sourceData, out int width, out int height, out SKEncodedOrigin origin);
 
         // 尺寸在阈值内则无需解码：头信息校验已通过，按原字节内联（动画保持原样，
         // 原始 EXIF 方向仍由消费方自行处理）。
@@ -104,7 +106,6 @@ internal class InlineImageOptimizer
         // SkiaSharp 解码只取首帧：多帧图（动画 WebP/APNG）的解码内存与单帧图
         // 相同，帧数炸弹天然受限；需降采样的动画图输出为静态首帧（视觉模型只
         // 消费首帧）。重编码会丢弃 EXIF，方向必须在此处转正，否则竖拍图会横过来。
-        using SKData sourceData = SKData.CreateCopy(data);
         using SKBitmap? source = DecodeOriented(sourceData, origin);
         if (source is null || source.Width <= 0 || source.Height <= 0)
         {
@@ -201,7 +202,7 @@ internal class InlineImageOptimizer
     }
 
     /// <summary>只解析头信息（尺寸/格式，不解码像素）并完成全部前置校验，通过后输出真实尺寸与 EXIF 方向。</summary>
-    private void VerifyContent(FileAsset asset, byte[] data, out int width, out int height, out SKEncodedOrigin origin)
+    private void VerifyContent(FileAsset asset, SKData sourceData, out int width, out int height, out SKEncodedOrigin origin)
     {
         string fileId = asset.FileId;
         string declared = NormalizeMediaType(asset.MediaType);
@@ -209,7 +210,6 @@ internal class InlineImageOptimizer
         height = 0;
 
         // 上传不对媒体类型做内容校验（声明可任意指定），内联只信任嗅探到的真实格式。
-        using SKData sourceData = SKData.CreateCopy(data);
         using SKCodec? codec = SKCodec.Create(sourceData);
         if (codec is null)
         {
@@ -278,8 +278,31 @@ internal class InlineImageOptimizer
         _ => false
     };
 
-    private static string NormalizeMediaType(string mediaType) =>
-        mediaType.Split(';', 2)[0].Trim().ToLowerInvariant();
+    internal static string NormalizeMediaType(string mediaType) =>
+        IsNormalizedMediaType(mediaType)
+            ? mediaType
+            : mediaType.Split(';', 2)[0].Trim().ToLowerInvariant();
+
+    private static bool IsNormalizedMediaType(string value)
+    {
+        if (value.Length == 0)
+        {
+            return true;
+        }
+        if (char.IsWhiteSpace(value[0]) || char.IsWhiteSpace(value[^1]))
+        {
+            return false;
+        }
+        foreach (char character in value)
+        {
+            // Only already-lowercase ASCII media types skip Split/Trim/ToLowerInvariant.
+            if (character is ';' or (>= 'A' and <= 'Z') || character > 0x7F)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
 
     private sealed record CacheEntry(string Key, byte[] Data);
 }

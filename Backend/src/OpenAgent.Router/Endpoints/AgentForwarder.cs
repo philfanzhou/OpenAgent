@@ -15,18 +15,22 @@ internal sealed class AgentForwarder(
     IEndpointHealthTracker healthTracker,
     IConfiguration configuration) : IAgentForwarder, IDisposable
 {
-    private static readonly ForwarderRequestConfig DefaultRequestConfig = new()
+    // 同步聊天转发的空闲超时。判卷、整卷分析等结构化任务很容易超过旧的硬编码 100 秒；
+    // 与流式空闲超时一样可配置，默认值保持原有行为。
+    internal static ForwarderRequestConfig CreateRequestConfig(IConfiguration configuration) => new()
     {
-        ActivityTimeout = TimeSpan.FromSeconds(100)
+        ActivityTimeout = TimeSpan.FromSeconds(Math.Max(16,
+            configuration.GetValue("RouterSettings:Routing:RequestTimeoutSeconds", 100)))
     };
-
-    private readonly ForwarderRequestConfig _streamingRequestConfig = CreateStreamingRequestConfig(configuration);
 
     internal static ForwarderRequestConfig CreateStreamingRequestConfig(IConfiguration configuration) => new()
     {
         ActivityTimeout = TimeSpan.FromSeconds(Math.Max(16,
             configuration.GetValue("RouterSettings:Routing:StreamingIdleTimeoutSeconds", 120)))
     };
+
+    private readonly ForwarderRequestConfig _defaultRequestConfig = CreateRequestConfig(configuration);
+    private readonly ForwarderRequestConfig _streamingRequestConfig = CreateStreamingRequestConfig(configuration);
 
     private readonly HttpMessageInvoker _httpClient = ForwardingContextBuilder.CreateClient(configuration);
 
@@ -68,7 +72,7 @@ internal sealed class AgentForwarder(
 
         ForwarderRequestConfig requestConfig = streamAction != null
             ? _streamingRequestConfig
-            : DefaultRequestConfig;
+            : _defaultRequestConfig;
         ForwarderError error;
         try
         {
@@ -98,13 +102,16 @@ internal sealed class AgentForwarder(
             RecordOutcome(succeeded: false);
             throw;
         }
-        RouterLog.ProviderForwardingResponse(
-            logger,
-            provider.Id,
-            action ?? "chat",
-            context.Response.StatusCode,
-            RouterHttpLog.FormatResponseHeaders(context.Response.Headers),
-            traceId);
+        if (logger.IsEnabled(LogLevel.Information))
+        {
+            RouterLog.ProviderForwardingResponse(
+                logger,
+                provider.Id,
+                action ?? "chat",
+                context.Response.StatusCode,
+                RouterHttpLog.FormatResponseHeaders(context.Response.Headers),
+                traceId);
+        }
         bool succeeded = error == ForwarderError.None;
         // 客户端主动断开 SSE（用户停止生成、页面关闭）表现为各类 *Canceled 且
         // RequestAborted 触发：这是正常结束，不应计为下游故障。
@@ -179,14 +186,17 @@ internal sealed class AgentForwarder(
             request,
             target,
             cancellationToken).ConfigureAwait(false);
-        RouterLog.ProviderForwardingRequest(
-            logger,
-            provider.Id,
-            action ?? "chat",
-            request.Method.Method,
-            request.RequestUri?.ToString() ?? string.Empty,
-            RouterHttpLog.FormatRequestHeaders(request),
-            traceId);
+        if (logger.IsEnabled(LogLevel.Information))
+        {
+            RouterLog.ProviderForwardingRequest(
+                logger,
+                provider.Id,
+                action ?? "chat",
+                request.Method.Method,
+                request.RequestUri?.ToString() ?? string.Empty,
+                RouterHttpLog.FormatRequestHeaders(request),
+                traceId);
+        }
     }
 
 }

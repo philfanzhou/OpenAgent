@@ -36,6 +36,7 @@ internal sealed class RuntimeToolBridge : IAsyncDisposable
     private readonly ConcurrentDictionary<string, Registration> _registrations = new(StringComparer.Ordinal);
     private WebApplication? _application;
     private WebApplication? _mounted;
+    private string? _mountedEndpoint;
     private string? _endpoint;
 
     /// <summary>注册本轮工具集并返回携带独立 bearer 的 MCP server 定义；释放租约即吊销该 bearer。</summary>
@@ -49,7 +50,7 @@ internal sealed class RuntimeToolBridge : IAsyncDisposable
         Activity? parent = Activity.Current;
         string endpoint = MountedEndpoint() ?? await StartOnceAsync().ConfigureAwait(false);
         // 256 bit 随机 bearer 兼作注册键；身份不取自模型参数，不接受客户端传入。
-        string token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        string token = CreateToken();
         // 会话身份随注册进入 AsyncLocal 通道，MCP 处理器把它打到工具请求 span 上，
         // 审计网关据此把工具调用关联到会话（否则工具 span 是无身份的孤儿 trace）。
         _registrations[token] = new Registration(tools, turnCancellation, turn, username);
@@ -88,14 +89,22 @@ internal sealed class RuntimeToolBridge : IAsyncDisposable
         app.MapMcp(BridgePath);
     }
 
+    private static string CreateToken()
+    {
+        Span<byte> bytes = stackalloc byte[32];
+        RandomNumberGenerator.Fill(bytes);
+        return Convert.ToHexString(bytes);
+    }
+
     private string? MountedEndpoint()
     {
+        if (_mountedEndpoint is { } cached) return cached;
         var addresses = _mounted?.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()?.Addresses;
         foreach (string address in addresses ?? [])
         {
             if (!Uri.TryCreate(address, UriKind.Absolute, out Uri? uri) || uri.Scheme != "http") continue;
-            if (uri.Host is "0.0.0.0" or "[::]" or "::") return $"http://127.0.0.1:{uri.Port}{BridgePath}";
-            if (uri.Host is "127.0.0.1" or "localhost" or "[::1]" or "::1") return "http://" + uri.Authority + BridgePath;
+            if (uri.Host is "0.0.0.0" or "[::]" or "::") return _mountedEndpoint = $"http://127.0.0.1:{uri.Port}{BridgePath}";
+            if (uri.Host is "127.0.0.1" or "localhost" or "[::1]" or "::1") return _mountedEndpoint = "http://" + uri.Authority + BridgePath;
         }
         return null;
     }
@@ -185,10 +194,20 @@ internal sealed class RuntimeToolBridge : IAsyncDisposable
     {
         services.AddMcpServer(options => options.ServerInfo = new() { Name = "OpenAgent", Version = "1" })
             .WithHttpTransport(options => options.Stateless = true)
-            .WithListToolsHandler((_, _) => ValueTask.FromResult(new ListToolsResult
+            .WithListToolsHandler((_, _) =>
             {
-                Tools = Current.Value?.Registration.Tools.Values.Select(ToProtocolTool).ToList() ?? []
-            }))
+                Registration? registration = Current.Value?.Registration;
+                if (registration is null)
+                {
+                    return ValueTask.FromResult(new ListToolsResult { Tools = [] });
+                }
+                List<Tool> tools = new(registration.Tools.Count);
+                foreach (RuntimeTool tool in registration.Tools.Values)
+                {
+                    tools.Add(ToProtocolTool(tool));
+                }
+                return ValueTask.FromResult(new ListToolsResult { Tools = tools });
+            })
             .WithCallToolHandler(async (request, ct) =>
             {
                 if (Current.Value is not { Registration: var registration, HttpActivity: var callActivity }
@@ -257,6 +276,7 @@ internal sealed class RuntimeToolBridge : IAsyncDisposable
         {
             // 挂载的主站应用生命周期归宿主，这里只清空注册；仅回收自建兜底站点。
             _mounted = null;
+            _mountedEndpoint = null;
             _registrations.Clear();
             if (_application is not { } application)
             {
