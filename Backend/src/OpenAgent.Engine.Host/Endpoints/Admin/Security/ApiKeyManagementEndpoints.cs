@@ -31,6 +31,10 @@ internal static class ApiKeyManagementEndpoints
 
     internal sealed record SetEnabledRequest(bool IsEnabled);
 
+    /// <summary>分页列表响应：当前页 + 过滤后总数 + 分页上限，前端据此渲染分页器和"已达上限"状态。</summary>
+    internal sealed record ApiKeyPageResponse(
+        IReadOnlyList<ApiKeyView> Items, int Total, int Page, int PageSize, int MaxPages, int Limit);
+
     internal static void MapApiKeyManagementEndpoints(this RouteGroupBuilder group)
     {
         group.MapGet("/api-keys", ListAsync).WithTags(Tag).WithName("ListApiKeys");
@@ -44,16 +48,45 @@ internal static class ApiKeyManagementEndpoints
         r.ApiKeyId, r.Name, r.UserId, r.TenantId, r.Username, r.Scopes, r.Roles,
         r.IsEnabled, r.CreatedAt, r.ExpiresAt);
 
-    private static async Task<Ok<IReadOnlyList<ApiKeyView>>> ListAsync(
+    private static async Task<Ok<ApiKeyPageResponse>> ListAsync(
         [FromServices] IApiKeyManagementStore store,
         [FromQuery] string? tenantId,
+        [FromQuery] string? name,
+        [FromQuery] string? userId,
+        [FromQuery] string? scopes,
+        [FromQuery] string? status,
+        [FromQuery] DateTimeOffset? createdFrom,
+        [FromQuery] DateTimeOffset? createdTo,
+        [FromQuery] string? expired,
+        [FromQuery] int? page,
         HttpContext context,
         CancellationToken ct)
     {
         // 非管理员看不到跨租户；管理员可按 tenantId 过滤。默认取当前租户。
         string tenant = tenantId ?? TenantIdentityResolver.ResolveClaimsOnly(context.User) ?? "";
-        IReadOnlyList<ApiKeyRecord> keys = await store.ListAsync(tenant, ct).ConfigureAwait(false);
-        return TypedResults.Ok<IReadOnlyList<ApiKeyView>>(keys.Select(View).ToList());
+        bool? isEnabled = status?.Trim().ToLowerInvariant() switch
+        {
+            "enabled" or "active" => true,
+            "disabled" or "revoked" => false,
+            _ => null
+        };
+        ExpiredFilter expiredFilter = expired?.Trim().ToLowerInvariant() switch
+        {
+            "never" => ExpiredFilter.Never,
+            "active" => ExpiredFilter.Active,
+            "expired" => ExpiredFilter.Expired,
+            _ => ExpiredFilter.Any
+        };
+        ApiKeyPage result = await store.ListAsync(new ApiKeyQuery(
+            TenantId: tenant, Name: name, UserId: userId, Scopes: scopes, IsEnabled: isEnabled,
+            CreatedFrom: createdFrom, CreatedTo: createdTo, Expired: expiredFilter,
+            Page: page ?? 1, PageSize: EfApiKeyManagementStore.DefaultPageSize), ct).ConfigureAwait(false);
+        return TypedResults.Ok(new ApiKeyPageResponse(
+            result.Items.Select(View).ToList(), result.Total,
+            Page: Math.Clamp(page ?? 1, 1, EfApiKeyManagementStore.MaxPages),
+            PageSize: EfApiKeyManagementStore.DefaultPageSize,
+            MaxPages: EfApiKeyManagementStore.MaxPages,
+            Limit: EfApiKeyManagementStore.MaxKeysPerTenant));
     }
 
     private static async Task<Results<Created<CreateApiKeyResponse>, ProblemHttpResult>> CreateAsync(
@@ -70,9 +103,19 @@ internal static class ApiKeyManagementEndpoints
         if (request.ExpiresInDays is < 1 or > 3650)
             return TypedResults.Problem(AgentProblemDetails.Invalid("ExpiresInDays must be between 1 and 3650.", context));
 
-        (ApiKeyRecord record, string plain) = await store.CreateAsync(new ApiKeyRecordSpec(
-            request.Name, tenant, request.UserId, request.Username, request.Scopes, request.Roles, request.ExpiresInDays), ct)
-            .ConfigureAwait(false);
+        ApiKeyRecord record;
+        string plain;
+        try
+        {
+            (record, plain) = await store.CreateAsync(new ApiKeyRecordSpec(
+                request.Name, tenant, request.UserId, request.Username, request.Scopes, request.Roles, request.ExpiresInDays), ct)
+                .ConfigureAwait(false);
+        }
+        catch (InvalidOperationException e) when (e.Message.Contains("the limit is", StringComparison.Ordinal))
+        {
+            // 每租户 200 上限：分页最多 20 页 × 每页 10 条，超出则拒绝（409），提示先清理旧 Key。
+            return TypedResults.Problem(AgentProblemDetails.Conflict(e.Message, context));
+        }
         string usage = $"Authorization: Bearer {plain}";
         return TypedResults.Created($"/api/v1/admin/api-keys/{record.ApiKeyId}",
             new CreateApiKeyResponse(View(record), plain, usage));
