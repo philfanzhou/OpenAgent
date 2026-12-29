@@ -17,6 +17,56 @@ public sealed class RouterHostIntegrationTests : IClassFixture<RouterHostFixture
         _fixture = fixture;
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DownloadShare_ForwardsTokenWithoutUserCredentials(bool authenticated)
+    {
+        using RouterApplicationFactory factory = _fixture.CreateFactory();
+        using HttpClient client = factory.CreateClient();
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/api/v1/share/12345678123456781234567812345678?extra=ignored");
+        request.Headers.Add("X-Conversation-Id", "private-conversation");
+        if (authenticated)
+        {
+            AddAuthentication(request);
+            request.Headers.Add("Cookie", "session=test");
+        }
+
+        using HttpResponseMessage response = await client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(TestEngineHost.ExpectedDownloadBytes.ToArray(), await response.Content.ReadAsByteArrayAsync());
+        Assert.Equal("shared.bin", response.Content.Headers.ContentDisposition?.FileName);
+    }
+
+    [Theory]
+    [InlineData(false, HttpStatusCode.Unauthorized)]
+    [InlineData(true, HttpStatusCode.NoContent)]
+    public async Task RevokeShare_RequiresAuthentication(bool authenticated, HttpStatusCode expected)
+    {
+        using RouterApplicationFactory factory = _fixture.CreateFactory();
+        using HttpClient client = factory.CreateClient();
+        using var request = new HttpRequestMessage(HttpMethod.Delete, "/api/v1/agent/files/shares/share-1");
+        if (authenticated) AddAuthentication(request);
+
+        using HttpResponseMessage response = await client.SendAsync(request);
+
+        Assert.Equal(expected, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task DownloadShare_EngineUnavailable_DoesNotEchoToken()
+    {
+        using RouterApplicationFactory factory = _fixture.CreateFactory("http://127.0.0.1:1");
+        using HttpClient client = factory.CreateClient();
+        const string token = "12345678123456781234567812345678";
+
+        using HttpResponseMessage response = await client.GetAsync("/api/v1/share/" + token);
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        Assert.DoesNotContain(token, await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task Health_DoesNotRequireAnAuthenticatedUser()
     {

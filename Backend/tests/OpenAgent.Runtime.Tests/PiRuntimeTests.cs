@@ -1,3 +1,5 @@
+using Microsoft.AspNetCore.Http;
+using OpenAgent.Contracts.Security;
 using Microsoft.Extensions.Logging.Abstractions;
 using System.Text.Json;
 using OpenAgent.Contracts.Configuration;
@@ -59,6 +61,8 @@ public sealed class PiRuntimeTests
         int calls = 0;
         await using ModelFixture model = await ModelFixture.StartAsync(async (context, request) =>
         {
+            Assert.True(context.Request.Headers.Authorization.ToString() == "Bearer fixture-key",
+                "Pi must resolve the configured model key before contacting the provider.");
             Assert.Contains("Earlier platform question", request.GetRawText());
             Assert.Contains("Continue the platform conversation", request.GetRawText());
             string system = Assert.Single(request.GetProperty("messages").EnumerateArray(),
@@ -122,6 +126,45 @@ public sealed class PiRuntimeTests
         Assert.Equal(1, calls);
     }
 
+    [PiAdapterTheory]
+    [InlineData(ApiFormat.OpenAIChatCompletions)]
+    [InlineData(ApiFormat.AnthropicMessages)]
+    public async Task Pi_ProviderRejectsKey_ReportsAuthenticationFailure(ApiFormat format)
+    {
+        await using ModelFixture model = await ModelFixture.StartAsync(async (context, _) =>
+        {
+            if (format == ApiFormat.AnthropicMessages)
+            {
+                Assert.Equal("/v1/messages", context.Request.Path.Value);
+                Assert.True(context.Request.Headers["x-api-key"].ToString() == "fixture-key",
+                    "Pi must send the configured Anthropic key.");
+            }
+            context.Response.StatusCode = 401;
+            context.Response.ContentType = "application/json";
+            await context.Response.WriteAsync("""{"error":{"message":"Invalid API key: fixture-secret"}}""");
+        });
+        await using RuntimeToolBridge bridge = new();
+        PiRuntime runtime = new(new PiOptions
+        {
+            Enabled = true, Executable = Environment.GetEnvironmentVariable("OPENAGENT_TEST_PI_ACP")!, AllowedTenants = ["tenant"]
+        }, bridge, NullLogger<PiRuntime>.Instance);
+        RuntimeInvocation invocation = new(new AgentRuntimeProfile
+        {
+            AgentId = "default", Config = new AgentConfig(),
+            Model = new LlmConfig { Format = format, ModelId = "fixture", Endpoint = model.Endpoint, ApiKey = "fixture-key" },
+            Runtime = new RuntimeProfile { Id = "openagent-pi", Provider = "Pi", TurnTimeoutSeconds = 30 }
+        }, new TurnContext { TenantId = "tenant", UserId = "user", ConversationId = "auth-error", TraceId = "fixture-error" },
+            "Platform agent instructions", [new("user", "hello")], []);
+
+        AgentException failure = await Assert.ThrowsAsync<AgentException>(async () =>
+        {
+            await foreach (AgentStreamEvent _ in runtime.RunAsync(invocation)) { }
+        });
+
+        Assert.Equal(AgentErrorCode.LlmAuthFailed, failure.ErrorCode);
+        Assert.DoesNotContain("fixture-secret", failure.ToString(), StringComparison.Ordinal);
+    }
+
     [PiAdapterFact]
     public async Task Pi_CallerCancellationStopsTheModelRequest()
     {
@@ -169,6 +212,15 @@ public sealed class PiRuntimeTests
     private static string[] ToolNames(JsonElement request) => request.TryGetProperty("tools", out JsonElement tools)
         ? tools.EnumerateArray().Select(tool => tool.GetProperty("function").GetProperty("name").GetString()!).ToArray()
         : [];
+
+    private sealed class PiAdapterTheoryAttribute : TheoryAttribute
+    {
+        public PiAdapterTheoryAttribute()
+        {
+            if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("OPENAGENT_TEST_PI_ACP")))
+                Skip = "Requires the pinned openma-pi-acp adapter.";
+        }
+    }
 
     private sealed class PiAdapterFactAttribute : FactAttribute
     {

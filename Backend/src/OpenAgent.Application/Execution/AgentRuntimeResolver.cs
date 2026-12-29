@@ -23,7 +23,7 @@ internal sealed class AgentRuntimeResolver(
     {
         if (string.IsNullOrWhiteSpace(agentId))
         {
-            throw new ArgumentException("Agent id is required.", nameof(agentId));
+            throw new AgentException(AgentErrorCode.MissingRequiredField, "Agent id is required.");
         }
 
         if (boundary?.Allows(userContext, agentId) == false)
@@ -44,7 +44,7 @@ internal sealed class AgentRuntimeResolver(
                 tenantId,
                 cancellationToken)
             .ConfigureAwait(false)
-            ?? throw new InvalidOperationException($"Agent configuration not found: {agentId}");
+            ?? throw new AgentException(AgentErrorCode.NotFound, "Agent was not found.");
         ValidateResourceTenant(agentId, config, userContext);
 
         // 模型解析顺序：请求显式选择的 llmProfileId 优先；未携带时依次回落到
@@ -66,7 +66,7 @@ internal sealed class AgentRuntimeResolver(
                     llmProfileId,
                     cancellationToken)
                 .ConfigureAwait(false)
-                ?? throw new InvalidOperationException($"LLM profile not found: {llmProfileId}");
+                ?? throw new AgentException(AgentErrorCode.LlmModelNotFound, "The selected LLM profile was not found.");
             model = CreateExecutionModel(profile);
         }
         await authorization.EnsureModelAuthorizedAsync(
