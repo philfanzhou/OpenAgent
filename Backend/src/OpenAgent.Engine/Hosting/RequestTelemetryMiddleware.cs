@@ -49,6 +49,9 @@ internal sealed class RequestTelemetryMiddleware(
         => !string.IsNullOrWhiteSpace(configured)
             && path.StartsWithSegments(new PathString(configured), StringComparison.OrdinalIgnoreCase);
 
+    internal static string LogRoute(HttpContext context) =>
+        (context.GetEndpoint() as RouteEndpoint)?.RoutePattern.RawText ?? "unmatched";
+
     public async Task InvokeAsync(HttpContext context)
     {
         if (IsMetricsScrapePath(context.Request.Path))
@@ -77,8 +80,7 @@ internal sealed class RequestTelemetryMiddleware(
         finally
         {
             double durationMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-            string route = (context.GetEndpoint() as RouteEndpoint)?.RoutePattern.RawText
-                ?? "unmatched";
+            string route = LogRoute(context);
             string method = context.Request.Method;
             int statusCode = failure == null
                 ? context.Response.StatusCode

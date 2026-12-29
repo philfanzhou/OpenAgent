@@ -34,10 +34,30 @@ class KeycloakRealmTests(unittest.TestCase):
 
 @unittest.skipUnless(REAL_DOCKER, 'requires Docker Compose CLI')
 class DeploymentLayoutTests(DeploymentFixture):
-    def channel_setup(self, tenant='work', router='https://router.example:8082'):
+    def channel_setup(self, tenant='work', router='https://router.example:8082', *, fixed_token=None):
         inputs = [tenant, '', router, str(uuid.uuid4()), str(uuid.uuid4()), 'ai@corp.example', 'CORP.EXAMPLE']
-        return subprocess.run(['python3', str(self.checkout / 'scripts/setup-channelworker.py')],
+        command = ['python3']
+        if fixed_token is not None:
+            command.extend(['-c', '''
+import runpy, sys
+from unittest.mock import patch
+with patch('secrets.token_hex', return_value=sys.argv[1]) as generate:
+    runpy.run_path(sys.argv[2], run_name='__main__')
+    generate.assert_called_once_with(32)
+''', fixed_token])
+        command.append(str(self.checkout / 'scripts/setup-channelworker.py'))
+        return subprocess.run(command,
                               input='\n'.join(inputs) + '\n', capture_output=True, text=True, env=clean_environment())
+
+    def test_channel_registration_matches_api_key_lookup(self):
+        # Fixed test vector for the API key lookup used by EfThirdPartyApiKeyIdentityResolver.
+        token = bytes(range(32)).hex()
+        run = self.channel_setup(fixed_token=token)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        bundle = self.checkout / '.env.channelworker'
+        self.assertIn(f'OpenAgent__Auth__ApiKey={token}\n', (bundle / '.env').read_text())
+        digest = hashlib.sha256(token.encode()).hexdigest().upper()
+        self.assertIn(f"'ChannelWorker','{digest}',", (bundle / 'register.sql').read_text())
 
     def test_channel_setup_shares_only_the_policy_and_preserves_existing_services(self):
         with self.env_file.open('a') as stream:
@@ -53,7 +73,7 @@ class DeploymentLayoutTests(DeploymentFixture):
         sql = (bundle / 'register.sql').read_text()
         policy = (bundle / 'openagent.env').read_text()
         self.assertNotIn(key, run.stdout + run.stderr + sql + policy)
-        self.assertIn(hashlib.sha256(key.encode()).hexdigest().upper(), sql)
+        self.assertRegex(key, r'^[0-9a-f]{64}$')
         self.assertIn(config['OpenAgent__ExpectedUserId'], sql)
         self.assertIn('channel.sso agent.execute model.invoke', sql)
         self.assertEqual(config['Security__AllowedDomains__0'], 'corp.example')

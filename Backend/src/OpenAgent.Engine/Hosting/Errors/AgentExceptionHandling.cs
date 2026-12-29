@@ -257,9 +257,9 @@ public sealed class AgentExceptionHandlerMiddleware
             // 客户端断开（用户停止生成、页面关闭）触发的取消是正常结束：
             // 响应已不可写，按 Debug 记录即可，不应产生 Error 堆栈或错误帧。
             _logger.LogDebug(
-                "Client aborted the request. Method: {Method}, Path: {Path}, TraceId: {TraceId}",
+                "Client aborted the request. Method: {Method}, Route: {Route}, TraceId: {TraceId}",
                 context.Request.Method,
-                ErrorPath(context),
+                RequestTelemetryMiddleware.LogRoute(context),
                 AgentProblemDetails.ResolveTraceId(context));
         }
         catch (Exception exception)
@@ -330,8 +330,8 @@ public sealed class AgentExceptionHandlerMiddleware
         {
             _logger.LogError(
                 exception,
-                "Unhandled exception after response started. Method: {Method}, Path: {Path}, TraceId: {TraceId}",
-                context.Request.Method, ErrorPath(context), traceId);
+                "Unhandled exception after response started. Method: {Method}, Route: {Route}, TraceId: {TraceId}",
+                context.Request.Method, RequestTelemetryMiddleware.LogRoute(context), traceId);
             ExceptionDispatchInfo.Capture(exception).Throw();
         }
 
@@ -360,15 +360,15 @@ public sealed class AgentExceptionHandlerMiddleware
         if (exception is AgentException)
         {
             _logger.LogDebug(
-                "Agent exception mapped to ProblemDetails. Method: {Method}, Path: {Path}, Status: {StatusCode}, TraceId: {TraceId}",
-                context.Request.Method, ErrorPath(context), statusCode, traceId);
+                "Agent exception mapped to ProblemDetails. Method: {Method}, Route: {Route}, Status: {StatusCode}, TraceId: {TraceId}",
+                context.Request.Method, RequestTelemetryMiddleware.LogRoute(context), statusCode, traceId);
             return;
         }
 
         _logger.LogError(
             exception,
-            "Unhandled exception mapped to ProblemDetails. Method: {Method}, Path: {Path}, Status: {StatusCode}, TraceId: {TraceId}",
-            context.Request.Method, ErrorPath(context), statusCode, traceId);
+            "Unhandled exception mapped to ProblemDetails. Method: {Method}, Route: {Route}, Status: {StatusCode}, TraceId: {TraceId}",
+            context.Request.Method, RequestTelemetryMiddleware.LogRoute(context), statusCode, traceId);
     }
 
     // Public download URLs contain a bearer token. Keep it out of problem instances and error logs.
