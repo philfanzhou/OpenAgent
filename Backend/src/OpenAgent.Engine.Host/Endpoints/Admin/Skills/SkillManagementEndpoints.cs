@@ -216,6 +216,8 @@ internal static class SkillManagementEndpoints
 
         IFormCollection form = await context.Request.ReadFormAsync(cancellationToken).ConfigureAwait(false);
         if (!TryReadStatus(form, out var status)) return InvalidStatus(context);
+        if (!TryReadCreateOnly(form, out bool createOnly))
+            return TypedResults.Problem(AgentProblemDetails.Invalid("createOnly must be true or false.", context));
         IFormFile? file = form.Files.GetFile("file");
         if (file == null)
             return TypedResults.Problem(AgentProblemDetails.Invalid(
@@ -243,7 +245,7 @@ internal static class SkillManagementEndpoints
                 cancellationToken,
                 new SkillUploadScope(scope.Accessible, agentId,
                     form.ContainsKey("agentIds") ? form["agentIds"].Where(id => !string.IsNullOrWhiteSpace(id)).Select(id => id!).ToArray() : null,
-                    status, form["currentVersion"].FirstOrDefault())).ConfigureAwait(false);
+                    status, form["currentVersion"].FirstOrDefault(), createOnly)).ConfigureAwait(false);
             var skill = result.Skill.ForViewer(result.Skill.AgentIds ?? [], scope.Accessible);
             return TypedResults.Ok(new SkillUploadResponse
             {
@@ -265,6 +267,8 @@ internal static class SkillManagementEndpoints
         [FromServices] ISkillPackageManagementService packages,
         [FromServices] ResourceOwnership ownership,
         [FromServices] IRoleAccessStore roles,
+        [FromQuery] string? currentVersion,
+        [FromQuery] string? sha256,
         HttpContext context,
         string skillId,
         CancellationToken cancellationToken)
@@ -275,6 +279,10 @@ internal static class SkillManagementEndpoints
             AccessScope scope = await AgentAccess.ScopeAsync(context, ownership, roles, cancellationToken).ConfigureAwait(false);
             var previous = await ownership.RequireRemovableSkillAsync(tenantId, skillId, scope, cancellationToken).ConfigureAwait(false);
             if (previous == null) return SkillNotFound(context, skillId);
+            SkillCatalogStore.CheckVersion(previous, currentVersion);
+            // 同名重建会从版本 1 开始，包索引摘要还包含每次上传生成的文件对象键。
+            if (sha256 != null && !string.Equals(previous.Sha256 ?? string.Empty, sha256, StringComparison.OrdinalIgnoreCase))
+                throw SkillCatalogStore.Conflict();
             return await packages.DeleteCatalogAsync(
                 tenantId, skillId, SkillRevision.From(previous), cancellationToken).ConfigureAwait(false)
                 ? TypedResults.NoContent()
@@ -302,6 +310,8 @@ internal static class SkillManagementEndpoints
 
         IFormCollection form = await context.Request.ReadFormAsync(cancellationToken).ConfigureAwait(false);
         if (!TryReadStatus(form, out var status)) return InvalidStatus(context);
+        if (!TryReadCreateOnly(form, out bool createOnly))
+            return TypedResults.Problem(AgentProblemDetails.Invalid("createOnly must be true or false.", context));
         IFormFile? file = form.Files.GetFile("file");
         if (file == null)
             return TypedResults.Problem(AgentProblemDetails.Invalid(
@@ -333,7 +343,7 @@ internal static class SkillManagementEndpoints
                 stream,
                 cancellationToken,
                 new SkillUploadScope(scope.Accessible, agentId, Status: status,
-                    CurrentVersion: form["currentVersion"].FirstOrDefault())).ConfigureAwait(false);
+                    CurrentVersion: form["currentVersion"].FirstOrDefault(), CreateOnly: createOnly)).ConfigureAwait(false);
             var skill = result.Skill.ForViewer(result.Skill.AgentIds ?? [], scope.Accessible);
             AgentConfigEntity? agent = await configuration.GetAgentAsync(agentId, tenantId, cancellationToken)
                 .ConfigureAwait(false);
@@ -422,6 +432,13 @@ internal static class SkillManagementEndpoints
     {
         AccessScope scope = await AgentAccess.ScopeAsync(context, ownership, roles, cancellationToken).ConfigureAwait(false);
         return await ownership.GetSkillAsync(RequireTenant(context), skillId, scope, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static bool TryReadCreateOnly(IFormCollection form, out bool createOnly)
+    {
+        createOnly = false;
+        return !form.TryGetValue("createOnly", out var values)
+            || (values.Count == 1 && bool.TryParse(values[0], out createOnly));
     }
 
     private static bool TryReadStatus(IFormCollection form, out SkillPublishStatus? status)

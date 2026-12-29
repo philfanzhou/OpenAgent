@@ -29,6 +29,9 @@ internal sealed class InMemoryLlmConfigRepository : ILlmConfigRepository
             .Where(profile => tenantId == null || profile.TenantId == tenantId)
             .ToArray());
 
+    public Task<bool> TryCreateAsync(string tenantId, LlmProviderProfile profile, CancellationToken cancellationToken = default) =>
+        Task.FromResult(_profiles.TryAdd((tenantId, profile.Id), profile));
+
     public Task<LlmProviderProfile> UpsertAsync(
         string tenantId, string profileId, LlmProviderProfile profile, CancellationToken cancellationToken = default)
     {

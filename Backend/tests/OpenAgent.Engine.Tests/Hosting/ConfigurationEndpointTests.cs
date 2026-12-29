@@ -26,6 +26,53 @@ namespace OpenAgent.Engine.Tests.Hosting;
 public partial class ConfigurationEndpointTests
 {
     [Fact]
+    public async Task AgentConfig_CreateOnly_RejectsExistingIdWithoutReplacingTheOriginal()
+    {
+        await using var host = await OwnershipHost.StartAsync();
+        const string path = "/api/v1/admin/agents/support";
+        var agent = new AgentConfigEntity { Name = "Original", Config = new() { Instructions = "Keep me" } };
+        using var first = await host.Client.PutAsJsonAsync(path + "/config?createOnly=true", agent);
+        first.EnsureSuccessStatusCode();
+
+        using var duplicate = await host.Client.PutAsJsonAsync(path + "/config?createOnly=true",
+            new AgentConfigEntity { Name = "Duplicate" });
+        Assert.Equal(HttpStatusCode.Conflict, duplicate.StatusCode);
+        var current = (await host.Client.GetFromJsonAsync<AgentConfigEntity>(path))!;
+        Assert.Equal("Original", current.Name);
+        Assert.Equal("Keep me", current.Config.Instructions);
+        Assert.Equal("1", current.CurrentVersion);
+
+        host.Denied.Add("support");
+        using var hidden = await host.Client.PutAsJsonAsync(path + "/config?createOnly=true", agent);
+        Assert.Equal(HttpStatusCode.NotFound, hidden.StatusCode);
+    }
+
+    [Fact]
+    public async Task ModelConfig_CreateOnly_RejectsExistingIdWithoutReplacingTheOriginal()
+    {
+        await using var host = await OwnershipHost.StartAsync();
+        const string path = "/api/v1/admin/llm/primary";
+        var profile = new LlmProviderProfile
+        {
+            Name = "Original", ModelId = "first", Endpoint = "https://model.test", ContextTokens = 4096, ApiKey = "test-secret"
+        };
+        using var first = await host.Client.PutAsJsonAsync(path + "?createOnly=true", profile);
+        first.EnsureSuccessStatusCode();
+        Assert.DoesNotContain("test-secret", await first.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        string key = (await host.Llms.GetAsync("tenant-a", "primary"))!.ApiKey;
+        Assert.NotEqual("test-secret", key);
+
+        profile.ModelId = "second";
+        profile.ApiKey = "new-secret";
+        using var duplicate = await host.Client.PutAsJsonAsync(path + "?createOnly=true", profile);
+        Assert.Equal(HttpStatusCode.Conflict, duplicate.StatusCode);
+        var current = (await host.Llms.GetAsync("tenant-a", "primary"))!;
+        Assert.Equal("first", current.ModelId);
+        Assert.Equal(key, current.ApiKey);
+        Assert.Equal("first", (await host.Client.GetFromJsonAsync<LlmProviderProfile>(path))!.ModelId);
+    }
+
+    [Fact]
     public async Task AgentConfig_PublishStatusRoundTripsAndRejectsUnknownValues()
     {
         await using var host = await OwnershipHost.StartAsync();

@@ -45,6 +45,22 @@ public sealed class RuntimeProfileRepositoryTests
     }
 
     [Fact]
+    public async Task SaveAsync_CreateOnly_IgnoresStaleNegativeCacheAndPreservesExistingProfile()
+    {
+        ServiceCollection services = new();
+        services.AddDbContextFactory<OpenAgentDbContext>(options => options.UseInMemoryDatabase(Guid.NewGuid().ToString("N")));
+        await using ServiceProvider provider = services.BuildServiceProvider();
+        var contexts = provider.GetRequiredService<IDbContextFactory<OpenAgentDbContext>>();
+        RuntimeProfileRepository first = new(contexts);
+        RuntimeProfileRepository other = new(contexts);
+        Assert.Null(await first.GetAsync("tenant-a", "r"));
+        Assert.True(await other.SaveAsync("tenant-a", new() { Id = "r", Name = "Winner" }, createOnly: true));
+        Assert.False(await first.SaveAsync("tenant-a", new() { Id = "r", Name = "Late" }, createOnly: true));
+        Assert.Equal("Winner", (await first.GetAsync("tenant-a", "r"))!.Name);
+        Assert.True(await first.SaveAsync("tenant-b", new() { Id = "r", Name = "Independent" }, createOnly: true));
+    }
+
+    [Fact]
     public async Task GetAsync_CachesWithinTtl_AndWritePathsInvalidate()
     {
         ServiceCollection services = new();
