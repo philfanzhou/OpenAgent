@@ -94,9 +94,10 @@ jobs:
           build-args: |
             OPENCODE_VERSION=${{ env.OPENCODE_VERSION }}
           push: false
-          cache-from: type=registry,ref=ghcr.io/philfanzhou/openagent-engine:buildcache
-          # PR 只读缓存；dev 推送/发布 tag 才写入 registry 缓存（同一 tag），且只由 runtime 作业导出。
-          cache-to: "${{ github.event_name != 'pull_request' && matrix.write_cache && 'type=registry,ref=ghcr.io/philfanzhou/openagent-engine:buildcache,mode=max' || '' }}"
+          cache-from: type=registry,ref=ghcr.io/philfanzhou/openagent-engine:buildcache-main
+          # 主分支维护专用只读缓存：仅 main push 的 runtime 作业写入；PR、dev、发布 tag 与其他分支只读或不写，
+          # 避免 dev/旧分支覆盖同一 tag 导致基础镜像与还原层缓存反复失效。
+          cache-to: "${{ github.ref == 'refs/heads/main' && matrix.write_cache && 'type=registry,ref=ghcr.io/philfanzhou/openagent-engine:buildcache-main,mode=max' || '' }}"
 
       - name: Check ${{ matrix.suite }} results and publish scenario summary
         if: steps.scope.outputs.skip != 'true'
