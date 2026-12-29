@@ -182,6 +182,20 @@ public sealed class TestEngineHost(
                 retryAfterSeconds = 1,
             }, context.RequestAborted);
         });
+        // Accept any downstream method under an isolated prefix. Only the Router can reject the verb.
+        application.Map("/workspace", branch => branch.Run(async context =>
+        {
+            HttpRequest request = context.Request;
+            using var reader = new StreamReader(request.Body);
+            string body = await reader.ReadToEndAsync(context.RequestAborted).ConfigureAwait(false);
+            await context.Response.WriteAsJsonAsync(new
+            {
+                method = request.Method,
+                path = request.Path.Value + request.QueryString.Value,
+                hasCredentials = request.Headers.Authorization.ToString().StartsWith("Basic ", StringComparison.Ordinal),
+                body
+            }, context.RequestAborted).ConfigureAwait(false);
+        }));
         application.MapGet("/api/v1/admin/llm", () => Results.NoContent());
         application.MapMethods("/api/v1/agent/conversations/{id}/approvals/{**path}",
             ["GET", "POST"], () => Results.NoContent());
