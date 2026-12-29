@@ -56,10 +56,10 @@ shard_filter() {
         1) echo "FullyQualifiedName~OpenCodeSseTests.Scenario_Model_ProviderRateLimitIsClassifiedWithoutLeakingRemoteBodies" ;;
         2) echo "FullyQualifiedName~OpenCodeSseTests.Scenario_Model_ProviderServerErrorIsClassifiedWithoutLeakingRemoteBodies" ;;
         3) echo "FullyQualifiedName~OpenCodeSseTests.Scenario_Model_TurnTimeoutStopsTheRunAndRuntimeRecovers" ;;
-        4) echo "FullyQualifiedName~OpenCodeSseTests.HttpSse_|FullyQualifiedName~OpenCodeSseTests.Scenario_Model_ProviderAuthFailureIsClassified|(FullyQualifiedName~OpenCodeSseTests.Scenario_Model_&FullyQualifiedName!~OpenCodeSseTests.Scenario_Model_Provider&FullyQualifiedName!~OpenCodeSseTests.Scenario_Model_TurnTimeout)" ;;
-        5) echo "FullyQualifiedName~OpenCodeSseTests.Scenario_Permission_|FullyQualifiedName~OpenCodeSseTests.Scenario_File_|FullyQualifiedName~OpenCodeSseTests.Scenario_Mcp_" ;;
-        6) echo "FullyQualifiedName~OpenCodeSseTests.Scenario_Rag_|FullyQualifiedName~OpenCodeSseTests.Scenario_Conversation_" ;;
-        7) echo "FullyQualifiedName~OpenCodeSseTests.Scenario_Skill_|FullyQualifiedName~OpenCodeSseTests.Scenario_Combined_" ;;
+        4) echo "FullyQualifiedName~OpenCodeSseTests.HttpSse_|FullyQualifiedName~OpenCodeSseTests.Scenario_Model_ProviderAuthFailureIsClassified|(FullyQualifiedName~OpenCodeSseTests.Scenario_Model_&FullyQualifiedName!~OpenCodeSseTests.Scenario_Model_Provider&FullyQualifiedName!~OpenCodeSseTests.Scenario_Model_TurnTimeout)|FullyQualifiedName~OpenCodeSseTests.Scenario_File_|FullyQualifiedName~OpenCodeSseTests.Scenario_Combined_DependencyFailureProducesNoReportAndTheNextTurnRecovers" ;;
+        5) echo "FullyQualifiedName~OpenCodeSseTests.Scenario_Permission_|FullyQualifiedName~OpenCodeSseTests.Scenario_Mcp_|FullyQualifiedName~OpenCodeSseTests.Scenario_Rag_DisabledAgentDoesNotExposeTheKnowledgeBaseTool" ;;
+        6) echo "(FullyQualifiedName~OpenCodeSseTests.Scenario_Rag_&FullyQualifiedName!~OpenCodeSseTests.Scenario_Rag_DisabledAgentDoesNotExposeTheKnowledgeBaseTool)|FullyQualifiedName~OpenCodeSseTests.Scenario_Conversation_" ;;
+        7) echo "FullyQualifiedName~OpenCodeSseTests.Scenario_Skill_|(FullyQualifiedName~OpenCodeSseTests.Scenario_Combined_&FullyQualifiedName!~OpenCodeSseTests.Scenario_Combined_DependencyFailureProducesNoReportAndTheNextTurnRecovers)" ;;
     esac
 }
 
@@ -98,20 +98,32 @@ case "$TARGET" in
         rm -f "$RESULTS"/opencode-sse*.trx "$RESULTS/summary.md" "$RESULTS"/scenario-*.trx "$RESULTS"/summary-*.md
         build "$ENGINE_TESTS"
         if [ "$TARGET" = all ] && [ "$SHARDS" -gt 1 ]; then
-            pids=""
-            shard=1
-            while [ "$shard" -le "$SHARDS" ]; do
-                filter=$(shard_filter "$shard")
+            launch_shard() {
+                filter=$(shard_filter "$1")
                 name=opencode-sse
-                if [ "$shard" -gt 1 ]; then
-                    name="opencode-sse-$shard"
+                if [ "$1" -gt 1 ]; then
+                    name="opencode-sse-$1"
                 fi
                 dotnet test "$ENGINE_TESTS" --no-build --configuration "$CONFIGURATION" --nologo \
                     --filter "$filter" --logger "trx;LogFileName=$name.trx" \
                     --results-directory "$RESULTS" --logger "console;verbosity=normal" &
                 pids="$pids $!"
+            }
+            pids=""
+            shard=1
+            while [ "$shard" -le 3 ] && [ "$shard" -le "$SHARDS" ]; do
+                launch_shard "$shard"
                 shard=$((shard + 1))
             done
+            if [ "$SHARDS" -gt 3 ]; then
+                # 先启动等待型分片（退避重试/轮次超时几乎不占 CPU），错开 OpenCode/MCP 冷启动峰值后再启动 CPU 分片，
+                # 避免并行冷启动超过 OpenCode 2 秒的 MCP 启动宽限而使首轮请求丢失平台工具。
+                sleep 2
+                while [ "$shard" -le "$SHARDS" ]; do
+                    launch_shard "$shard"
+                    shard=$((shard + 1))
+                done
+            fi
             for pid in $pids; do
                 wait "$pid" || status=$?
             done
