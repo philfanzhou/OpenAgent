@@ -78,6 +78,41 @@ public class ConfigurationCacheTests
         Assert.Equal("committed", repository.Current?.Config.Instructions);
     }
 
+    [Fact]
+    public async Task GetConfigAsync_CacheHit_SkipsRepositoryEntityLoad()
+    {
+        var redis = new FakeRedisConnectionProvider();
+        var repository = new RecordingRepository(CreateEntity("database"));
+        ConfigurationService store = CreateStore(redis, repository);
+
+        Assert.Equal("database", (await store.GetConfigAsync("support", "tenant-a"))?.Instructions);
+        int loadsAfterMiss = repository.GetCount;
+        Assert.Equal(1, loadsAfterMiss);
+        Assert.Equal("database", (await store.GetConfigAsync("support", "tenant-a"))?.Instructions);
+        Assert.Equal(loadsAfterMiss, repository.GetCount);
+    }
+
+    [Fact]
+    public async Task GetConfigAsync_CachedTenantMismatch_FallsBackToRepository()
+    {
+        var redis = new FakeRedisConnectionProvider();
+        redis.SetString(
+            ConfigurationService.BuildCacheKey("agent", "tenant-a", "support"),
+            System.Text.Json.JsonSerializer.Serialize(new AgentConfigEntity
+            {
+                TenantId = "tenant-b",
+                AgentId = "support",
+                Config = new AgentConfig { TenantId = "tenant-b", Instructions = "wrong-tenant" }
+            }));
+        var repository = new RecordingRepository(CreateEntity("database"));
+        ConfigurationService store = CreateStore(redis, repository);
+
+        AgentConfig? result = await store.GetConfigAsync("support", "tenant-a");
+
+        Assert.Equal("database", result?.Instructions);
+        Assert.Equal(1, repository.GetCount);
+    }
+
     private static ConfigurationService CreateStore(
         FakeRedisConnectionProvider redis,
         IAgentConfigRepository repository) => new(
@@ -121,12 +156,16 @@ public class ConfigurationCacheTests
     private sealed class RecordingRepository(AgentConfigEntity? current = null) : IAgentConfigRepository
     {
         internal AgentConfigEntity? Current { get; private set; } = current;
+        internal int GetCount { get; private set; }
 
         public Task<AgentConfigEntity?> GetAsync(
-            string tenantId, string agentId, CancellationToken cancellationToken = default) =>
-            Task.FromResult(Current != null
+            string tenantId, string agentId, CancellationToken cancellationToken = default)
+        {
+            GetCount++;
+            return Task.FromResult(Current != null
                 && Current.TenantId == tenantId
                 && Current.AgentId == agentId ? Current : null);
+        }
 
         public Task<IReadOnlyList<AgentConfigEntity>> ListAsync(
             string? tenantId = null, CancellationToken cancellationToken = default) =>

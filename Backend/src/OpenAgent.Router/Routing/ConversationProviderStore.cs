@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
@@ -148,9 +150,60 @@ internal sealed class ConversationProviderStore(
             : affinity;
     }
 
+    private const string KeyPrefix = "openagent:router:conversation-provider:";
+
     private static string BuildKey(string tenantId, string conversationId)
     {
-        byte[] input = Encoding.UTF8.GetBytes($"{tenantId}\0{conversationId}");
-        return $"openagent:router:conversation-provider:{Convert.ToHexString(SHA256.HashData(input))}";
+        // String interpolation treated null identifiers as empty; keep that behavior without allocating.
+        tenantId ??= string.Empty;
+        conversationId ??= string.Empty;
+        int utf8Length = Encoding.UTF8.GetByteCount(tenantId) + 1 + Encoding.UTF8.GetByteCount(conversationId);
+        byte[]? rented = null;
+        Span<byte> buffer = utf8Length <= 512
+            ? stackalloc byte[512]
+            : (rented = ArrayPool<byte>.Shared.Rent(utf8Length));
+        try
+        {
+            Span<byte> input = buffer[..utf8Length];
+            int offset = Encoding.UTF8.GetBytes(tenantId, input);
+            input[offset++] = 0;
+            int written = Encoding.UTF8.GetBytes(conversationId, input[offset..]);
+            offset += written;
+            Span<byte> hash = stackalloc byte[32];
+            SHA256.HashData(input[..offset], hash);
+            var state = new Sha256State(
+                BinaryPrimitives.ReadUInt64BigEndian(hash[..8]),
+                BinaryPrimitives.ReadUInt64BigEndian(hash[8..16]),
+                BinaryPrimitives.ReadUInt64BigEndian(hash[16..24]),
+                BinaryPrimitives.ReadUInt64BigEndian(hash[24..32]));
+            return string.Create(KeyPrefix.Length + 64, state, static (span, value) =>
+            {
+                KeyPrefix.AsSpan().CopyTo(span);
+                Span<char> hex = span[KeyPrefix.Length..];
+                WriteHex(hex[..16], value.A);
+                WriteHex(hex[16..32], value.B);
+                WriteHex(hex[32..48], value.C);
+                WriteHex(hex[48..64], value.D);
+            });
+        }
+        finally
+        {
+            if (rented is not null)
+            {
+                ArrayPool<byte>.Shared.Return(rented);
+            }
+        }
     }
+
+    private static void WriteHex(Span<char> destination, ulong value)
+    {
+        const string Digits = "0123456789ABCDEF";
+        for (int index = destination.Length - 1; index >= 0; index--)
+        {
+            destination[index] = Digits[(int)(value & 0xF)];
+            value >>= 4;
+        }
+    }
+
+    private readonly record struct Sha256State(ulong A, ulong B, ulong C, ulong D);
 }

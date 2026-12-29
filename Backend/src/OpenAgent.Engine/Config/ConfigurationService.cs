@@ -50,8 +50,9 @@ public sealed class ConfigurationService : IAgentConfigProvider, ILlmConfigProvi
     {
         AgentConfigEntity? entity = await ReadCachedAsync(
             BuildCacheKey("agent", tenantId, agentId),
-            () => _agents.GetAsync(tenantId, agentId, cancellationToken),
-            cached => cached.TenantId == tenantId && cached.AgentId == agentId,
+            (Self: this, TenantId: tenantId, AgentId: agentId, CancellationToken: cancellationToken),
+            static state => state.Self._agents.GetAsync(state.TenantId, state.AgentId, state.CancellationToken),
+            static (cached, state) => cached.TenantId == state.TenantId && cached.AgentId == state.AgentId,
             cancellationToken).ConfigureAwait(false);
         if (entity == null)
         {
@@ -160,8 +161,9 @@ public sealed class ConfigurationService : IAgentConfigProvider, ILlmConfigProvi
     {
         LlmProviderProfile? profile = await ReadCachedAsync(
             BuildCacheKey("llm", tenantId, profileId),
-            () => _models.GetAsync(tenantId, profileId, cancellationToken),
-            cached => cached.TenantId == tenantId && cached.Id == profileId,
+            (Self: this, TenantId: tenantId, ProfileId: profileId, CancellationToken: cancellationToken),
+            static state => state.Self._models.GetAsync(state.TenantId, state.ProfileId, state.CancellationToken),
+            static (cached, state) => cached.TenantId == state.TenantId && cached.Id == state.ProfileId,
             cancellationToken).ConfigureAwait(false);
         if (profile != null)
         {
@@ -284,8 +286,8 @@ public sealed class ConfigurationService : IAgentConfigProvider, ILlmConfigProvi
     internal static string BuildCacheKey(string kind, string tenantId, string id) =>
         $"{kind}:config-cache:v2:{Uri.EscapeDataString(tenantId)}:{Uri.EscapeDataString(id)}";
 
-    private async Task<T?> ReadCachedAsync<T>(
-        string key, Func<Task<T?>> load, Func<T, bool> matches,
+    private async Task<T?> ReadCachedAsync<T, TState>(
+        string key, TState state, Func<TState, Task<T?>> load, Func<T, TState, bool> matches,
         CancellationToken cancellationToken) where T : class
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -296,8 +298,9 @@ public sealed class ConfigurationService : IAgentConfigProvider, ILlmConfigProvi
                 RedisValue value = await _redis.StringGetAsync(key).ConfigureAwait(false);
                 if (!value.IsNullOrEmpty)
                 {
-                    T? cached = JsonSerializer.Deserialize<T>(value.ToString(), JsonOptions);
-                    if (cached != null && matches(cached)) return cached;
+                    ReadOnlyMemory<byte> payload = value;
+                    T? cached = JsonSerializer.Deserialize<T>(payload.Span, JsonOptions);
+                    if (cached != null && matches(cached, state)) return cached;
                 }
             }
             catch (Exception exception) when (exception is RedisException or JsonException or InvalidOperationException)
@@ -306,7 +309,7 @@ public sealed class ConfigurationService : IAgentConfigProvider, ILlmConfigProvi
             }
         }
 
-        T? persisted = await load().ConfigureAwait(false);
+        T? persisted = await load(state).ConfigureAwait(false);
         if (persisted != null) await WriteCacheAsync(key, persisted).ConfigureAwait(false);
         return persisted;
     }

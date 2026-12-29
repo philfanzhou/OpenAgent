@@ -270,6 +270,103 @@ public sealed class ConversationSessionStoreTests
         Assert.Equal("manual-1", after.ContextGeneration);
     }
 
+    [Fact]
+    public async Task SaveAsync_StampsTurnIdWithoutOverwritingExistingTraceOrMetadata()
+    {
+        await using IConversationLockHandle handle = await AcquireLockAsync();
+        var store = new OpenAgent.Application.Conversation.Store.InMemoryConversationStore(new FakeUserContext());
+        var sessionStore = new ConversationSessionStore(
+            store,
+            Microsoft.Extensions.Options.Options.Create(new ConversationStoreOptions()));
+        await store.CreateAsync(new ConversationRecord
+        {
+            ConversationId = "conversation-1",
+            TenantId = "tenant-1",
+            UserId = "user-1",
+            Type = ConversationType.User,
+            Version = 1
+        });
+        var context = new ConversationContext(
+            "conversation-1", "tenant-1", "user-1", "agent-1", "trace-new", ConversationType.User)
+        { TurnId = "turn-42" };
+        ConversationMessage existing = Message(1, "user", "hi") with
+        {
+            TraceId = "trace-existing",
+            Metadata = new ConversationMessageMetadata
+            {
+                Extensions = new Dictionary<string, string> { ["keep"] = "yes" }
+            }
+        };
+        ConversationMessage noTrace = Message(2, "assistant", "ok");
+
+        await sessionStore.SaveAsync(
+            context, handle, expectedVersion: 1, [existing, noTrace],
+            ConversationStatus.Completed, CancellationToken.None);
+
+        IReadOnlyList<ConversationMessage> stored = await store.GetMessagesAsync(
+            "tenant-1", "conversation-1", maxMessages: 10);
+        Assert.Equal("trace-existing", stored[0].TraceId);
+        Assert.Equal("yes", stored[0].Metadata?.Extensions?["keep"]);
+        Assert.Equal("turn-42", stored[0].Metadata?.Extensions?["turnId"]);
+        Assert.Equal("trace-new", stored[1].TraceId);
+        Assert.Equal("turn-42", stored[1].Metadata?.Extensions?["turnId"]);
+        Assert.Equal("turn-42", existing.Metadata?.Extensions?["turnId"]);
+    }
+
+    [Fact]
+    public void BuildSession_PartialOverlap_AppendsOnlyTailAfterSharedPrefix()
+    {
+        ConversationRecord record = RecordWithMessages(4);
+        record.ContextSummaries.Add(new ContextSummary
+        {
+            CompressionId = "compression-overlap",
+            Strategy = "summarization",
+            Trigger = "Manual",
+            Status = "Succeeded",
+            Summary = "summary",
+            SourceEndSequence = 2,
+            CompactedMessages =
+            [
+                Message(1, "summary", "summary"),
+                Message(2, "assistant", "message-2"),
+                Message(3, "user", "message-3")
+            ]
+        });
+
+        ConversationSession session = ConversationSessionStore.BuildSession(record);
+
+        Assert.Equal(
+            ["summary", "message-2", "message-3", "message-4"],
+            session.History.Select(message => message.Content));
+    }
+
+    [Fact]
+    public void BuildSession_FullTailOverlap_ReturnsProjectionOnly()
+    {
+        ConversationRecord record = RecordWithMessages(4);
+        record.ContextSummaries.Add(new ContextSummary
+        {
+            CompressionId = "compression-full",
+            Strategy = "summarization",
+            Trigger = "Manual",
+            Status = "Succeeded",
+            Summary = "summary",
+            SourceEndSequence = 2,
+            CompactedMessages =
+            [
+                Message(1, "summary", "summary"),
+                Message(3, "user", "message-3"),
+                Message(4, "assistant", "message-4")
+            ]
+        });
+
+        ConversationSession session = ConversationSessionStore.BuildSession(record);
+
+        Assert.Equal(
+            ["summary", "message-3", "message-4"],
+            session.History.Select(message => message.Content));
+    }
+
     private static async Task<IConversationLockHandle> AcquireLockAsync() =>
         Assert.IsAssignableFrom<IConversationLockHandle>(await new InMemoryConversationLock().TryAcquireAsync(
             "tenant-1", "conversation-1", TimeSpan.FromMinutes(1)));
