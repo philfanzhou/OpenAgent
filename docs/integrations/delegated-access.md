@@ -31,6 +31,36 @@
 
 ## 员工渠道的企业邮箱匹配
 
+### 首次部署
+
+在已配置企业登录的 OpenAgent Compose 环境中，从仓库根目录运行。需要 Python 3.8+ 和 Docker Compose。Router 和 Engine 的镜像都必须支持 `channel-v1`，目标 Agent 需自带模型。
+
+```bash
+python3 scripts/setup-channelworker.py
+```
+
+按提示填写 OpenAgent 的租户 ID、Agent ID（默认 `default`）、Router 的 HTTPS 地址、Microsoft 365 的租户 ID、应用客户端 ID、收信账号和允许的员工邮箱域名。两个租户 ID 分别来自 OpenAgent 和 Microsoft 365。脚本通过 Compose 读取两端的 SSO 签发方、实例和已有服务规则，选择新下标。仅支持标准 Compose 环境和单域名，已有渠道或自定义部署见下方手动配置。
+
+脚本只在本地生成私有目录 `.env.channelworker/`，遇到已有目录会退出。三个文件的用途如下。
+
+| 文件 | 部署位置 |
+| --- | --- |
+| `openagent.env` | 核对签发方与员工令牌的 `iss` 完全一致后，复制为 `deploy/openagent/.env.channel`。两个后端共用，Chat 不加载 |
+| `register.sql` | 在目标 OpenAgent PostgreSQL 库执行一次，新增专用服务密钥的摘要和基础权限。工具权限按需追加 |
+| `.env` | 仅交给 ChannelWorker，包含明文专用密钥，权限保持 0600。不要将整个目录上传到工单或镜像 |
+
+**启用前**先确认现有服务密钥均已配置访问规则。启用 `RestrictServices` 会同时限制它们。核实邮箱回收流程、Exchange 内部认证头和 Teams 成员邮箱。以下命令假设已准备好新版镜像，且 psql 已通过环境变量选定正确的数据库。
+
+```bash
+cp -n .env.channelworker/openagent.env deploy/openagent/.env.channel
+scripts/deploy.sh app
+psql -X -v ON_ERROR_STOP=1 -f .env.channelworker/register.sql
+```
+
+在 Worker 目录使用生成的 `.env`，执行 `docker compose build`、`docker compose run --rm channelworker check`、`docker compose run --rm channelworker login` 和 `docker compose up -d`。离线检查仅验证本地配置，启动后需用授权和未授权员工分别验证。密钥轮换保留原 UserId、实例和渠道规则，停用旧密钥。回滚时先停 Worker、禁用专用密钥，再移走 `.env.channel` 并重新部署。
+
+### 手动配置
+
 邮件与 Teams 由可信 Worker 核验发送者。Router 和 Engine 各自校验专用 API Key、租户、Agent 和企业域。保持现有 JwtBearer 和 SSO 配置，两端同时开启 `Authentication__EnableApiKey=true` 和 `AgentAccess__RestrictServices=true`。后者会同时约束其他服务密钥，先为现有服务配置规则。以下示例假设渠道使用第一个 Services 条目，已有条目时追加到空闲下标。
 
 ```dotenv
