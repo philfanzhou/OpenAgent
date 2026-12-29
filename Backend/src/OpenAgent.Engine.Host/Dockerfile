@@ -74,16 +74,21 @@ RUN case "${TARGETARCH}" in \
         --output /app/publish
 
 # 显式目标：真实 Linux OpenCode/Pi + 本地模型/工具链路，不使用外部模型账户。
-FROM build AS runtime-test-runner
+# 公共测试环境只准备运行时依赖与发布产物，不编译任何测试项目：各套件只编译自己需要的测试程序集。
+FROM build AS test-base
 COPY --from=opencode /opencode /usr/local/bin/opencode
 COPY --from=opencode /usr/local/bin/node /usr/local/bin/node
 COPY --from=pi /opt/pi /opt/pi
 RUN chown -R ${APP_UID}:${APP_UID} /src /home/app
 ENV HOME=/home/app
 USER $APP_UID
-# 只编译目标 RID 的 Runtime.Tests 输出（SSE 套件所需的 Engine.Tests 在 sse-suite 阶段单独编译）：
+CMD ["sh", "scripts/test-runtime.sh"]
+
+# Runtime.Tests 套件：只编译目标 RID 的 Runtime.Tests 输出。
 # 不带 RID 会把全部平台的原生库与 Windows PDB 一起复制进 bin（约 500MB 的缓存层）；
 # CI 容器只需要目标平台的运行时资产，输出目录保持不变以便 --no-build。
+# 文档与测试脚本位于编译之后：仅修改它们时不会使测试项目的编译缓存层失效。
+FROM test-base AS runtime-test-runner
 ARG TARGETARCH
 RUN case "${TARGETARCH}" in \
       amd64) rid=linux-x64 ;; \
@@ -92,17 +97,15 @@ RUN case "${TARGETARCH}" in \
     esac \
     && dotnet build Backend/tests/OpenAgent.Runtime.Tests --no-restore --nologo \
         -p:RuntimeIdentifier="${rid}" -p:SelfContained=false -p:AppendRuntimeIdentifierToOutputPath=false
-# 文档与测试脚本位于编译之后：仅修改它们时不会使测试项目的编译缓存层失效。
 COPY docs/operations/scenario-regression.md docs/operations/
 COPY scripts/scenario-summary.py scripts/test-scenarios.sh scripts/test-runtime.sh scripts/
-CMD ["sh", "scripts/test-runtime.sh"]
 
-# Independent stages share the compiled runner. Defer failure until CI has both reports.
+# Independent stages share the runtime environment. Defer failure until CI has both reports.
 FROM runtime-test-runner AS runtime-suite
 RUN status=0; sh scripts/test-runtime.sh runtime || status=$?; echo "$status" > /tmp/sse-results/runtime.exit
 
-FROM runtime-test-runner AS sse-suite
-# Engine.Tests 只被 SSE 套件使用：放在本阶段（CI 已禁用该阶段缓存）编译，避免 runtime 作业编译并缓存/导出它。
+# SSE 套件直接基于 test-base 编译 Engine.Tests（CI 禁用该阶段缓存），不再为 Runtime.Tests 的编译层付出时间。
+FROM test-base AS sse-suite
 ARG TARGETARCH
 RUN case "${TARGETARCH}" in \
       amd64) rid=linux-x64 ;; \
@@ -111,6 +114,8 @@ RUN case "${TARGETARCH}" in \
     esac \
     && dotnet build Backend/tests/OpenAgent.Engine.Tests --no-restore --nologo \
         -p:RuntimeIdentifier="${rid}" -p:SelfContained=false -p:AppendRuntimeIdentifierToOutputPath=false
+COPY docs/operations/scenario-regression.md docs/operations/
+COPY scripts/scenario-summary.py scripts/test-scenarios.sh scripts/test-runtime.sh scripts/
 RUN status=0; sh scripts/test-runtime.sh sse || status=$?; echo "$status" > /tmp/sse-results/sse.exit
 
 FROM scratch AS runtime-test-results
@@ -125,15 +130,19 @@ FROM scratch AS sse-results
 COPY --from=sse-suite /tmp/sse-results/ /
 
 # Local builds still fail directly when either suite fails.
-FROM runtime-test-runner AS runtime-tests
+FROM test-base AS runtime-tests
 ARG TARGETARCH
 RUN case "${TARGETARCH}" in \
       amd64) rid=linux-x64 ;; \
       arm64) rid=linux-arm64 ;; \
       *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
     esac \
+    && dotnet build Backend/tests/OpenAgent.Runtime.Tests --no-restore --nologo \
+        -p:RuntimeIdentifier="${rid}" -p:SelfContained=false -p:AppendRuntimeIdentifierToOutputPath=false \
     && dotnet build Backend/tests/OpenAgent.Engine.Tests --no-restore --nologo \
         -p:RuntimeIdentifier="${rid}" -p:SelfContained=false -p:AppendRuntimeIdentifierToOutputPath=false
+COPY docs/operations/scenario-regression.md docs/operations/
+COPY scripts/scenario-summary.py scripts/test-scenarios.sh scripts/test-runtime.sh scripts/
 RUN sh scripts/test-runtime.sh
 
 # 显式选择才构建的容量测试目标：生产镜像不安装 ps，也不运行负载测试。
