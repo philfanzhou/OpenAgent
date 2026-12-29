@@ -77,7 +77,7 @@ RUN case "${TARGETARCH}" in \
 # 公共测试环境只准备运行时依赖与发布产物，不编译任何测试项目：各套件只编译自己需要的测试程序集。
 # 测试程序集与执行统一使用 Release：复用 build 阶段已编译的 Release 依赖，避免 Debug 重编译全部平台程序集。
 # 编译阶段保持 root、测试执行前再切换到非 root 应用用户；只修正 /home/app 属主，避免 chown -R /src 生成并拉取巨大的属主层。
-# 编译命令使用独立的 HOME=/tmp/build-home，防止 root 编译在 /home/app/.local 下留下不可写目录。
+# 编译命令将 HOME 指向已存在的 /tmp，防止 root 编译在 /home/app/.local 下留下不可写目录。
 FROM build AS test-base
 COPY --from=opencode /opencode /usr/local/bin/opencode
 COPY --from=opencode /usr/local/bin/node /usr/local/bin/node
@@ -98,7 +98,7 @@ RUN case "${TARGETARCH}" in \
       arm64) rid=linux-arm64 ;; \
       *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
     esac \
-    && HOME=/tmp/build-home dotnet build Backend/tests/OpenAgent.Runtime.Tests --configuration Release --no-restore --nologo \
+    && HOME=/tmp dotnet build Backend/tests/OpenAgent.Runtime.Tests --configuration Release --no-restore --nologo \
         -p:RuntimeIdentifier="${rid}" -p:SelfContained=false -p:AppendRuntimeIdentifierToOutputPath=false
 COPY docs/operations/scenario-regression.md docs/operations/
 COPY scripts/scenario-summary.py scripts/test-scenarios.sh scripts/test-runtime.sh scripts/
@@ -116,7 +116,7 @@ RUN case "${TARGETARCH}" in \
       arm64) rid=linux-arm64 ;; \
       *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
     esac \
-    && HOME=/tmp/build-home dotnet build Backend/tests/OpenAgent.Engine.Tests --configuration Release --no-restore --nologo \
+    && HOME=/tmp dotnet build Backend/tests/OpenAgent.Engine.Tests --configuration Release --no-restore --nologo \
         -p:RuntimeIdentifier="${rid}" -p:SelfContained=false -p:AppendRuntimeIdentifierToOutputPath=false
 COPY docs/operations/scenario-regression.md docs/operations/
 COPY scripts/scenario-summary.py scripts/test-scenarios.sh scripts/test-runtime.sh scripts/
@@ -142,9 +142,9 @@ RUN case "${TARGETARCH}" in \
       arm64) rid=linux-arm64 ;; \
       *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
     esac \
-    && HOME=/tmp/build-home dotnet build Backend/tests/OpenAgent.Runtime.Tests --configuration Release --no-restore --nologo \
+    && HOME=/tmp dotnet build Backend/tests/OpenAgent.Runtime.Tests --configuration Release --no-restore --nologo \
         -p:RuntimeIdentifier="${rid}" -p:SelfContained=false -p:AppendRuntimeIdentifierToOutputPath=false \
-    && HOME=/tmp/build-home dotnet build Backend/tests/OpenAgent.Engine.Tests --configuration Release --no-restore --nologo \
+    && HOME=/tmp dotnet build Backend/tests/OpenAgent.Engine.Tests --configuration Release --no-restore --nologo \
         -p:RuntimeIdentifier="${rid}" -p:SelfContained=false -p:AppendRuntimeIdentifierToOutputPath=false
 COPY docs/operations/scenario-regression.md docs/operations/
 COPY scripts/scenario-summary.py scripts/test-scenarios.sh scripts/test-runtime.sh scripts/
