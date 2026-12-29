@@ -182,6 +182,50 @@ public class AuditActivityEnrichmentTests
     }
 
     [Fact]
+    public void ToolAuditTrail_ReusesTurnAttributesAcrossToolSpans()
+    {
+        ConcurrentQueue<Activity> stopped = new();
+        using ActivityListener listener = new()
+        {
+            ShouldListenTo = source => source.Name == "OpenAgent.Engine",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            ActivityStopped = span =>
+            {
+                if (Equals(span.GetTagItem(AuditAttributeNames.TraceId), "trace-tool-reuse")) stopped.Enqueue(span);
+            },
+        };
+        ActivitySource.AddActivityListener(listener);
+
+        TurnContext turn = new()
+        {
+            TenantId = "tenant-reuse",
+            UserId = "user-reuse",
+            ConversationId = "conv-reuse",
+            TraceId = "trace-tool-reuse",
+            AgentId = "agent-reuse",
+            ConversationType = ConversationType.User
+        };
+        using ToolAuditTrail audit = new(turn, "user-name");
+        audit.Observe(new AgentStreamEvent { Type = AgentStreamEventType.ToolCall, ToolCallId = "reuse-1", ToolName = "first" });
+        audit.Observe(new AgentStreamEvent { Type = AgentStreamEventType.ToolResult, ToolCallId = "reuse-1", Content = "ok" });
+        audit.Observe(new AgentStreamEvent { Type = AgentStreamEventType.ToolCall, ToolCallId = "reuse-2", ToolName = "second" });
+        audit.Observe(new AgentStreamEvent { Type = AgentStreamEventType.ToolResult, ToolCallId = "reuse-2", Content = "ok", ToolFailed = true });
+
+        Activity[] spans = stopped.ToArray();
+        Assert.Equal(2, spans.Length);
+        foreach (Activity span in spans)
+        {
+            Assert.Equal("tenant-reuse", span.GetTagItem(AuditAttributeNames.TenantId));
+            Assert.Equal("user-reuse", span.GetTagItem(AuditAttributeNames.UserId));
+            Assert.Equal("conv-reuse", span.GetTagItem(AuditAttributeNames.ConversationId));
+            Assert.Equal("agent-reuse", span.GetTagItem(AuditAttributeNames.AgentId));
+            Assert.Equal("trace-tool-reuse", span.GetTagItem(AuditAttributeNames.TraceId));
+            Assert.Equal("user-name", span.GetTagItem("openagent.username"));
+        }
+        Assert.Equal(["completed", "failed"], spans.Select(span => span.GetTagItem("openagent.tool.status")));
+    }
+
+    [Fact]
     public void ToolCallArguments_LongerThanLimit_AreTruncated()
     {
         ConcurrentQueue<Activity> stopped = new();
