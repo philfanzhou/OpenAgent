@@ -4,6 +4,7 @@ using OpenAgent.Engine.Host.Streaming;
 using OpenAgent.Engine.Hosting;
 using OpenAgent.Engine.Hosting.Security;
 using OpenAgent.Runtime;
+using OpenAgent.Contracts.Security;
 
 namespace OpenAgent.Engine.Host.Extensions;
 
@@ -31,7 +32,7 @@ internal static class EnginePipelineExtensions
         app.MapRuntimeToolBridge();
         app.Use(async (context, next) =>
         {
-            if (context.Items.ContainsKey("oa.context"))
+            if (context.Items.ContainsKey(AgentClaimTypes.Context))
                 context.Response.Headers["X-OpenAgent-Contract"] = "1";
             await next(context);
         });

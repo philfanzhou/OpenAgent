@@ -1,5 +1,6 @@
 using OpenAgent.Router.Models;
 using OpenAgent.Router.Providers;
+using OpenAgent.Contracts.Security;
 
 namespace OpenAgent.Router.Routing;
 
@@ -57,7 +58,7 @@ internal sealed class ConversationProviderResolver(
     {
         string tenantId = AffinityPartition(requestContext);
         if (!providers.TryGet(affinity.ProviderId, out IAgentProvider? provider)
-            || provider == null || (requestContext.UserContext.Claims.ContainsKey("oa.agent")
+            || provider == null || (requestContext.UserContext.Claims.ContainsKey(AgentClaimTypes.Agent)
                 && provider is not OpenAgentEngineProvider))
         {
             throw ProviderUnavailable();
@@ -118,7 +119,7 @@ internal sealed class ConversationProviderResolver(
         bool forbidden = false;
         foreach (IAgentProvider provider in providers.Providers)
         {
-            if (requestContext.UserContext.Claims.ContainsKey("oa.agent")
+            if (requestContext.UserContext.Claims.ContainsKey(AgentClaimTypes.Agent)
                 && provider is not OpenAgentEngineProvider) continue;
             if (string.Equals(provider.Id, excludedProviderId, StringComparison.OrdinalIgnoreCase))
             {
@@ -173,7 +174,7 @@ internal sealed class ConversationProviderResolver(
             return affinity;
         }
 
-        if (forbidden || requestContext.UserContext.Claims.ContainsKey("oa.agent"))
+        if (forbidden || requestContext.UserContext.Claims.ContainsKey(AgentClaimTypes.Agent))
         {
             throw ConversationNotFound();
         }
@@ -221,6 +222,6 @@ internal sealed class ConversationProviderResolver(
             StatusCodes.Status400BadRequest,
             RouterErrorCodes.InvalidTenant,
             "Tenant ID is required");
-        return user.Claims.ContainsKey("oa.agent") ? user.UserId : tenant;
+        return user.Claims.ContainsKey(AgentClaimTypes.Agent) ? user.UserId : tenant;
     }
 }

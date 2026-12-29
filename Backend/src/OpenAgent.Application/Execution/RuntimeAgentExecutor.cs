@@ -91,7 +91,7 @@ public sealed class RuntimeAgentExecutor
         ExecuteEventsAsync(request, user, "stream", cancellationToken);
 
     // Agent-bound service and delegated requests retain identity tags only.
-    private static bool CanAuditContent(IAgentUserContext user) => !user.Claims.ContainsKey("oa.agent");
+    private static bool CanAuditContent(IAgentUserContext user) => !user.Claims.ContainsKey(AgentClaimTypes.Agent);
 
     private async Task PublishAuditAttachmentsAsync(
         AgentRequest request,

@@ -431,8 +431,15 @@ public sealed class AcpRpcConnection(IAcpTransport transport, AcpConnectionOptio
         {
             return new(Id: id?.Element, Error: new(-32602, "Invalid parameters."));
         }
-        catch (Exception)
+        catch (Exception error)
         {
+            // The library has no logger; surface the exception through the host-supplied
+            // observer so a crashing agent tool is diagnosable instead of an opaque -32603.
+            if (Options.OnHandlerException is { } observe)
+            {
+                try { observe(error, method); }
+                catch { /* an observer must never break the RPC error path */ }
+            }
             return new(Id: id?.Element, Error: new(-32603, "Internal error."));
         }
         finally

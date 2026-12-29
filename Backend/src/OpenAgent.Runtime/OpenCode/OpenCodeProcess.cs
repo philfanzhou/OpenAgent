@@ -217,7 +217,14 @@ internal static class OpenCodeProcess
         {
             // Attach before ACP initialization so tools launched by the handshake inherit the worker quota.
             group = OpenCodeCgroupController.TryCreate(limits, process.Id, process.Kill, logger);
-            client = new AcpClient(process.Transport, options: options);
+            // Route unexpected handler exceptions into our logger; the ACP library itself
+            // has no logging dependency and would otherwise only return an opaque -32603.
+            AcpConnectionOptions observed = options with
+            {
+                OnHandlerException = (error, method) =>
+                    logger.LogError(error, "ACP request handler '{Method}' failed unexpectedly.", method),
+            };
+            client = new AcpClient(process.Transport, options: observed);
             InitializeResponse initialized = await client.InitializeAsync(new("OpenAgent", "1"), ct).ConfigureAwait(false);
             return (process, client, initialized, group);
         }

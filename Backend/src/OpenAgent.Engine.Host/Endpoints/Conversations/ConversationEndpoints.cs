@@ -95,7 +95,7 @@ internal static class ConversationEndpoints
             ? context.Request.Headers["X-Agent-Id"].FirstOrDefault()
             : request.AgentId.Trim();
         // 委托/服务身份已经绑定 Agent：未显式指定时沿用绑定的 Agent，不能创建归属其它 Agent 的会话（防探测，沿用 404）。
-        if (user.Claims.TryGetValue("oa.agent", out string? bound))
+        if (user.Claims.TryGetValue(AgentClaimTypes.Agent, out string? bound))
         {
             if (string.IsNullOrWhiteSpace(agentId)) agentId = bound;
             if (!string.Equals(agentId, bound, StringComparison.Ordinal))
@@ -402,7 +402,7 @@ internal static class ConversationEndpoints
                 && (!string.Equals(run.User.TenantId, tenantId, StringComparison.Ordinal)
                     || !string.Equals(run.User.UserId, userId, StringComparison.Ordinal))))
         {
-            if (context.GetAgentRequest().User.Claims.ContainsKey("oa.agent")
+            if (context.GetAgentRequest().User.Claims.ContainsKey(AgentClaimTypes.Agent)
                 || header?.UserId.StartsWith("oa1_", StringComparison.Ordinal) == true
                 || run?.User.UserId.StartsWith("oa1_", StringComparison.Ordinal) == true)
                 return (null, null, TypedResults.NotFound());

@@ -43,9 +43,9 @@ public sealed class AgentAccessPolicy : IAgentAccessBoundary
     public bool Allows(IAgentUserContext user, string agentId)
     {
         if (user.UserId.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase))
-            return user.Claims.TryGetValue("oa.agent", out var bound) && bound == agentId;
+            return user.Claims.TryGetValue(AgentClaimTypes.Agent, out var bound) && bound == agentId;
         return !Delegates.Any(rule => rule.Agent.Equals(agentId, StringComparison.OrdinalIgnoreCase))
-            && !(RestrictServices && user.Claims.ContainsKey("oa.service"));
+            && !(RestrictServices && user.Claims.ContainsKey(AgentClaimTypes.Service));
     }
 
     public static string Owner(params string[] parts) =>
@@ -54,17 +54,17 @@ public sealed class AgentAccessPolicy : IAgentAccessBoundary
     public static void CopyBoundary(IAgentUserContext user, HttpRequestMessage request)
     {
         if (!user.UserId.StartsWith(Prefix, StringComparison.Ordinal)) return;
-        if (user.Claims.ContainsKey("oa.channel"))
+        if (user.Claims.ContainsKey(AgentClaimTypes.Channel))
         {
             foreach (var header in new[] { ContractHeader, ChannelEmailHeader, ChannelOwnerHeader, AgentHeader })
                 request.Headers.Remove(header);
             request.Headers.Add(ContractHeader, ChannelContract);
             request.Headers.Add(ChannelEmailHeader, user.Email);
             request.Headers.Add(ChannelOwnerHeader, user.UserId);
-            request.Headers.Add(AgentHeader, user.Claims["oa.agent"]);
+            request.Headers.Add(AgentHeader, user.Claims[AgentClaimTypes.Agent]);
             return;
         }
-        foreach (var (key, header) in new[] { ("oa.scope", ScopeHeader), ("oa.actor", ActorHeader), ("oa.agent", AgentHeader) })
+        foreach (var (key, header) in new[] { (AgentClaimTypes.Scope, ScopeHeader), (AgentClaimTypes.Actor, ActorHeader), (AgentClaimTypes.Agent, AgentHeader) })
             if (user.Claims.TryGetValue(key, out var value) && value.Length > 0)
             {
                 request.Headers.Remove(header);

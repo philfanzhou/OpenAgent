@@ -1,6 +1,7 @@
 using System.Text.Json;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Router.Models;
+using OpenAgent.Contracts.Security;
 
 namespace OpenAgent.Router.Routing;
 
@@ -25,7 +26,7 @@ internal sealed class AgentCatalogService(
         bool hasAvailableProvider = false;
         foreach (IAgentProvider provider in providers.Providers)
         {
-            if (requestContext.UserContext.Claims.ContainsKey("oa.agent")
+            if (requestContext.UserContext.Claims.ContainsKey(AgentClaimTypes.Agent)
                 && provider is not OpenAgent.Router.Providers.OpenAgentEngineProvider) continue;
             AgentProviderCatalog catalog;
             try
