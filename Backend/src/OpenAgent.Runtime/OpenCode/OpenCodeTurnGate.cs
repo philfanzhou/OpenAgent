@@ -22,7 +22,9 @@ internal sealed class OpenCodeTurnGate : IRuntimeLoadSource, IDisposable
         OpenCodeSharedProcessKeeper? sharedKeeper = null)
     {
         _capacity = options.Value.MaxConcurrentTurns;
-        _waitTimeout = TimeSpan.FromSeconds(options.Value.RequestTimeoutSeconds);
+        _waitTimeout = TimeSpan.FromSeconds(options.Value.QueueTimeoutSeconds > 0
+            ? options.Value.QueueTimeoutSeconds
+            : options.Value.RequestTimeoutSeconds);
         _slots = new SemaphoreSlim(_capacity, _capacity);
         _keeper = keeper;
         _sharedKeeper = sharedKeeper;
