@@ -10,6 +10,7 @@ using OpenAgent.Engine.Host.Endpoints;
 using OpenAgent.Engine.Host.Endpoints.Admin;
 using OpenAgent.Engine.Host.Endpoints.Admin.Agents;
 using OpenAgent.Engine.Host.Endpoints.Admin.Models;
+using OpenAgent.Engine.Host.Endpoints.Admin.Security;
 using OpenAgent.Engine.Host.Endpoints.Admin.Mcp;
 using OpenAgent.Engine.Host.Middleware;
 using OpenAgent.Engine.Hosting.Errors;
@@ -35,6 +36,7 @@ internal static class ConfigurationEndpointExtensions
         MapRagEndpoints(group);
         group.MapLlmConfigurationEndpoints();
         group.MapAgentConfigurationEndpoints();
+        group.MapApiKeyManagementEndpoints();
 
         return group;
     }
