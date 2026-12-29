@@ -9,6 +9,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using OpenAgent.Contracts.Files;
 using OpenAgent.Contracts.Requests;
 using OpenAgent.Contracts.Runtime;
 using OpenAgent.Contracts.Security;
@@ -258,7 +259,7 @@ public sealed class AgentExceptionHandlerMiddleware
             _logger.LogDebug(
                 "Client aborted the request. Method: {Method}, Path: {Path}, TraceId: {TraceId}",
                 context.Request.Method,
-                context.Request.Path,
+                ErrorPath(context),
                 AgentProblemDetails.ResolveTraceId(context));
         }
         catch (Exception exception)
@@ -292,7 +293,7 @@ public sealed class AgentExceptionHandlerMiddleware
         }
 
         var (_, problemDetails) = _errorMapper.Map(
-            exception, traceId, context.Request.Path, IncludeExceptionDetails(context));
+            exception, traceId, ErrorPath(context), IncludeExceptionDetails(context));
         StreamingErrorPayload payload = _options.CreateStreamingErrorPayload?.Invoke(exception, traceId, problemDetails)
             ?? new StreamingErrorPayload
             {
@@ -330,7 +331,7 @@ public sealed class AgentExceptionHandlerMiddleware
             _logger.LogError(
                 exception,
                 "Unhandled exception after response started. Method: {Method}, Path: {Path}, TraceId: {TraceId}",
-                context.Request.Method, context.Request.Path, traceId);
+                context.Request.Method, ErrorPath(context), traceId);
             ExceptionDispatchInfo.Capture(exception).Throw();
         }
 
@@ -342,7 +343,7 @@ public sealed class AgentExceptionHandlerMiddleware
         var (statusCode, problemDetails) = _errorMapper.Map(
             exception,
             traceId,
-            context.Request.Path,
+            ErrorPath(context),
             IncludeExceptionDetails(context));
         LogMappedException(context, exception, traceId, statusCode);
 
@@ -360,15 +361,20 @@ public sealed class AgentExceptionHandlerMiddleware
         {
             _logger.LogDebug(
                 "Agent exception mapped to ProblemDetails. Method: {Method}, Path: {Path}, Status: {StatusCode}, TraceId: {TraceId}",
-                context.Request.Method, context.Request.Path, statusCode, traceId);
+                context.Request.Method, ErrorPath(context), statusCode, traceId);
             return;
         }
 
         _logger.LogError(
             exception,
             "Unhandled exception mapped to ProblemDetails. Method: {Method}, Path: {Path}, Status: {StatusCode}, TraceId: {TraceId}",
-            context.Request.Method, context.Request.Path, statusCode, traceId);
+            context.Request.Method, ErrorPath(context), statusCode, traceId);
     }
+
+    // Public download URLs contain a bearer token. Keep it out of problem instances and error logs.
+    private static PathString ErrorPath(HttpContext context) =>
+        context.Request.Path.StartsWithSegments(IFileShareService.RoutePrefix)
+            ? IFileShareService.RoutePrefix : context.Request.Path;
 
     private static bool IncludeExceptionDetails(HttpContext context) =>
         context.RequestServices?.GetService<IHostEnvironment>()?.IsDevelopment() == true;

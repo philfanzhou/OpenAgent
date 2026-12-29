@@ -29,12 +29,18 @@ OpenCode 和 Pi 共用附件提示。文件描述符保留文件标识、类型�
 | `GET /api/v1/agent/files/{fileId}` | 读取资产元数据 |
 | `GET /api/v1/agent/files/{fileId}/content` | 认证预览内容 |
 | `GET /api/v1/agent/files/{fileId}/download` | 认证下载 |
+| `GET /api/v1/agent/files/catalog/{fileId}/content` | 本人文件下载，无需会话引用；`preview=true` 最多返回前 512 KiB |
+| `GET /api/v1/agent/files/object?path=...` | 按当前租户分区内的对象键读取内容 |
 | `POST /api/v1/agent/files/{fileId}/share` | 创建分享链接（认证，body 指定 `mode`/`expiresInSeconds`） |
 | `GET /api/v1/agent/files/shares` | 查询当前用户在该租户下仍有效的分享链接（认证，按创建时间倒序；已过期/已用尽/已撤销的不返回） |
 | `DELETE /api/v1/agent/files/shares/{shareId}` | 撤销一条分享链接（认证，软删除）；标记失效后令牌立即 404，不存在/已失效/非本人统一 404 |
 | `GET /api/v1/share/{token}` | 匿名分享下载；令牌即凭证，过期或超次数统一 404 |
 
 权限校验通过 `FileAssetScope` 的 TenantId/OwnerUserId 边界在 `FileAssetService` 内强制执行（缺失时抛 `TenantDataIsolationException`）。
+
+会话、个人文件夹和分享下载从存储按块写入 HTTP 响应，受 `FileAssets:MaxFileSizeBytes` 和登记的文件长度双重限制。按对象键读取时没有登记长度，使用配置上限。首次写出前失败仍返回统一错误响应，写出后失败会中断传输。客户端断开时取消后续读取。
+
+下载响应携带 `Cache-Control: private, no-store`，避免缓存复用绕过核销。分享链接在读取对象前原子核销。单次链接即使遇到读取失败、超限或客户端取消也不能再次使用。若需重试，请重新创建链接。
 
 ## OpenCode 文件收发
 
