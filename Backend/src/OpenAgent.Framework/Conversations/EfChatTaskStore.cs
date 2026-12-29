@@ -59,14 +59,16 @@ internal sealed class EfChatTaskStore(IDbContextFactory<OpenAgentDbContext> cont
             .Select(row => new { row.ConversationId, row.TurnId, row.State })
             .Union(pending.Select(row => new { row.ConversationId, row.TurnId, row.State }))
             .ToListAsync(ct).ConfigureAwait(false);
-        var remote = unfinished.Select(row => new ChatTaskKey(tenant, user, row.ConversationId, row.TurnId))
-            .Where(key => !isActive(key)).ToArray();
-        var observed = new Dictionary<string, ChatTaskSignal>(remote.Length);
-        if (remote.Length > 0)
+        // The receiving Engine can accept a stop before the local watcher polls.
+        // Check stop intent for both local and remote turns in the same batch.
+        var keys = unfinished.Select(row => new ChatTaskKey(tenant, user, row.ConversationId, row.TurnId)).ToArray();
+        var observed = new Dictionary<string, ChatTaskSignal>(keys.Length);
+        var states = keys.Length == 0 || signals == null ? null : await signals.ReadAsync(keys, ct).ConfigureAwait(false);
+        for (int i = 0; i < keys.Length; i++)
         {
-            var states = signals == null ? null : await signals.ReadAsync(remote, ct).ConfigureAwait(false);
-            for (int i = 0; i < remote.Length; i++)
-                observed[remote[i].TurnId] = states?[i] ?? ChatTaskSignal.Missing;
+            var signal = states?[i] ?? ChatTaskSignal.Missing;
+            observed[keys[i].TurnId] = signal != ChatTaskSignal.Stopping && isActive(keys[i])
+                ? ChatTaskSignal.Live : signal;
         }
         var missing = observed.Where(item => item.Value == ChatTaskSignal.Missing).Select(item => item.Key).ToArray();
         int count = unfinished.Count(row => row.State == "waiting_approval"

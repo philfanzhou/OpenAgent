@@ -145,12 +145,22 @@ internal sealed class ConversationSessionStore
         }
     }
 
+    internal Task<int?> SaveAsync(
+        ConversationContext context,
+        IConversationLockHandle? lockHandle,
+        int expectedVersion,
+        IReadOnlyList<ConversationMessage> messages,
+        ConversationStatus status,
+        CancellationToken cancellationToken) =>
+        SaveAsync(context, lockHandle, expectedVersion, messages, status, allowConflictRetry: true, cancellationToken);
+
     internal async Task<int?> SaveAsync(
         ConversationContext context,
         IConversationLockHandle? lockHandle,
         int expectedVersion,
         IReadOnlyList<ConversationMessage> messages,
         ConversationStatus status,
+        bool allowConflictRetry,
         CancellationToken cancellationToken)
     {
         if (!context.IsValid)
@@ -161,6 +171,10 @@ internal sealed class ConversationSessionStore
         ConversationHeader? record = await _store.GetHeaderAsync(
             context.TenantId!, context.ConversationId!, cancellationToken).ConfigureAwait(false);
         EnsureOwnership(context, record);
+        if (!allowConflictRetry && record!.Version != expectedVersion)
+        {
+            throw new AgentException(AgentErrorCode.Conflict, "Conversation changed while the turn was disconnected.");
+        }
         bool consistent = true;
 
         // 本轮所有落库消息统一盖章轮次追溯键，前端消息与 LLM 交互日志按 TraceId 对齐。
@@ -190,7 +204,7 @@ internal sealed class ConversationSessionStore
                 expectedVersion,
                 messages,
                 cancellationToken).ConfigureAwait(false);
-            if (!append.Success)
+            if (!append.Success && allowConflictRetry)
             {
                 consistent = false;
                 append = await RetryAppendAsync(context, lockHandle, messages, cancellationToken).ConfigureAwait(false);

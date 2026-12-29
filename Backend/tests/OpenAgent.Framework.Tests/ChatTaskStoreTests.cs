@@ -49,8 +49,16 @@ public sealed class ChatTaskStoreTests
                 await store.StartAsync(new(key, DateTimeOffset.UtcNow, "test", null, null), "running", default);
             await store.UpdateAsync(past, "completed", null, true, default);
             Assert.Equal("completed", Assert.Single((await List("past")).Items).State);
-            Assert.True(Assert.Single((await List("local")).Items).CanStop);
             signals.VerifyNoOtherCalls();
+            signals.SetupSequence(s => s.ReadAsync(It.Is<IReadOnlyList<ChatTaskKey>>(keys => keys.Count == 1 && keys[0] == local), default))
+                .ReturnsAsync([ChatTaskSignal.Unavailable])
+                .ReturnsAsync([ChatTaskSignal.Missing])
+                .ReturnsAsync([ChatTaskSignal.Stopping]);
+            Assert.True(Assert.Single((await List("local")).Items).CanStop);
+            Assert.True(Assert.Single((await List("local")).Items).CanStop);
+            var stopping = Assert.Single((await List("local")).Items);
+            Assert.True(stopping.StopRequested);
+            Assert.False(stopping.CanStop);
 
             signals.Setup(s => s.ReadAsync(It.Is<IReadOnlyList<ChatTaskKey>>(keys => keys.Count == 1 && keys[0] == remote), default))
                 .ReturnsAsync([ChatTaskSignal.Unavailable]);
@@ -62,6 +70,9 @@ public sealed class ChatTaskStoreTests
             signals.Setup(s => s.ReadAsync(It.Is<IReadOnlyList<ChatTaskKey>>(keys => keys.Count == 1 && keys[0] == approval), default))
                 .ReturnsAsync([ChatTaskSignal.Live]);
             Assert.Equal(1, (await List("past")).PendingCount);
+            signals.Setup(s => s.ReadAsync(It.Is<IReadOnlyList<ChatTaskKey>>(keys =>
+                    keys.Count == 2 && keys.Contains(approval) && keys.Contains(local)), default))
+                .ReturnsAsync([ChatTaskSignal.Live, ChatTaskSignal.Live]);
             var first = await List(null);
             Assert.Equal(1, first.PendingCount);
             Assert.NotNull(first.NextCursor);
