@@ -158,13 +158,16 @@ internal sealed class RuntimePreparation(
             RuntimeMessage[] messages = ToRuntimeMessages(context.Messages);
             // Account text remains user input. Never grant it system or tool authority.
             string? note = null;
+            bool memoryUnavailable = false;
             if (memory != null && user.IsAuthenticated && turn.ConversationType == ConversationType.User
                 && !string.IsNullOrWhiteSpace(turn.TenantId) && !string.IsNullOrWhiteSpace(turn.UserId)
+                && user.TenantId == turn.TenantId && user.UserId == turn.UserId
                 && messages is [.., { Role: "user" }])
             {
                 try { note = await memory.ReadAsync(turn.TenantId, turn.UserId, ct).ConfigureAwait(false); }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                catch (Exception error) when (error is System.Data.Common.DbException or TimeoutException)
                 {
+                    memoryUnavailable = true;
                     logger.LogWarning("Account memory unavailable ({ErrorType}).", error.GetType().Name);
                 }
                 if (note != null)
@@ -175,7 +178,7 @@ internal sealed class RuntimePreparation(
             {
                 Username = user.Username,
                 // 自定义 Provider 可改写非持久化上下文，此时维持完整历史的新会话路径。
-                HistoryCheckpoint = note != null || features.Any(feature => feature.ContextProviders.Count > 0) ? null : scope.HistoryCheckpoint,
+                HistoryCheckpoint = memoryUnavailable || note != null || features.Any(feature => feature.ContextProviders.Count > 0) ? null : scope.HistoryCheckpoint,
                 CommitAsync = scope.CommitAsync,
                 PrepareFilesAsync = exchange.Enabled
                     ? (workspace, token) => exchange.PrepareAsync(workspace, attachments, token)

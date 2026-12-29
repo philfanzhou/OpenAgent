@@ -8,8 +8,20 @@ using OpenAgent.Contracts.Configuration;
 namespace OpenAgent.Engine.Tests.Hosting;
 
 /// <summary>场景宿主内的租户配置面：均由进程内存储承载，经平台真实配置服务读取。</summary>
-internal sealed class ScenarioWorld(string root)
+internal sealed class ScenarioWorld(string root) : OpenAgent.Contracts.Conversation.IAccountMemory
 {
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(string, string), string> _notes = new();
+
+    public Task<string?> ReadAsync(string tenant, string user, CancellationToken ct) =>
+        Task.FromResult(_notes.GetValueOrDefault((tenant, user)));
+
+    public Task WriteAsync(string tenant, string user, string? note, CancellationToken ct)
+    {
+        if (note == null) _notes.TryRemove((tenant, user), out _);
+        else _notes[(tenant, user)] = note;
+        return Task.CompletedTask;
+    }
+
     internal ScenarioIdentities Identities { get; } = new();
     internal ScenarioConversationStore Store { get; } = new();
     internal InMemoryAgentConfigRepository Agents { get; } = new();

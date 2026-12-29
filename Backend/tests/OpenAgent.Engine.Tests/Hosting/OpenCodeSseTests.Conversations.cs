@@ -41,6 +41,12 @@ public sealed partial class OpenCodeSseTests
             Assert.Equal(note, (await host.GetJsonAsync(member, path)).GetProperty("note").GetString());
         }
 
+        using (var invalid = host.CreateRequest(member, HttpMethod.Put, path))
+        {
+            invalid.Content = new StringContent(JsonSerializer.Serialize("pref\0bad"), System.Text.Encoding.UTF8, "application/json");
+            using var rejected = await host.Client.SendAsync(invalid);
+            Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+        }
         await SaveAsync("pref-original");
         AssertCompleted(await host.StreamAsync(member, "memory", "FIRST question"), host);
         Assert.Contains("pref-original", prompts[^1]);

@@ -60,6 +60,19 @@ public sealed class AcpExecutionTests
     }
 
     [Fact]
+    public async Task AccountMemory_ReadFailureDoesNotResumeOrCommitAnUnverifiedSession()
+    {
+        var memory = new Mock<IAccountMemory>();
+        memory.Setup(m => m.ReadAsync(User.TenantId!, User.UserId, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new TimeoutException());
+        RecordingDriver driver = new(commit: true);
+        await using var runtime = AgentExecutorUsageTests.CreateRuntime(driver, configure: services => services.AddSingleton(memory.Object));
+        await runtime.Executor.ExecuteAsync(Request, User, default);
+        Assert.Null(Assert.Single(driver.Requests).HistoryCheckpoint);
+        Assert.Null(Assert.Single(driver.Committed));
+    }
+
+    [Fact]
     public async Task AccountMemory_ClearInvalidatesCommittedNativeSession()
     {
         var memory = new Mock<IAccountMemory>();

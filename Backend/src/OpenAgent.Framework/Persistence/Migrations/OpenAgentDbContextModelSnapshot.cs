@@ -50,6 +50,26 @@ namespace OpenAgent.Framework.Migrations
                     b.ToTable("access_roles", "openagent");
                 });
 
+            modelBuilder.Entity("OpenAgent.Framework.Entities.AccountMemoryEntity", b =>
+                {
+                    b.Property<string>("TenantId")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<string>("UserId")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<string>("Note")
+                        .IsRequired()
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.HasKey("TenantId", "UserId");
+
+                    b.ToTable("account_memory", "openagent");
+                });
+
             modelBuilder.Entity("OpenAgent.Framework.Entities.AgentConfigurationEntity", b =>
                 {
                     b.Property<string>("TenantId")
