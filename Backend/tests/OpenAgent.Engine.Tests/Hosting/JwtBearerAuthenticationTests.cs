@@ -144,6 +144,17 @@ public class JwtBearerAuthenticationTests
         Assert.Equal(expected, RoleAccessIdentity.VerifiedEmail(principal));
     }
 
+    [Theory]
+    [InlineData("email", "other@example.com")]
+    [InlineData("email_verified", "false")]
+    public void VerifiedEmail_AmbiguousClaimsDoNotVerifyAnAddress(string type, string value)
+    {
+        ClaimsPrincipal user = new(new ClaimsIdentity(
+            [new Claim("email", "staff@example.com"), new Claim("email_verified", "true"),
+             new Claim(type, value)], "Bearer"));
+        Assert.Null(RoleAccessIdentity.VerifiedEmail(user));
+    }
+
     [Fact]
     public async Task VerifiedEmail_EmailLongerThanItsColumn_IsIgnored()
     {
@@ -239,7 +250,8 @@ public class JwtBearerAuthenticationTests
             options.EnableHealthChecks = false;
             options.EnableOpenTelemetry = false;
         });
-        services.PostConfigure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme, options =>
+        // Supply local metadata before JwtBearer creates its discovery manager.
+        services.Configure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme, options =>
         {
             options.Configuration = new OpenIdConnectConfiguration { Issuer = Issuer };
             options.Configuration.SigningKeys.Add(SigningKey);

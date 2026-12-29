@@ -3,6 +3,7 @@ using System.Security.Claims;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using OpenAgent.Contracts.Security;
@@ -45,13 +46,22 @@ public sealed class AgentAccessMiddleware(RequestDelegate next, AgentAccessPolic
         bool service = principal.Identity?.AuthenticationType == "ApiKey";
         bool delegated = policy.IsDelegated(principal);
         bool restricted = service && policy.RestrictServices;
+        bool channel = restricted && Header(ContractHeader) == ChannelContract;
+        bool channelKey = service && (One("scope") ?? "").Split(' ').Contains("channel.sso");
+        bool lookup = channel && path == "/api/v1/agent/current-roles" && HttpMethods.IsGet(request.Method);
+        bool catalog = channel && path == "/api/v1/agent/agents" && HttpMethods.IsGet(request.Method);
+        if (!channel && (headers.ContainsKey(ChannelEmailHeader) || headers.ContainsKey(ChannelOwnerHeader))) return false;
+        if (channelKey != channel && !(channelKey && path == "/api/v1/agent/me" && HttpMethods.IsGet(request.Method)))
+            return false;
+        if (channel && (delegated || auth.Mode != AgentAuthenticationMode.JwtBearer
+            || (!catalog && !lookup && !headers.ContainsKey(ChannelOwnerHeader)))) return false;
         bool chat = path.Equals("/api/v1/agent/chat", StringComparison.OrdinalIgnoreCase)
             || path.Equals("/api/v1/agent/chat/stream", StringComparison.OrdinalIgnoreCase);
         if (headers.Authorization.Count > 1) return false;
         if (principal.Claims.Any(c => c.Type.StartsWith("oa.", StringComparison.OrdinalIgnoreCase)
             || (c.Type is "sub" or ClaimTypes.NameIdentifier or ClaimTypes.Name
                 && c.Value.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase)))) return false;
-        if (!delegated && (headers.ContainsKey("X-OpenAgent-Contract") || headers.ContainsKey(ScopeHeader) || headers.ContainsKey(ActorHeader)
+        if (!delegated && ((!channel && headers.ContainsKey(ContractHeader)) || headers.ContainsKey(ScopeHeader) || headers.ContainsKey(ActorHeader)
             || (policy.Enabled && principal.HasClaim(c => c.Type == "act")))) return false;
 
         if (!delegated && !restricted)
@@ -78,10 +88,10 @@ public sealed class AgentAccessMiddleware(RequestDelegate next, AgentAccessPolic
         }
 
         // Router 的 API Key 内部查询仅用于解析服务身份。
-        if (restricted && !delegated && path == "/api/v1/agent/me") return true;
+        if (restricted && !delegated && !channel && path == "/api/v1/agent/me") return true;
         if (principal.Identity?.IsAuthenticated != true || principal.Identities.Count() != 1
             || string.IsNullOrWhiteSpace(policy.Instance)
-            || !Regex.IsMatch(path, @"\A/api/v1/agent/(agents|chat(/stream)?|(?:provider/)?conversations(/[a-zA-Z0-9_-]+(/(stream|cancel))?)?|files(/[a-zA-Z0-9_-]+(/(content|download))?)?)\z")
+            || (!lookup && !Regex.IsMatch(path, @"\A/api/v1/agent/(agents|chat(/stream)?|(?:provider/)?conversations(/[a-zA-Z0-9_-]+(/(stream|cancel))?)?|files(/[a-zA-Z0-9_-]+(/(content|download))?)?)\z"))
             || path.Equals("/api/v1/agent/files/shares", StringComparison.OrdinalIgnoreCase)
             || path.Equals("/api/v1/agent/files/object", StringComparison.OrdinalIgnoreCase)
             || headers.ContainsKey("X-OpenAgent-Llm-Profile-Id") || headers.ContainsKey("X-Gina-Agent-Id")) return false;
@@ -128,7 +138,7 @@ public sealed class AgentAccessMiddleware(RequestDelegate next, AgentAccessPolic
         var roles = AgentRoleClaims.Read(principal);
         string[] permissions = (One("scope") ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries);
         if (rule == null || !permissions.Contains("agent.execute") || !permissions.Contains("model.invoke")
-            || (service && !chat && !path.EndsWith("/agents", StringComparison.Ordinal)
+            || (service && !lookup && !chat && !path.EndsWith("/agents", StringComparison.Ordinal)
                 && !path.Contains("/provider/conversations/", StringComparison.Ordinal)
                 && !permissions.Contains(path.Contains("/files", StringComparison.Ordinal)
                     ? (HttpMethods.IsGet(request.Method) ? "file.read" : "file.write")
@@ -139,15 +149,51 @@ public sealed class AgentAccessMiddleware(RequestDelegate next, AgentAccessPolic
             || data.Any(p => !rule.ModelKeys.Contains(p.Key)) || (data.Count > 0 && scope == null)) return false;
 
         string kind = delegated ? "delegated" : "service";
+        string? email = null;
+        ChannelUser? employee = null;
+        if (channel)
+        {
+            email = Header(ChannelEmailHeader)?.Trim().ToLowerInvariant();
+            if (email is not { Length: > 0 and <= 256 }
+                || !Regex.IsMatch(email, @"\A[a-z0-9._%+-]+@[a-z0-9.-]+\z")
+                || !rule.ChannelDomains.Contains(email.Split('@')[1], StringComparer.OrdinalIgnoreCase)
+                || string.IsNullOrWhiteSpace(rule.ChannelIssuer)
+                || permissions.Contains("agent.admin", StringComparer.OrdinalIgnoreCase)) return false;
+
+            var resolver = http.RequestServices.GetRequiredService<IChannelUserResolver>();
+            employee = await resolver.ResolveAsync(tenant, rule.ChannelIssuer, email, agent, http.RequestAborted)
+                .ConfigureAwait(false);
+            if (employee?.TenantId != tenant || employee.Identity.Issuer != rule.ChannelIssuer
+                || string.IsNullOrWhiteSpace(employee.Identity.Subject)) return false;
+            kind = "channel";
+            issuer = employee.Identity.Issuer;
+            subject = employee.Identity.Subject;
+        }
+        else if (rule.ChannelDomains.Length > 0 || rule.ChannelIssuer.Length > 0) return false;
         string owner = Owner(policy.Instance, issuer, tenant, kind, actor, subject, agent, scope ?? "");
-        var identity = new ClaimsIdentity(kind);
+        if (employee != null)
+        {
+            // Pin the account across Router, Engine, follow-up calls and delayed delivery.
+            if (headers.ContainsKey(ChannelOwnerHeader) && Header(ChannelOwnerHeader) != owner)
+                return false;
+            http.Features.Set(employee);
+            if (catalog) http.Response.Headers[ChannelOwnerHeader] = owner;
+        }
+        var identity = new ClaimsIdentity(channel ? "delegated" : kind);
         identity.AddClaim(new("sub", owner));
         identity.AddClaim(new(ClaimTypes.NameIdentifier, owner));
         identity.AddClaim(new("oa.subject", subject));
         identity.AddClaim(new("oa.agent", agent));
         identity.AddClaim(new("tenant_id", tenant));
         identity.AddClaim(new("scope", delegated ? "agent.execute model.invoke" : string.Join(' ', permissions)));
-        if (delegated)
+        if (employee != null)
+        {
+            identity.AddClaim(new("oa.actor", actor));
+            identity.AddClaim(new("oa.channel", "true"));
+            identity.AddClaim(new("email", email!));
+            if (employee.Role != null) identity.AddClaim(new("role", employee.Role));
+        }
+        else if (delegated)
         {
             identity.AddClaim(new("oa.actor", actor));
             identity.AddClaim(new("oa.expires", One("exp")!));
@@ -160,7 +206,7 @@ public sealed class AgentAccessMiddleware(RequestDelegate next, AgentAccessPolic
         http.Items["oa.context"] = data;
         headers[AgentHeader] = agent;
         if (scope != null) headers[ScopeHeader] = scope;
-        if (http.Request.Headers.TryGetValue("X-OpenAgent-Contract", out var version) && version != "1") return false;
+        if (!channel && http.Request.Headers.TryGetValue(ContractHeader, out var version) && version != "1") return false;
         http.Response.Headers.CacheControl = "private, no-store";
         logger.LogInformation("Agent access granted for {Kind} {Source} {Agent} {Partition} {TraceId}",
             kind, rule.Actor, rule.Agent, owner[..20], http.TraceIdentifier);
