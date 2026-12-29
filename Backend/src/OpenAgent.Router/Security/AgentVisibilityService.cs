@@ -12,6 +12,7 @@ internal sealed class AgentVisibilityService : IAgentAccessControl
 {
     private readonly ILogger<AgentVisibilityService> _logger;
     private readonly IConnectionMultiplexer? _redis;
+    private const int LookupBatchSize = 64;
     private static readonly TimeSpan SnapshotLifetime = TimeSpan.FromSeconds(30);
     private readonly ConcurrentDictionary<string, AclSnapshot> _cache = new(StringComparer.Ordinal);
     private readonly TimeProvider _clock;
@@ -34,8 +35,13 @@ internal sealed class AgentVisibilityService : IAgentAccessControl
     public async Task<bool> IsAgentVisibleToUserAsync(string agentId, IAgentUserContext userContext, CancellationToken cancellationToken = default)
     {
         if (_boundary?.Allows(userContext, agentId) == false) return false;
-        var acl = await GetAclEntryAsync(agentId, cancellationToken);
+        var acl = await GetAclEntryAsync(agentId, cancellationToken).ConfigureAwait(false);
+        return await AllowsAsync(acl, userContext, cancellationToken).ConfigureAwait(false);
+    }
 
+    private async Task<bool> AllowsAsync(
+        AgentAclEntry? acl, IAgentUserContext userContext, CancellationToken cancellationToken)
+    {
         if (acl == null)
         {
             return true;
@@ -61,28 +67,55 @@ internal sealed class AgentVisibilityService : IAgentAccessControl
         IAgentUserContext userContext, IReadOnlyList<AgentSummary> agents, CancellationToken cancellationToken)
     {
         if (_redis == null && _boundary == null) return agents;
-        List<AgentSummary> authorized = [];
+        HashSet<string> visible = new(StringComparer.Ordinal);
         AgentRoutingException? unavailable = null;
-        foreach (AgentSummary agent in agents)
+        var candidates = agents.Select(agent => agent.AgentId).Distinct(StringComparer.Ordinal)
+            .Where(id => _boundary?.Allows(userContext, id) != false);
+        foreach (string[] batch in candidates.Chunk(LookupBatchSize))
         {
-            try
+            cancellationToken.ThrowIfCancellationRequested();
+            // Pipeline single-key GETs only. MGET treats a wrong-type key as an unrestricted missing ACL.
+            var entries = await Task.WhenAll(batch.Select(ReadEntryAsync)).ConfigureAwait(false);
+            foreach (var (id, acl, failure) in entries)
             {
-                if (await IsAgentVisibleToUserAsync(agent.AgentId, userContext, cancellationToken).ConfigureAwait(false))
-                    authorized.Add(agent);
-            }
-            catch (AgentRoutingException error) when (error.Code == RouterErrorCodes.AgentAuthorizationUnavailable)
-            {
-                unavailable ??= error;
-                // Never grant access on lookup failure. Keep independently authorized entries usable.
-                RouterMeter.RecordAclDenial();
+                if (failure != null)
+                {
+                    unavailable ??= failure;
+                    RouterMeter.RecordAclDenial();
+                    continue;
+                }
+                try
+                {
+                    // The scoped role reader and HttpContext must not be used concurrently.
+                    if (await AllowsAsync(acl, userContext, cancellationToken).ConfigureAwait(false))
+                        visible.Add(id);
+                }
+                catch (AgentRoutingException error) when (error.Code == RouterErrorCodes.AgentAuthorizationUnavailable)
+                {
+                    unavailable ??= error;
+                    RouterMeter.RecordAclDenial();
+                }
             }
         }
         if (unavailable != null)
         {
-            if (authorized.Count == 0) throw unavailable;
+            if (visible.Count == 0) throw unavailable;
             RouterLog.PartialCatalog(_logger);
         }
-        return authorized;
+        // Preserve the original order and duplicate entries for conflict detection.
+        return agents.Where(agent => visible.Contains(agent.AgentId)).ToArray();
+
+        async Task<(string Id, AgentAclEntry? Entry, AgentRoutingException? Error)> ReadEntryAsync(string id)
+        {
+            try
+            {
+                return (id, await GetAclEntryAsync(id, cancellationToken).ConfigureAwait(false), null);
+            }
+            catch (AgentRoutingException error) when (error.Code == RouterErrorCodes.AgentAuthorizationUnavailable)
+            {
+                return (id, null, error);
+            }
+        }
     }
 
     private async Task<AgentAclEntry?> GetAclEntryAsync(string agentId, CancellationToken cancellationToken)
