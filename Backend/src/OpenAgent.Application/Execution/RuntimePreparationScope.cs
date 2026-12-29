@@ -59,7 +59,13 @@ internal sealed class RuntimePreparationScope(
             case AgentStreamEventType.ToolCall when item.ToolCallId is { } id && item.ToolName is { } name:
                 IDictionary<string, object?> arguments = item.ToolArguments as IDictionary<string, object?> ?? new Dictionary<string, object?>();
                 history.AppendToolCall(name, id, arguments);
-                _tools.RemoveAll(message => message.Contents.OfType<FunctionCallContent>().Any(call => call.CallId == id));
+                for (int index = _tools.Count - 1; index >= 0; index--)
+                {
+                    if (HasToolCallWithId(_tools[index], id))
+                    {
+                        _tools.RemoveAt(index);
+                    }
+                }
                 _tools.Add(new ChatMessage(ChatRole.Assistant, [new FunctionCallContent(id, name, arguments)]));
                 break;
             case AgentStreamEventType.ToolResult when item.ToolCallId is not null:
@@ -94,9 +100,13 @@ internal sealed class RuntimePreparationScope(
         }
         content.Add(new TextContent(_text.ToString()));
         List<ChatMessage> responses = [.. _tools, new(ChatRole.Assistant, content)];
-        foreach (IAgentContextProvider provider in Features.SelectMany(feature => feature.ContextProviders))
+        for (int featureIndex = 0; featureIndex < Features.Count; featureIndex++)
         {
-            await provider.InvokedAsync(Context, responses, ct).ConfigureAwait(false);
+            IReadOnlyList<IAgentContextProvider> providers = Features[featureIndex].ContextProviders;
+            for (int providerIndex = 0; providerIndex < providers.Count; providerIndex++)
+            {
+                await providers[providerIndex].InvokedAsync(Context, responses, ct).ConfigureAwait(false);
+            }
         }
         history.StageCompletion(responses);
         await history.CompleteAsync(_usage, InvocationRequest.Profile.Model.ModelId, ct).ConfigureAwait(false);
@@ -125,11 +135,24 @@ internal sealed class RuntimePreparationScope(
     {
         TurnEvents.Writer.TryComplete();
         await DisposeResourceAsync(history).ConfigureAwait(false);
-        foreach (AgentFeature feature in Enumerable.Reverse(Features))
+        for (int index = Features.Count - 1; index >= 0; index--)
         {
-            await DisposeResourceAsync(feature).ConfigureAwait(false);
+            await DisposeResourceAsync(Features[index]).ConfigureAwait(false);
         }
         ExclusiveGate.Dispose();
+    }
+
+    private static bool HasToolCallWithId(ChatMessage message, string callId)
+    {
+        IList<AIContent> contents = message.Contents;
+        for (int index = 0; index < contents.Count; index++)
+        {
+            if (contents[index] is FunctionCallContent call && call.CallId == callId)
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     private async ValueTask DisposeResourceAsync(IAsyncDisposable resource)

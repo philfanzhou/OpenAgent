@@ -63,25 +63,31 @@ internal sealed class OpenAgentEngineProvider : IAgentProvider, IDisposable
             HttpMethod.Get,
             $"{endpoint.TrimEnd('/')}{_agentListPath}",
             requestContext);
-        RouterLog.ProviderHttpRequest(
-            _logger,
-            Id,
-            "get_agents",
-            request.Method.Method,
-            request.RequestUri?.ToString() ?? string.Empty,
-            RouterHttpLog.FormatRequestHeaders(request));
+        if (_logger.IsEnabled(LogLevel.Information))
+        {
+            RouterLog.ProviderHttpRequest(
+                _logger,
+                Id,
+                "get_agents",
+                request.Method.Method,
+                request.RequestUri?.ToString() ?? string.Empty,
+                RouterHttpLog.FormatRequestHeaders(request));
+        }
         using HttpResponseMessage response = await _httpClient.SendAsync(
             request,
             cancellationToken).ConfigureAwait(false);
         if (requestContext.UserContext.Claims.ContainsKey("oa.agent")
             && (!response.Headers.TryGetValues("X-OpenAgent-Contract", out var versions)
                 || !versions.SequenceEqual(["1"]))) return new AgentProviderCatalog([], false);
-        RouterLog.ProviderHttpResponse(
-            _logger,
-            Id,
-            "get_agents",
-            (int)response.StatusCode,
-            RouterHttpLog.FormatResponseHeaders(response));
+        if (_logger.IsEnabled(LogLevel.Information))
+        {
+            RouterLog.ProviderHttpResponse(
+                _logger,
+                Id,
+                "get_agents",
+                (int)response.StatusCode,
+                RouterHttpLog.FormatResponseHeaders(response));
+        }
         string responseBody = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
         if (_logger.IsEnabled(LogLevel.Debug))
         {
@@ -125,22 +131,28 @@ internal sealed class OpenAgentEngineProvider : IAgentProvider, IDisposable
             HttpMethod.Get,
             $"{endpoint.TrimEnd('/')}{_conversationPath}/{Uri.EscapeDataString(conversationId)}",
             requestContext);
-        RouterLog.ProviderHttpRequest(
-            _logger,
-            Id,
-            "resolve_conversation",
-            request.Method.Method,
-            request.RequestUri?.ToString() ?? string.Empty,
-            RouterHttpLog.FormatRequestHeaders(request));
+        if (_logger.IsEnabled(LogLevel.Information))
+        {
+            RouterLog.ProviderHttpRequest(
+                _logger,
+                Id,
+                "resolve_conversation",
+                request.Method.Method,
+                request.RequestUri?.ToString() ?? string.Empty,
+                RouterHttpLog.FormatRequestHeaders(request));
+        }
         using HttpResponseMessage response = await _httpClient.SendAsync(
             request,
             cancellationToken).ConfigureAwait(false);
-        RouterLog.ProviderHttpResponse(
-            _logger,
-            Id,
-            "resolve_conversation",
-            (int)response.StatusCode,
-            RouterHttpLog.FormatResponseHeaders(response));
+        if (_logger.IsEnabled(LogLevel.Information))
+        {
+            RouterLog.ProviderHttpResponse(
+                _logger,
+                Id,
+                "resolve_conversation",
+                (int)response.StatusCode,
+                RouterHttpLog.FormatResponseHeaders(response));
+        }
         return response.StatusCode switch
         {
             System.Net.HttpStatusCode.OK or System.Net.HttpStatusCode.NoContent =>
@@ -182,13 +194,16 @@ internal sealed class OpenAgentEngineProvider : IAgentProvider, IDisposable
             Encoding.UTF8,
             "application/json");
         string requestBody = await request.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-        RouterLog.ProviderHttpRequest(
-            _logger,
-            Id,
-            "recognize_intent",
-            request.Method.Method,
-            request.RequestUri?.ToString() ?? string.Empty,
-            RouterHttpLog.FormatRequestHeaders(request));
+        if (_logger.IsEnabled(LogLevel.Information))
+        {
+            RouterLog.ProviderHttpRequest(
+                _logger,
+                Id,
+                "recognize_intent",
+                request.Method.Method,
+                request.RequestUri?.ToString() ?? string.Empty,
+                RouterHttpLog.FormatRequestHeaders(request));
+        }
         if (_logger.IsEnabled(LogLevel.Debug))
         {
             RouterLog.ProviderHttpRequestBody(
@@ -200,12 +215,15 @@ internal sealed class OpenAgentEngineProvider : IAgentProvider, IDisposable
         using HttpResponseMessage response = await _httpClient.SendAsync(
             request,
             cancellationToken).ConfigureAwait(false);
-        RouterLog.ProviderHttpResponse(
-            _logger,
-            Id,
-            "recognize_intent",
-            (int)response.StatusCode,
-            RouterHttpLog.FormatResponseHeaders(response));
+        if (_logger.IsEnabled(LogLevel.Information))
+        {
+            RouterLog.ProviderHttpResponse(
+                _logger,
+                Id,
+                "recognize_intent",
+                (int)response.StatusCode,
+                RouterHttpLog.FormatResponseHeaders(response));
+        }
         string responseBody = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
         if (_logger.IsEnabled(LogLevel.Debug))
         {

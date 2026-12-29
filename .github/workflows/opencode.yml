@@ -9,12 +9,29 @@ permissions:
 
 jobs:
   gate:
-    name: OpenCode runtime regression gate
+    name: OpenCode runtime regression gate (${{ matrix.suite }})
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: runtime
+            target: runtime-results
+            exit_file: runtime.exit
+            report_glob: runtime*.trx
+            report_count: 4
+            # 只有这一份作业负责写 registry 缓存，避免两个作业并发导出互相覆盖。
+            write_cache: true
+          - suite: sse
+            target: sse-results
+            exit_file: sse.exit
+            report_glob: opencode-sse*.trx
+            report_count: 7
+            write_cache: false
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           fetch-depth: 2
 
@@ -25,10 +42,17 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           # Compare the tested merge tree to its base. Unknown changes run the full gate.
-          if git diff --quiet --no-renames "$BASE" HEAD -- . ':!docs/**' ':!deploy/**' ':!README.md' ':!AGENTS.md' &&
+          # Only exclude unit-test projects that Engine.Tests and Runtime.Tests neither reference nor link sources from.
+          if git diff --quiet --no-renames "$BASE" HEAD -- . \
+              ':!docs/**' ':!deploy/**' ':!README.md' ':!AGENTS.md' \
+              ':!Backend/tests/OpenAgent.Framework.Tests/**' \
+              ':!Backend/tests/OpenAgent.Contracts.Tests/**' \
+              ':!Backend/tests/OpenAgent.Architecture.Tests/**' \
+              ':!Backend/tests/OpenAgent.Runtime.Acp.Tests/**' \
+              ':!Backend/tests/OpenAgent.Router.Tests/**' &&
              git diff --quiet "$BASE" HEAD -- docs/operations/scenario-regression.md; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
-            echo "Runtime regression skipped for documentation or deployment-only changes." >> "$GITHUB_STEP_SUMMARY"
+            echo "Runtime regression skipped for documentation, deployment, or unrelated unit-test-only changes." >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Read pinned OpenCode version
@@ -40,11 +64,16 @@ jobs:
             exit 1
           fi
           echo "CACHE_OWNER=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
+          if [[ "${GITHUB_BASE_REF:-$GITHUB_REF_NAME}" == main ]]; then
+            echo "CACHE_TAG=buildcache-main" >> "$GITHUB_ENV"
+          else
+            echo "CACHE_TAG=buildcache" >> "$GITHUB_ENV"
+          fi
           echo "OPENCODE_VERSION=$version" >> "$GITHUB_ENV"
 
       - name: Log in to GitHub Container Registry
         if: steps.scope.outputs.skip != 'true'
-        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -52,51 +81,64 @@ jobs:
 
       - name: Set up Docker Buildx
         if: steps.scope.outputs.skip != 'true'
-        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+        with:
+          # 一次性 runner 在作业结束后回收容器；跳过 post 步骤逐个删除 builder，节省约 5~18s。
+          cleanup: false
 
-      - name: Run real OpenCode and Pi suites in parallel
+      - name: Run ${{ matrix.suite }} suite
         if: steps.scope.outputs.skip != 'true'
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           file: Backend/src/OpenAgent.Engine.Host/Dockerfile
-          target: runtime-test-results
-          outputs: type=local,dest=${{ runner.temp }}/runtime-results
+          target: ${{ matrix.target }}
+          outputs: type=local,dest=${{ runner.temp }}/results
           no-cache-filters: |
             runtime-suite
             sse-suite
           build-args: |
             OPENCODE_VERSION=${{ env.OPENCODE_VERSION }}
           push: false
-          cache-from: type=registry,ref=ghcr.io/${{ env.CACHE_OWNER }}/openagent-engine:buildcache
-          # PR 只读缓存；dev 推送/发布 tag 才写入 registry 缓存（同一 tag），避免每个 PR 上传数 GB 反拖慢门禁。
-          cache-to: "${{ github.event_name != 'pull_request' && format('type=registry,ref=ghcr.io/{0}/openagent-engine:buildcache,mode=max', env.CACHE_OWNER) || '' }}"
+          # 仅导出本地测试结果，不生成/上传无用的 SLSA provenance 证明。
+          provenance: false
+          cache-from: type=registry,ref=ghcr.io/${{ env.CACHE_OWNER }}/openagent-engine:${{ env.CACHE_TAG }}
+          # PR 只读目标分支缓存。main 独立写入，dev 与发布 tag 沿用原缓存，仅 runtime 作业导出。
+          cache-to: "${{ github.event_name != 'pull_request' && matrix.write_cache && format('type=registry,ref=ghcr.io/{0}/openagent-engine:{1},mode=max,compression=zstd,ignore-error=true', env.CACHE_OWNER, env.CACHE_TAG) || '' }}"
 
-      - name: Check both suites and publish scenario summary
+      - name: Check ${{ matrix.suite }} results and publish scenario summary
         if: steps.scope.outputs.skip != 'true'
-        working-directory: ${{ runner.temp }}/runtime-results
+        working-directory: ${{ runner.temp }}/results
         run: |
           status=0
           if [ -s summary.md ]; then cat summary.md >> "$GITHUB_STEP_SUMMARY"; fi
-          for suite in runtime sse; do
-            if [[ "$(cat "$suite.exit")" != 0 ]]; then
-              echo "::error::$suite failed or did not report a result"
-              status=1
-            fi
-          done
-          for report in runtime.trx opencode-sse.trx summary.md; do
+          if [[ "$(cat "${{ matrix.exit_file }}" 2>/dev/null)" != 0 ]]; then
+            echo "::error::${{ matrix.suite }} failed or did not report a result"
+            status=1
+          fi
+          shopt -s nullglob
+          reports=(${{ matrix.report_glob }})
+          if [ ${#reports[@]} -ne ${{ matrix.report_count }} ]; then
+            echo "::error::Expected ${{ matrix.report_count }} ${{ matrix.suite }} reports, found ${#reports[@]}"
+            status=1
+          fi
+          for report in "${reports[@]}"; do
             if [[ ! -s "$report" ]]; then
               echo "::error::Missing or empty $report"
               status=1
             fi
           done
+          if [ "${{ matrix.suite }}" = sse ] && [ ! -s summary.md ]; then
+            echo "::error::Missing or empty summary.md"
+            status=1
+          fi
           exit "$status"
 
-      - name: Upload OpenCode runtime test results
+      - name: Upload ${{ matrix.suite }} test results
         if: always() && steps.scope.outputs.skip != 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
-          name: opencode-runtime-results
-          path: ${{ runner.temp }}/runtime-results
+          name: opencode-runtime-results-${{ matrix.suite }}
+          path: ${{ runner.temp }}/results
           if-no-files-found: warn
           retention-days: 14

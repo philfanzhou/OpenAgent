@@ -13,6 +13,7 @@ internal sealed class ThirdPartyApiKeyEntityConfiguration : IEntityTypeConfigura
         entity.Property(item => item.ApiKeyId).HasMaxLength(64);
         entity.Property(item => item.Name).HasMaxLength(256);
         entity.Property(item => item.KeyHash).HasMaxLength(64);
+        entity.Property(item => item.EncryptedKey).HasMaxLength(1024);
         entity.Property(item => item.UserId).HasMaxLength(256);
         entity.Property(item => item.TenantId).HasMaxLength(256);
         entity.Property(item => item.Username).HasMaxLength(256);

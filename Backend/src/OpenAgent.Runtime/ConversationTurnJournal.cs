@@ -124,7 +124,8 @@ internal sealed class ConversationTurnJournal(IOptions<OpenCodeOptions> options)
                     else if (step.State != "unknown" && _started.TryGetValue(step.Sequence, out long start))
                         step = step with { DurationMilliseconds = (long)Stopwatch.GetElapsedTime(start, observed).TotalMilliseconds };
 
-                    var steps = _turn.Steps.ToList();
+                    List<TurnStep> steps = new(_turn.Steps.Count + 1);
+                    steps.AddRange(_turn.Steps);
                     if (step.Sequence > steps.Count) steps.Add(step);
                     else steps[step.Sequence - 1] = step;
                     Save(_turn with { Steps = steps });

@@ -149,7 +149,7 @@ internal sealed class WriteThroughConversationStore(
         }
         catch (Exception exception)
         {
-            logger.LogWarning(exception, "Conversation cache refresh failed for {ConversationId}", conversationId);
+            logger.LogWarning(exception, "Conversation cache refresh failed");
         }
         await TryInvalidateAsync(tenantId, conversationId).ConfigureAwait(false);
     }
@@ -162,7 +162,7 @@ internal sealed class WriteThroughConversationStore(
         }
         catch (Exception exception)
         {
-            logger.LogWarning(exception, "Conversation cache invalidation failed for {ConversationId}", conversationId);
+            logger.LogWarning(exception, "Conversation cache invalidation failed");
         }
     }
 
@@ -183,7 +183,7 @@ internal sealed class WriteThroughConversationStore(
         }
         catch (Exception exception)
         {
-            logger.LogWarning(exception, "Conversation cache read failed for {ConversationId}", conversationId);
+            logger.LogWarning(exception, "Conversation cache read failed");
             return null;
         }
 
@@ -209,7 +209,7 @@ internal sealed class WriteThroughConversationStore(
         }
         catch (Exception exception)
         {
-            logger.LogWarning(exception, "Conversation cache write failed for {ConversationId}", record.ConversationId);
+            logger.LogWarning(exception, "Conversation cache write failed");
             await TryInvalidateAsync(record.TenantId, record.ConversationId).ConfigureAwait(false);
         }
     }

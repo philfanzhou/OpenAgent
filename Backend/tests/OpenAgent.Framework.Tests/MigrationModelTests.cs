@@ -13,6 +13,8 @@ public sealed class MigrationModelTests
     [InlineData("20261214053733_RecordFileShareRevocation", "ConversationEntity", "Archived")]
     [InlineData("20261214054306_ConversationBranchSource", "FileShareLinkEntity", "RevokedAt")]
     [InlineData("20261214054355_AddChatTasks", "ConversationEntity", "ConversationBranchJson")]
+    [InlineData("20261229025110_VerifyChannelEmail", "ThirdPartyApiKeyEntity", "EncryptedKey")]
+    [InlineData("20261229025110_VerifyChannelEmail", "SsoUserRoleEntity", "ChannelEmailVerified")]
     public void TargetModel_RetainsEarlierFields(string id, string entity, string field)
     {
         using var context = new OpenAgentDbContextFactory().CreateDbContext([]);

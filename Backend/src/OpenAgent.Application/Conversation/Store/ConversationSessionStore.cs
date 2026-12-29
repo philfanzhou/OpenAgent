@@ -72,20 +72,42 @@ internal sealed class ConversationSessionStore
             return record.Messages.AsReadOnly();
         }
 
-        IReadOnlyList<ConversationMessage> tail = record.Messages
-            .Where(message => message.Sequence > latest.SourceEndSequence)
-            .ToList();
-        int overlap = FindProjectionOverlap(latest.CompactedMessages, tail);
-        return latest.CompactedMessages
-            .Concat(tail.Skip(overlap))
-            .ToList()
-            .AsReadOnly();
+        IReadOnlyList<ConversationMessage> projection = latest.CompactedMessages;
+        List<ConversationMessage> tail = [];
+        foreach (ConversationMessage message in record.Messages)
+        {
+            if (message.Sequence > latest.SourceEndSequence)
+            {
+                tail.Add(message);
+            }
+        }
+        int overlap = FindProjectionOverlap(projection, tail);
+        List<ConversationMessage> history = new(projection.Count + tail.Count - overlap);
+        for (int index = 0; index < projection.Count; index++)
+        {
+            history.Add(projection[index]);
+        }
+        for (int index = overlap; index < tail.Count; index++)
+        {
+            history.Add(tail[index]);
+        }
+        return history.AsReadOnly();
     }
 
-    private static ContextSummary? ResolveSummary(ConversationRecord record) =>
-        record.ContextSummaries.LastOrDefault(summary =>
-            !summary.IsRuntimeEvent && string.Equals(summary.Status, "Succeeded", StringComparison.Ordinal)
-            && summary.CompactedMessages.Count > 0 && IsUsableProjection(summary));
+    private static ContextSummary? ResolveSummary(ConversationRecord record)
+    {
+        List<ContextSummary> summaries = record.ContextSummaries;
+        for (int index = summaries.Count - 1; index >= 0; index--)
+        {
+            ContextSummary summary = summaries[index];
+            if (!summary.IsRuntimeEvent && string.Equals(summary.Status, "Succeeded", StringComparison.Ordinal)
+                && summary.CompactedMessages.Count > 0 && IsUsableProjection(summary))
+            {
+                return summary;
+            }
+        }
+        return null;
+    }
 
     private static bool IsUsableProjection(ContextSummary summary) =>
         !string.IsNullOrWhiteSpace(summary.Summary)
@@ -166,19 +188,22 @@ internal sealed class ConversationSessionStore
         // 本轮所有落库消息统一盖章轮次追溯键，前端消息与 LLM 交互日志按 TraceId 对齐。
         if (messages.Count > 0 && (context.TurnId != null || !string.IsNullOrWhiteSpace(context.TraceId)))
         {
-            messages = messages
-                .Select(message =>
+            string? turnId = context.TurnId;
+            string? traceId = context.TraceId;
+            List<ConversationMessage> stamped = new(messages.Count);
+            for (int index = 0; index < messages.Count; index++)
+            {
+                ConversationMessage message = messages[index];
+                ConversationMessageMetadata? metadata = message.Metadata;
+                if (turnId is not null)
                 {
-                    ConversationMessageMetadata? metadata = message.Metadata;
-                    if (context.TurnId is { } turnId)
-                    {
-                        metadata ??= new();
-                        metadata.Extensions ??= new();
-                        metadata.Extensions["turnId"] = turnId;
-                    }
-                    return message with { TraceId = message.TraceId ?? context.TraceId, Metadata = metadata };
-                })
-                .ToList();
+                    metadata ??= new();
+                    metadata.Extensions ??= new();
+                    metadata.Extensions["turnId"] = turnId;
+                }
+                stamped.Add(message with { TraceId = message.TraceId ?? traceId, Metadata = metadata });
+            }
+            messages = stamped;
         }
 
         if (messages.Count > 0)
@@ -291,14 +316,8 @@ internal sealed class ConversationSessionStore
         ModelId = modelId
     };
 
-    internal string? TruncateTitle(string? title)
-    {
-        if (string.IsNullOrEmpty(title)) return null;
-        int limit = Math.Clamp(_options.TitleTruncateLength, 1, 512);
-        if (title.Length <= limit) return title;
-        if (char.IsHighSurrogate(title[limit - 1])) limit--;
-        return limit == 0 ? null : title[..limit];
-    }
+    internal string? TruncateTitle(string? title) =>
+        ConversationStoreOptions.TruncateTitle(title, Math.Max(1, _options.TitleTruncateLength));
 
     private ConversationRecord CreateRecord(
         ConversationContext context,
@@ -339,13 +358,16 @@ internal sealed class ConversationSessionStore
 
         // 保留原 MessageId/Timestamp/IdempotencyKey：重试是同一批逻辑消息的重排序，
         // 重新生成标识会让幂等去重失效。
-        List<ConversationMessage> resequenced = messages
-            .Select((message, index) => message with
+        List<ConversationMessage> resequenced = new(messages.Count);
+        for (int index = 0; index < messages.Count; index++)
+        {
+            ConversationMessage message = messages[index];
+            resequenced.Add(message with
             {
                 Sequence = current.MessageCount + index + 1,
                 TraceId = message.TraceId ?? context.TraceId
-            })
-            .ToList();
+            });
+        }
         EnsureLockHeld(context, lockHandle);
         return await _store.AppendMessagesAsync(
             context.TenantId!,

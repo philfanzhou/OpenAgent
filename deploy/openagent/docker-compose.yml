@@ -13,6 +13,8 @@ services:
     env_file:
       - ./.env
       - ./engine/.env
+      - path: ./.env.channel
+        required: false
     volumes:
       - engine-data-protection:/home/app/.aspnet/DataProtection-Keys
       - engine-sessions:/home/app/openagent-sessions
@@ -32,6 +34,8 @@ services:
     env_file:
       - ./.env
       - ./router/.env
+      - path: ./.env.channel
+        required: false
     depends_on:
       engine:
         condition: service_healthy

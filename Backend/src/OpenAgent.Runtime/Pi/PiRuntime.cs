@@ -9,6 +9,7 @@ using OpenAgent.Contracts.Security;
 using OpenAgent.Runtime.Acp.Client;
 using OpenAgent.Runtime.Acp.Processes;
 using OpenAgent.Runtime.Acp.Protocol;
+using OpenAgent.Runtime.Acp.Rpc;
 using OpenAgent.Runtime.OpenCode;
 
 namespace OpenAgent.Runtime.Pi;
@@ -44,6 +45,14 @@ internal sealed class PiRuntime(PiOptions options, RuntimeToolBridge bridge, ILo
             catch (Exception error) when (error is not AgentException)
             {
                 logger.LogWarning("Pi runtime failed. TraceId={TraceId}, ErrorType={ErrorType}", invocation.Turn.TraceId, error.GetType().Name);
+                if (error is AcpRpcException rpc)
+                {
+                    AgentException classified = OpenCodeErrorClassifier.Classify(rpc);
+                    if (classified.ErrorCode is AgentErrorCode.LlmAuthFailed or AgentErrorCode.LlmQuotaExceeded
+                        or AgentErrorCode.LlmModelNotFound or AgentErrorCode.LlmTimeout
+                        or AgentErrorCode.LlmContextOverflow or AgentErrorCode.LlmConnectionFailed)
+                        throw classified;
+                }
                 throw new AgentException(AgentErrorCode.DependencyUnavailable, "The Pi runtime could not complete the turn.");
             }
             if (!more)
@@ -80,8 +89,7 @@ internal sealed class PiRuntime(PiOptions options, RuntimeToolBridge bridge, ILo
                 || initialize.AgentCapabilities?.SessionCapabilities?.AdditionalDirectories is null)
                 throw new AgentException(AgentErrorCode.ConfigurationError, "The supported Pi ACP adapter is openma-pi-acp 0.1.8.");
 
-            await using RuntimeToolLease tools = await bridge.RegisterAsync(invocation.Tools, ct, invocation.Turn.ConversationId ?? string.Empty,
-                invocation.Turn.UserId, invocation.Username ?? string.Empty, invocation.Profile.AgentId).ConfigureAwait(false);
+            await using RuntimeToolLease tools = await bridge.RegisterAsync(invocation.Tools, ct, invocation.Turn, invocation.Username).ConfigureAwait(false);
             McpServer[] servers = [tools.Server, .. AcpSessionMcp.Map(invocation.McpServers)];
             await using AcpSession session = await client.NewSessionAsync(new(workspace, servers, AdditionalDirectories: []), ct).ConfigureAwait(false);
             yield return new AgentStreamEvent
@@ -103,7 +111,8 @@ internal sealed class PiRuntime(PiOptions options, RuntimeToolBridge bridge, ILo
                 Task<bool> read = updates.MoveNextAsync().AsTask();
                 if (!closed && await Task.WhenAny(read, turn.Completion).ConfigureAwait(false) == turn.Completion)
                 {
-                    await turn.Completion.ConfigureAwait(false);
+                    // 先关闭更新队列并读完尾帧，再在循环后观察 prompt 异常。
+                    // 否则挂起的 MoveNextAsync 会让枚举器释放异常覆盖原始 RPC 错误。
                     await session.DisposeAsync().ConfigureAwait(false);
                     closed = true;
                 }

@@ -35,10 +35,10 @@ public sealed class AgentRuntimeResolverTests
     {
         AgentRuntimeResolver resolver = CreateResolver(new AgentConfig(), null);
 
-        InvalidOperationException exception = await Assert.ThrowsAsync<InvalidOperationException>(
+        AgentException exception = await Assert.ThrowsAsync<AgentException>(
             () => resolver.ResolveAsync("agent-1", "missing", User(), CancellationToken.None));
 
-        Assert.Contains("missing", exception.Message, StringComparison.Ordinal);
+        Assert.Equal(AgentErrorCode.LlmModelNotFound, exception.ErrorCode);
     }
 
     [Fact]
@@ -47,10 +47,10 @@ public sealed class AgentRuntimeResolverTests
         AgentRuntimeResolver resolver = CreateResolver(new AgentConfig(), Profile());
         AgentUserContext foreignUser = new() { UserId = "user-2", TenantId = "tenant-2" };
 
-        InvalidOperationException exception = await Assert.ThrowsAsync<InvalidOperationException>(
+        AgentException exception = await Assert.ThrowsAsync<AgentException>(
             () => resolver.ResolveAsync("agent-1", "profile-1", foreignUser, CancellationToken.None));
 
-        Assert.Contains("agent-1", exception.Message, StringComparison.Ordinal);
+        Assert.Equal(AgentErrorCode.NotFound, exception.ErrorCode);
     }
 
     [Theory]
@@ -99,6 +99,52 @@ public sealed class AgentRuntimeResolverTests
         Assert.Equal("https://open.bigmodel.test/api/paas/v4", result.Model.Endpoint);
         // 未配置上下文窗口时使用记录的回退值，保证必填校验可通过。
         Assert.Equal(128_000, result.Model.ContextTokens);
+    }
+
+    [Fact]
+    public async Task ResolveAsync_NoProfileSelection_UsesAgentOpenCodeModelModality()
+    {
+        // 内嵌模型声明 Multimodal 时，执行链路才会把图片附件送入模型；
+        // 若此处丢失模态，视觉 Agent 会静默看不到图（见 CreateInlineModel）。
+        AgentConfig config = new()
+        {
+            OpenCode = new OpenCodeConfig
+            {
+                Model = new OpenCodeModelConfig
+                {
+                    ModelId = "glm-5.3",
+                    Endpoint = "https://open.bigmodel.test/api/paas/v4",
+                    ApiKey = "inline-key",
+                    Format = ApiFormat.OpenAIChatCompletions,
+                    Modality = ModelModality.Multimodal
+                }
+            }
+        };
+        AgentRuntimeResolver resolver = CreateResolver(config, Profile());
+
+        AgentRuntimeProfile result = await resolver.ResolveAsync(
+            "agent-1", string.Empty, User(), CancellationToken.None);
+
+        Assert.Equal(ModelModality.Multimodal, result.Model.Modality);
+    }
+
+    [Fact]
+    public async Task ResolveAsync_NoProfileSelection_InlineModelDefaultsToTextModality()
+    {
+        // 既有内嵌配置未设置模态时保持 Text，不改变历史 Agent 的行为。
+        AgentConfig config = new()
+        {
+            OpenCode = new OpenCodeConfig
+            {
+                Model = new OpenCodeModelConfig { ModelId = "inline-model", Endpoint = "https://inline.test", ApiKey = "inline-key" }
+            }
+        };
+        AgentRuntimeResolver resolver = CreateResolver(config, Profile());
+
+        AgentRuntimeProfile result = await resolver.ResolveAsync(
+            "agent-1", string.Empty, User(), CancellationToken.None);
+
+        Assert.Equal(ModelModality.Text, result.Model.Modality);
     }
 
     [Fact]

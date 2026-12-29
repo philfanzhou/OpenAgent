@@ -1,3 +1,4 @@
+using System.Buffers;
 using OpenAgent.Contracts.Files;
 using OpenAgent.Contracts.Requests;
 using OpenAgent.Contracts.Security;
@@ -51,15 +52,22 @@ internal sealed class LocalFileObjectStore : IFileObjectStore
     public async Task<byte[]> ReadAsync(string objectKey, long maxBytes, CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxBytes);
-        using MemoryStream output = new();
-        await CopyToAsync(objectKey, output, maxBytes, cancellationToken).ConfigureAwait(false);
+        await using FileStream input = OpenRead(objectKey);
+        if (input.Length > maxBytes)
+        {
+            throw ByteLimitExceeded();
+        }
+        // Size normal bounded reads exactly; cap preallocation so huge limits keep streaming growth.
+        int capacity = (int)Math.Min(input.Length, 64L * 1024 * 1024);
+        using MemoryStream output = new(capacity);
+        await CopyStreamAsync(input, output, maxBytes, cancellationToken).ConfigureAwait(false);
         return output.ToArray();
     }
 
     public async Task<byte[]> ReadPrefixAsync(string objectKey, int limit, CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
-        await using FileStream input = new(Resolve(objectKey), FileMode.Open, FileAccess.Read, FileShare.Read, 65536, useAsync: true);
+        await using FileStream input = OpenRead(objectKey);
         byte[] prefix = new byte[Math.Min(input.Length, limit)];
         await input.ReadExactlyAsync(prefix, cancellationToken).ConfigureAwait(false);
         return prefix;
@@ -68,23 +76,40 @@ internal sealed class LocalFileObjectStore : IFileObjectStore
     public async Task CopyToAsync(string objectKey, Stream destination, long maxBytes, CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(maxBytes);
-        await using FileStream input = new(Resolve(objectKey), FileMode.Open, FileAccess.Read, FileShare.Read, 65536, useAsync: true);
-        byte[] buffer = new byte[65536];
+        await using FileStream input = OpenRead(objectKey);
+        await CopyStreamAsync(input, destination, maxBytes, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task CopyStreamAsync(
+        FileStream input, Stream destination, long maxBytes, CancellationToken cancellationToken)
+    {
         if (input.Length > maxBytes)
         {
             throw ByteLimitExceeded();
         }
-        int read;
-        while ((read = await input.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) != 0)
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(65536);
+        try
         {
-            maxBytes -= read;
-            if (maxBytes < 0)
+            int read;
+            while ((read = await input.ReadAsync(buffer.AsMemory(0, 65536), cancellationToken).ConfigureAwait(false)) != 0)
             {
-                throw ByteLimitExceeded();
+                maxBytes -= read;
+                if (maxBytes < 0)
+                {
+                    throw ByteLimitExceeded();
+                }
+                await destination.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
             }
-            await destination.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            // Buffers carry user file content; clear them before returning to the shared pool.
+            ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
         }
     }
+
+    private FileStream OpenRead(string objectKey) =>
+        new(Resolve(objectKey), FileMode.Open, FileAccess.Read, FileShare.Read, 65536, useAsync: true);
 
     public Task DeleteAsync(string objectKey, CancellationToken cancellationToken)
     {
