@@ -34,6 +34,8 @@ Browser -> OpenAgent.Chat -> OpenAgent.Router -> Engine or third-party Agent Pro
 
 ## 设置页的并发编辑
 
+新建 Agent、模型配置和运行时时，Chat 在 PUT 查询参数中传 `createOnly=true`。新建 Markdown Skill 时，在上传表单中传同名字段。同一租户内已有相同 ID 的记录时返回 409，保留原配置和编辑器中的草稿。直接上传 Skill 文件仍可重传同名包。删除 Skill 时，Chat 将列表中的 `currentVersion` 和包索引摘要 `sha256` 作为查询参数传回。版本变化或同名重建导致摘要变化时，需刷新目录后重新确认。
+
 MCP 新建传 `expectedExists=false`，编辑传 `expectedExists=true`。RAG 新建传 `createOnly=true`，编辑传 `createOnly=false`，并沿用来源 Agent 的 `If-Match` 校验。编辑时在请求体中带回打开编辑器时的 `revision`。新建时同名资源已存在，或编辑时资源已删除、被替换或版本已变化，服务端返回 409。RAG 按存储 Agent 和实例 ID 定位。删除 MCP、删除 RAG 和设置 MCP 归属通过查询参数 `revision` 校验版本。工具试用带回发现工具时收到的 MCP 版本，防止误操作同名的新服务。
 
 版本保存在现有配置 JSON 中，由服务端生成。无版本的历史记录读取时返回全零 GUID，首次保存时分配新版本。读取不会触发回写。旧客户端省略上述写入条件的 PUT 仍沿用原来的新增或更新行为，未传版本的删除和归属请求也保留原行为。建议先升级后端，再升级 Chat。

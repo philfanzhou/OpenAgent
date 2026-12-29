@@ -10,6 +10,39 @@ namespace OpenAgent.Capabilities.Tests.Capabilities;
 
 public sealed class RagServiceTests
 {
+    [Theory]
+    [InlineData("alice", "alice", true)]
+    [InlineData("alice", "bob", false)]
+    [InlineData("alice", "oa1_partition", false)]
+    [InlineData(null, "alice", false)]
+    [InlineData(null, "oa1_partition", true)]
+    public async Task PersonalAclUsesResolvedSsoSubjectWithoutChangingStorageOwner(
+        string? subject, string allowedUser, bool allowed)
+    {
+        var instance = new RagInstanceConfig
+        {
+            Id = "docs", ApiEndpoint = "https://rag.example", AllowedUserIds = [allowedUser]
+        };
+        var config = new RagConfig { Enabled = true, Instances = [instance] };
+        var adapter = new Mock<IRagAdapter>();
+        var service = new RagService(Mock.Of<IHttpClientFactory>(), Mock.Of<IRagRegistry>(), [adapter.Object]);
+        var user = new AgentUserContext
+        {
+            UserId = "oa1_partition", TenantId = "tenant",
+            SsoIdentity = subject == null ? null : new SsoIdentity("issuer", subject),
+            Claims = new Dictionary<string, string> { ["oa.subject"] = "alice" }
+        };
+        await service.SearchAsync("query", 1, config, user);
+        adapter.Verify(a => a.CanHandle(instance), allowed ? Times.Once() : Times.Never());
+        Dictionary<string, object> metadata = [];
+        await service.IndexDocumentAsync("content", metadata, "docs", config, user);
+        adapter.Verify(a => a.CanHandle(instance), Times.Exactly(allowed ? 2 : 0));
+        if (allowed)
+            Assert.Equal("oa1_partition", metadata["indexed_by"]);
+        else
+            Assert.Empty(metadata);
+    }
+
     [Fact]
     public async Task ExplicitSelection_NeverFallsBackToRegistryForSearchOrIndex()
     {

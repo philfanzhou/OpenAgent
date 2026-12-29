@@ -58,6 +58,23 @@ public class LlmConfigRepositoryTests
     }
 
     [Fact]
+    public async Task TryCreateAsync_DuplicateId_PreservesOriginalWithinTenant()
+    {
+        await using ServiceProvider services = CreateServices();
+        ILlmConfigRepository repository = CreateRepository(services);
+        var original = Profile("original");
+        original.Id = "primary";
+        var replacement = Profile("replacement");
+        replacement.Id = original.Id;
+
+        Assert.True(await repository.TryCreateAsync("tenant-a", original));
+        Assert.False(await repository.TryCreateAsync("tenant-a", replacement));
+        Assert.True(await repository.TryCreateAsync("tenant-b", replacement));
+        Assert.Equal("original", (await repository.GetAsync("tenant-a", original.Id))!.ApiKey);
+        Assert.Equal("replacement", (await repository.GetAsync("tenant-b", original.Id))!.ApiKey);
+    }
+
+    [Fact]
     public async Task SameProfileId_IsIsolatedByTenant()
     {
         await using ServiceProvider services = CreateServices();

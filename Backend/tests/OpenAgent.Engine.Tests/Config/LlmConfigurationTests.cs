@@ -98,6 +98,9 @@ public class LlmConfigurationTests
             Task.FromResult<IReadOnlyList<LlmProviderProfile>>(_profiles.Values
                 .Where(profile => tenantId is null || profile.TenantId == tenantId).ToArray());
 
+        public Task<bool> TryCreateAsync(string tenantId, LlmProviderProfile profile, CancellationToken cancellationToken = default) =>
+            Task.FromResult(_profiles.TryAdd((tenantId, profile.Id), profile));
+
         public Task<LlmProviderProfile> UpsertAsync(
             string tenantId, string profileId, LlmProviderProfile profile,
             CancellationToken cancellationToken = default)

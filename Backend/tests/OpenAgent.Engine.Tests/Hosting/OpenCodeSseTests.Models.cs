@@ -210,9 +210,11 @@ public sealed partial class OpenCodeSseTests
         SseResult result = await host.StreamAsync(member, "model-unknown", "MODEL-04", llmProfileId: profileId);
 
         // 模型连接在流开始前解析失败：以 ProblemDetails 拒绝，不创建会话，也不触达任何模型。
-        Assert.Equal(HttpStatusCode.InternalServerError, result.StatusCode);
-        Assert.Contains("\"type\":\"https://error.agent.com/internal-error\"", result.Body, StringComparison.Ordinal);
-        Assert.Contains("LLM profile not found: " + profileId, result.Body, StringComparison.Ordinal);
+        Assert.Equal(HttpStatusCode.NotFound, result.StatusCode);
+        using JsonDocument problem = JsonDocument.Parse(result.Body);
+        Assert.Equal((int)AgentErrorCode.LlmModelNotFound, problem.RootElement.GetProperty("errorCode").GetInt32());
+        Assert.Equal("https://error.agent.com/llm-model-not-found", problem.RootElement.GetProperty("type").GetString());
+        Assert.DoesNotContain(profileId, result.Body, StringComparison.Ordinal);
         Assert.Empty(result.Frames);
         Assert.Empty(model.Requests);
         Assert.Equal(0, host.Store.Count);

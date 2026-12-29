@@ -62,9 +62,9 @@ class DeploymentFixture(unittest.TestCase):
         self.checkout = Path(directory.name) / 'checkout with spaces'
         self.tmp = self.checkout / 'deploy'
         shutil.copytree(ROOT / 'deploy', self.tmp,
-                        ignore=shutil.ignore_patterns('.env', 'certs', '*.key', '*.crt'))
+                        ignore=shutil.ignore_patterns('.env', '.env.channel', 'certs', '*.key', '*.crt'))
         (self.checkout / 'scripts').mkdir()
-        for name in ('deploy.sh', 'build-images.sh'):
+        for name in ('deploy.sh', 'build-images.sh', 'setup-channelworker.py'):
             shutil.copy2(ROOT / 'scripts' / name, self.checkout / 'scripts' / name)
         for name in ('Engine.Host', 'Router'):
             target = self.checkout / 'Backend/src' / ('OpenAgent.' + name)

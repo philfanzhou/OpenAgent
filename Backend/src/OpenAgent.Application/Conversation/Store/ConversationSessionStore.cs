@@ -291,14 +291,8 @@ internal sealed class ConversationSessionStore
         ModelId = modelId
     };
 
-    internal string? TruncateTitle(string? title)
-    {
-        if (string.IsNullOrEmpty(title)) return null;
-        int limit = Math.Clamp(_options.TitleTruncateLength, 1, 512);
-        if (title.Length <= limit) return title;
-        if (char.IsHighSurrogate(title[limit - 1])) limit--;
-        return limit == 0 ? null : title[..limit];
-    }
+    internal string? TruncateTitle(string? title) =>
+        ConversationStoreOptions.TruncateTitle(title, Math.Max(1, _options.TitleTruncateLength));
 
     private ConversationRecord CreateRecord(
         ConversationContext context,

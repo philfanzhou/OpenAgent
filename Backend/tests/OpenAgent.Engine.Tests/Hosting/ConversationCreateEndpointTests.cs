@@ -72,19 +72,26 @@ public sealed class ConversationCreateEndpointTests
         Assert.Null(created.Title);
     }
 
-    [Fact]
-    public async Task Create_WithLongTitle_TruncatesToStoreLimit()
+    [Theory]
+    [InlineData(10, "1234567890ABCDEF", "1234567890")]
+    [InlineData(3, "  中文😀标题  ", "中文")]
+    [InlineData(4, "中文😀标题", "中文😀")]
+    [InlineData(1, "😀标题", null)]
+    [InlineData(0, "标题", null)]
+    [InlineData(-1, "标题", null)]
+    public async Task Create_WithLongTitle_TruncatesToStoreLimit(int limit, string title, string? expected)
     {
         var store = new InMemoryConversationStore(CurrentUser());
-        await using WebApplication app = await BuildAppAsync(store, claims: new Dictionary<string, string>(), titleLimit: 10);
+        await using WebApplication app = await BuildAppAsync(store, claims: new Dictionary<string, string>(), titleLimit: limit);
         using HttpClient client = new() { BaseAddress = new Uri(app.Urls.Single()) };
 
         using HttpResponseMessage response = await client.PostAsJsonAsync("/api/v1/agent/conversations",
-            new { agentId = "agent-1", title = "1234567890ABCDEF" });
+            new { agentId = "agent-1", title });
 
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         ConversationRecord created = JsonSerializer.Deserialize<ConversationRecord>(await response.Content.ReadAsStringAsync(), Json)!;
-        Assert.Equal("1234567890", created.Title);
+        Assert.Equal(expected, created.Title);
+        Assert.Equal(expected, (await store.GetRecordAsync("tenant-1", created.ConversationId))!.Title);
     }
 
     [Theory]
