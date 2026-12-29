@@ -75,12 +75,14 @@ RUN case "${TARGETARCH}" in \
 
 # 显式目标：真实 Linux OpenCode/Pi + 本地模型/工具链路，不使用外部模型账户。
 # 公共测试环境只准备运行时依赖与发布产物，不编译任何测试项目：各套件只编译自己需要的测试程序集。
+# 测试程序集与执行统一使用 Release：复用 build 阶段已编译的 Release 依赖，避免 Debug 重编译全部平台程序集。
 FROM build AS test-base
 COPY --from=opencode /opencode /usr/local/bin/opencode
 COPY --from=opencode /usr/local/bin/node /usr/local/bin/node
 COPY --from=pi /opt/pi /opt/pi
 RUN chown -R ${APP_UID}:${APP_UID} /src /home/app
 ENV HOME=/home/app
+ENV CONFIGURATION=Release
 USER $APP_UID
 CMD ["sh", "scripts/test-runtime.sh"]
 
@@ -95,7 +97,7 @@ RUN case "${TARGETARCH}" in \
       arm64) rid=linux-arm64 ;; \
       *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
     esac \
-    && dotnet build Backend/tests/OpenAgent.Runtime.Tests --no-restore --nologo \
+    && dotnet build Backend/tests/OpenAgent.Runtime.Tests --configuration Release --no-restore --nologo \
         -p:RuntimeIdentifier="${rid}" -p:SelfContained=false -p:AppendRuntimeIdentifierToOutputPath=false
 COPY docs/operations/scenario-regression.md docs/operations/
 COPY scripts/scenario-summary.py scripts/test-scenarios.sh scripts/test-runtime.sh scripts/
@@ -112,7 +114,7 @@ RUN case "${TARGETARCH}" in \
       arm64) rid=linux-arm64 ;; \
       *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
     esac \
-    && dotnet build Backend/tests/OpenAgent.Engine.Tests --no-restore --nologo \
+    && dotnet build Backend/tests/OpenAgent.Engine.Tests --configuration Release --no-restore --nologo \
         -p:RuntimeIdentifier="${rid}" -p:SelfContained=false -p:AppendRuntimeIdentifierToOutputPath=false
 COPY docs/operations/scenario-regression.md docs/operations/
 COPY scripts/scenario-summary.py scripts/test-scenarios.sh scripts/test-runtime.sh scripts/
@@ -137,9 +139,9 @@ RUN case "${TARGETARCH}" in \
       arm64) rid=linux-arm64 ;; \
       *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
     esac \
-    && dotnet build Backend/tests/OpenAgent.Runtime.Tests --no-restore --nologo \
+    && dotnet build Backend/tests/OpenAgent.Runtime.Tests --configuration Release --no-restore --nologo \
         -p:RuntimeIdentifier="${rid}" -p:SelfContained=false -p:AppendRuntimeIdentifierToOutputPath=false \
-    && dotnet build Backend/tests/OpenAgent.Engine.Tests --no-restore --nologo \
+    && dotnet build Backend/tests/OpenAgent.Engine.Tests --configuration Release --no-restore --nologo \
         -p:RuntimeIdentifier="${rid}" -p:SelfContained=false -p:AppendRuntimeIdentifierToOutputPath=false
 COPY docs/operations/scenario-regression.md docs/operations/
 COPY scripts/scenario-summary.py scripts/test-scenarios.sh scripts/test-runtime.sh scripts/
@@ -150,7 +152,7 @@ FROM runtime-tests AS capacity-tests
 ENV OPENAGENT_TEST_OPENCODE=/usr/local/bin/opencode \
     OPENAGENT_RUN_CAPACITY=1 \
     OPENAGENT_CAPACITY_OUTPUT=/tmp/openagent-capacity.json
-CMD ["dotnet", "test", "Backend/tests/OpenAgent.Engine.Tests", "--no-build", "--nologo", "--filter", "FullyQualifiedName~OpenCodeCapacityTests"]
+CMD ["dotnet", "test", "Backend/tests/OpenAgent.Engine.Tests", "--configuration", "Release", "--no-build", "--nologo", "--filter", "FullyQualifiedName~OpenCodeCapacityTests"]
 
 # 显式目标（#349）：需要 cgroup v2 委托的资源约束真实用例。构建期 /sys/fs/cgroup 通常
 # 只读，探测放到运行时：用例按自身 cgroup 路径定位委托根（可用 OPENAGENT_TEST_CGROUP_ROOT
@@ -158,7 +160,7 @@ CMD ["dotnet", "test", "Backend/tests/OpenAgent.Engine.Tests", "--no-build", "--
 # docker run 需 --cgroupns=private 并将该 cgroup 目录委托给容器内 APP_UID。
 FROM runtime-tests AS runtime-cgroup-tests
 ENV OPENAGENT_TEST_OPENCODE=/usr/local/bin/opencode
-CMD ["dotnet", "test", "Backend/tests/OpenAgent.Runtime.Tests", "--no-build", "--nologo", "--filter", "FullyQualifiedName~OpenCodeCgroup"]
+CMD ["dotnet", "test", "Backend/tests/OpenAgent.Runtime.Tests", "--configuration", "Release", "--no-build", "--nologo", "--filter", "FullyQualifiedName~OpenCodeCgroup"]
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime-base
 ARG OPENCODE_VERSION=latest
