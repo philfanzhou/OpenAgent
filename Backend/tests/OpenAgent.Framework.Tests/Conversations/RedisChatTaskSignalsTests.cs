@@ -43,9 +43,14 @@ public sealed class RedisChatTaskSignalsTests
     public async Task RequestStopAsync_SeparatesOwnerAndConversationEvenWithDelimiters()
     {
         var keys = new HashSet<RedisKey>();
-        _db.Setup(db => db.StringSetAsync(It.IsAny<RedisKey>(), "stop", null, true, When.Exists, CommandFlags.None))
-            .Returns((RedisKey key, RedisValue _, TimeSpan? _, bool _, When _, CommandFlags _) =>
-                Task.FromResult(keys.Add(key)));
+        _db.Setup(db => db.ScriptEvaluateAsync(It.IsAny<string>(), It.IsAny<RedisKey[]>(),
+                It.IsAny<RedisValue[]>(), CommandFlags.None))
+            .Returns((string _, RedisKey[] pair, RedisValue[] _, CommandFlags _) =>
+            {
+                Assert.Equal(2, pair.Length);
+                Assert.All(pair, key => Assert.True(keys.Add(key)));
+                return Task.FromResult(RedisResult.Create((RedisValue)1));
+            });
         var original = _key with { TenantId = "a:b", UserId = "c" };
         foreach (var key in new[] { original, original with { TenantId = "a", UserId = "b:c" },
             original with { ConversationId = "other" } })
@@ -55,7 +60,8 @@ public sealed class RedisChatTaskSignalsTests
     [Fact]
     public async Task RequestStopAsync_Disconnected_DistinguishesFailureFromMissingSignal()
     {
-        _db.Setup(db => db.StringSetAsync(It.IsAny<RedisKey>(), "stop", null, true, When.Exists, CommandFlags.None))
+        _db.Setup(db => db.ScriptEvaluateAsync(It.IsAny<string>(), It.IsAny<RedisKey[]>(),
+                It.IsAny<RedisValue[]>(), CommandFlags.None))
             .ThrowsAsync(new RedisConnectionException(ConnectionFailureType.UnableToConnect, "offline"));
 
         Assert.Equal(ChatTaskSignal.Unavailable, await _signals.RequestStopAsync(_key, default));

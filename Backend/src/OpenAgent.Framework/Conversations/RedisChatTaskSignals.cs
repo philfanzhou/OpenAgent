@@ -10,11 +10,18 @@ internal sealed class RedisChatTaskSignals(IConnectionMultiplexer connection, IL
     : IChatTaskSignals
 {
     // Keep one owner's keys in the same Redis Cluster slot for MGET.
-    private static RedisKey Signal(ChatTaskKey key)
+    internal static RedisKey Signal(ChatTaskKey key)
     {
         static string Digest(string first, string second) =>
             Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new[] { first, second })));
         return $"openagent:task:{{{Digest(key.TenantId, key.UserId)}}}:{Digest(key.ConversationId, key.TurnId)}";
+    }
+
+    // The stop intent and presence must share a cluster slot, but not an expiry.
+    private static RedisKey[] SignalKeys(ChatTaskKey key)
+    {
+        var signal = Signal(key);
+        return [signal, signal.Append(":stop")];
     }
 
     private readonly IDatabase _db = connection.GetDatabase();
@@ -46,9 +53,15 @@ internal sealed class RedisChatTaskSignals(IConnectionMultiplexer connection, IL
         try
         {
             ct.ThrowIfCancellationRequested();
-            bool sent = await _db.StringSetAsync(Signal(key), "stop", keepTtl: true, when: When.Exists)
-                .WaitAsync(ct).ConfigureAwait(false);
-            return sent ? ChatTaskSignal.Stopping : ChatTaskSignal.Missing;
+            const string requestStop = """
+                if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
+                redis.call('SET', KEYS[2], 'stop', 'EX', ARGV[1])
+                redis.call('SET', KEYS[1], 'stop', 'KEEPTTL')
+                return 1
+                """;
+            var sent = await _db.ScriptEvaluateAsync(requestStop, SignalKeys(key),
+                [(long)ExecutionRecoveryWindow.MaxAge.TotalSeconds]).WaitAsync(ct).ConfigureAwait(false);
+            return (long)sent == 1 ? ChatTaskSignal.Stopping : ChatTaskSignal.Missing;
         }
         catch (Exception error) when (Unavailable(error))
         {
@@ -76,7 +89,7 @@ internal sealed class RedisChatTaskSignals(IConnectionMultiplexer connection, IL
     private async Task<bool> PulseAsync(ChatTaskKey key, bool stopping, CancellationToken ct)
     {
         const string pulse = """
-            local state = redis.call('GET', KEYS[1]) or 'live'
+            local state = redis.call('GET', KEYS[1]) or redis.call('GET', KEYS[2]) or 'live'
             redis.call('SET', KEYS[1], state, 'EX', 30)
             return state
             """;
@@ -87,7 +100,7 @@ internal sealed class RedisChatTaskSignals(IConnectionMultiplexer connection, IL
                 await _db.StringSetAsync(Signal(key), "stop", TimeSpan.FromSeconds(30)).WaitAsync(ct).ConfigureAwait(false);
                 return false;
             }
-            var state = await _db.ScriptEvaluateAsync(pulse, [Signal(key)]).WaitAsync(ct).ConfigureAwait(false);
+            var state = await _db.ScriptEvaluateAsync(pulse, SignalKeys(key)).WaitAsync(ct).ConfigureAwait(false);
             return (string?)state == "stop";
         }
         catch (Exception error) when (Unavailable(error))

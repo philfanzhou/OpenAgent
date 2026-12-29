@@ -73,6 +73,37 @@ public sealed class ChatTaskStoreTests
     }
 
     [TaskDatabaseFact(true)]
+    public async Task RemoteStop_SurvivesPresenceExpiryWithoutRevivingAnOfflineTurn()
+    {
+        using var connection = await ConnectionMultiplexer.ConnectAsync(Environment.GetEnvironmentVariable("OPENAGENT_TEST_TASK_REDIS")!);
+        var signals = new RedisChatTaskSignals(connection, NullLogger<RedisChatTaskSignals>.Instance);
+        var key = new ChatTaskKey(Guid.NewGuid().ToString("N"), "u", "c", Guid.NewGuid().ToString("N"));
+        var db = connection.GetDatabase();
+        var presence = RedisChatTaskSignals.Signal(key);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        try
+        {
+            await db.StringSetAsync(presence, "live", TimeSpan.FromSeconds(30));
+            Assert.Equal(ChatTaskSignal.Stopping, await signals.RequestStopAsync(key, default));
+            Assert.True(await db.KeyTimeToLiveAsync(presence) <= TimeSpan.FromSeconds(30));
+            // Simulate the presence TTL elapsing while the worker cannot reach Redis.
+            await db.KeyDeleteAsync(presence);
+            Assert.Equal(ChatTaskSignal.Missing, Assert.Single(await signals.ReadAsync([key], default)));
+            Assert.Equal(ChatTaskSignal.Missing, await signals.RequestStopAsync(key, default));
+            Assert.Equal(ChatTaskSignal.Missing, await signals.RequestStopAsync(key with { TurnId = "other" }, default));
+
+            bool cancelled = false;
+            await signals.WatchAsync(key, () => { cancelled = true; timeout.Cancel(); }, default, timeout.Token);
+            Assert.True(cancelled);
+            Assert.Equal(ChatTaskSignal.Stopping, Assert.Single(await signals.ReadAsync([key], default)));
+        }
+        finally
+        {
+            await db.KeyDeleteAsync([presence, presence.Append(":stop")]);
+        }
+    }
+
+    [TaskDatabaseFact(true)]
     public async Task RemoteSignal_TracksExactTurnAndRequestsStop()
     {
         string redis = Environment.GetEnvironmentVariable("OPENAGENT_TEST_TASK_REDIS")!;
