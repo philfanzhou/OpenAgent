@@ -1,5 +1,6 @@
 using OpenAgent.Contracts.Responses;
 using OpenAgent.Contracts.Configuration;
+using OpenAgent.Contracts.Conversation;
 using OpenAgent.Contracts.Runtime;
 using OpenAgent.Contracts.Security;
 using OpenAgent.Engine.Host.Endpoints.Agents;
@@ -94,9 +95,9 @@ internal static class EndpointExtensions
             {
                 if (!context.Request.HasJsonContentType() || context.Request.ContentLength is not (> 0 and <= 16384))
                     return TypedResults.BadRequest();
-                try { note = await context.Request.ReadFromJsonAsync<string>(ct); }
+                try { note = await System.Text.Json.JsonSerializer.DeserializeAsync<string>(context.Request.Body, cancellationToken: ct); }
                 catch (System.Text.Json.JsonException) { return TypedResults.BadRequest(); }
-                if (string.IsNullOrWhiteSpace(note) || note.Length > 2000) return TypedResults.BadRequest();
+                if (string.IsNullOrWhiteSpace(note) || note.Length > 2000 || note.Contains('\0')) return TypedResults.BadRequest();
             }
             await memory.WriteAsync(tenant, user.UserId, note, ct);
             return TypedResults.NoContent();

@@ -194,6 +194,7 @@ internal sealed class ScenarioHost(
         builder.Services.AddSingleton<IFileShareRepository>(new RecordingFileShareRepository());
         builder.Services.RemoveAll<IConversationStore>();
         // 当前用户上下文沿用生产注册（Scoped HttpCurrentUserContext）；会话存储换成进程内实现。
+        builder.Services.AddSingleton<IAccountMemory>(world);
         builder.Services.AddSingleton<IConversationStore>(world.Store);
         builder.Services.AddSingleton<ShutdownService>();
         builder.Services.AddEngineStreaming();

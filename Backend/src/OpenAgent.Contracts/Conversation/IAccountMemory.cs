@@ -1,4 +1,4 @@
-namespace OpenAgent.Contracts.Runtime;
+namespace OpenAgent.Contracts.Conversation;
 
 /// <summary>Explicit user preferences shared across ordinary conversations within a tenant.</summary>
 public interface IAccountMemory

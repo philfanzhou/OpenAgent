@@ -9,6 +9,7 @@ PostgreSQL 是当前 OpenAgent 持久化业务数据的唯一事实源；EF Core
 
 | 表 | 说明 |
 |---|---|
+| `openagent.account_memory` | 账号偏好，租户与账号构成联合主键，单条覆盖，删除时直接移除记录 |
 | `openagent.conversations` | 会话头、所有者、状态与乐观并发版本 |
 | `openagent.conversation_messages` | 独立的有序会话消息，元数据使用 `jsonb` |
 | `openagent.file_assets` | 用户文件资产元数据与对象键 |
