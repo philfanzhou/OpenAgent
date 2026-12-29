@@ -9,8 +9,10 @@ using Moq;
 using OpenAgent.Application.Tests.Runtime;
 using OpenAgent.Capabilities.Files.Tools.Images;
 using OpenAgent.Capabilities.Tests.TestDoubles;
+using OpenAgent.Capabilities.Security;
 using OpenAgent.Contracts.Approvals;
 using OpenAgent.Contracts.Configuration;
+using OpenAgent.Contracts.Conversation;
 using OpenAgent.Contracts.Files;
 using OpenAgent.Contracts.Models;
 using OpenAgent.Contracts.Requests;
@@ -33,8 +35,15 @@ public sealed class ImageGenerationExecutionTests
         using Gateway gateway = new(status);
         var driver = new Driver();
         var files = new RecordingFileAssetRepository();
-        await using var runtime = AgentExecutorUsageTests.CreateRuntime(driver,
-            configure: services => Configure(services, gateway, files));
+        Mock<IConversationTurnWriter> writer = new();
+        writer.Setup(w => w.Dispatch("generate_image")).Returns("generation");
+        Mock<IConversationTurnJournal> journal = new();
+        journal.Setup(j => j.Begin(It.IsAny<TurnContext>(), It.IsAny<Guid>(), It.IsAny<string>())).Returns(writer.Object);
+        await using var runtime = AgentExecutorUsageTests.CreateRuntime(driver, configure: services =>
+        {
+            Configure(services, gateway, files);
+            services.AddSingleton(journal.Object);
+        });
         using var scope = runtime.CreateScope();
         var approvals = scope.ServiceProvider.GetRequiredService<IToolApprovalService>();
         AgentUserContext user = new() { UserId = "user-1", TenantId = "tenant-1" };
@@ -51,6 +60,8 @@ public sealed class ImageGenerationExecutionTests
         var record = Assert.Single(await approvals.ListAsync("tenant-1", "chat"));
         Assert.Equal(expected, record.Execution);
         Assert.Equal(approve ? 1 : 0, gateway.Calls);
+        writer.Verify(w => w.Acknowledge("generation", It.IsAny<string>(), expected == ToolApprovalExecutionState.Failed),
+            approve ? Times.Once() : Times.Never());
         if (expected == ToolApprovalExecutionState.Executed)
         {
             var asset = Assert.Single(files.Assets.Values);
@@ -62,6 +73,42 @@ public sealed class ImageGenerationExecutionTests
             Assert.Null(driver.Published);
             Assert.Empty(files.Assets);
         }
+    }
+
+    [Fact]
+    public async Task PermissionRevokedWhileAwaitingApprovalDoesNotCallGateway()
+    {
+        using Gateway gateway = new(HttpStatusCode.OK);
+        var driver = new Driver();
+        bool revoked = false;
+        await using var runtime = AgentExecutorUsageTests.CreateRuntime(driver, configure: services =>
+        {
+            Configure(services, gateway, new RecordingFileAssetRepository());
+            services.AddScoped<IAgentAuthorizationService>(_ =>
+            {
+                // The production authorization service caches Agent policy for one scope.
+                bool granted = !revoked;
+                var authorization = new Mock<IAgentAuthorizationService>();
+                authorization.Setup(a => a.IsAuthorizedAsync(It.IsAny<AgentAuthorizationRequest>(),
+                    It.IsAny<IAgentUserContext>(), It.IsAny<CancellationToken>())).ReturnsAsync(granted);
+                return authorization.Object;
+            });
+        });
+        using var scope = runtime.CreateScope();
+        var approvals = scope.ServiceProvider.GetRequiredService<IToolApprovalService>();
+        AgentUserContext user = new() { UserId = "user-1", TenantId = "tenant-1" };
+        AgentRequest request = new() { AgentId = "agent", ConversationId = "chat", Query = "draw a tree" };
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(20));
+        await foreach (var item in runtime.Executor.ExecuteStreamingAsync(request, user, timeout.Token))
+        {
+            if (item.Type != AgentStreamEventType.ApprovalRequested) continue;
+            revoked = true;
+            await approvals.DecideAsync("tenant-1", item.ApprovalId!, true, "user-1", timeout.Token);
+        }
+        Assert.True(revoked);
+        Assert.Equal(0, gateway.Calls);
+        Assert.Contains("authorization_changed", driver.Result);
+        Assert.Equal(ToolApprovalExecutionState.Failed, Assert.Single(await approvals.ListAsync("tenant-1", "chat")).Execution);
     }
 
     [Fact]
@@ -92,7 +139,7 @@ public sealed class ImageGenerationExecutionTests
         LlmProviderProfile profile = new()
         {
             Id = "art", ModelId = "vendor-model", Format = ApiFormat.OpenAIImages,
-            TenantId = "tenant-1", Endpoint = "https://images.example.com/api/v1", ApiKey = "secret"
+            TenantId = "tenant-1", Endpoint = "https://images.example.com/api/v1", ApiKey = "protected-current"
         };
         Mock<IAgentRuntimeResolver> runtime = new();
         runtime.Setup(r => r.ResolveAsync("agent", It.IsAny<string>(), It.IsAny<IAgentUserContext>(), It.IsAny<CancellationToken>()))
@@ -104,7 +151,15 @@ public sealed class ImageGenerationExecutionTests
         catalog.Setup(c => c.ListAsync("tenant-1", It.IsAny<CancellationToken>())).ReturnsAsync([profile]);
         catalog.Setup(c => c.GetAsync("tenant-1", "art", It.IsAny<CancellationToken>())).ReturnsAsync(profile);
         Mock<ILlmConfigProvider> models = new();
-        models.Setup(m => m.GetAsync("tenant-1", "art", It.IsAny<CancellationToken>())).ReturnsAsync(profile);
+        // Chat configuration may still have a cached credential from before key rotation.
+        models.Setup(m => m.GetAsync("tenant-1", "art", It.IsAny<CancellationToken>())).ReturnsAsync(new LlmProviderProfile
+        {
+            Id = profile.Id, ModelId = profile.ModelId, Format = profile.Format, TenantId = profile.TenantId,
+            Endpoint = profile.Endpoint, ApiKey = "stale"
+        });
+        Mock<IAgentSecretResolver> secrets = new();
+        secrets.Setup(s => s.ResolveAsync("tenant-1", "protected-current", It.IsAny<CancellationToken>())).ReturnsAsync("secret");
+        services.AddSingleton(secrets.Object);
         services.AddSingleton(runtime.Object);
         services.AddSingleton(agents.Object);
         services.AddSingleton(catalog.Object);

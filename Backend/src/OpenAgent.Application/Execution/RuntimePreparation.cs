@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using OpenAgent.Application.Conversation.History;
@@ -149,7 +150,7 @@ internal sealed class RuntimePreparation(
                         if (approvals is null)
                             return ToolResult.Error("Tool approval is unavailable.", "approval_unavailable").Content;
                         return await InvokeWithApprovalAsync(
-                            function, arguments, approvalPolicy, scope, turn, user, approvals, policy, token).ConfigureAwait(false);
+                            function, profile.AgentId, arguments, approvalPolicy, scope, turn, user, approvals, policy, token).ConfigureAwait(false);
                     }
                     object? result = await function.InvokeAsync(new AIFunctionArguments(arguments.ToDictionary(item => item.Key, item => item.Value)) { Services = services }, token).ConfigureAwait(false);
                     return ToolResultText.Render(result) ?? string.Empty;
@@ -256,6 +257,7 @@ internal sealed class RuntimePreparation(
     /// </summary>
     private async Task<string> InvokeWithApprovalAsync(
         AIFunction function,
+        string agentId,
         IReadOnlyDictionary<string, object?> arguments,
         ToolApprovalPolicy approvalPolicy,
         RuntimePreparationScope scope,
@@ -266,10 +268,11 @@ internal sealed class RuntimePreparation(
         CancellationToken token)
     {
         string callId = Guid.NewGuid().ToString("N");
+        var approvedArguments = arguments.ToDictionary(item => item.Key, item => item.Value);
         string preview;
         try
         {
-            preview = approvalPolicy.BuildPreview(arguments);
+            preview = approvalPolicy.BuildPreview(approvedArguments);
         }
         catch (Exception)
         {
@@ -320,28 +323,23 @@ internal sealed class RuntimePreparation(
                     ? "Ask the user how to proceed instead of repeating the same call."
                     : "Ask the user whether to try again.").Content;
         }
+        // Agent policy is cached per scope. A decision may arrive long after discovery.
+        await using (var check = services.CreateAsyncScope())
+        {
+            var current = check.ServiceProvider.GetRequiredService<IAgentAuthorizationService>();
+            if (!await current.IsAuthorizedAsync(new(agentId, AgentResourceType.Tool, function.Name, "invoke"), user, token).ConfigureAwait(false)
+                || !await current.IsAuthorizedAsync(new(agentId, AgentResourceType.Function, function.Name, "invoke"), user, token).ConfigureAwait(false))
+            {
+                string denied = ToolResult.Error("Tool authorization changed while awaiting approval.", "authorization_changed").Content;
+                await approvals.ReportExecutionAsync(turn.TenantId, approval.ApprovalId, false, denied, token).ConfigureAwait(false);
+                return denied;
+            }
+        }
         object? result = await function.InvokeAsync(
-            new AIFunctionArguments(arguments.ToDictionary(item => item.Key, item => item.Value)) { Services = services },
-            token).ConfigureAwait(false);
+            new AIFunctionArguments(approvedArguments) { Services = services }, token).ConfigureAwait(false);
         string rendered = ToolResultText.Render(result) ?? string.Empty;
-        // 平台工具经隔离层返回的已经是 ToolResult.Error 的 JSON 信封。
-        bool isError = result is ToolResult { IsError: true } || IsErrorEnvelope(rendered);
+        bool isError = result is ToolResult { IsError: true };
         await approvals.ReportExecutionAsync(turn.TenantId, approval.ApprovalId, !isError, isError ? rendered : null, token).ConfigureAwait(false);
         return rendered;
-    }
-
-    private static bool IsErrorEnvelope(string rendered)
-    {
-        if (!rendered.StartsWith('{')) return false;
-        try
-        {
-            using JsonDocument document = JsonDocument.Parse(rendered);
-            return document.RootElement.TryGetProperty("error", out var error)
-                && error.ValueKind == JsonValueKind.String && document.RootElement.TryGetProperty("code", out _);
-        }
-        catch (JsonException)
-        {
-            return false;
-        }
     }
 }

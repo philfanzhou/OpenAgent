@@ -35,7 +35,7 @@ public sealed class ImageGenerationTests
         }
     };
     private readonly List<LlmProviderProfile> _profiles = [Profile("other"), Profile("art")];
-    private readonly Mock<ILlmConfigProvider> _connections = new(MockBehavior.Strict);
+    private readonly Mock<IAgentSecretResolver> _secrets = new(MockBehavior.Strict);
     private readonly Mock<IImageGenerationProvider> _provider = new(MockBehavior.Strict);
     private readonly HashSet<string> _allowed = ["art/model-art", "other/model-other"];
     private readonly FileAssetExecutionContext _context = new();
@@ -53,8 +53,7 @@ public sealed class ImageGenerationTests
         catalog.Setup(c => c.ListAsync("tenant", default)).ReturnsAsync(_profiles);
         catalog.Setup(c => c.GetAsync("tenant", It.IsAny<string>(), default))
             .ReturnsAsync((string _, string id, CancellationToken _) => _profiles.Find(p => p.Id == id));
-        _connections.Setup(c => c.GetAsync("tenant", It.IsAny<string>(), default))
-            .ReturnsAsync((string _, string id, CancellationToken _) => Profile(id, "resolved-secret"));
+        _secrets.Setup(c => c.ResolveAsync("tenant", "protected-secret", default)).ReturnsAsync("resolved-secret");
         Mock<IAgentAuthorizationService> authorization = new(MockBehavior.Strict);
         authorization.Setup(a => a.IsAuthorizedAsync(It.Is<AgentAuthorizationRequest>(r =>
                 r.AgentId == "agent" && r.ResourceType == AgentResourceType.Model && r.Action == "invoke"), _user, default))
@@ -62,7 +61,7 @@ public sealed class ImageGenerationTests
                 _allowed.Contains(request.ResourceId));
         _provider.SetupGet(p => p.Format).Returns(ApiFormat.OpenAIImages);
         _provider.Setup(p => p.IsValidEndpoint(It.IsAny<string>())).Returns(true);
-        var resolver = new ImageModelResolver(authorization.Object, [_provider.Object], _connections.Object, catalog.Object, agents.Object);
+        var resolver = new ImageModelResolver(authorization.Object, [_provider.Object], _secrets.Object, catalog.Object, agents.Object);
         _source = new(assets, _context, resolver, _files);
     }
 
@@ -90,7 +89,7 @@ public sealed class ImageGenerationTests
         _profiles[0].TenantId = "foreign";
         _profiles[1].Format = ApiFormat.OpenAIChatCompletions;
         Assert.Empty(await _source.DiscoverAsync("agent", _agent.Config, _user, default));
-        _connections.VerifyNoOtherCalls();
+        _secrets.VerifyNoOtherCalls();
     }
 
     [Fact]
@@ -113,7 +112,7 @@ public sealed class ImageGenerationTests
         args["profileId"] = "other";
         Assert.Throws<ArgumentException>(() => tool.Approval.BuildPreview(args));
         Assert.True((await tool.Invoke(args, default)).IsError);
-        _connections.VerifyNoOtherCalls();
+        _secrets.VerifyNoOtherCalls();
     }
 
     [Theory]
@@ -140,7 +139,19 @@ public sealed class ImageGenerationTests
         ToolResult result = await tool.Invoke(args, default);
         Assert.True(result.IsError);
         Assert.Contains("image_model_unavailable", result.Content);
-        _connections.VerifyNoOtherCalls();
+        _secrets.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task UnresolvableCredentialDoesNotSendAnAnonymousRequest()
+    {
+        var tool = await ToolAsync();
+        _secrets.Setup(c => c.ResolveAsync("tenant", "protected-secret", default)).ReturnsAsync((string?)null);
+        var result = await tool.Invoke(new Dictionary<string, object?> { ["prompt"] = "bread" }, default);
+        Assert.True(result.IsError);
+        Assert.Contains("image_model_unavailable", result.Content);
+        _provider.Verify(p => p.GenerateAsync(It.IsAny<LlmProviderProfile>(), It.IsAny<string>(),
+            It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Theory]
@@ -154,7 +165,7 @@ public sealed class ImageGenerationTests
         var args = new Dictionary<string, object?> { ["prompt"] = "bread", ["profileId"] = "other" };
         args[key] = value;
         Assert.True((await (await ToolAsync()).Invoke(args, default)).IsError);
-        _connections.VerifyNoOtherCalls();
+        _secrets.VerifyNoOtherCalls();
     }
 
     [Theory]

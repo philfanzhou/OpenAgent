@@ -16,7 +16,7 @@ internal sealed record ImageModelChoice(
 internal sealed class ImageModelResolver(
     IAgentAuthorizationService authorization,
     IEnumerable<IImageGenerationProvider> providers,
-    ILlmConfigProvider? connections = null,
+    IAgentSecretResolver? secrets = null,
     ILlmConfigRepository? profiles = null,
     IAgentConfigRepository? agents = null)
 {
@@ -26,7 +26,7 @@ internal sealed class ImageModelResolver(
     internal async Task<IReadOnlyList<ImageModelChoice>> DiscoverAsync(
         string agentId, AgentConfig config, IAgentUserContext user, CancellationToken ct)
     {
-        if (connections == null || profiles == null || agents == null || config.OpenCode?.ImageModels is not { Count: > 0 } bindings
+        if (secrets == null || profiles == null || agents == null || config.OpenCode?.ImageModels is not { Count: > 0 } bindings
             || !ImageModelBinding.AreValid(bindings)) return [];
 
         // 同聊天模型目录，发现阶段读取未解密的配置。按 Agent 绑定顺序筛选可调用的连接。
@@ -50,7 +50,7 @@ internal sealed class ImageModelResolver(
         ImageModelChoice choice, string size, string prompt, CancellationToken ct)
     {
         // 审批期间可能撤权、解绑或修改目标。禁止静默改用其他模型或地址。
-        if (connections == null || profiles == null || agents == null || !user.IsAuthenticated || user.TenantId != tenantId
+        if (secrets == null || profiles == null || agents == null || !user.IsAuthenticated || user.TenantId != tenantId
             || !await CanInvokeAsync(agentId, choice, user, ct).ConfigureAwait(false)) return null;
 
         var agent = await agents.GetAsync(tenantId, agentId, ct).ConfigureAwait(false);
@@ -60,9 +60,18 @@ internal sealed class ImageModelResolver(
 
         var stored = await profiles.GetAsync(tenantId, choice.ProfileId, ct).ConfigureAwait(false);
         if (stored == null || !choice.Matches(stored, tenantId)) return null;
-        var profile = await connections.GetAsync(tenantId, choice.ProfileId, ct).ConfigureAwait(false);
-        if (profile == null || !choice.Matches(profile, tenantId)
-            || (!string.IsNullOrEmpty(stored.ApiKey) && string.IsNullOrWhiteSpace(profile.ApiKey))) return null;
+        // Resolve the key from the exact row we validated, independent of the chat profile cache.
+        string? key = null;
+        if (!string.IsNullOrEmpty(stored.ApiKey))
+        {
+            key = await secrets.ResolveAsync(tenantId, stored.ApiKey, ct).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(key)) return null;
+        }
+        var profile = new LlmProviderProfile
+        {
+            TenantId = tenantId, Id = choice.ProfileId, ModelId = choice.ModelId,
+            Endpoint = choice.Endpoint, Format = choice.Format, ApiKey = key ?? string.Empty
+        };
         return await _providers[choice.Format].GenerateAsync(profile, prompt, size, ct).ConfigureAwait(false);
     }
 
