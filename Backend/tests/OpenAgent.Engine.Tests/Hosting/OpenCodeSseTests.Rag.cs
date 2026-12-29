@@ -239,7 +239,25 @@ public sealed partial class OpenCodeSseTests
         });
         ScenarioIdentity member = Grant(host, "member", ScenarioIdentity.FullScopes, tenantId);
 
-        AssertCompleted(await host.StreamAsync(member, "rag-flow", "RAG-09"), host);
+        bool ToolOffered() => model.Requests.Any(request =>
+            request.Body.TryGetProperty("tools", out JsonElement tools)
+            && tools.ValueKind == JsonValueKind.Array
+            && tools.EnumerateArray().Any(tool =>
+                tool.TryGetProperty("function", out JsonElement function)
+                && function.TryGetProperty("name", out JsonElement name)
+                && name.GetString() is { } toolName
+                && (toolName == "search_knowledge_base" || toolName.EndsWith("_search_knowledge_base", StringComparison.Ordinal))));
+
+        SseResult result = await host.StreamAsync(member, "rag-flow", "RAG-09");
+        if (!ToolOffered())
+        {
+            // OpenCode 对 MCP 工具连接只有 2 秒启动宽限；分片并行冷启动偶尔超限，首轮模型请求不会携带平台工具。
+            // 该轮不会触达知识库工具；MCP 连接完成后在同一会话重试一轮，仍缺工具则由下方断言判失败，不跳过覆盖。
+            seenByModel = null;
+            result = await host.StreamAsync(member, "rag-flow", "RAG-09");
+        }
+        AssertCompleted(result, host);
+        Assert.True(ToolOffered(), "OpenCode did not offer search_knowledge_base: " + host.Diagnostics(result));
 
         Assert.Contains(expected, seenByModel, StringComparison.Ordinal);
         ScenarioFlowSearch search = Assert.Single(store.FlowSearches);
