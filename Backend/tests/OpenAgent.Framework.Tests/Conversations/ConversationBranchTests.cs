@@ -107,6 +107,20 @@ public sealed class ConversationBranchTests
         Assert.Equal(6, (await Store(new()).GetRecordAsync("tenant", "source"))!.Messages.Count);
     }
 
+    [Fact]
+    public async Task CreateAsync_LongManualTitle_DoesNotSplitSurrogatePair()
+    {
+        await Seed();
+        await using var db = factory.CreateDbContext();
+        string prefix = new('a', 499);
+        (await db.Conversations.SingleAsync()).ManualTitle = prefix + "😀";
+        await db.SaveChangesAsync();
+
+        var result = await Branches().CreateAsync("tenant", "source", new("m5", "branch", Guid.NewGuid()));
+        var branch = await Store(new()).GetRecordAsync("tenant", result.ConversationId!);
+        Assert.Equal("分支 · " + prefix, branch!.Title);
+    }
+
     [Theory]
     [InlineData(ToolApprovalState.Pending, ToolApprovalExecutionState.NotExecuted, true)]
     [InlineData(ToolApprovalState.Approved, ToolApprovalExecutionState.NotExecuted, false)]

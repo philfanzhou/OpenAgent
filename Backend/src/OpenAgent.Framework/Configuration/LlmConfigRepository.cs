@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Framework.Entities;
 
@@ -40,6 +41,25 @@ internal sealed class LlmConfigRepository(
         return entities.Select(Map).ToArray();
     }
 
+    public async Task<bool> TryCreateAsync(string tenantId, LlmProviderProfile profile, CancellationToken cancellationToken = default)
+    {
+        await using OpenAgentDbContext context = await contexts.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        if (await context.LlmConfigurations.AnyAsync(item => item.TenantId == tenantId && item.ProfileId == profile.Id,
+                cancellationToken).ConfigureAwait(false)) return false;
+        var entity = new LlmConfigurationEntity { TenantId = tenantId, ProfileId = profile.Id };
+        Apply(entity, profile);
+        context.LlmConfigurations.Add(entity);
+        try
+        {
+            await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
+        {
+            return false;
+        }
+    }
+
     public async Task<LlmProviderProfile> UpsertAsync(
         string tenantId,
         string profileId,
@@ -56,6 +76,13 @@ internal sealed class LlmConfigRepository(
             entity = new LlmConfigurationEntity { TenantId = tenantId, ProfileId = profileId };
             context.LlmConfigurations.Add(entity);
         }
+        Apply(entity, profile);
+        await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        return Map(entity);
+    }
+
+    private static void Apply(LlmConfigurationEntity entity, LlmProviderProfile profile)
+    {
         entity.Name = profile.Name;
         entity.Format = profile.Format;
         entity.ModelId = profile.ModelId;
@@ -65,8 +92,6 @@ internal sealed class LlmConfigRepository(
         entity.ContextTokens = profile.ContextTokens;
         entity.Modality = profile.Modality;
         entity.UpdatedAt = DateTimeOffset.UtcNow;
-        await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-        return Map(entity);
     }
 
     public async Task<bool> DeleteAsync(

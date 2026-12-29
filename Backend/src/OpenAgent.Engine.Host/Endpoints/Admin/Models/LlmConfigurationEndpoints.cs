@@ -67,6 +67,7 @@ internal static class LlmConfigurationEndpoints
 
     private static async Task<Results<Ok<LlmProviderProfile>, ProblemHttpResult>> SaveModelAsync(
         string id,
+        [FromQuery] bool? createOnly,
         [FromBody] LlmProviderProfile profile,
         [FromServices] ConfigurationService configuration,
         HttpContext context,
@@ -83,6 +84,15 @@ internal static class LlmConfigurationEndpoints
         }
         if (profile.Format == ApiFormat.OpenAIImages && !OpenAIImagesEndpoint.TryGetBaseUrl(profile.Endpoint, out _))
             return InvalidImageEndpoint(context);
+
+        if (createOnly == true)
+        {
+            LlmProviderProfile? created = await configuration.TryCreateLlmAsync(id, profile, RequireTenant(context), cancellationToken)
+                .ConfigureAwait(false);
+            return created == null
+                ? TypedResults.Problem(AgentProblemDetails.Conflict("模型配置 ID 已存在，请更换 ID 或编辑已有配置。", context))
+                : TypedResults.Ok(ConfigurationRedactor.RedactLlm(created));
+        }
 
         profile.Id = id;
         try

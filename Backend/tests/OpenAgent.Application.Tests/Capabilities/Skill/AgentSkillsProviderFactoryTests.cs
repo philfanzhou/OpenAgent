@@ -46,6 +46,27 @@ public class AgentSkillsProviderFactoryTests
     }
 
     [Fact]
+    public async Task CreateAsync_LaterPackageFailsValidation_ReleasesEarlierLeases()
+    {
+        string root = Directory.CreateTempSubdirectory("skill-lease-").FullName;
+        try
+        {
+            var fixture = new FactoryFixture(cache: new SkillPackageCache(root));
+            var broken = CatalogSkill("broken", []);
+            broken.Sha256 = new string('0', 64);
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.CreateRuntimeAsync(
+                [CatalogSkill("first", []), broken], new SkillsConfig()));
+
+            Assert.Contains("broken", error.Message);
+            Assert.Empty(Directory.EnumerateFileSystemEntries(root));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task CreateAsync_MaterializesLegacyNestedIndexWithRootSkillMarkdown()
     {
         var fixture = new FactoryFixture();
@@ -271,7 +292,7 @@ public class AgentSkillsProviderFactoryTests
         internal AgentUserContext User { get; } = new() { TenantId = "tenant", UserId = "user" };
         internal AgentSkillsProviderFactory Factory { get; }
 
-        internal FactoryFixture(IAgentConfigRepository? agents = null, bool authorized = true)
+        internal FactoryFixture(IAgentConfigRepository? agents = null, bool authorized = true, SkillPackageCache? cache = null)
         {
             var auth = new Mock<IAgentAuthorizationService>();
             auth.Setup(service => service.IsAuthorizedAsync(
@@ -280,7 +301,7 @@ public class AgentSkillsProviderFactoryTests
             Factory = new AgentSkillsProviderFactory(
                 Objects,
                 Catalog,
-                auth.Object, agents: agents);
+                auth.Object, cache, agents);
         }
 
         internal Task<AgentSkillsRuntime> CreateRuntimeAsync(bool nestedIndex = false) =>

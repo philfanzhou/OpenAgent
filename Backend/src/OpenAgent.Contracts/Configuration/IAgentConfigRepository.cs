@@ -18,6 +18,7 @@ public interface IAgentConfigRepository
 
     /// <summary>
     /// Creates or replaces an Agent configuration using optimistic concurrency.
+    /// An absent or blank expected version requires the row to be absent.
     /// Returns <see langword="null"/> when the expected version is stale, the
     /// Agent belongs to another tenant, or a concurrent create wins the race.
     /// </summary>

@@ -193,7 +193,8 @@ internal sealed class RagService(
             return false;
         }
 
-        if (config.AllowedUserIds.Count > 0 && config.AllowedUserIds.Contains(userContext.UserId))
+        // Match the Router ACL. Channel UserId identifies storage, not the employee.
+        if (config.AllowedUserIds.Contains(userContext.SsoIdentity?.Subject ?? userContext.UserId))
         {
             return true;
         }

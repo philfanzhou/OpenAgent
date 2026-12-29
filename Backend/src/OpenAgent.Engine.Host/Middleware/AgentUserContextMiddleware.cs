@@ -56,6 +56,9 @@ internal sealed class AgentUserContextMiddleware
     {
         string? tenant = TenantIdentityResolver.Resolve(context.User, context.Request.Headers);
         var (sso, basic) = RoleAccessIdentity.Resolve(context.User, tenant);
+        if (context.Features.Get<ChannelUser>() is { } employee)
+            return RequestIdentity.Create(context.User, tenant, ResolveAudience(context), employee.Identity);
+
         AccessRole? role = null;
         if (_roles != null && !string.IsNullOrWhiteSpace(tenant) && (sso ?? basic) is { } identity
             && (context.Request.Path.StartsWithSegments("/api/v1/agent/current-roles")

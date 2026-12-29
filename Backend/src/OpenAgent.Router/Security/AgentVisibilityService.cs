@@ -136,7 +136,7 @@ internal sealed class AgentVisibilityService : IAgentAccessControl
             && acl.AllowedGroups.Count == 0
             && acl.AllowedTenantIds.Count == 0
             && acl.AllowedRoles.Count == 0
-        || acl.AllowedUserIds.Contains(userContext.UserId)
+        || acl.AllowedUserIds.Contains(userContext.SsoIdentity?.Subject ?? userContext.UserId)
         || userContext.IsApiKey && userContext.Groups != null
             && acl.AllowedGroups.Intersect(userContext.Groups).Any()
         || userContext.TenantId != null

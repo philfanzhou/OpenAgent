@@ -27,6 +27,7 @@ internal static class RoleAccessConfiguration
             entity.Property(item => item.Subject).HasMaxLength(255);
             entity.Property(item => item.Username).HasMaxLength(256);
             entity.Property(item => item.Email).HasMaxLength(256);
+            entity.Property(item => item.ChannelEmailVerified).HasDefaultValue(false);
             entity.Property(item => item.Revision).IsConcurrencyToken();
             entity.HasOne<AccessRoleEntity>().WithMany().HasForeignKey(item => new { item.TenantId, item.RoleId })
                 .OnDelete(DeleteBehavior.Restrict);

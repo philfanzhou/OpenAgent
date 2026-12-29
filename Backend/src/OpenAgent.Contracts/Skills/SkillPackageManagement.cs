@@ -7,7 +7,8 @@ public sealed record SkillUploadScope(
     string? AgentId,
     IReadOnlyList<string>? AgentIds = null,
     SkillPublishStatus? Status = null,
-    string? CurrentVersion = null);
+    string? CurrentVersion = null,
+    bool CreateOnly = false);
 
 /// <summary>
 /// Skill 包管理的纯命令/结果契约：宿主只负责解析 HTTP 请求与租户身份，
