@@ -15,6 +15,9 @@ public interface ILlmConfigRepository
         string? tenantId = null,
         CancellationToken cancellationToken = default);
 
+    /// <summary>Inserts a profile without replacing an existing row in this tenant.</summary>
+    Task<bool> TryCreateAsync(string tenantId, LlmProviderProfile profile, CancellationToken cancellationToken = default);
+
     Task<LlmProviderProfile> UpsertAsync(
         string tenantId,
         string profileId,

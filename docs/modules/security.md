@@ -44,6 +44,12 @@ Router 查询角色失败或返回的租户、用户不匹配时，目录排除�
 
 API Key 的启用状态、租户和 scope 由数据库记录决定，调用方不能通过租户 Header 覆盖。轮换时新增记录、切换调用方凭据，再将旧记录的 `IsEnabled` 设置为 `false`。API Key 模式仍然执行 Agent ACL、能力权限、租户隔离、限流和审计。生产环境应将 Engine 保持为内网服务；Router 与 Engine 必须使用同一个数据库。
 
+### 邮件与 Teams
+
+[员工渠道](../integrations/delegated-access.md#员工渠道的企业邮箱匹配)仅使用已登记 SSO 用户的企业邮箱定位身份，权限沿用平台角色与 Agent 名单。专用密钥仅用于渠道认证和限制操作范围。无自动开户或员工绑定流程。
+
+[升级渠道前](../integrations/delegated-access.md#升级准备)先迁移数据库。SSO 登记没有提供唯一且已验证的邮箱时，用户目录可继续显示历史邮箱，邮件和 Teams 会停止匹配该账号。个人知识库和 Agent 名单按 SSO 用户 ID 匹配，存储仍按渠道分区隔离。
+
 ### 端点与前端会话
 
 Chat 提供 `GET /auth/session`、`POST /auth/login`、`GET /auth/callback` 和 `POST /auth/logout`。Router 与 Engine 只校验请求凭据，保留 Basic 失败锁定和 JWT 校验。

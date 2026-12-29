@@ -4,6 +4,14 @@ namespace OpenAgent.Contracts.Security;
 
 public sealed record SsoIdentity(string Issuer, string Subject);
 
+/// <summary>Existing account resolved for one channel request. Never registers a user or claims an invitation.</summary>
+public sealed record ChannelUser(string TenantId, SsoIdentity Identity, string? Role);
+
+public interface IChannelUserResolver
+{
+    Task<ChannelUser?> ResolveAsync(string tenant, string issuer, string email, string agent, CancellationToken ct);
+}
+
 public sealed record AccessRole(Guid Id, string Name)
 {
     public static readonly Guid AdminId = new("e67c0425-a5df-42aa-af58-4c02cf872dc1");

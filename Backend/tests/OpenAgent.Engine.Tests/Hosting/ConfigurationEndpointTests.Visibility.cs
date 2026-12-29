@@ -37,6 +37,9 @@ public partial class ConfigurationEndpointTests
         builder.Logging.ClearProviders();
         var repository = new Mock<IRuntimeProfileRepository>(MockBehavior.Strict);
         repository.Setup(item => item.ListAsync("t", It.IsAny<CancellationToken>())).ReturnsAsync([]);
+        repository.Setup(item => item.SaveAsync("t", It.Is<RuntimeProfile>(profile => profile.Id == "custom"),
+            It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string _, RuntimeProfile _, bool createOnly, CancellationToken _) => !createOnly);
         builder.Services.AddSingleton(repository.Object);
         if (enablePi)
         {
@@ -68,6 +71,11 @@ public partial class ConfigurationEndpointTests
         const string root = "/api/v1/admin/runtimes";
         var profiles = await client.GetFromJsonAsync<RuntimeProfile[]>(root);
         Assert.Equal(enablePi ? new[] { "OpenCode", "Pi" } : ["OpenCode"], profiles!.Select(item => item.Name));
+        var custom = new RuntimeProfile { Name = "Custom" };
+        using var duplicate = await client.PutAsJsonAsync(root + "/custom?createOnly=true", custom);
+        Assert.Equal(HttpStatusCode.Conflict, duplicate.StatusCode);
+        using var edit = await client.PutAsJsonAsync(root + "/custom", custom);
+        edit.EnsureSuccessStatusCode();
         foreach (var profile in new[] { RuntimeProfile.OpenCode(), RuntimeProfile.Pi() })
         {
             string url = $"{root}/{profile.Id}";

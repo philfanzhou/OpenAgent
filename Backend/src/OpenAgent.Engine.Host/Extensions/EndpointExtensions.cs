@@ -76,7 +76,9 @@ internal static class EndpointExtensions
         {
             context.Response.Headers.CacheControl = "no-store";
             var user = context.GetAgentRequest().User;
-            return TypedResults.Ok(new { user.TenantId, user.UserId, user.Roles });
+            if (context.Features.Get<ChannelUser>() is { } employee)
+                return Results.Ok(employee);
+            return Results.Ok(new { user.TenantId, user.UserId, user.Roles });
         }).WithName("CurrentPlatformRoles").WithTags(AgentTag);
 
         group.MapGet("/me", async (

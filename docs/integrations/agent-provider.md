@@ -6,9 +6,13 @@ Router 通过 `IAgentProvider` 统一调用自有 Engine 和第三方 Agent 服�
 
 `GET /api/v1/agent/agents`（兼容别名：`GET /api/v1/agents`）会读取所有 Provider 的目录，并依次应用已注册的 `IAgentAccessControl`。响应仍为按 `agentId` 排序的 `AgentSummary[]`，不会包含 `providerId`、内部地址或 Provider 配置。
 
-公开 `agentId` 保留 Provider 发布的稳定 ID，Router 只在内部维护其 Provider 映射。同一用户可见范围内若两个 Provider 发布相同 `agentId`，目录和显式选择均返回 `409 agent_id_conflict`，不会用 Provider 前缀改写 ID 或按注册顺序静默选取。
+公开 `agentId` 保留 Provider 发布的稳定 ID，Router 只在内部维护其 Provider 映射。同一用户可见范围内若两个 Provider 发布相同 `agentId`，目录和显式选择均返回 `409 agent-id-conflict`，不会用 Provider 前缀改写 ID 或按注册顺序静默选取。
 
-显式 `agentId` 必须先经过完整目录和授权过滤，再定位 Provider。不存在和未授权统一返回 `404 agent_not_found`，避免利用显式选择探测不可见 Agent。任何 Provider 的目录不可用时返回 `503 agent_provider_unavailable`，避免在不完整快照上产生不稳定映射。
+显式 `agentId` 同样经过目录和授权过滤，再定位 Provider。不存在和未授权统一返回 `404 agent-not-found`。部分 Provider 暂时不可用时仍展示可用目录，全部不可用时返回 `503 agent-provider-unavailable`。
+
+Engine 从 PostgreSQL 按租户查询目录元数据，仅解析 OpenCode 配置中的模型信息。目录查询省去指令、上下文策略、MCP、RAG 和 Skill 配置，完整配置读取仍执行原有校验。
+
+启用 Redis 时，Router 在每个 Provider 的目录内按区分大小写的 `agentId` 去重查询 ACL，保留原始条目进行重名检测。每批最多 64 个 ID，冷缓存下通过共享连接并发执行单键 `GET`。30 秒内复用 ACL 快照，每次按当前用户重新判断权限。键不存在时沿用公开语义。键类型错误、ACL 解析失败或 Redis 连接故障且没有有效快照时，隐藏受影响的条目并保留其他已授权条目。如果没有可返回的已授权条目，或显式选择的 Agent 无法确认授权，则返回 `503 agent-authorization-unavailable`。
 
 ## 会话归属与亲和
 
@@ -94,15 +98,16 @@ The `Gina` provider supports the Gina `GET /api/agentlist` and `POST /api/chat` 
 
 ## 错误语义
 
-| HTTP / code | 含义 | 回退 |
+| HTTP / ProblemDetails `type` 末段 | 含义 | 回退 |
 |-------------|------|------|
-| `404 agent_not_found` | Agent 不存在或当前用户不可见 | 无 |
-| `409 agent_id_conflict` | 可见目录存在重复公开 ID | 无 |
-| `409 conversation_owner_conflict` | 多个 Provider 声明同一会话 | 无 |
-| `409 conversation_provider_mismatch` | 显式 Agent 与已绑定会话不在同一 Provider | 无 |
-| `404 conversation_not_found` | 会话不存在、已删除或用户无权访问 | 无 |
-| `503 agent_provider_unavailable` | 已知 Provider 或完整目录不可用 | 不跨 Provider 回退 |
-| `503 conversation_owner_unresolved` | 无亲和且迁移探测不完整 | 不落到默认 Provider |
-| `503 no_agent_available` | 意图和授权后的 fallback 均无法选择 Agent | 无 |
+| `404 agent-not-found` | Agent 不存在或当前用户不可见 | 无 |
+| `409 agent-id-conflict` | 可见目录存在重复公开 ID | 无 |
+| `409 conversation-owner-conflict` | 多个 Provider 声明同一会话 | 无 |
+| `409 conversation-provider-mismatch` | 显式 Agent 与已绑定会话不在同一 Provider | 无 |
+| `404 conversation-not-found` | 会话不存在、已删除或用户无权访问 | 无 |
+| `503 agent-authorization-unavailable` | 无法取得有效 ACL | 拒绝访问 |
+| `503 agent-provider-unavailable` | 已绑定的 Provider 不可用或所有目录都不可用 | 不跨 Provider 回退 |
+| `503 conversation-owner-unresolved` | 无亲和且迁移探测不完整 | 不落到默认 Provider |
+| `503 no-agent-available` | 意图和授权后的 fallback 均无法选择 Agent | 无 |
 
 关键实现位于 `Backend/src/OpenAgent.Router/Routing/AgentCatalogService.cs`、`ConversationProviderResolver.cs` 与 `Backend/src/OpenAgent.Engine.Host/Endpoints/Provider/AgentProviderEndpoints.cs`。

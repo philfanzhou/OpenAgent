@@ -35,10 +35,10 @@ public sealed class AgentRuntimeResolverTests
     {
         AgentRuntimeResolver resolver = CreateResolver(new AgentConfig(), null);
 
-        InvalidOperationException exception = await Assert.ThrowsAsync<InvalidOperationException>(
+        AgentException exception = await Assert.ThrowsAsync<AgentException>(
             () => resolver.ResolveAsync("agent-1", "missing", User(), CancellationToken.None));
 
-        Assert.Contains("missing", exception.Message, StringComparison.Ordinal);
+        Assert.Equal(AgentErrorCode.LlmModelNotFound, exception.ErrorCode);
     }
 
     [Fact]
@@ -47,10 +47,10 @@ public sealed class AgentRuntimeResolverTests
         AgentRuntimeResolver resolver = CreateResolver(new AgentConfig(), Profile());
         AgentUserContext foreignUser = new() { UserId = "user-2", TenantId = "tenant-2" };
 
-        InvalidOperationException exception = await Assert.ThrowsAsync<InvalidOperationException>(
+        AgentException exception = await Assert.ThrowsAsync<AgentException>(
             () => resolver.ResolveAsync("agent-1", "profile-1", foreignUser, CancellationToken.None));
 
-        Assert.Contains("agent-1", exception.Message, StringComparison.Ordinal);
+        Assert.Equal(AgentErrorCode.NotFound, exception.ErrorCode);
     }
 
     [Theory]

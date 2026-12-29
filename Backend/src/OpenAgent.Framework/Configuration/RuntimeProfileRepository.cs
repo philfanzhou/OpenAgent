@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Framework.Entities;
 
@@ -31,19 +32,32 @@ internal sealed class RuntimeProfileRepository(IDbContextFactory<OpenAgentDbCont
         return definitions.Select(json => JsonSerializer.Deserialize<RuntimeProfile>(json)!).ToArray();
     }
 
-    public async Task SaveAsync(string tenantId, RuntimeProfile profile, CancellationToken cancellationToken = default)
+    public async Task<bool> SaveAsync(string tenantId, RuntimeProfile profile, bool createOnly = false, CancellationToken cancellationToken = default)
     {
         await using OpenAgentDbContext context = await contexts.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         RuntimeConfigurationEntity? entity = await context.RuntimeConfigurations
             .SingleOrDefaultAsync(item => item.TenantId == tenantId && item.RuntimeId == profile.Id, cancellationToken).ConfigureAwait(false);
-        if (entity is null)
+        try
         {
-            entity = new RuntimeConfigurationEntity { TenantId = tenantId, RuntimeId = profile.Id };
-            context.RuntimeConfigurations.Add(entity);
+            if (createOnly && entity != null) return false;
+            if (entity is null)
+            {
+                entity = new RuntimeConfigurationEntity { TenantId = tenantId, RuntimeId = profile.Id };
+                context.RuntimeConfigurations.Add(entity);
+            }
+            entity.DefinitionJson = JsonSerializer.Serialize(profile);
+            await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            return true;
         }
-        entity.DefinitionJson = JsonSerializer.Serialize(profile);
-        await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-        _cache.Invalidate(tenantId, profile.Id);
+        catch (DbUpdateException ex) when (createOnly && ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
+        {
+            return false;
+        }
+        finally
+        {
+            // 另一实例先创建成功时，本进程也可能还缓存着“不存在”。
+            _cache.Invalidate(tenantId, profile.Id);
+        }
     }
 
     public async Task<bool> DeleteAsync(string tenantId, string id, CancellationToken cancellationToken = default)

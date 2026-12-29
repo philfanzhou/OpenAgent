@@ -67,6 +67,7 @@ internal static class AgentConfigurationEndpoints
         [FromServices] IRoleAccessStore roles,
         string agentId,
         [FromBody] AgentConfigEntity entity,
+        [FromQuery] bool? createOnly,
         HttpContext context,
         CancellationToken cancellationToken)
     {
@@ -80,6 +81,8 @@ internal static class AgentConfigurationEndpoints
         if (!string.IsNullOrWhiteSpace(entity.TenantId)
             && !string.Equals(entity.TenantId, tenantId, StringComparison.Ordinal))
             return AgentAccess.Forbidden(context);
+        if (createOnly == true && existing != null)
+            return TypedResults.Problem(AgentProblemDetails.Conflict("Agent ID 已存在，请更换 ID 或编辑已有 Agent。", context));
         if (!Enum.IsDefined(entity.Status))
             return TypedResults.Problem(AgentProblemDetails.Invalid("发布状态只能是草稿、待审核或已发布。", context));
         if (entity.Config.Mcp.Servers.Any(item => item.Token != null || item.TokenHeader != null))
@@ -133,10 +136,12 @@ internal static class AgentConfigurationEndpoints
         entity.Config.TenantId = tenantId;
         // OpenCode 内嵌模型的密钥在响应中已脱敏：保存时空值/掩码不覆盖已存密钥。
         if (entity.Config.OpenCode.Model is { } openCodeModel
-            && existing?.Config.OpenCode.Model is { } storedModel
-            && string.IsNullOrWhiteSpace(openCodeModel.ApiKey))
+            && ConfigurationService.IsKeyPlaceholder(openCodeModel.ApiKey))
         {
-            openCodeModel.ApiKey = storedModel.ApiKey;
+            var stored = existing?.Config.OpenCode.Model;
+            if (stored != null && !ConfigurationService.CanReuseModelKey(stored.ApiKey, stored.Endpoint, openCodeModel.Endpoint))
+                return TypedResults.Problem(AgentProblemDetails.Invalid(ConfigurationService.EndpointKeyError, context));
+            openCodeModel.ApiKey = stored?.ApiKey ?? string.Empty;
         }
         if (await ValidateDefaultModelAsync(entity, configuration, tenantId, context, cancellationToken).ConfigureAwait(false)
             is { } problem)

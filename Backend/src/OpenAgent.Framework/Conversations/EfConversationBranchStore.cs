@@ -82,8 +82,8 @@ internal sealed class EfConversationBranchStore(
         var snapshot = new ConversationRecord
         {
             ConversationId = targetId, TenantId = tenantId, UserId = current.UserId, AgentId = source.AgentId,
-            Status = ConversationStatus.Completed, Title = "分支 · " + (source.Title is { Length: > 500 }
-                ? source.Title[..500] : source.Title ?? "未命名会话"),
+            Status = ConversationStatus.Completed,
+            Title = "分支 · " + ConversationStoreOptions.TruncateTitle(source.Title ?? "未命名会话", 500),
             BranchSource = origin, MessageCount = history.Count
         };
         db.Conversations.Add(EfCoreConversationStore.ToEntity(snapshot));

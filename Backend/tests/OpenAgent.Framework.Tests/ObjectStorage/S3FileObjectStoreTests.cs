@@ -108,6 +108,24 @@ public class S3FileObjectStoreTests
     }
 
     [Fact]
+    public async Task CopyToAsync_UnderreportedLength_StopsBeforeWritingBeyondLimit()
+    {
+        const int limit = 64 * 1024;
+        var s3 = new Mock<IAmazonS3>();
+        s3.Setup(client => client.GetObjectAsync("files-test", "tenant/file", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new GetObjectResponse
+            {
+                ContentLength = limit,
+                ResponseStream = new MemoryStream(new byte[limit + 1], writable: false)
+            });
+        var store = new S3FileObjectStore(s3.Object, Options.Create(new FileObjectStorageOptions { BucketName = "files-test" }));
+        await using var output = new MemoryStream();
+
+        await Assert.ThrowsAsync<AgentException>(() => store.CopyToAsync("tenant/file", output, limit, default));
+        Assert.Equal(limit, output.Length);
+    }
+
+    [Fact]
     public async Task ReadPrefixAsync_RequestsOnlyTheInclusiveRange()
     {
         var s3 = new Mock<IAmazonS3>();

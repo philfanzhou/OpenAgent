@@ -44,9 +44,12 @@ internal static class RoleAccessIdentity
     internal static string? VerifiedEmail(ClaimsPrincipal principal)
     {
         ClaimsIdentity? identity = GetBearerIdentity(principal);
-        string? email = identity?.FindFirst("email")?.Value;
-        return identity?.FindFirst("email_verified")?.Value is "true" or "True"
-            && email is { Length: <= 256 } && !string.IsNullOrWhiteSpace(email) && !email.Contains('\0')
+        if (identity == null || identity.FindAll("email").Take(2).ToArray() is not [var address]
+            || identity.FindAll("email_verified").Take(2).ToArray() is not [{ Value: "true" or "True" }])
+            return null;
+
+        string email = address.Value;
+        return email.Length <= 256 && !string.IsNullOrWhiteSpace(email) && !email.Contains('\0')
             ? email
             : null;
     }

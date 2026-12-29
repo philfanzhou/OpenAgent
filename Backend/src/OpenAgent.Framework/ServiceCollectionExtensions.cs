@@ -57,7 +57,9 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IFileShareRepository, EfCoreFileShareRepository>();
         services.AddSingleton<ISkillDefinitionRepository, EfCoreSkillDefinitionRepository>();
         services.AddSingleton<IAgentConfigRepository, AgentConfigRepository>();
-        services.AddSingleton<IRoleAccessStore, RoleAccessStore>();
+        services.AddSingleton<RoleAccessStore>();
+        services.AddSingleton<IRoleAccessStore>(sp => sp.GetRequiredService<RoleAccessStore>());
+        services.AddSingleton<IChannelUserResolver>(sp => sp.GetRequiredService<RoleAccessStore>());
         services.AddSingleton<ILlmConfigRepository, LlmConfigRepository>();
         services.AddSingleton<IRuntimeProfileRepository, RuntimeProfileRepository>();
         services.AddSingleton<IMcpConfigRepository, McpConfigRepository>();

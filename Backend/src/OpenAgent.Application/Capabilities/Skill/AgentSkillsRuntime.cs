@@ -20,7 +20,13 @@ internal sealed class AgentSkillsRuntime(
 
     public ValueTask DisposeAsync()
     {
-        foreach (SkillPackageCache.Lease lease in Leases)
+        ReleaseLeases(Leases);
+        return ValueTask.CompletedTask;
+    }
+
+    internal static void ReleaseLeases(IReadOnlyList<SkillPackageCache.Lease> leases)
+    {
+        foreach (SkillPackageCache.Lease lease in leases)
         {
             try
             {
@@ -31,6 +37,5 @@ internal sealed class AgentSkillsRuntime(
                 // 租约释放不得掩盖执行结果；缓存条目仍会按引用计数回收。
             }
         }
-        return ValueTask.CompletedTask;
     }
 }

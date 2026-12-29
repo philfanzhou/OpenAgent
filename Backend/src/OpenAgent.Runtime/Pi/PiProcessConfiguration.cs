@@ -46,6 +46,16 @@ internal static class PiProcessConfiguration
             ApiFormat.AnthropicMessages => "anthropic-messages",
             _ => throw new ArgumentOutOfRangeException(nameof(model.Format))
         };
+        // Pi 的 Anthropic 客户端会自行追加 /v1/messages，平台模型地址可已包含 /v1。
+        string baseUrl = model.Endpoint;
+        if (model.Format == ApiFormat.AnthropicMessages && Uri.TryCreate(baseUrl, UriKind.Absolute, out Uri? endpoint))
+        {
+            string path = endpoint.AbsolutePath.TrimEnd('/');
+            if (path.EndsWith("/v1", StringComparison.Ordinal))
+            {
+                baseUrl = new UriBuilder(endpoint) { Path = path[..^3] }.Uri.AbsoluteUri.TrimEnd('/');
+            }
+        }
         int context = model.ContextTokens > 0 ? model.ContextTokens : 128_000;
         string modelConfig = JsonSerializer.Serialize(new
         {
@@ -53,8 +63,8 @@ internal static class PiProcessConfiguration
             {
                 openagent = new
                 {
-                    baseUrl = model.Endpoint,
-                    apiKey = ModelKeyVariable,
+                    baseUrl,
+                    apiKey = "$" + ModelKeyVariable,
                     api,
                     models = new[] { new { id = model.ModelId, name = model.ModelId, reasoning = false,
                         input = model.Modality == ModelModality.Multimodal ? new[] { "text", "image" } : ["text"],

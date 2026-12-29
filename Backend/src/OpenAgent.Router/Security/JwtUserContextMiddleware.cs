@@ -35,7 +35,8 @@ public class JwtUserContextMiddleware
             }
 
             userContext = RequestIdentity.Create(context.User, tenantId,
-                context.User.FindAll("aud").Select(c => c.Value).ToArray());
+                context.User.FindAll("aud").Select(c => c.Value).ToArray(),
+                context.Features.Get<ChannelUser>()?.Identity);
             if (RequiresTenant(context.Request.Path) && string.IsNullOrWhiteSpace(userContext.UserId))
                 throw new AgentException(AgentErrorCode.PermissionDenied, "Authenticated user identity is required.");
 

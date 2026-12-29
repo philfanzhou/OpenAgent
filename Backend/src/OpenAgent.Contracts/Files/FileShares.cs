@@ -22,10 +22,10 @@ public interface IFileShareService
         CancellationToken cancellationToken);
 
     /// <summary>
-    /// 核销分享链接并返回文件内容。链接不存在、已过期或超出下载次数上限时返回 null。
+    /// 核销分享链接并返回一次下载授权。链接不存在、已过期或超出下载次数上限时返回 null。
     /// 单次链接的核销是原子的：并发请求中只有最先到达的一次成功。
     /// </summary>
-    Task<FileShareRedemption?> RedeemAsync(
+    Task<FileDownload?> RedeemAsync(
         string token,
         CancellationToken cancellationToken);
 
@@ -161,15 +161,6 @@ public sealed class FileShareSummary
     public int? MaxDownloads { get; init; }
     public int DownloadCount { get; init; }
     public required DateTimeOffset CreatedAt { get; init; }
-}
-
-/// <summary>核销成功后返回的文件内容快照。</summary>
-public sealed class FileShareRedemption
-{
-    public required string FileName { get; init; }
-    public required string MediaType { get; init; }
-    public long Length { get; init; }
-    public required byte[] Data { get; init; }
 }
 
 /// <summary>

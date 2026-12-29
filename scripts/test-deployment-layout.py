@@ -1,4 +1,5 @@
 """Compose layout checks; OPENAGENT_TEST_NGINX=1 additionally runs isolated Docker checks."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -33,6 +34,54 @@ class KeycloakRealmTests(unittest.TestCase):
 
 @unittest.skipUnless(REAL_DOCKER, 'requires Docker Compose CLI')
 class DeploymentLayoutTests(DeploymentFixture):
+    def channel_setup(self, tenant='work', router='https://router.example:8082'):
+        inputs = [tenant, '', router, str(uuid.uuid4()), str(uuid.uuid4()), 'ai@corp.example', 'CORP.EXAMPLE']
+        return subprocess.run(['python3', str(self.checkout / 'scripts/setup-channelworker.py')],
+                              input='\n'.join(inputs) + '\n', capture_output=True, text=True, env=clean_environment())
+
+    def test_channel_setup_shares_only_the_policy_and_preserves_existing_services(self):
+        with self.env_file.open('a') as stream:
+            stream.write('\nAgentAccess__Instance=west\nAgentAccess__Services__0__Actor=existing\n')
+        original = self.env_file.read_bytes()
+        run = self.channel_setup()
+        self.assertEqual(run.returncode, 0, run.stderr)
+        bundle = self.checkout / '.env.channelworker'
+        worker = bundle / '.env'
+        self.assertEqual(worker.stat().st_mode & 0o777, 0o600)
+        config = dict(line.split('=', 1) for line in worker.read_text().splitlines())
+        key = config['OpenAgent__Auth__ApiKey']
+        sql = (bundle / 'register.sql').read_text()
+        policy = (bundle / 'openagent.env').read_text()
+        self.assertNotIn(key, run.stdout + run.stderr + sql + policy)
+        self.assertIn(hashlib.sha256(key.encode()).hexdigest().upper(), sql)
+        self.assertIn(config['OpenAgent__ExpectedUserId'], sql)
+        self.assertIn('channel.sso agent.execute model.invoke', sql)
+        self.assertEqual(config['Security__AllowedDomains__0'], 'corp.example')
+        self.assertEqual(self.env_file.read_bytes(), original)
+        self.assertNotEqual(self.channel_setup().returncode, 0)
+        self.assertIn(key, worker.read_text())
+        self.env_file.with_name('.env.channel').write_text(policy)
+        services = self.config('openagent')['services']
+        for service in ('router', 'engine'):
+            env = services[service]['environment']
+            self.assertEqual(env['AgentAccess__Instance'], 'west')
+            self.assertEqual(env['AgentAccess__Services__0__Actor'], 'existing')
+            self.assertEqual(env['Authentication__EnableApiKey'], 'true')
+            self.assertEqual(env['AgentAccess__RestrictServices'], 'true')
+            for name, value in [('Agent', config['OpenAgent__AgentId']), ('Tenant', 'work'),
+                                ('Actor', config['OpenAgent__ExpectedUserId']), ('ChannelDomains__0', 'corp.example'),
+                                ('ChannelIssuer', env['Authentication__Authority'])]:
+                self.assertEqual(env['AgentAccess__Services__1__' + name], value)
+        self.assertNotIn('AgentAccess__RestrictServices', services['chat']['environment'])
+
+    def test_channel_setup_rejects_unsafe_input_and_mismatched_issuers(self):
+        self.assertNotEqual(self.channel_setup(tenant="team'").returncode, 0)
+        self.assertNotEqual(self.channel_setup(router='http://router.example').returncode, 0)
+        with (self.tmp / 'openagent/router/.env').open('a') as stream:
+            stream.write('\nAuthentication__Authority=https://other.example\n')
+        self.assertNotEqual(self.channel_setup().returncode, 0)
+        self.assertFalse((self.checkout / '.env.channelworker').exists())
+
     def test_curl_probes_exit_before_docker_kills_the_exec(self):
         # A timed-out exec can leave a .pid file in /run/containerd on affected hosts.
         def services(path):
