@@ -47,6 +47,12 @@ public class OpenCodeModelConfig
     public ApiFormat Format { get; set; } = ApiFormat.OpenAIChatCompletions;
     public double Temperature { get; set; } = 0.7;
     public int ContextTokens { get; set; }
+
+    /// <summary>
+    /// 内嵌模型的输入模态。为 Multimodal 时执行链路才会把图片附件送入模型；
+    /// 缺省 Text 与 LlmProviderProfile 的默认一致，已有配置不受影响。
+    /// </summary>
+    public ModelModality Modality { get; set; } = ModelModality.Text;
 }
 
 /// <summary>The effective model connection used by one execution.</summary>

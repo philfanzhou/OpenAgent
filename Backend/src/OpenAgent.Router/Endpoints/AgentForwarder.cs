@@ -15,18 +15,22 @@ internal sealed class AgentForwarder(
     IEndpointHealthTracker healthTracker,
     IConfiguration configuration) : IAgentForwarder, IDisposable
 {
-    private static readonly ForwarderRequestConfig DefaultRequestConfig = new()
+    // 同步聊天转发的空闲超时。判卷、整卷分析等结构化任务很容易超过旧的硬编码 100 秒；
+    // 与流式空闲超时一样可配置，默认值保持原有行为。
+    internal static ForwarderRequestConfig CreateRequestConfig(IConfiguration configuration) => new()
     {
-        ActivityTimeout = TimeSpan.FromSeconds(100)
+        ActivityTimeout = TimeSpan.FromSeconds(Math.Max(16,
+            configuration.GetValue("RouterSettings:Routing:RequestTimeoutSeconds", 100)))
     };
-
-    private readonly ForwarderRequestConfig _streamingRequestConfig = CreateStreamingRequestConfig(configuration);
 
     internal static ForwarderRequestConfig CreateStreamingRequestConfig(IConfiguration configuration) => new()
     {
         ActivityTimeout = TimeSpan.FromSeconds(Math.Max(16,
             configuration.GetValue("RouterSettings:Routing:StreamingIdleTimeoutSeconds", 120)))
     };
+
+    private readonly ForwarderRequestConfig _defaultRequestConfig = CreateRequestConfig(configuration);
+    private readonly ForwarderRequestConfig _streamingRequestConfig = CreateStreamingRequestConfig(configuration);
 
     private readonly HttpMessageInvoker _httpClient = ForwardingContextBuilder.CreateClient(configuration);
 
@@ -68,7 +72,7 @@ internal sealed class AgentForwarder(
 
         ForwarderRequestConfig requestConfig = streamAction != null
             ? _streamingRequestConfig
-            : DefaultRequestConfig;
+            : _defaultRequestConfig;
         ForwarderError error;
         try
         {

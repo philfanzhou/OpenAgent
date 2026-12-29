@@ -33,6 +33,7 @@ internal static class ConfigurationRedactor
                 ApiKey = string.Empty,
                 Format = model.Format,
                 Temperature = model.Temperature,
+                Modality = model.Modality,
                 ContextTokens = model.ContextTokens
             }
         };
