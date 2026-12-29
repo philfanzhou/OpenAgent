@@ -1,6 +1,6 @@
 using System.Collections.Concurrent;
-using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
 using System.Threading.Channels;
 using OpenAgent.Runtime.Acp.Protocol;
 using OpenAgent.Runtime.Acp.Rpc;
@@ -19,6 +19,7 @@ public sealed class AcpClient : IAsyncDisposable
     private int _initializing;
     private int _opening;
     private readonly Dictionary<string, string?> _elicitations = [];
+    private UpdateSizeCounter? _updateSizeCounter;
     public AcpRpcConnection Connection
     {
         get;
@@ -301,9 +302,19 @@ public sealed class AcpClient : IAsyncDisposable
     }
     internal static void ValidateRoots(string cwd, string[]? roots)
     {
-        if (!Path.IsPathFullyQualified(cwd) || (roots ?? []).Any(x => !Path.IsPathFullyQualified(x)))
+        if (!Path.IsPathFullyQualified(cwd))
         {
             throw new ArgumentException("Workspace roots must be absolute.");
+        }
+        if (roots is not null)
+        {
+            foreach (string root in roots)
+            {
+                if (!Path.IsPathFullyQualified(root))
+                {
+                    throw new ArgumentException("Workspace roots must be absolute.");
+                }
+            }
         }
     }
     private void RequireAdditionalRoots(string[]? roots)
@@ -325,7 +336,15 @@ public sealed class AcpClient : IAsyncDisposable
     {
         lock (_gate)
         {
-            if (_feeds.Values.Count(x => x.Bound) + _opening >= Connection.Options.MaxSessions)
+            int bound = 0;
+            foreach (SessionFeed feed in _feeds.Values)
+            {
+                if (feed.Bound)
+                {
+                    bound++;
+                }
+            }
+            if (bound + _opening >= Connection.Options.MaxSessions)
             {
                 throw new InvalidOperationException("MaxSessions exceeded.");
             }
@@ -378,7 +397,14 @@ public sealed class AcpClient : IAsyncDisposable
 
             SessionFeed feed = GetFeed(notification.SessionId);
             if (feed.Faulted) return;
-            int bytes = Encoding.UTF8.GetByteCount(AcpJson.Element(notification).GetRawText());
+            _updateSizeCounter ??= new UpdateSizeCounter();
+            int bytes = _updateSizeCounter.Measure(notification);
+            if (bytes > UpdateSizeCounter.MaxRetainedBytes)
+            {
+                // The reused writer buffer only grows; recycle it after an unusually large update.
+                _updateSizeCounter.Dispose();
+                _updateSizeCounter = null;
+            }
             if (_bufferedBytes + bytes > Connection.Options.MaxBufferedBytes || !feed.Queue.Writer.TryWrite((notification, bytes)))
             {
                 IOException failure = new("ACP update buffer exceeded.");
@@ -413,9 +439,20 @@ public sealed class AcpClient : IAsyncDisposable
 
         lock (_gate)
         {
-            foreach (string key in _elicitations.Where(x => x.Value == id).Select(x => x.Key).ToArray())
+            List<string>? expired = null;
+            foreach (KeyValuePair<string, string?> item in _elicitations)
             {
-                _elicitations.Remove(key);
+                if (item.Value == id)
+                {
+                    (expired ??= []).Add(item.Key);
+                }
+            }
+            if (expired is not null)
+            {
+                foreach (string key in expired)
+                {
+                    _elicitations.Remove(key);
+                }
             }
         }
         lock (_gate)
@@ -443,7 +480,18 @@ public sealed class AcpClient : IAsyncDisposable
             ids = _feeds.Keys.ToArray();
         }
 
-        await Connection.DisposeAsync().ConfigureAwait(false);
+        try
+        {
+            await Connection.DisposeAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                _updateSizeCounter?.Dispose();
+                _updateSizeCounter = null;
+            }
+        }
         foreach (string id in ids)
         {
             await ReleaseAsync(id).ConfigureAwait(false);
@@ -456,5 +504,64 @@ public sealed class AcpClient : IAsyncDisposable
         internal bool Released;
         internal bool Faulted;
         internal long BufferedBytes;
+    }
+
+    private sealed class UpdateSizeCounter : IDisposable
+    {
+        internal const int MaxRetainedBytes = 64 * 1024;
+        private readonly CountingStream _stream = new();
+        private readonly Utf8JsonWriter _writer;
+        private readonly JsonTypeInfo<SessionNotification> _typeInfo = AcpJson.TypeInfo<SessionNotification>();
+
+        internal UpdateSizeCounter()
+        {
+            _writer = new Utf8JsonWriter(_stream);
+        }
+
+        internal int Measure(SessionNotification notification)
+        {
+            _stream.Reset();
+            _writer.Reset(_stream);
+            JsonSerializer.Serialize(_writer, notification, _typeInfo);
+            _writer.Flush();
+            return _stream.WrittenCount;
+        }
+
+        public void Dispose() => _writer.Dispose();
+    }
+
+    private sealed class CountingStream : Stream
+    {
+        private int _written;
+
+        internal int WrittenCount => _written;
+
+        internal void Reset() => _written = 0;
+
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => _written;
+        public override long Position
+        {
+            get => _written;
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush() { }
+        public override Task FlushAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => _written = checked(_written + count);
+
+        public override void Write(ReadOnlySpan<byte> buffer) => _written = checked(_written + buffer.Length);
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            _written = checked(_written + buffer.Length);
+            return ValueTask.CompletedTask;
+        }
     }
 }
