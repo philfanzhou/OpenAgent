@@ -94,10 +94,13 @@ jobs:
           build-args: |
             OPENCODE_VERSION=${{ env.OPENCODE_VERSION }}
           push: false
+          # 仅导出本地测试结果，不生成/上传无用的 SLSA provenance 证明。
+          provenance: false
           cache-from: type=registry,ref=ghcr.io/philfanzhou/openagent-engine:buildcache-main
           # 主分支维护专用只读缓存：仅 main push 的 runtime 作业写入；PR、dev、发布 tag 与其他分支只读或不写，
           # 避免 dev/旧分支覆盖同一 tag 导致基础镜像与还原层缓存反复失效。
-          cache-to: "${{ github.ref == 'refs/heads/main' && matrix.write_cache && 'type=registry,ref=ghcr.io/philfanzhou/openagent-engine:buildcache-main,mode=max' || '' }}"
+          # 缓存层使用 zstd 压缩以缩小拉取体积；导出异常不阻断门禁，旧缓存继续可读。
+          cache-to: "${{ github.ref == 'refs/heads/main' && matrix.write_cache && 'type=registry,ref=ghcr.io/philfanzhou/openagent-engine:buildcache-main,mode=max,compression=zstd,ignore-error=true' || '' }}"
 
       - name: Check ${{ matrix.suite }} results and publish scenario summary
         if: steps.scope.outputs.skip != 'true'
