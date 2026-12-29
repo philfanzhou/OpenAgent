@@ -20,12 +20,14 @@ jobs:
             target: runtime-results
             exit_file: runtime.exit
             report_glob: runtime*.trx
+            report_count: 4
             # 只有这一份作业负责写 registry 缓存，避免两个作业并发导出互相覆盖。
             write_cache: true
           - suite: sse
             target: sse-results
             exit_file: sse.exit
             report_glob: opencode-sse*.trx
+            report_count: 7
             write_cache: false
     steps:
       - name: Check out repository
@@ -108,8 +110,8 @@ jobs:
           fi
           shopt -s nullglob
           reports=(${{ matrix.report_glob }})
-          if [ ${#reports[@]} -eq 0 ]; then
-            echo "::error::Missing ${{ matrix.suite }} report"
+          if [ ${#reports[@]} -ne ${{ matrix.report_count }} ]; then
+            echo "::error::Expected ${{ matrix.report_count }} ${{ matrix.suite }} reports, found ${#reports[@]}"
             status=1
           fi
           for report in "${reports[@]}"; do
