@@ -76,14 +76,14 @@ RUN case "${TARGETARCH}" in \
 # 显式目标：真实 Linux OpenCode/Pi + 本地模型/工具链路，不使用外部模型账户。
 # 公共测试环境只准备运行时依赖与发布产物，不编译任何测试项目：各套件只编译自己需要的测试程序集。
 # 测试程序集与执行统一使用 Release：复用 build 阶段已编译的 Release 依赖，避免 Debug 重编译全部平台程序集。
+# 编译阶段保持 root、测试执行前再切换到非 root 应用用户；只修正 /home/app 属主，避免 chown -R /src 生成并拉取巨大的属主层。
 FROM build AS test-base
 COPY --from=opencode /opencode /usr/local/bin/opencode
 COPY --from=opencode /usr/local/bin/node /usr/local/bin/node
 COPY --from=pi /opt/pi /opt/pi
-RUN chown -R ${APP_UID}:${APP_UID} /src /home/app
+RUN mkdir -p /home/app && chown -R ${APP_UID}:${APP_UID} /home/app
 ENV HOME=/home/app
 ENV CONFIGURATION=Release
-USER $APP_UID
 CMD ["sh", "scripts/test-runtime.sh"]
 
 # Runtime.Tests 套件：只编译目标 RID 的 Runtime.Tests 输出。
@@ -101,6 +101,7 @@ RUN case "${TARGETARCH}" in \
         -p:RuntimeIdentifier="${rid}" -p:SelfContained=false -p:AppendRuntimeIdentifierToOutputPath=false
 COPY docs/operations/scenario-regression.md docs/operations/
 COPY scripts/scenario-summary.py scripts/test-scenarios.sh scripts/test-runtime.sh scripts/
+USER $APP_UID
 
 # Independent stages share the runtime environment. Defer failure until CI has both reports.
 FROM runtime-test-runner AS runtime-suite
@@ -118,6 +119,7 @@ RUN case "${TARGETARCH}" in \
         -p:RuntimeIdentifier="${rid}" -p:SelfContained=false -p:AppendRuntimeIdentifierToOutputPath=false
 COPY docs/operations/scenario-regression.md docs/operations/
 COPY scripts/scenario-summary.py scripts/test-scenarios.sh scripts/test-runtime.sh scripts/
+USER $APP_UID
 RUN status=0; sh scripts/test-runtime.sh sse || status=$?; echo "$status" > /tmp/sse-results/sse.exit
 
 FROM scratch AS runtime-test-results
@@ -145,6 +147,7 @@ RUN case "${TARGETARCH}" in \
         -p:RuntimeIdentifier="${rid}" -p:SelfContained=false -p:AppendRuntimeIdentifierToOutputPath=false
 COPY docs/operations/scenario-regression.md docs/operations/
 COPY scripts/scenario-summary.py scripts/test-scenarios.sh scripts/test-runtime.sh scripts/
+USER $APP_UID
 RUN sh scripts/test-runtime.sh
 
 # 显式选择才构建的容量测试目标：生产镜像不安装 ps，也不运行负载测试。
