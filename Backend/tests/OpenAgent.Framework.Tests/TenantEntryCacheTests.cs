@@ -99,6 +99,26 @@ public sealed class TenantEntryCacheTests
     }
 
     [Fact]
+    public async Task GetOrAddAsync_StateOverload_PassesStateAndCachesResult()
+    {
+        TenantEntryCache cache = new();
+        int reads = 0;
+
+        Task<string?> Get() => cache.GetOrAddAsync<string, (string Tenant, string Key)>(
+            "t", "k", ("tenant-a", "entry-a"),
+            (state, _) =>
+            {
+                reads++;
+                return Task.FromResult<string?>($"{state.Tenant}:{state.Key}");
+            },
+            CancellationToken.None);
+
+        Assert.Equal("tenant-a:entry-a", await Get());
+        Assert.Equal("tenant-a:entry-a", await Get());
+        Assert.Equal(1, reads);
+    }
+
+    [Fact]
     public async Task SaveAndDelete_InvalidatePublishedValuesImmediately()
     {
         TenantEntryCache cache = new();

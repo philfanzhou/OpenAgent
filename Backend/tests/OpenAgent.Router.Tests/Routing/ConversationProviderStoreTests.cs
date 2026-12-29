@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
@@ -64,6 +66,50 @@ public class ConversationProviderStoreTests
             CancellationToken.None);
 
         Assert.Equal(expected, result.EngineId);
+    }
+
+    [Theory]
+    [InlineData("tenant-1", "conversation-1")]
+    [InlineData("租户-😀", "会话-🥐")]
+    [InlineData("", "")]
+    [InlineData(null, "conversation-1")]
+    [InlineData("tenant-1", null)]
+    public async Task AffinityKey_UsesUppercaseSha256OfNullSeparatedIdentifiers(string? tenantId, string? conversationId)
+    {
+        string key = await CaptureSetKeyAsync(tenantId!, conversationId!);
+        string expected = $"openagent:router:conversation-provider:{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{tenantId}\0{conversationId}")))}";
+        Assert.Equal(expected, key);
+    }
+
+    [Fact]
+    public async Task AffinityKey_MatchesKnownAnswer()
+    {
+        Assert.Equal(
+            "openagent:router:conversation-provider:321A2A1408318435E59A068BDC16DEBAF0ADEB9D5C77AE8DD3DD344FC7048D8B",
+            await CaptureSetKeyAsync("tenant-1", "conversation-1"));
+    }
+
+    [Fact]
+    public async Task AffinityKey_LongIdentifiersKeepSameFormat()
+    {
+        string tenantId = new('t', 600);
+        string conversationId = new('c', 700);
+        string expected = $"openagent:router:conversation-provider:{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{tenantId}\0{conversationId}")))}";
+        Assert.Equal(expected, await CaptureSetKeyAsync(tenantId, conversationId));
+    }
+
+    private static async Task<string> CaptureSetKeyAsync(string tenantId, string conversationId)
+    {
+        var database = new Mock<IDatabase>();
+        var redis = new Mock<IConnectionMultiplexer>();
+        redis.Setup(value => value.GetDatabase(It.IsAny<int>(), It.IsAny<object>())).Returns(database.Object);
+        var store = new ConversationProviderStore(
+            new Mock<IDistributedCache>().Object, redis.Object);
+        await store.SetAsync(tenantId, conversationId,
+            new ConversationProviderAffinity("self-engine", ConversationAffinityState.Pending),
+            CancellationToken.None);
+        var set = Assert.Single(database.Invocations, item => item.Method.Name == nameof(IDatabase.StringSetAsync));
+        return ((RedisKey)set.Arguments[0]!).ToString();
     }
 
     [Fact]

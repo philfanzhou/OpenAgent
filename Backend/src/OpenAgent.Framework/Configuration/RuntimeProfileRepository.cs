@@ -12,7 +12,10 @@ internal sealed class RuntimeProfileRepository(IDbContextFactory<OpenAgentDbCont
 
     public Task<RuntimeProfile?> GetAsync(string tenantId, string id, CancellationToken cancellationToken = default)
     {
-        return _cache.GetOrAddAsync(tenantId, id, ct => ReadAsync(tenantId, id, ct), cancellationToken);
+        return _cache.GetOrAddAsync<RuntimeProfile, (RuntimeProfileRepository Self, string TenantId, string Id)>(
+            tenantId, id, (this, tenantId, id),
+            static (state, ct) => state.Self.ReadAsync(state.TenantId, state.Id, ct),
+            cancellationToken);
     }
 
     private async Task<RuntimeProfile?> ReadAsync(string tenantId, string id, CancellationToken cancellationToken)

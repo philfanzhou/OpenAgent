@@ -12,7 +12,10 @@ internal sealed class McpConfigRepository(IDbContextFactory<OpenAgentDbContext> 
 
     public Task<McpServerConfig?> GetAsync(string tenantId, string id, CancellationToken cancellationToken = default)
     {
-        return _cache.GetOrAddAsync(tenantId, id, ct => ReadAsync(tenantId, id, ct), cancellationToken);
+        return _cache.GetOrAddAsync<McpServerConfig, (McpConfigRepository Self, string TenantId, string Id)>(
+            tenantId, id, (this, tenantId, id),
+            static (state, ct) => state.Self.ReadAsync(state.TenantId, state.Id, ct),
+            cancellationToken);
     }
 
     public Task<McpServerConfig?> GetCurrentAsync(string tenantId, string id, CancellationToken cancellationToken = default)
