@@ -42,22 +42,28 @@ public sealed record TurnContext
     /// </remarks>
     public IReadOnlyDictionary<string, string> ToAuditAttributes()
     {
-        var attributes = new Dictionary<string, string>(StringComparer.Ordinal)
+        var attributes = new Dictionary<string, string>(5, StringComparer.Ordinal);
+        if (!string.IsNullOrEmpty(ConversationId))
         {
-            [AuditAttributeNames.ConversationId] = ConversationId ?? string.Empty,
-            [AuditAttributeNames.UserId] = UserId,
-            [AuditAttributeNames.TenantId] = TenantId,
-            [AuditAttributeNames.TraceId] = TraceId
-        };
-
+            attributes[AuditAttributeNames.ConversationId] = ConversationId;
+        }
+        if (!string.IsNullOrEmpty(UserId))
+        {
+            attributes[AuditAttributeNames.UserId] = UserId;
+        }
+        if (!string.IsNullOrEmpty(TenantId))
+        {
+            attributes[AuditAttributeNames.TenantId] = TenantId;
+        }
+        if (!string.IsNullOrEmpty(TraceId))
+        {
+            attributes[AuditAttributeNames.TraceId] = TraceId;
+        }
         if (!string.IsNullOrWhiteSpace(AgentId))
         {
             attributes[AuditAttributeNames.AgentId] = AgentId;
         }
-
-        return attributes
-            .Where(pair => !string.IsNullOrEmpty(pair.Value))
-            .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
+        return attributes;
     }
 }
 

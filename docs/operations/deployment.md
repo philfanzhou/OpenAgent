@@ -55,7 +55,7 @@ Nginx 的 [Compose](../../deploy/nginx/docker-compose.yml) 固定使用 `nginx:l
 | [openagent/chat/.env.example](../../deploy/openagent/chat/.env.example) | 可选的 Chat 私有配置，覆盖 [chat.keys](../../deploy/openagent/chat.keys) 中列出的同名项 |
 | [nginx/.env.example](../../deploy/nginx/.env.example) | 入口主机、端口、模板变量、证书目录与维护模式目录 |
 
-Engine 和 Router 先加载共享 `.env`，再加载各自的专用文件，Compose 会清空这两个容器的 Chat 客户端密钥。Chat 只从共享文件读取指定配置，详见[环境变量指南](environment-variables.md#7-前端连接)。
+Engine 和 Router 先加载共享 `.env`，再加载各自的专用文件，最后加载可选的 [员工渠道配置](../integrations/delegated-access.md#首次部署) `openagent/.env.channel`。Compose 会清空这两个容器的 Chat 客户端密钥。Chat 只从共享文件读取指定配置，详见[环境变量指南](environment-variables.md#7-前端连接)。
 直接运行 Compose 时，避免在工作目录或 Shell 中设置同名变量。若根目录另有 `.env`，可进入 `deploy/openagent` 运行 `docker compose up -d --pull always --wait`。
 Nginx 的 `.env` 同时供 Compose 配置端口、挂载和容器模板使用。
 端口变量只控制宿主机发布端口；Nginx 容器内固定监听 Chat `8081`、Router `8082`、Engine `8083`，修改外部端口无需改模板。

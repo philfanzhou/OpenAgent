@@ -32,7 +32,10 @@ internal sealed class ModelFixture(WebApplication app, ConcurrentQueue<Exception
         builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
         WebApplication app = builder.Build();
         ConcurrentQueue<Exception> failures = new();
-        app.MapPost("/v1/chat/completions", async (HttpContext context) =>
+        app.MapPost("/v1/chat/completions", RespondAsync);
+        app.MapPost("/v1/messages", RespondAsync);
+
+        async Task RespondAsync(HttpContext context)
         {
             using JsonDocument document = await JsonDocument.ParseAsync(context.Request.Body);
             // OpenCode 的标题生成是独立的辅助请求，不作为受测的用户推理轮次。
@@ -54,7 +57,7 @@ internal sealed class ModelFixture(WebApplication app, ConcurrentQueue<Exception
                 failures.Enqueue(error);
                 context.Response.StatusCode = 400;
             }
-        });
+        }
         await app.StartAsync();
         return new ModelFixture(app, failures);
     }

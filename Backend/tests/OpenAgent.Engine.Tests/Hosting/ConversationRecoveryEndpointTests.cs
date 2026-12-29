@@ -103,16 +103,45 @@ public sealed class ConversationRecoveryEndpointTests
         Assert.Single(repeated.Messages, message => message.MessageId == "turn-trace-input");
     }
 
-    [Fact]
-    public async Task Detail_AlreadyPersistedCurrentInput_DoesNotDuplicateItDuringFinalization()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Detail_ReusedTrace_IncludesTheActiveInputEvenWhenTheQuestionRepeats(bool hasTurnId)
     {
         await using RecoveryHost host = await RecoveryHost.StartAsync();
-        host.StartRun();
+        ConversationRun run = host.StartRun();
+        var previous = new ConversationMessage
+        {
+            MessageId = "previous", Sequence = 1, Role = "user", Content = run.Request.Query,
+            Timestamp = hasTurnId ? run.StartedAt : run.StartedAt.AddMinutes(-1), TraceId = run.Request.TraceId,
+            Metadata = hasTurnId ? new() { Extensions = new() { ["turnId"] = Guid.NewGuid().ToString("N") } } : null
+        };
+        host.Record = CreateRecord() with { Messages = [previous] };
+
+        var detail = (await host.Client.GetFromJsonAsync<ConversationRecord>(host.ConversationPath))!;
+        Assert.Equal(2, detail.Messages.Count);
+        Assert.Equal("previous", detail.Messages[0].MessageId);
+        Assert.Equal(run.Request.TurnId.ToString("N"), detail.Messages[1].Metadata!.Extensions!["turnId"]);
+        Assert.Equal("upload-1", Assert.Single(detail.Messages[1].FileIds));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Detail_AlreadyPersistedCurrentInput_DoesNotDuplicateItDuringFinalization(bool hasTurnId)
+    {
+        await using RecoveryHost host = await RecoveryHost.StartAsync();
+        ConversationRun run = host.StartRun();
         host.Record = CreateRecord() with
         {
             Messages =
             [
-                new ConversationMessage { MessageId = "stored-input", Sequence = 1, Role = "user", Content = "current question", TraceId = "turn-trace" },
+                new ConversationMessage
+                {
+                    MessageId = "stored-input", Sequence = 1, Role = "user", Content = "current question",
+                    TraceId = hasTurnId ? null : run.Request.TraceId,
+                    Metadata = hasTurnId ? new() { Extensions = new() { ["turnId"] = run.Request.TurnId.ToString("N") } } : null
+                },
                 new ConversationMessage { MessageId = "stored-answer", Sequence = 2, Role = "assistant", Content = "persisted answer", TraceId = "turn-trace" }
             ]
         };

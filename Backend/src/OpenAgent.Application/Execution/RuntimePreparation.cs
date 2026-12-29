@@ -156,7 +156,7 @@ internal sealed class RuntimePreparation(
                 }));
             }
             scope.Context = context;
-            RuntimeMessage[] messages = context.Messages.Select(ToRuntimeMessage).ToArray();
+            RuntimeMessage[] messages = ToRuntimeMessages(context.Messages);
             // Account text remains user input. Never grant it system or tool authority.
             if (memory != null && user.IsAuthenticated && turn.ConversationType == ConversationType.User
                 && !string.IsNullOrWhiteSpace(turn.TenantId) && !string.IsNullOrWhiteSpace(turn.UserId)
@@ -220,23 +220,48 @@ internal sealed class RuntimePreparation(
         }
     }
 
+    private static RuntimeMessage[] ToRuntimeMessages(IReadOnlyList<ChatMessage> messages)
+    {
+        if (messages.Count == 0)
+        {
+            return Array.Empty<RuntimeMessage>();
+        }
+        RuntimeMessage[] result = new RuntimeMessage[messages.Count];
+        for (int index = 0; index < result.Length; index++)
+        {
+            result[index] = ToRuntimeMessage(messages[index]);
+        }
+        return result;
+    }
+
     private static RuntimeMessage ToRuntimeMessage(ChatMessage message)
     {
-        StringBuilder text = new(message.Text);
-        foreach (AIContent content in message.Contents)
+        string? baseText = message.Text;
+        StringBuilder? text = null;
+        List<RuntimeAttachment>? attachments = null;
+        IList<AIContent> contents = message.Contents;
+        for (int index = 0; index < contents.Count; index++)
         {
-            if (content is FunctionCallContent call)
+            switch (contents[index])
             {
-                text.AppendLine().Append("Tool call ").Append(call.Name).Append(": ").Append(JsonSerializer.Serialize(call.Arguments));
-            }
-            else if (content is FunctionResultContent result)
-            {
-                text.AppendLine().Append("Tool result ").Append(result.CallId).Append(": ").Append(ToolResultText.Render(result.Result));
+                case FunctionCallContent call:
+                    text ??= new StringBuilder(baseText);
+                    text.AppendLine().Append("Tool call ").Append(call.Name).Append(": ").Append(JsonSerializer.Serialize(call.Arguments));
+                    break;
+                case FunctionResultContent result:
+                    text ??= new StringBuilder(baseText);
+                    text.AppendLine().Append("Tool result ").Append(result.CallId).Append(": ").Append(ToolResultText.Render(result.Result));
+                    break;
+                case DataContent data:
+                    attachments ??= [];
+                    attachments.Add(new RuntimeAttachment(data.MediaType, data.Data));
+                    break;
             }
         }
-        RuntimeAttachment[] attachments = message.Contents.OfType<DataContent>()
-            .Select(data => new RuntimeAttachment(data.MediaType, data.Data)).ToArray();
-        return new RuntimeMessage(message.Role.Value, text.ToString(), attachments);
+        return new RuntimeMessage(
+            message.Role.Value,
+            text?.ToString() ?? baseText ?? string.Empty,
+            attachments is null ? Array.Empty<RuntimeAttachment>() : attachments.ToArray());
     }
 
     /// <summary>

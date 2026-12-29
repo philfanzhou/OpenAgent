@@ -32,9 +32,12 @@ internal sealed class PlatformAgentAuthorizationService(IRoleAccessStore roles) 
 
         cancellationToken.ThrowIfCancellationRequested();
         var lookup = (userContext.TenantId, userContext.PlatformIdentity, request.AgentId);
-        var denied = _denied.GetOrAdd(lookup, key =>
-            new Lazy<Task<IReadOnlyList<string>>>(() => roles.FindDeniedAgentsAsync(
-                key.Tenant, key.Identity, [key.Agent], cancellationToken)));
+        if (!_denied.TryGetValue(lookup, out Lazy<Task<IReadOnlyList<string>>>? denied))
+        {
+            var candidate = new Lazy<Task<IReadOnlyList<string>>>(() => roles.FindDeniedAgentsAsync(
+                lookup.TenantId, lookup.PlatformIdentity, [lookup.AgentId], cancellationToken));
+            denied = _denied.GetOrAdd(lookup, candidate);
+        }
         try
         {
             return (await denied.Value.ConfigureAwait(false)).Count == 0;
@@ -50,15 +53,135 @@ internal sealed class PlatformAgentAuthorizationService(IRoleAccessStore roles) 
     private static bool HasScopeGrant(AgentAuthorizationRequest request, IAgentUserContext userContext)
     {
         // 单租户的 DirectScopes 来自服务端配置，SSO 角色不替代该限制。
-        if (userContext.IsApiKey && userContext.Roles.Contains("Admin", StringComparer.OrdinalIgnoreCase)) return true;
+        if (userContext.IsApiKey && RolesContainAdmin(userContext.Roles)) return true;
 
-        string resource = request.ResourceType.ToString().ToLowerInvariant();
-        string action = request.Action.ToLowerInvariant();
-        HashSet<string> scopes = userContext.Claims
-            .Where(item => item.Key is "scope" or "scp" or "permissions" or "oa.direct_scope")
-            .SelectMany(item => item.Value.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        return scopes.Contains("agent.admin")
-            || scopes.Contains($"{resource}.{action}") || scopes.Contains($"agent.{action}");
+        string resource = ResourceName(request.ResourceType);
+        string action = request.Action;
+        // ASCII actions fold case one-to-one, so span comparison avoids building the lowered grant strings.
+        // Non-ASCII actions can change length under ToLowerInvariant (for example U+0130), so keep the
+        // original materialized comparison for them.
+        string? loweredAction = IsAscii(action) ? null : action.ToLowerInvariant();
+        bool granted = false;
+        // Every scope claim is still fully evaluated after a match: a malformed null value throws the same
+        // NullReferenceException the previous Split-based implementation raised while building its set.
+        if (userContext.Claims is Dictionary<string, string> claims)
+        {
+            foreach (KeyValuePair<string, string> claim in claims)
+            {
+                if (IsScopeClaimKey(claim.Key) && ScanClaimValue(claim.Value, resource, action, loweredAction))
+                {
+                    granted = true;
+                }
+            }
+        }
+        else
+        {
+            foreach (KeyValuePair<string, string> claim in userContext.Claims)
+            {
+                if (IsScopeClaimKey(claim.Key) && ScanClaimValue(claim.Value, resource, action, loweredAction))
+                {
+                    granted = true;
+                }
+            }
+        }
+        return granted;
+    }
+
+    private static bool ScanClaimValue(
+        string? value, string resource, string action, string? loweredAction)
+    {
+        if (value is null)
+        {
+            throw new NullReferenceException();
+        }
+
+        bool granted = false;
+        ReadOnlySpan<char> remaining = value.AsSpan();
+        while (!remaining.IsEmpty)
+        {
+            int separator = remaining.IndexOf(' ');
+            ReadOnlySpan<char> token = separator < 0 ? remaining : remaining[..separator];
+            remaining = separator < 0 ? ReadOnlySpan<char>.Empty : remaining[(separator + 1)..];
+            // Matches StringSplitOptions.TrimEntries | RemoveEmptyEntries for the space separator.
+            token = token.Trim();
+            if (token.IsEmpty)
+            {
+                continue;
+            }
+
+            if (TokenGrants(token, resource, action, loweredAction))
+            {
+                granted = true;
+            }
+        }
+        return granted;
+    }
+
+    private static bool IsScopeClaimKey(string key) =>
+        key is "scope" or "scp" or "permissions" or "oa.direct_scope";
+
+    private static bool TokenGrants(
+        ReadOnlySpan<char> token, string resource, string action, string? loweredAction)
+    {
+        if (token.Equals("agent.admin", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        if (loweredAction is null)
+        {
+            return TokenEqualsComposite(token, resource, action)
+                || TokenEqualsComposite(token, "agent", action);
+        }
+        return token.Equals($"{resource}.{loweredAction}", StringComparison.OrdinalIgnoreCase)
+            || token.Equals($"agent.{loweredAction}", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool TokenEqualsComposite(ReadOnlySpan<char> token, string prefix, string suffix)
+    {
+        int expectedLength = prefix.Length + 1 + suffix.Length;
+        if (token.Length != expectedLength)
+        {
+            return false;
+        }
+        return token[..prefix.Length].Equals(prefix, StringComparison.OrdinalIgnoreCase)
+            && token[prefix.Length] == '.'
+            && token[(prefix.Length + 1)..].Equals(suffix, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool RolesContainAdmin(IReadOnlyList<string> roles)
+    {
+        // Matches the ArgumentNullException parameter name produced by Enumerable.Contains on a null source.
+        ArgumentNullException.ThrowIfNull(roles, "source");
+        for (int index = 0; index < roles.Count; index++)
+        {
+            if (string.Equals(roles[index], "Admin", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static string ResourceName(AgentResourceType resourceType) => resourceType switch
+    {
+        AgentResourceType.Agent => "agent",
+        AgentResourceType.Mcp => "mcp",
+        AgentResourceType.Skill => "skill",
+        AgentResourceType.Tool => "tool",
+        AgentResourceType.Function => "function",
+        AgentResourceType.Model => "model",
+        _ => resourceType.ToString().ToLowerInvariant()
+    };
+
+    private static bool IsAscii(string value)
+    {
+        foreach (char character in value)
+        {
+            if (character > 0x7F)
+            {
+                return false;
+            }
+        }
+        return true;
     }
 }

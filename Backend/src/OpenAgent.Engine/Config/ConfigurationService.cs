@@ -4,6 +4,8 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Models;
+using OpenAgent.Contracts.Requests;
+using OpenAgent.Contracts.Security;
 using OpenAgent.Engine.Abstractions;
 using OpenAgent.Engine.Observability;
 using StackExchange.Redis;
@@ -50,8 +52,9 @@ public sealed class ConfigurationService : IAgentConfigProvider, ILlmConfigProvi
     {
         AgentConfigEntity? entity = await ReadCachedAsync(
             BuildCacheKey("agent", tenantId, agentId),
-            () => _agents.GetAsync(tenantId, agentId, cancellationToken),
-            cached => cached.TenantId == tenantId && cached.AgentId == agentId,
+            (Self: this, TenantId: tenantId, AgentId: agentId, CancellationToken: cancellationToken),
+            static state => state.Self._agents.GetAsync(state.TenantId, state.AgentId, state.CancellationToken),
+            static (cached, state) => cached.TenantId == state.TenantId && cached.AgentId == state.AgentId,
             cancellationToken).ConfigureAwait(false);
         if (entity == null)
         {
@@ -122,23 +125,9 @@ public sealed class ConfigurationService : IAgentConfigProvider, ILlmConfigProvi
         };
     }
 
-    public async Task<IReadOnlyList<AgentSummary>> ListAgentsAsync(
-        string tenantId, CancellationToken cancellationToken = default)
-    {
-        IReadOnlyList<AgentConfigEntity> entities = await _agents
-            .ListAsync(tenantId, cancellationToken).ConfigureAwait(false);
-        return entities.Select(entity => new AgentSummary
-        {
-            TenantId = entity.TenantId,
-            AgentId = entity.AgentId,
-            Name = entity.Name,
-            Description = entity.Description,
-            Status = (int)entity.Status,
-            CurrentVersion = entity.CurrentVersion,
-            HasEmbeddedModel = entity.Config.OpenCode?.Model != null,
-            DefaultLlmProfileId = entity.Config.OpenCode?.DefaultLlmProfileId
-        }).ToArray();
-    }
+    public Task<IReadOnlyList<AgentSummary>> ListAgentsAsync(
+        string tenantId, CancellationToken cancellationToken = default) =>
+        _agents.ListSummariesAsync(tenantId, cancellationToken);
 
     internal async Task<AgentConfigEntity?> GetAgentAsync(
         string agentId, string tenantId, CancellationToken cancellationToken = default)
@@ -207,14 +196,30 @@ public sealed class ConfigurationService : IAgentConfigProvider, ILlmConfigProvi
     {
         LlmProviderProfile? profile = await ReadCachedAsync(
             BuildCacheKey("llm", tenantId, profileId),
-            () => _models.GetAsync(tenantId, profileId, cancellationToken),
-            cached => cached.TenantId == tenantId && cached.Id == profileId,
+            (Self: this, TenantId: tenantId, ProfileId: profileId, CancellationToken: cancellationToken),
+            static state => state.Self._models.GetAsync(state.TenantId, state.ProfileId, state.CancellationToken),
+            static (cached, state) => cached.TenantId == state.TenantId && cached.Id == state.ProfileId,
             cancellationToken).ConfigureAwait(false);
         if (profile != null)
         {
             profile = await ResolveLlmSecretAsync(profile, tenantId, cancellationToken).ConfigureAwait(false);
         }
         return profile;
+    }
+
+    // 新建不读取或继承同名配置的密钥。只有插入成功后才刷新缓存。
+    internal async Task<LlmProviderProfile?> TryCreateLlmAsync(
+        string id, LlmProviderProfile profile, string tenantId, CancellationToken cancellationToken = default)
+    {
+        LlmProviderProfile stored = CopyProfile(profile);
+        stored.Id = id;
+        stored.TenantId = tenantId;
+        stored.ApiKey = string.IsNullOrWhiteSpace(profile.ApiKey) || profile.ApiKey.StartsWith("***", StringComparison.Ordinal)
+            ? string.Empty : await _secrets.ProtectAsync(tenantId, profile.ApiKey, cancellationToken).ConfigureAwait(false);
+        if (!await _models.TryCreateAsync(tenantId, stored, cancellationToken).ConfigureAwait(false))
+            return null;
+        await WriteCacheAsync(BuildCacheKey("llm", tenantId, stored.Id), stored).ConfigureAwait(false);
+        return stored;
     }
 
     internal async Task<LlmProviderProfile> SaveLlmAsync(
@@ -224,11 +229,13 @@ public sealed class ConfigurationService : IAgentConfigProvider, ILlmConfigProvi
             .GetAsync(tenantId, profile.Id, cancellationToken).ConfigureAwait(false);
         LlmProviderProfile toPersist = CopyProfile(profile);
         toPersist.TenantId = tenantId;
-        bool retainExisting = existing != null && (string.IsNullOrWhiteSpace(toPersist.ApiKey)
-            || toPersist.ApiKey.StartsWith("***", StringComparison.Ordinal));
-        if (retainExisting)
-            toPersist.ApiKey = existing!.ApiKey;
-        else if (!string.IsNullOrWhiteSpace(toPersist.ApiKey))
+        if (IsKeyPlaceholder(toPersist.ApiKey))
+        {
+            if (existing != null && !CanReuseLlmKey(existing, toPersist))
+                throw new AgentException(AgentErrorCode.InvalidRequest, EndpointKeyError);
+            toPersist.ApiKey = existing?.ApiKey ?? string.Empty;
+        }
+        else
             toPersist.ApiKey = await _secrets
                 .ProtectAsync(tenantId, toPersist.ApiKey, cancellationToken).ConfigureAwait(false);
 
@@ -237,6 +244,20 @@ public sealed class ConfigurationService : IAgentConfigProvider, ILlmConfigProvi
         await WriteCacheAsync(BuildCacheKey("llm", tenantId, toPersist.Id), saved).ConfigureAwait(false);
         return await ResolveLlmSecretAsync(saved, tenantId, cancellationToken).ConfigureAwait(false);
     }
+
+    internal const string EndpointKeyError = "模型服务地址已更改，请重新填写 API 密钥。";
+
+    internal static bool IsKeyPlaceholder(string? key) =>
+        string.IsNullOrWhiteSpace(key) || key.StartsWith("***", StringComparison.Ordinal);
+
+    internal static bool CanReuseLlmKey(LlmProviderProfile stored, LlmProviderProfile requested) =>
+        CanReuseModelKey(stored.ApiKey, stored.Endpoint, requested.Endpoint);
+
+    // 仅忽略基地址末尾的斜杠。共享网关上的不同路径也可能对应不同服务。
+    internal static bool CanReuseModelKey(string? key, string? stored, string? requested) =>
+        string.IsNullOrWhiteSpace(key)
+        || (!string.IsNullOrWhiteSpace(stored)
+            && string.Equals(stored.TrimEnd('/'), requested?.TrimEnd('/'), StringComparison.Ordinal));
 
     private async Task ProtectAgentSecretsAsync(
         AgentConfigEntity entity,
@@ -331,8 +352,8 @@ public sealed class ConfigurationService : IAgentConfigProvider, ILlmConfigProvi
     internal static string BuildCacheKey(string kind, string tenantId, string id) =>
         $"{kind}:config-cache:v2:{Uri.EscapeDataString(tenantId)}:{Uri.EscapeDataString(id)}";
 
-    private async Task<T?> ReadCachedAsync<T>(
-        string key, Func<Task<T?>> load, Func<T, bool> matches,
+    private async Task<T?> ReadCachedAsync<T, TState>(
+        string key, TState state, Func<TState, Task<T?>> load, Func<T, TState, bool> matches,
         CancellationToken cancellationToken) where T : class
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -343,8 +364,9 @@ public sealed class ConfigurationService : IAgentConfigProvider, ILlmConfigProvi
                 RedisValue value = await _redis.StringGetAsync(key).ConfigureAwait(false);
                 if (!value.IsNullOrEmpty)
                 {
-                    T? cached = JsonSerializer.Deserialize<T>(value.ToString(), JsonOptions);
-                    if (cached != null && matches(cached)) return cached;
+                    ReadOnlyMemory<byte> payload = value;
+                    T? cached = JsonSerializer.Deserialize<T>(payload.Span, JsonOptions);
+                    if (cached != null && matches(cached, state)) return cached;
                 }
             }
             catch (Exception exception) when (exception is RedisException or JsonException or InvalidOperationException)
@@ -353,7 +375,7 @@ public sealed class ConfigurationService : IAgentConfigProvider, ILlmConfigProvi
             }
         }
 
-        T? persisted = await load().ConfigureAwait(false);
+        T? persisted = await load(state).ConfigureAwait(false);
         if (persisted != null) await WriteCacheAsync(key, persisted).ConfigureAwait(false);
         return persisted;
     }

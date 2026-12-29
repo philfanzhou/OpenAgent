@@ -560,12 +560,14 @@ public partial class ConfigurationEndpointTests
         internal InMemoryLlmConfigRepository Llms { get; } = new();
         private readonly ScenarioObjectStore _objects = new(Path.Combine(Path.GetTempPath(), $"oa-skills-{Guid.NewGuid():N}"));
 
-        internal static async Task<OwnershipHost> StartAsync()
+        internal static async Task<OwnershipHost> StartAsync(HttpMessageHandler? modelProbe = null)
         {
             WebApplicationBuilder builder = WebApplication.CreateBuilder();
             builder.WebHost.UseUrls("http://127.0.0.1:0");
             builder.Logging.ClearProviders();
             OwnershipHost host = new();
+            if (modelProbe != null)
+                builder.Services.AddConfigurationProbeClient().ConfigurePrimaryHttpMessageHandler(() => modelProbe);
             builder.Services.AddSingleton(host.Agents);
             builder.Services.AddSingleton<IAgentConfigRepository>(host.Agents);
             builder.Services.AddSingleton(host.Skills);

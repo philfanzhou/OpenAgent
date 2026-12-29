@@ -152,6 +152,7 @@ public class BuiltInToolSchemaTests
                     files,
                     new RecordingFileShareRepository(),
                     objects,
+                    fileOptions,
                     Options.Create(new FileShareOptions())),
                 context,
                 fileOptions,

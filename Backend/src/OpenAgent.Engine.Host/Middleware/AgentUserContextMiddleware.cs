@@ -56,6 +56,9 @@ internal sealed class AgentUserContextMiddleware
     {
         string? tenant = TenantIdentityResolver.Resolve(context.User, context.Request.Headers);
         var (sso, basic) = RoleAccessIdentity.Resolve(context.User, tenant);
+        if (context.Features.Get<ChannelUser>() is { } employee)
+            return RequestIdentity.Create(context.User, tenant, ResolveAudience(context), employee.Identity);
+
         AccessRole? role = null;
         if (_roles != null && !string.IsNullOrWhiteSpace(tenant) && (sso ?? basic) is { } identity
             && (context.Request.Path.StartsWithSegments("/api/v1/agent/current-roles")
@@ -71,20 +74,40 @@ internal sealed class AgentUserContextMiddleware
         if (context.Items.TryGetValue("Audience", out object? audience)
             && audience is IEnumerable<string> values)
         {
-            return values
-                .Where(value => !string.IsNullOrWhiteSpace(value))
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToList()
-                .AsReadOnly();
+            List<string> result = [];
+            HashSet<string> seen = new(StringComparer.OrdinalIgnoreCase);
+            foreach (string? value in values)
+            {
+                if (!string.IsNullOrWhiteSpace(value) && seen.Add(value))
+                {
+                    result.Add(value);
+                }
+            }
+
+            return result.AsReadOnly();
         }
 
-        return context.Request.Headers["X-Agent-Audience"]
-            .SelectMany(value => (value ?? string.Empty).Split(
+        List<string> parsed = [];
+        HashSet<string> parsedSet = new(StringComparer.OrdinalIgnoreCase);
+        foreach (string? headerValue in context.Request.Headers["X-Agent-Audience"])
+        {
+            if (string.IsNullOrEmpty(headerValue))
+            {
+                continue;
+            }
+
+            foreach (string value in headerValue.Split(
                 ',',
                 StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList()
-            .AsReadOnly();
+            {
+                if (parsedSet.Add(value))
+                {
+                    parsed.Add(value);
+                }
+            }
+        }
+
+        return parsed.AsReadOnly();
     }
 
     private static bool RequiresTenant(PathString path) =>

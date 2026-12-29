@@ -22,7 +22,7 @@ internal static class FileAssetEndpoints
             .WithTags(FileTag);
         // 字面路由 /files/object 必须先于参数路由 /files/{fileId} 注册，
         // 不依赖路由优先级兜底。
-        group.MapGet("/files/object", ObjectContentAsync)
+        group.MapGet("/files/object", ObjectContent)
             .WithName("GetObjectAssetContent")
             .WithTags(FileTag);
         group.MapGet("/files/{fileId}", GetAsync)
@@ -95,38 +95,35 @@ internal static class FileAssetEndpoints
             : TypedResults.Ok(ToResponse(asset));
     }
 
-    private static async Task<FileContentHttpResult> ContentAsync(
+    private static async Task<PushStreamHttpResult> ContentAsync(
         [FromServices] IFileAssetService files,
         HttpContext context,
         string fileId,
         [FromQuery] string? conversationId,
         CancellationToken cancellationToken)
     {
-        FileAssetContent content = await files.ReadAsync(
+        FileDownload download = await files.PrepareDownloadAsync(
             fileId,
             CreateScope(context, conversationId),
             cancellationToken).ConfigureAwait(false);
-        AddNoSniff(context);
-        return TypedResults.File(content.Data, content.Asset.MediaType, enableRangeProcessing: false);
+        return FileDownloadResult.Create(context, download, inline: true);
     }
 
-    private static async Task<FileContentHttpResult> ObjectContentAsync(
+    private static PushStreamHttpResult ObjectContent(
         [FromServices] IFileAssetService files,
         HttpContext context,
         [FromQuery] string? path,
-        [FromQuery] string? conversationId,
-        CancellationToken cancellationToken)
+        [FromQuery] string? conversationId)
     {
         if (string.IsNullOrWhiteSpace(path))
         {
             throw new AgentException(AgentErrorCode.InvalidRequest, "Path query parameter is required.");
         }
-        byte[] content = await files.ReadObjectAsync(
-            path,
-            CreateScope(context, conversationId),
-            cancellationToken).ConfigureAwait(false);
-        AddNoSniff(context);
-        return TypedResults.File(content, InferContentType(path), enableRangeProcessing: false);
+        FileAssetScope scope = CreateScope(context, conversationId);
+        return FileDownloadResult.Create(
+            context,
+            (destination, ct) => files.CopyObjectToAsync(path, scope, destination, ct),
+            InferContentType(path));
     }
 
     private static string InferContentType(string objectKey)
@@ -140,28 +137,19 @@ internal static class FileAssetEndpoints
             : mediaType;
     }
 
-    private static async Task<FileContentHttpResult> DownloadAsync(
+    private static async Task<PushStreamHttpResult> DownloadAsync(
         [FromServices] IFileAssetService files,
         HttpContext context,
         string fileId,
         [FromQuery] string? conversationId,
         CancellationToken cancellationToken)
     {
-        FileAssetContent content = await files.ReadAsync(
+        FileDownload download = await files.PrepareDownloadAsync(
             fileId,
             CreateScope(context, conversationId),
             cancellationToken).ConfigureAwait(false);
-        AddNoSniff(context);
-        return TypedResults.File(
-            content.Data,
-            content.Asset.MediaType,
-            content.Asset.FileName,
-            enableRangeProcessing: false);
+        return FileDownloadResult.Create(context, download);
     }
-
-    /// <summary>内容来自用户/模型的文件可能被浏览器嗅探执行；禁用 MIME 嗅探只按声明的 Content-Type 处理。</summary>
-    private static void AddNoSniff(HttpContext context) =>
-        context.Response.Headers["X-Content-Type-Options"] = "nosniff";
 
     private static FileAssetScope CreateScope(HttpContext context, string? conversationId) => new()
     {

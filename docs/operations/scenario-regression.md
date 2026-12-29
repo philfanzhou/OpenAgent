@@ -30,6 +30,9 @@ export OPENAGENT_TEST_OPENCODE=/absolute/path/to/opencode     # 版本见 Backen
 export OPENAGENT_TEST_PI_ACP=/absolute/path/to/pi-acp         # Pi 切换用例需要
 sh scripts/test-scenarios.sh all --require
 
+# 全部 SSE 场景按方法名拆成 7 个并行分片运行（1–7；默认串行）
+sh scripts/test-scenarios.sh all --shards 7 --require
+
 # 只跑一类
 sh scripts/test-scenarios.sh permission --require
 sh scripts/test-scenarios.sh combined --require
@@ -49,9 +52,9 @@ TRX 与 `summary.md` 输出到 `Backend/tests/OpenAgent.Engine.Tests/bin/scenari
 
 ## CI
 
-- **backend 作业**（`ci.yml`）：`sh scripts/test-scenarios.sh unit --no-build --require`，Release 构建后逐测试项目运行默认套件，上传各项目 TRX 与 `summary.md`，并以 `--require` 核对 unit 层场景。
-- **OpenCode 回归门禁**（`opencode.yml`）从同一个 `runtime-test-runner` 构建阶段并行启动两个隔离环境，分别用 `scripts/test-runtime.sh` 运行 Runtime.Tests 和全部必测 SSE 场景。CI 禁用两个测试阶段的缓存，`runtime-test-results` 仅导出报告和退出码。任一套件失败、退出码缺失、TRX 或汇总缺失都会使门禁失败，已有报告仍会上传。本地 `docker build --target runtime-tests` 默认串行运行两组测试。
-- 仅修改 `docs/`、`deploy/`、根目录 `README.md` 或 `AGENTS.md` 的 PR 仍运行后端和部署检查，跳过真实运行时回归。覆盖矩阵 `docs/operations/scenario-regression.md` 有变更、无法确认改动范围、推送到 dev/main 或发布时均运行完整门禁。
+- **backend 作业**（`ci.yml`）：`sh scripts/test-scenarios.sh unit --no-build --require`，Release 构建后并行运行各测试项目的默认套件（独立 `dotnet test` 进程与 TRX），上传各项目 TRX 与 `summary.md`，并以 `--require` 核对 unit 层场景。
+- **OpenCode 回归门禁**（`opencode.yml`）用两个并行作业分别构建 `runtime-results` 与 `sse-results` 目标（共享只准备运行时依赖与发布产物的 `test-base` 阶段；runtime 作业编译 Runtime.Tests，sse 作业基于 `test-base` 直接编译 Engine.Tests，不再重复编译 Runtime.Tests），在独立 runner 上分别运行 `scripts/test-runtime.sh runtime` 与 `scripts/test-runtime.sh sse`，消除两个套件争用同一 runner 的 CPU。Runtime.Tests 按方法与测试类拆成四个耗时接近的分片并行执行（前三片显式列出选择器，第四片用排除式过滤兜底，确保已有与新增用例恰好落入一片），各自写 `runtime*.trx`；每个分片报告都会校验非空，汇总校验同时核对 runtime 需 4 份、sse 需 7 份 TRX，任一片失败、退出码缺失、报告缺失或为空都会使门禁失败。MODEL-09 的 401/429/500 是三个独立场景用例，SSE 场景按方法名拆成 7 个分片并行运行（`--shards 7`）：429、500 与 45 秒超时的 MODEL-12 各自独占一片（先启动以错开冷启动峰值），其余拆成模型与 `HttpSse_*`/文件/组合依赖失败、权限/MCP/RAG 禁用知识库工具、RAG/会话、Skill/组合四个耗时接近的 CPU 分片；等待型分片启动后延迟 2 秒再启动 CPU 分片，避免并发的 OpenCode/MCP 冷启动超过 2 秒启动宽限。RAG-09 若首轮模型请求因该瞬态未携带平台工具，会在同一会话重试一轮，仍缺工具时断言失败；各分片 TRX 汇总到同一 `summary.md`，`--require` 仍核对全部映射用例。CI 禁用两个测试阶段的缓存，两个目标仅导出各自报告和退出码；测试程序集编译与执行统一使用 Release 配置，复用 build 阶段已编译的 Release 发布依赖并提升测试执行速度。仅 main 分支 push 由 runtime 作业写入专用 `buildcache-main` registry 缓存（zstd 压缩、导出失败不阻断门禁），PR、dev 与发布 tag 只读或不写，避免其他分支覆盖主分支缓存。任一套件失败、退出码缺失、TRX 或汇总缺失都会使门禁失败，已有报告仍会上传。本地 `docker build --target runtime-tests` 先运行 Runtime.Tests 再运行分片后的 SSE 场景，`runtime-test-results` 目标继续合并导出两份报告。
+- 仅修改 `docs/`、`deploy/`、根目录 `README.md` 或 `AGENTS.md`，或仅修改与 `Engine.Tests`/`Runtime.Tests` 无引用与源码链接的单元测试项目（`Framework.Tests`、`Contracts.Tests`、`Architecture.Tests`、`Runtime.Acp.Tests`、`Router.Tests`）的 PR，仍运行后端和部署检查并跳过真实运行时回归（`opencode` 作业快速成功收尾）。覆盖矩阵 `docs/operations/scenario-regression.md` 有变更、其他测试目录或共享源码/脚本有变更、无法确认改动范围、推送到 dev/main 或发布时均运行完整门禁。
 - CI 不调用付费模型。
 
 ## 真实模型 Smoke（可选）
@@ -97,7 +100,7 @@ TRX 与 `summary.md` 输出到 `Backend/tests/OpenAgent.Engine.Tests/bin/scenari
 | MODEL-04 | 不存在或他租户的 Profile 在触达模型前失败 | runtime | 2 | `Scenario_Model_UnknownOrForeignProfileFailsBeforeAnyModelCall` |
 | MODEL-07 | 会话中途切换 Profile 并保留历史 | runtime | 1 | `Scenario_Model_SwitchingProfileMidConversationKeepsHistory` |
 | MODEL-08 | 缺少 model.invoke 在触达模型前被拒 | runtime | 1 | `Scenario_Model_WithoutModelInvokeScope_IsDeniedBeforeContactingProvider` |
-| MODEL-09 | provider 401/429/500 的分类、脱敏与重试心跳 | runtime | 3 | `Scenario_Model_ProviderErrorsAreClassifiedWithoutLeakingRemoteBodies` |
+| MODEL-09 | provider 401/429/500 的分类、脱敏与重试心跳 | runtime | 1 | `Scenario_Model_ProviderAuthFailureIsClassifiedWithoutLeakingRemoteBodies`, `Scenario_Model_ProviderRateLimitIsClassifiedWithoutLeakingRemoteBodies`, `Scenario_Model_ProviderServerErrorIsClassifiedWithoutLeakingRemoteBodies` |
 | MODEL-10 | 上下文超限分类与持久化原因 | unit | 1 | `ContextOverflowStreamingTests` |
 | MODEL-11 | 连接/TLS/模型不存在等 provider 错误分类且不泄露原文 | unit | 1 | `OpenCodeErrorClassifierTests.Classify_NeverLeaksRawProviderBodyAndKeepsNoInnerException` |
 | MODEL-12 | 轮次超时停止运行时并在下一轮恢复 | runtime | 1 | `Scenario_Model_TurnTimeoutStopsTheRunAndRuntimeRecovers` |

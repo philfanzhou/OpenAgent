@@ -23,6 +23,9 @@ namespace OpenAgent.Runtime.Tests;
 
 public sealed class RuntimeBoundaryTests
 {
+    private static TurnContext BridgeTurn(string conversation, string user, string agent) =>
+        new() { TenantId = "t", ConversationId = conversation, UserId = user, AgentId = agent, TraceId = "trace" };
+
     [Fact]
     public async Task Runtime_DisabledProviderFailsBeforeAnyProcessStarts()
     {
@@ -392,7 +395,7 @@ public sealed class RuntimeBoundaryTests
             return Task.FromResult("桥接结果");
         });
         await using RuntimeToolBridge bridge = new();
-        await using RuntimeToolLease lease = await bridge.RegisterAsync([tool], turn.Token, "conv-test", "user-test", "tester", "cs-bot");
+        await using RuntimeToolLease lease = await bridge.RegisterAsync([tool], turn.Token, BridgeTurn("conv-test", "user-test", "cs-bot"), "tester");
         using HttpClient anonymous = new();
         Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync(lease.Server.Url)).StatusCode);
         anonymous.DefaultRequestHeaders.Add("Authorization", "Bearer wrong-token");
@@ -420,8 +423,8 @@ public sealed class RuntimeBoundaryTests
         RuntimeTool second = new("beta", "second turn tool", """{"type":"object"}""", (_, _) => Task.FromResult("第二轮结果"));
         RuntimeTool failing = new("boom", "throws server paths", """{"type":"object"}""", (_, _) => throw new InvalidOperationException("D:/must-not-leak"));
         await using RuntimeToolBridge bridge = new();
-        await using RuntimeToolLease one = await bridge.RegisterAsync([first, failing], CancellationToken.None, "conv-1", "user-1", "tester", "agent-1");
-        await using RuntimeToolLease two = await bridge.RegisterAsync([second], CancellationToken.None, "conv-2", "user-2", "tester", "agent-2");
+        await using RuntimeToolLease one = await bridge.RegisterAsync([first, failing], CancellationToken.None, BridgeTurn("conv-1", "user-1", "agent-1"), "tester");
+        await using RuntimeToolLease two = await bridge.RegisterAsync([second], CancellationToken.None, BridgeTurn("conv-2", "user-2", "agent-2"), "tester");
         // 共享端点：两轮拿到同一 URL，只有 bearer 不同。
         Assert.Equal(one.Server.Url, two.Server.Url);
         Assert.NotEqual(Assert.Single(one.Server.Headers!).Value, Assert.Single(two.Server.Headers!).Value);
@@ -479,7 +482,7 @@ public sealed class RuntimeBoundaryTests
                 .Features.Get<IServerAddressesFeature>()!.Addresses.Single();
             RuntimeToolBridge bridge = app.Services.GetRequiredService<RuntimeToolBridge>();
             using CancellationTokenSource turn = new();
-            await using RuntimeToolLease lease = await bridge.RegisterAsync([tool], turn.Token, "conv-test", "user-test", "tester", "cs-bot");
+            await using RuntimeToolLease lease = await bridge.RegisterAsync([tool], turn.Token, BridgeTurn("conv-test", "user-test", "cs-bot"), "tester");
             Assert.Equal(hostAddress + RuntimeToolBridge.BridgePath, lease.Server.Url);
             using HttpClient anonymous = new();
             Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync(lease.Server.Url)).StatusCode);

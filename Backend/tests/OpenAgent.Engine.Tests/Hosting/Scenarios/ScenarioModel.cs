@@ -45,7 +45,14 @@ internal sealed class ModelCall(HttpContext context, JsonElement request)
 
     /// <summary>按后缀定位工具：平台桥工具带 openagent_ 前缀，外部 MCP 工具带 server 名前缀。</summary>
     internal string Tool(string suffix) =>
-        ToolNames.Single(name => name == suffix || name.EndsWith("_" + suffix, StringComparison.Ordinal));
+        ToolNames.Single(name => MatchesTool(name, suffix));
+
+    /// <summary>尝试按后缀定位工具；辅助请求不携带场景工具时返回 null。</summary>
+    internal string? TryTool(string suffix) =>
+        ToolNames.SingleOrDefault(name => MatchesTool(name, suffix));
+
+    private static bool MatchesTool(string name, string suffix) =>
+        name == suffix || name.EndsWith("_" + suffix, StringComparison.Ordinal);
 
     internal Task CallAsync(string name, object arguments) => ModelFixture.ChunkAsync(Context, new
     {

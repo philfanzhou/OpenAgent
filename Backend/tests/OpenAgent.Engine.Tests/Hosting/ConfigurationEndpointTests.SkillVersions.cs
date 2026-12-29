@@ -101,6 +101,78 @@ public partial class ConfigurationEndpointTests
         Assert.Equal((SkillPublishStatus.Draft, "7"), (saved.Status, saved.CurrentVersion));
     }
 
+    [Theory]
+    [InlineData("/api/v1/admin/skills/packages")]
+    [InlineData("/api/v1/admin/skills/alpha/packages")]
+    public async Task SkillRoutes_CreateOnlyRejectsDuplicateNameWithoutReplacingThePackage(string path)
+    {
+        await using var host = await OwnershipHost.StartAsync();
+        host.Agents.Seed("tenant-a", "alpha");
+        using var created = await host.UploadSkillAsync("lookup.md", "alpha", status: "2");
+        created.EnsureSuccessStatusCode();
+        var original = (await created.Content.ReadFromJsonAsync<SkillUploadResponse>())!.Skill!;
+
+        async Task<HttpResponseMessage> CreateAsync(string name, params string[] flags)
+        {
+            using MultipartFormDataContent form = new();
+            foreach (string flag in flags) form.Add(new StringContent(flag), "createOnly");
+            form.Add(new StringContent("0"), "status");
+            form.Add(new StringContent(""), "agentIds");
+            form.Add(new StringContent($"---\nname: {name}\ndescription: new\n---\n# New"), "file", "new.md");
+            return await host.Client.PostAsync(path, form);
+        }
+
+        using var duplicate = await CreateAsync("lookup", "true");
+        Assert.Equal(HttpStatusCode.Conflict, duplicate.StatusCode);
+        using var invalid = await CreateAsync("lookup", "invalid");
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+        using var ambiguous = await CreateAsync("lookup", "true", "false");
+        Assert.Equal(HttpStatusCode.BadRequest, ambiguous.StatusCode);
+        Assert.Single(host.Skills.Published);
+        var after = (await host.Skills.GetAsync("tenant-a", "lookup"))!;
+        Assert.Equal(original.ObjectKey, after.ObjectKey);
+        Assert.Equal((SkillPublishStatus.Published, "1"), (after.Status, after.CurrentVersion));
+        Assert.Equal(["alpha"], after.AgentIds);
+        var source = (await host.Client.GetFromJsonAsync<SkillMarkdownResponse>(LookupSource))!;
+        Assert.Contains("description: test", source.Markdown);
+
+        using var fresh = await CreateAsync("fresh", "true");
+        fresh.EnsureSuccessStatusCode();
+        Assert.Equal("1", (await host.Skills.GetAsync("tenant-a", "fresh"))!.CurrentVersion);
+        using var reupload = await CreateAsync("fresh");
+        reupload.EnsureSuccessStatusCode();
+        Assert.Equal("2", (await host.Skills.GetAsync("tenant-a", "fresh"))!.CurrentVersion);
+    }
+
+    [Fact]
+    public async Task SkillRoutes_DeleteRejectsStaleVersionAndRecreatedPackage()
+    {
+        await using var host = await OwnershipHost.StartAsync();
+        using var first = await host.UploadSkillAsync("lookup.md");
+        first.EnsureSuccessStatusCode();
+        var original = (await first.Content.ReadFromJsonAsync<SkillUploadResponse>())!.Skill!;
+        Assert.False(string.IsNullOrEmpty(original.Sha256));
+        string originalDelete = $"{LookupPath}?currentVersion=1&sha256={original.Sha256}";
+
+        using var changed = await host.Client.PutAsJsonAsync(LookupStatus, new { status = 2, currentVersion = "1" });
+        changed.EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Conflict, (await host.Client.DeleteAsync(originalDelete)).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.DeleteAsync(
+            $"{LookupPath}?currentVersion=2&sha256={original.Sha256}")).StatusCode);
+
+        using var recreated = await host.UploadSkillAsync("lookup.md");
+        recreated.EnsureSuccessStatusCode();
+        var replacement = (await recreated.Content.ReadFromJsonAsync<SkillUploadResponse>())!.Skill!;
+        Assert.Equal(original.CurrentVersion, replacement.CurrentVersion);
+        Assert.NotEqual(original.Sha256, replacement.Sha256);
+        Assert.Equal(HttpStatusCode.Conflict, (await host.Client.DeleteAsync(originalDelete)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await host.Client.DeleteAsync(
+            $"{LookupPath}?currentVersion=1&sha256=")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await host.Client.GetAsync(LookupSource)).StatusCode);
+        // 不带条件的旧客户端仍可删除。
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.DeleteAsync(LookupPath)).StatusCode);
+    }
+
     [Fact]
     public async Task SkillRoutes_InvalidStatusAndStaleEditsLeaveStoredVersionAndPackageUntouched()
     {
@@ -150,6 +222,8 @@ public partial class ConfigurationEndpointTests
             new { markdown = source.Markdown, currentVersion = "2", agentIds = new[] { "a" } })).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await host.UploadSkillAsync("lookup.md", status: "1")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await host.Client.DeleteAsync(LookupPath)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await host.Client.DeleteAsync(
+            $"{LookupPath}?currentVersion=0&sha256=stale")).StatusCode);
         using var changed = await host.Client.PutAsJsonAsync(LookupOwners, new { currentVersion = "2", agentIds = new[] { "b" } });
         changed.EnsureSuccessStatusCode();
         Assert.DoesNotContain("hidden", await changed.Content.ReadAsStringAsync());

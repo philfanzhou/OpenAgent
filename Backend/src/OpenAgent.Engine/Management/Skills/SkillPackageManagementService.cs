@@ -152,6 +152,8 @@ internal sealed class SkillPackageManagementService(
             owners ??= [];
             if (owners.Any(id => !scope.AccessibleAgents.Contains(id)))
                 throw new ResourceOwnershipException("无法覆盖其他 Agent 使用的 Skill。", forbidden: true);
+            if (scope.CreateOnly && previous != null)
+                throw new ResourceOwnershipException("A Skill with this name already exists.", conflict: true);
             if (scope.AgentIds != null)
             {
                 if (scope.AgentIds.Any(id => !scope.AccessibleAgents.Contains(id)))

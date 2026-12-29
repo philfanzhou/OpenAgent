@@ -334,28 +334,33 @@ public sealed class AcpRpcConnection(IAcpTransport transport, AcpConnectionOptio
         }
 
         string method = methodValue.GetString()!;
-        JsonElement parameters = value.TryGetProperty("params", out JsonElement p) ? p.Clone() : AcpJson.Element(new Empty());
+        bool hasParams = value.TryGetProperty("params", out JsonElement rawParameters);
         if (id is not null)
         {
-            return HandleAsync(id, method, parameters);
+            JsonElement requestParameters = hasParams ? rawParameters.Clone() : AcpJson.Element(new Empty());
+            return HandleAsync(id, method, requestParameters);
         }
         // 通知没有响应；参数错误也不能伪装成 parse error 发回对端。
+        // 通知回调在读循环释放 JsonDocument 之前同步执行，无需为参数做深拷贝；
+        // 只有转交异步请求处理器的无 id 调用需要持有一份克隆。
         try
         {
             if (method == "$/cancel_request")
             {
-                if (_incoming.TryGetValue(AcpJson.Read<CancelRequest>(parameters).RequestId, out Incoming? cancel))
+                JsonElement cancelParameters = hasParams ? rawParameters : AcpJson.Element(new Empty());
+                if (_incoming.TryGetValue(AcpJson.Read<CancelRequest>(cancelParameters).RequestId, out Incoming? cancel))
                 {
                     SafeCancel(cancel.Source);
                 }
             }
             else if (_notifications.TryGetValue(method, out Action<JsonElement>? notification))
             {
-                notification(parameters);
+                notification(hasParams ? rawParameters : AcpJson.Element(new Empty()));
             }
             else if (_handlers.ContainsKey(method))
             {
-                Task<WireMessage> handled = HandleAsync(null, method, parameters);
+                JsonElement requestParameters = hasParams ? rawParameters.Clone() : AcpJson.Element(new Empty());
+                Task<WireMessage> handled = HandleAsync(null, method, requestParameters);
                 Track(async () => { await handled.ConfigureAwait(false); });
             }
         }

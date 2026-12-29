@@ -37,6 +37,7 @@ public static class ServiceCollectionExtensions
         string connectionString = configuration.GetConnectionString(storage.ConnectionStringName)
             ?? throw new InvalidOperationException($"ConnectionStrings:{storage.ConnectionStringName} is required.");
         services.AddDbContextFactory<OpenAgentDbContext>(options => options.UseNpgsql(connectionString, postgres => postgres.MigrationsHistoryTable("__EFMigrationsHistory", "public")));
+        services.AddSingleton<IApiKeyManagementStore, EfApiKeyManagementStore>();
         services.Configure<StorageOptions>(options =>
             configuration.GetSection(StorageOptions.SectionName).Bind(options));
         services.Configure<ConversationCacheOptions>(options =>
@@ -57,7 +58,9 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IFileShareRepository, EfCoreFileShareRepository>();
         services.AddSingleton<ISkillDefinitionRepository, EfCoreSkillDefinitionRepository>();
         services.AddSingleton<IAgentConfigRepository, AgentConfigRepository>();
-        services.AddSingleton<IRoleAccessStore, RoleAccessStore>();
+        services.AddSingleton<RoleAccessStore>();
+        services.AddSingleton<IRoleAccessStore>(sp => sp.GetRequiredService<RoleAccessStore>());
+        services.AddSingleton<IChannelUserResolver>(sp => sp.GetRequiredService<RoleAccessStore>());
         services.AddSingleton<ILlmConfigRepository, LlmConfigRepository>();
         services.AddSingleton<IRuntimeProfileRepository, RuntimeProfileRepository>();
         services.AddSingleton<IMcpConfigRepository, McpConfigRepository>();

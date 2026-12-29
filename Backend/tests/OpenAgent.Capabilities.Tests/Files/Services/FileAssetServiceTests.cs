@@ -1,6 +1,8 @@
 using OpenAgent.Capabilities.Tests.TestDoubles;
 using System.Text;
 using Microsoft.Extensions.Options;
+using Moq;
+using OpenAgent.Contracts.Requests;
 using OpenAgent.Contracts.Files;
 using OpenAgent.Contracts.Security;
 using OpenAgent.Capabilities.Files.Services;
@@ -59,6 +61,46 @@ public class FileAssetServiceTests
         Assert.Equal(2, asset.Length);
         Assert.Equal(new byte[] { 3, 4 }, objects.LastContent);
         Assert.Equal(4, content.Position);
+    }
+
+    [Fact]
+    public async Task PrepareDownloadAsync_RequiresReferenceAndStreamsWithSnapshotLimitAndCancellation()
+    {
+        var repository = new RecordingFileAssetRepository();
+        FileAsset asset = CreateAsset("notes.md", "text/markdown");
+        repository.Assets[asset.FileId] = asset;
+        var objects = new Mock<IFileObjectStore>(MockBehavior.Strict);
+        IFileAssetService service = CreateService(repository, objects.Object);
+        FileAssetScope scope = Scope("conversation-a");
+
+        var missing = await Assert.ThrowsAsync<AgentException>(() => service.PrepareDownloadAsync(asset.FileId, scope, default));
+        Assert.Equal(AgentErrorCode.NotFound, missing.ErrorCode);
+        repository.References.Add($"conversation-a:{asset.FileId}");
+        FileDownload download = await service.PrepareDownloadAsync(asset.FileId, scope, default);
+        objects.VerifyNoOtherCalls();
+        Assert.Equal(asset.Length, download.Length);
+        using var cancellation = new CancellationTokenSource();
+        objects.Setup(o => o.CopyToAsync(asset.ObjectKey, Stream.Null, asset.Length, cancellation.Token))
+            .Returns(Task.CompletedTask).Verifiable();
+        await download.CopyToAsync(Stream.Null, cancellation.Token);
+        objects.Verify();
+    }
+
+    [Fact]
+    public async Task CopyObjectToAsync_RejectsOtherTenantsAndCannotExceedConfiguredLimit()
+    {
+        var repository = new RecordingFileAssetRepository();
+        var objects = new RecordingFileObjectStore { Content = new byte[1025] };
+        IFileAssetService service = CreateService(repository, objects);
+        FileAssetScope scope = Scope("conversation-a");
+        string foreign = $"files/tenants/{FileObjectTenantScope.CreatePartition("foreign")}/file-a";
+        await using var output = new MemoryStream();
+
+        await Assert.ThrowsAsync<TenantDataIsolationException>(() => service.CopyObjectToAsync(foreign, scope, output, default));
+        var overLimit = await Assert.ThrowsAsync<AgentException>(() =>
+            service.CopyObjectToAsync(TenantObjectKey("file-a"), scope, output, default, maxBytes: 2048));
+        Assert.Equal(AgentErrorCode.InvalidRequest, overLimit.ErrorCode);
+        Assert.Equal(0, output.Length);
     }
 
     [Fact]
@@ -558,7 +600,7 @@ public class FileAssetServiceTests
 
     private static IFileAssetService CreateService(
         RecordingFileAssetRepository repository,
-        RecordingFileObjectStore objects) => new FileAssetService(
+        IFileObjectStore objects) => new FileAssetService(
             repository,
             objects,
             Options.Create(new FileAssetOptions
