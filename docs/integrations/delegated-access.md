@@ -31,6 +31,12 @@
 
 ## 员工渠道的企业邮箱匹配
 
+### 升级准备
+
+先应用 PostgreSQL 迁移 `20261229025110_VerifyChannelEmail`。标准 Compose 环境的 Engine 默认开启启动迁移，自行管理数据库时先通过发布流程迁移。升级所有 Engine 和 Router 后再启用渠道。回滚时先停止 Worker 并禁用专用密钥，避免新旧节点对同一邮箱采用不同的校验规则。
+
+迁移后，历史记录的 `ChannelEmailVerified` 默认为 `false`，不会批量信任历史邮箱。员工正常访问工作台，由 `/api/v1/agent/me` 读取 SSO 令牌并重新确认邮箱，无需单独绑定。不要通过批量设置标记跳过验证。
+
 ### 首次部署
 
 在已配置企业登录的 OpenAgent Compose 环境中，从仓库根目录运行。需要 Python 3.8+ 和 Docker Compose。Router 和 Engine 的镜像都必须支持 `channel-v1`，目标 Agent 需自带模型。
@@ -75,8 +81,10 @@ AgentAccess__Services__0__ChannelDomains__0=corp.example
 - Actor 使用专用密钥的 UserId。密钥仅交给可信 Worker，持有者可以在本规则内声明员工邮箱。限制网络入口，保护密钥，禁止记录原始请求头。不要将渠道密钥分发给用户或其他服务。
 - 密钥 scopes 使用空格分隔的 `channel.sso agent.execute model.invoke conversation.read conversation.write file.read file.write`。工具按需追加最小 scope。禁止 Admin 角色或 `agent.admin`。渠道规则不接受普通密钥。专用密钥仅允许常规 GET /me 自检及渠道协议请求。管理接口、模型覆盖、外部上下文和其他 Agent 仍受限。
 - 渠道先 GET `/api/v1/agent/agents`，携带 `X-OpenAgent-Contract: channel-v1`、`X-Agent-Id` 和 `X-OpenAgent-Channel-Email`。仅在目录包含目标 Agent 时使用响应的 `X-OpenAgent-Channel-Owner`。后续请求同时携带该标识。标识绑定实例、签发方、租户、服务主体、员工 subject 和 Agent。它只用于检查身份一致性，无法独立授权。
-- Engine 在同租户的已登记 SSO 账户中按去首尾空格、忽略大小写的邮箱查找。仅接受唯一匹配且 Issuer 完全等于 ChannelIssuer 的账户。Basic、登录名、预分配邀请和显示名均不参与。无角色员工只能访问对其开放的 Agent。Router 从 Engine 内部查询身份和角色，再执行用户与角色 ACL。Engine 每次重新检查匹配及平台权限。渠道会话和文件与网页登录隔离。
-- 新员工先正常登录一次 OpenAgent。访问令牌需要提供 email 与 email_verified=true。旧邮箱在后续令牌缺失时可能保留，回收邮箱或员工离职时先清理旧账户邮箱和权限。启用前核查邮箱唯一性及签发方可信度。禁止使用未验证地址或共享邮箱代替个人身份。
+- Engine 仅在同租户、当前渠道邮箱已验证的 SSO 账户中按去首尾空格、忽略大小写的邮箱查找。仅接受唯一匹配且 Issuer 完全等于 ChannelIssuer 的账户。Basic、登录名、预分配邀请和显示名均不参与。无角色员工只能访问对其开放的 Agent。Router 从 Engine 内部查询身份和角色，再执行用户与角色 ACL。Engine 每次重新检查匹配及平台权限。渠道会话和文件与网页登录隔离。
+- 每次 SSO 登记必须提供唯一的 `email` 和唯一的 `email_verified=true`。缺失、重复或未验证时，平台保留用户资料里的历史邮箱与角色，同时撤销渠道匹配资格。重新验证后自动恢复，更换邮箱后仅新地址可用。
+- 平台不会主动轮询 IdP。在收到下一次 SSO 登记前，无法感知仅发生在企业目录里的变更。回收邮箱或员工离职前先停用旧身份并清理 OpenAgent 旧账号。不要用共享地址代替个人身份。
+- Router 的 Agent 用户名单和知识库 `AllowedUserIds` 使用已解析的 SSO `subject`。知识库检索与索引均执行此检查。会话、文件归属及索引操作记录继续使用渠道分区 ID。
 
 ## 信任链
 

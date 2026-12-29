@@ -43,9 +43,13 @@ internal sealed class RoleAccessStore(IDbContextFactory<OpenAgentDbContext> cont
         // Repeated /me calls need no tenant-wide write lock when registration is already complete.
         string? login = hasLogin ? NormalizeLogin(username) : null;
         string? address = email == null ? null : NormalizeLogin(email);
+        // /me supplies only verified email. A sparse login must revoke channel access
+        // even when the directory retains the previous address for display.
+        bool channelVerified = !string.IsNullOrWhiteSpace(email) && identity.Issuer != "urn:openagent:basic";
         bool unchanged = await database.SsoUserRoles.AnyAsync(account => account.TenantId == tenantId
             && account.Issuer == identity.Issuer && account.Subject == identity.Subject
             && account.Username == label && (email == null || account.Email == email)
+            && account.ChannelEmailVerified == channelVerified
             && database.AccessRoles.Any(role => role.TenantId == tenantId && role.Id == AdminId)
             && !database.SsoUserInvitations.Any(item => item.TenantId == tenantId
                 && (item.NormalizedLogin == login || item.NormalizedLogin == address)), cancellationToken).ConfigureAwait(false);
@@ -57,8 +61,9 @@ internal sealed class RoleAccessStore(IDbContextFactory<OpenAgentDbContext> cont
         }
         await LockTenantAsync(database, tenantId, cancellationToken).ConfigureAwait(false);
         await database.Database.ExecuteSqlInterpolatedAsync($"""
-            INSERT INTO openagent.sso_user_roles ("TenantId", "Id", "Issuer", "Subject", "Username", "Email", "Revision")
-            VALUES ({tenantId}, {Guid.NewGuid()}, {identity.Issuer}, {identity.Subject}, {label}, {email}, 0)
+            INSERT INTO openagent.sso_user_roles
+                ("TenantId", "Id", "Issuer", "Subject", "Username", "Email", "ChannelEmailVerified", "Revision")
+            VALUES ({tenantId}, {Guid.NewGuid()}, {identity.Issuer}, {identity.Subject}, {label}, {email}, {channelVerified}, 0)
             ON CONFLICT ("TenantId", "Issuer", "Subject") DO UPDATE
             SET "Username" = CASE
                     WHEN {hasLogin} OR sso_user_roles."Username" = sso_user_roles."Subject" THEN EXCLUDED."Username"
@@ -66,10 +71,12 @@ internal sealed class RoleAccessStore(IDbContextFactory<OpenAgentDbContext> cont
                         THEN COALESCE(EXCLUDED."Email", sso_user_roles."Username")
                     ELSE sso_user_roles."Username" END,
                 "Email" = COALESCE(EXCLUDED."Email", sso_user_roles."Email"),
+                "ChannelEmailVerified" = EXCLUDED."ChannelEmailVerified",
                 "Revision" = sso_user_roles."Revision" + 1
             WHERE (({hasLogin} OR sso_user_roles."Username" = sso_user_roles."Subject")
                     AND sso_user_roles."Username" IS DISTINCT FROM EXCLUDED."Username")
                 OR (EXCLUDED."Email" IS NOT NULL AND sso_user_roles."Email" IS DISTINCT FROM EXCLUDED."Email")
+                OR sso_user_roles."ChannelEmailVerified" IS DISTINCT FROM EXCLUDED."ChannelEmailVerified"
             """, cancellationToken).ConfigureAwait(false);
         await ApplyInvitationAsync(database, tenantId, identity, username, email, cancellationToken).ConfigureAwait(false);
         if (!await database.AccessRoles.AnyAsync(role => role.TenantId == tenantId && role.Id == AdminId,
@@ -113,7 +120,7 @@ internal sealed class RoleAccessStore(IDbContextFactory<OpenAgentDbContext> cont
         string normalized = NormalizeLogin(email);
         var accounts = await database.SsoUserRoles.AsNoTracking()
             .Where(u => u.TenantId == tenant && u.Issuer != "urn:openagent:basic"
-                && u.Email != null && u.Email.Trim().ToUpper() == normalized)
+                && u.ChannelEmailVerified && u.Email != null && u.Email.Trim().ToUpper() == normalized)
             .Select(u => new SsoIdentity(u.Issuer, u.Subject))
             .Take(2).ToListAsync(ct).ConfigureAwait(false);
         if (accounts.Count != 1 || accounts[0].Issuer != issuer || string.IsNullOrWhiteSpace(accounts[0].Subject))

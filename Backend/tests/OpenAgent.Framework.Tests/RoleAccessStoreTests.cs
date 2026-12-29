@@ -42,6 +42,56 @@ public sealed class RoleAccessStoreTests
     }
 
     [RoleDatabaseFact]
+    public async Task ChannelEmail_LosingVerificationRevokesOnlyChannelAccessUntilReverified()
+    {
+        await using RoleDatabase db = new("bootstrap");
+        string tenant = db.NewTenant();
+        SsoIdentity user = new(Issuer, "staff");
+        const string email = "staff@corp.test";
+        Guid role = await db.CreateRoleAsync(tenant, "reader");
+        await db.RestrictAsync(tenant, "private", role);
+        await db.Store.CreateInvitationAsync(tenant, email, role);
+        Task<ChannelUser?> Resolve(string address) =>
+            db.Store.ResolveAsync(tenant, Issuer, address, "private", default);
+
+        await db.Store.RegisterUserAsync(tenant, user, "staff", email);
+        Assert.Equal(user, (await Resolve(email))?.Identity);
+        await db.Store.RegisterUserAsync(tenant, user, "staff");
+        Assert.Null(await Resolve(email));
+        Assert.Null(await db.Store.ResolveAsync(tenant, Issuer, email, "public", default));
+        var profile = Assert.Single(await db.ListSignedInUsersAsync(tenant));
+        Assert.Equal(email, profile.Email);
+        Assert.Equal(role, profile.RoleId);
+        await db.Store.RegisterUserAsync(tenant, user, "staff");
+        Assert.Equal(profile, Assert.Single(await db.ListSignedInUsersAsync(tenant)));
+
+        await db.Store.RegisterUserAsync(tenant, user, "staff", email);
+        Assert.Equal(user, (await Resolve(email))?.Identity);
+        await db.Store.RegisterUserAsync(tenant, user, "staff", "new@corp.test");
+        Assert.Null(await Resolve(email));
+        Assert.Equal(user, (await Resolve("new@corp.test"))?.Identity);
+    }
+
+    [RoleDatabaseFact]
+    public async Task ChannelEmail_ReassignedMailboxNeverInheritsThePreviousRole()
+    {
+        await using RoleDatabase db = new("bootstrap");
+        string tenant = db.NewTenant();
+        const string address = "shared@corp.test";
+        Guid role = await db.CreateRoleAsync(tenant, "reader");
+        await db.RestrictAsync(tenant, "private", role);
+        await db.Store.CreateInvitationAsync(tenant, address, role);
+        SsoIdentity original = new(Issuer, "original");
+        SsoIdentity replacement = new(Issuer, "replacement");
+        await db.Store.RegisterUserAsync(tenant, original, "first", address);
+        await db.Store.RegisterUserAsync(tenant, original, "first");
+        await db.Store.RegisterUserAsync(tenant, replacement, "second", address);
+        Assert.Null(await db.Store.ResolveAsync(tenant, Issuer, address, "private", default));
+        Assert.Equal(new ChannelUser(tenant, replacement, null),
+            await db.Store.ResolveAsync(tenant, Issuer, address, "public", default));
+    }
+
+    [RoleDatabaseFact]
     public async Task DesignatedAdmin_RequiresExactUsernameAndCanHandOffWithoutRegrant()
     {
         await using RoleDatabase database = new("real");
@@ -107,7 +157,8 @@ public sealed class RoleAccessStoreTests
         await database.Store.RegisterUserAsync(tenant, identity, "", "alice@example.com", "Alice Smith");
         await database.Store.RegisterUserAsync(tenant, identity, "");
 
-        Assert.Equal(original with { Username = "alice", Email = "alice@example.com", Revision = original.Revision + 3 },
+        // The last login preserves the displayed address but revokes its channel verification.
+        Assert.Equal(original with { Username = "alice", Email = "alice@example.com", Revision = original.Revision + 4 },
             Assert.Single(await database.ListSignedInUsersAsync(tenant)));
     }
 
