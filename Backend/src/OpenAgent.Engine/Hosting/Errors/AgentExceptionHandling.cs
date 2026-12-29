@@ -9,6 +9,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using OpenAgent.Contracts.Files;
 using OpenAgent.Contracts.Requests;
 using OpenAgent.Contracts.Runtime;
 using OpenAgent.Contracts.Security;
@@ -256,10 +257,10 @@ public sealed class AgentExceptionHandlerMiddleware
             // 客户端断开（用户停止生成、页面关闭）触发的取消是正常结束：
             // 响应已不可写，按 Debug 记录即可，不应产生 Error 堆栈或错误帧。
             _logger.LogDebug(
-                "Client aborted the request. Method: {Method}, Path: {Path}, TraceId: {TraceId}",
-                context.Request.Method,
-                context.Request.Path,
-                AgentProblemDetails.ResolveTraceId(context));
+                "Client aborted the request. Method: {Method}, Route: {Route}, TraceId: {TraceId}",
+                LogValue(context.Request.Method),
+                RequestTelemetryMiddleware.LogRoute(context),
+                LogValue(AgentProblemDetails.ResolveTraceId(context)));
         }
         catch (Exception exception)
         {
@@ -292,7 +293,7 @@ public sealed class AgentExceptionHandlerMiddleware
         }
 
         var (_, problemDetails) = _errorMapper.Map(
-            exception, traceId, context.Request.Path, IncludeExceptionDetails(context));
+            exception, traceId, ErrorPath(context), IncludeExceptionDetails(context));
         StreamingErrorPayload payload = _options.CreateStreamingErrorPayload?.Invoke(exception, traceId, problemDetails)
             ?? new StreamingErrorPayload
             {
@@ -329,8 +330,8 @@ public sealed class AgentExceptionHandlerMiddleware
         {
             _logger.LogError(
                 exception,
-                "Unhandled exception after response started. Method: {Method}, Path: {Path}, TraceId: {TraceId}",
-                context.Request.Method, context.Request.Path, traceId);
+                "Unhandled exception after response started. Method: {Method}, Route: {Route}, TraceId: {TraceId}",
+                LogValue(context.Request.Method), RequestTelemetryMiddleware.LogRoute(context), LogValue(traceId));
             ExceptionDispatchInfo.Capture(exception).Throw();
         }
 
@@ -342,7 +343,7 @@ public sealed class AgentExceptionHandlerMiddleware
         var (statusCode, problemDetails) = _errorMapper.Map(
             exception,
             traceId,
-            context.Request.Path,
+            ErrorPath(context),
             IncludeExceptionDetails(context));
         LogMappedException(context, exception, traceId, statusCode);
 
@@ -359,16 +360,24 @@ public sealed class AgentExceptionHandlerMiddleware
         if (exception is AgentException)
         {
             _logger.LogDebug(
-                "Agent exception mapped to ProblemDetails. Method: {Method}, Path: {Path}, Status: {StatusCode}, TraceId: {TraceId}",
-                context.Request.Method, context.Request.Path, statusCode, traceId);
+                "Agent exception mapped to ProblemDetails. Method: {Method}, Route: {Route}, Status: {StatusCode}, TraceId: {TraceId}",
+                LogValue(context.Request.Method), RequestTelemetryMiddleware.LogRoute(context), statusCode, LogValue(traceId));
             return;
         }
 
         _logger.LogError(
             exception,
-            "Unhandled exception mapped to ProblemDetails. Method: {Method}, Path: {Path}, Status: {StatusCode}, TraceId: {TraceId}",
-            context.Request.Method, context.Request.Path, statusCode, traceId);
+            "Unhandled exception mapped to ProblemDetails. Method: {Method}, Route: {Route}, Status: {StatusCode}, TraceId: {TraceId}",
+            LogValue(context.Request.Method), RequestTelemetryMiddleware.LogRoute(context), statusCode, LogValue(traceId));
     }
+
+    // Keep request-derived fields on one line even if another host supplies the HTTP context.
+    private static string LogValue(string value) => value.Replace("\r", "").Replace("\n", "");
+
+    // Public download URLs contain a bearer token. Keep it out of problem instances and error logs.
+    private static PathString ErrorPath(HttpContext context) =>
+        context.Request.Path.StartsWithSegments(IFileShareService.RoutePrefix)
+            ? IFileShareService.RoutePrefix : context.Request.Path;
 
     private static bool IncludeExceptionDetails(HttpContext context) =>
         context.RequestServices?.GetService<IHostEnvironment>()?.IsDevelopment() == true;

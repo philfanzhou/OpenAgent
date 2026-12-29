@@ -48,12 +48,12 @@ public static class TenantIdentityResolver
     private static string? ResolveHeader(IHeaderDictionary headers)
     {
         string? resolved = null;
-        foreach (string value in headers["X-Tenant-Id"])
+        foreach (string? value in headers["X-Tenant-Id"])
         {
             Merge(ref resolved, value, ConflictingTenantHeadersMessage);
         }
 
-        foreach (string value in headers["X-TenantId"])
+        foreach (string? value in headers["X-TenantId"])
         {
             Merge(ref resolved, value, ConflictingTenantHeadersMessage);
         }

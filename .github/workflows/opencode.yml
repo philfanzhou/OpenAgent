@@ -63,11 +63,17 @@ jobs:
             echo "::error::Backend/opencode.version must contain a strict semver, got '$version'"
             exit 1
           fi
+          echo "CACHE_OWNER=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
+          if [[ "${GITHUB_BASE_REF:-$GITHUB_REF_NAME}" == main ]]; then
+            echo "CACHE_TAG=buildcache-main" >> "$GITHUB_ENV"
+          else
+            echo "CACHE_TAG=buildcache" >> "$GITHUB_ENV"
+          fi
           echo "OPENCODE_VERSION=$version" >> "$GITHUB_ENV"
 
       - name: Log in to GitHub Container Registry
         if: steps.scope.outputs.skip != 'true'
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -75,14 +81,14 @@ jobs:
 
       - name: Set up Docker Buildx
         if: steps.scope.outputs.skip != 'true'
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
         with:
           # 一次性 runner 在作业结束后回收容器；跳过 post 步骤逐个删除 builder，节省约 5~18s。
           cleanup: false
 
       - name: Run ${{ matrix.suite }} suite
         if: steps.scope.outputs.skip != 'true'
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           file: Backend/src/OpenAgent.Engine.Host/Dockerfile
@@ -96,11 +102,9 @@ jobs:
           push: false
           # 仅导出本地测试结果，不生成/上传无用的 SLSA provenance 证明。
           provenance: false
-          cache-from: type=registry,ref=ghcr.io/philfanzhou/openagent-engine:buildcache-main
-          # 主分支维护专用只读缓存：仅 main push 的 runtime 作业写入；PR、dev、发布 tag 与其他分支只读或不写，
-          # 避免 dev/旧分支覆盖同一 tag 导致基础镜像与还原层缓存反复失效。
-          # 缓存层使用 zstd 压缩以缩小拉取体积；导出异常不阻断门禁，旧缓存继续可读。
-          cache-to: "${{ github.ref == 'refs/heads/main' && matrix.write_cache && 'type=registry,ref=ghcr.io/philfanzhou/openagent-engine:buildcache-main,mode=max,compression=zstd,ignore-error=true' || '' }}"
+          cache-from: type=registry,ref=ghcr.io/${{ env.CACHE_OWNER }}/openagent-engine:${{ env.CACHE_TAG }}
+          # PR 只读目标分支缓存。main 独立写入，dev 与发布 tag 沿用原缓存，仅 runtime 作业导出。
+          cache-to: "${{ github.event_name != 'pull_request' && matrix.write_cache && format('type=registry,ref=ghcr.io/{0}/openagent-engine:{1},mode=max,compression=zstd,ignore-error=true', env.CACHE_OWNER, env.CACHE_TAG) || '' }}"
 
       - name: Check ${{ matrix.suite }} results and publish scenario summary
         if: steps.scope.outputs.skip != 'true'
@@ -136,5 +140,5 @@ jobs:
         with:
           name: opencode-runtime-results-${{ matrix.suite }}
           path: ${{ runner.temp }}/results
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 14

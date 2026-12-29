@@ -7,6 +7,12 @@ internal sealed partial class TurnAuditWarning(ILogger logger, bool traceExportC
     private const long WarningIntervalMilliseconds = 60_000;
     private long _nextWarningAt;
 
+    internal void ReportProgressFailure(string errorType) => LogProgressFailure(logger, errorType);
+
+    [LoggerMessage(EventId = 4201, Level = LogLevel.Warning,
+        Message = "Could not persist turn progress ({ErrorType}).")]
+    private static partial void LogProgressFailure(ILogger logger, string errorType);
+
     internal void ReportMissingIdentity()
     {
         if (!traceExportConfigured || !logger.IsEnabled(LogLevel.Warning))

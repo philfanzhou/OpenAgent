@@ -11,6 +11,8 @@ public class RouterHttpLogTests
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, "https://provider.example/chat");
         request.Headers.TryAddWithoutValidation("Authorization", "Bearer caller-secret");
+        request.Headers.Add("X-OpenAgent-Channel-Email", "employee@corp.test");
+        request.Headers.Add("X-OpenAgent-Channel-Owner", "partition-id");
         request.Headers.TryAddWithoutValidation("X-Api-Key", "api-key-secret");
         request.Headers.TryAddWithoutValidation("X-Trace-Id", "trace-123");
         request.Content = new StringContent("message");
@@ -22,6 +24,8 @@ public class RouterHttpLogTests
         Assert.Contains("X-Api-Key=[REDACTED]", formatted, StringComparison.Ordinal);
         Assert.Contains("X-Trace-Id=trace-123", formatted, StringComparison.Ordinal);
         Assert.Contains("Content-Type=application/json", formatted, StringComparison.Ordinal);
+        Assert.DoesNotContain("employee@corp.test", formatted);
+        Assert.DoesNotContain("partition-id", formatted);
         Assert.DoesNotContain("caller-secret", formatted, StringComparison.Ordinal);
         Assert.DoesNotContain("api-key-secret", formatted, StringComparison.Ordinal);
     }

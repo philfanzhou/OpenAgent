@@ -56,7 +56,7 @@ jobs:
           CONFIGURATION: Release
 
       - name: Upload test results
-        if: always()
+        if: always() && hashFiles('Backend/tests/OpenAgent.Engine.Tests/bin/scenario-results/unit/**') != ''
         uses: actions/upload-artifact@v6
         with:
           name: backend-test-results

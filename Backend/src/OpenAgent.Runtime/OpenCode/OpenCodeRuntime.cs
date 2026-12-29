@@ -126,6 +126,20 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
         }
     }
 
+    private static void EnsureStorageRoot(string path, string option)
+    {
+        try
+        {
+            OpenCodeWorkspace.CreatePrivateDirectory(path);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            throw new AgentException(AgentErrorCode.ConfigurationError,
+                $"OpenCode 存储目录不可用，请管理员检查 OpenCode:{option} 的路径和服务账户独占权限。",
+                error.GetType().Name);
+        }
+    }
+
     private async IAsyncEnumerable<AgentStreamEvent> RunCoreAsync(
         RuntimeInvocation invocation, Action onOom,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
@@ -139,8 +153,12 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
         bool durable = !string.IsNullOrEmpty(invocation.HistoryCheckpoint);
         string root = durable ? settings.SessionStateRoot : settings.WorkspaceRoot;
         string parent = Path.Combine(root, owner);
-        OpenCodeWorkspace.CreatePrivateDirectory(settings.WorkspaceRoot);
-        OpenCodeWorkspace.CreatePrivateDirectory(root);
+        // 配置目录不可用时尚未启动 ACP 进程，重试进程无法恢复目录权限。
+        EnsureStorageRoot(settings.WorkspaceRoot, nameof(settings.WorkspaceRoot));
+        if (durable)
+        {
+            EnsureStorageRoot(root, nameof(settings.SessionStateRoot));
+        }
         using FileStream ownerLease = await OpenCodeOwnerLease.AcquireAsync(parent, cancellationToken).ConfigureAwait(false);
         await using OpenCodeSessionState sessionLease = await OpenCodeSessionState.AcquireAsync(parent, cancellationToken).ConfigureAwait(false);
         OpenCodeSessionState? state = durable ? sessionLease : null;
@@ -199,7 +217,7 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
             processAt = clock.ElapsedMilliseconds;
             // 宿主共享桥只按本轮 bearer 注册/吊销工具集，不再每轮启动站点；端点长期存活，
             // 保活复用也不会给 harness 留下死端点。
-            tools = await bridge.RegisterAsync(invocation.Tools, cancellationToken, invocation.Turn.ConversationId ?? string.Empty, invocation.Turn.UserId, invocation.Username ?? string.Empty, invocation.Turn.AgentId ?? string.Empty).ConfigureAwait(false);
+            tools = await bridge.RegisterAsync(invocation.Tools, cancellationToken, invocation.Turn, invocation.Username).ConfigureAwait(false);
             // 平台自有工具经桥；外部 MCP server 按 Agent 配置直接透传给 harness 原生连接。
             McpServer[] sessionServers = [tools.Server, .. AcpSessionMcp.MapForOpenCode(invocation.McpServers)];
             string schema = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
@@ -320,7 +338,9 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
                     {
                         streamedContent = false;
                     }
-                    else if (item.Type == AgentStreamEventType.Content && !string.IsNullOrEmpty(item.Content))
+                    else if (item.Type == AgentStreamEventType.ToolCall
+                        || (item.Type is AgentStreamEventType.Content or AgentStreamEventType.Reasoning
+                            && !string.IsNullOrEmpty(item.Content)))
                     {
                         streamedContent = true;
                     }

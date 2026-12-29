@@ -8,7 +8,7 @@
 | ConversationMessage | PostgreSQL | 独立有序消息和消息级文件引用 |
 | FileAsset | PostgreSQL | 用户文件元数据、归属、状态与会话引用 |
 | File Object | S3 兼容对象存储 | 文件原始字节；不保存授权和会话事实 |
-| AgentConfiguration | PostgreSQL | 按 `(TenantId, AgentId)` 保存基础字段、嵌套能力配置和乐观并发版本，是 Agent 配置唯一事实源 |
+| AgentConfiguration | PostgreSQL | 按 `(TenantId, AgentId)` 保存基础字段、[三类资源选用名单](../modules/capabilities.md#agent-资源选用)、嵌套配置和统一的乐观并发版本 |
 | LlmConfiguration | PostgreSQL | 按 `(TenantId, ProfileId)` 保存模型、上下文窗口、连接参数与租户绑定的加密 API Key，是 LLM 配置唯一事实源 |
 
 ## 引用的外部数据（只读）
@@ -16,15 +16,15 @@
 | 数据 | 来源 | 用途 |
 |------|------|------|
 | McpServerConfig | PostgreSQL `openagent.mcp_configurations`（IMcpConfigRepository） | 获取独立 MCP Server 定义，运行时经 ACP 透传给 harness；不复制到 Agent |
-| RagInstanceConfig | IRagRegistry (内存注册) | 获取 RAG 实例配置 |
+| RagInstanceConfig | PostgreSQL 来源 Agent 的 `RagJson` | 保存实例、可用范围、访问规则与凭据。目标 Agent 通过 `selectionKey` 选用实例，旧 ID 引用兼容 `IRagRegistry` |
 | Agent Skill 文件目录 | S3 兼容对象存储 | ZIP/MD 上传后按解压目录写入文件对象；运行时 materialize 到请求级临时目录，由平台工具读取并交 harness 原生发现 |
-| Skill 目录元数据 | PostgreSQL `SkillDefinitions`；Redis 为派生缓存 | 按租户保存可绑定的 Skill 元数据；不表示某个 Agent 已绑定 |
+| Skill 目录元数据 | PostgreSQL `openagent.skill_definitions` | 保存租户目录定义、版本、可用范围和包引用。Agent 另存自己选用的 Skill ID |
 
 ## 持久化规则
 
 - ConversationRecord、ConversationMessage 与 FileAsset 只写入 PostgreSQL。
 - 文件字节只写入 S3 兼容对象存储；对象存储不拥有用户、租户或会话事实。
-- Skill 元数据先写入 PostgreSQL；Redis 只作为可删除、可重建的派生缓存。Skill 文件对象必须落在租户共享分区 `files/tenants/{tenant-hash}/skill-packages/...`，不能进入 `users/{user-hash}`；普通用户文件仍使用租户下的用户分区。
+- Skill 目录从 PostgreSQL 读取。Skill 文件对象必须落在租户共享分区 `files/tenants/{tenant-hash}/skill-packages/...`，不能进入 `users/{user-hash}`；普通用户文件仍使用租户下的用户分区。
 - Agent 与 LLM 配置先提交 PostgreSQL，再更新租户隔离且带 TTL 的 Redis 缓存；Redis 失败不影响已提交的事实数据。
 - LLM Profile 的 `Modality` 决定执行期是否允许图片内联；多模态输入当前仅限受控大小的 `image/*`，图片字节只在服务端请求作用域读取。
 - LLM 和 RAG API Key 以租户绑定的加密值保存在 PostgreSQL，并可能进入服务端 Redis TTL 缓存；管理 API 永不返回该字段。RAG 继续兼容 `ApiKeySecretRef`，执行端通过 `IAgentSecretResolver` 按租户解密或解析。
@@ -38,7 +38,7 @@
 
 ## Redis 键与生命周期
 
-Redis 用于可重建缓存、服务注册/心跳、分布式锁，以及尚未迁移的 RAG 目录。Redis 不拥有 Agent 或 LLM 配置事实。
+Redis 用于可重建缓存、服务注册/心跳、分布式锁，以及旧 RAG 注册表。Redis 不拥有 Agent 或 LLM 配置事实。
 
 | Key | 用途 | 生命周期 |
 |---|---|---|

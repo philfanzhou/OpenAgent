@@ -12,11 +12,16 @@ internal static class RuntimeEndpoints
         group.MapGet("", async (IRuntimeProfileRepository repository, HttpContext context, CancellationToken ct) =>
         {
             var saved = await repository.ListAsync(Tenant(context), ct).ConfigureAwait(false);
-            RuntimeProfile[] profiles = [RuntimeProfile.OpenCode(), RuntimeProfile.Pi(),
+            foreach (var legacy in saved.Where(item => RuntimeProfile.IsBuiltIn(item.Id)))
+                context.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("RuntimeProfiles")
+                    .LogWarning("Saved runtime {RuntimeId} conflicts with a built-in id. Recreate the profile under a custom id.", legacy.Id);
+            var configured = context.RequestServices.GetService<OpenAgent.Contracts.Runtime.IConfiguredRuntimeProfiles>();
+            RuntimeProfile[] profiles = [RuntimeProfile.OpenCode(), .. configured?.ListForTenant(Tenant(context)) ?? [],
                 .. saved.Where(item => !RuntimeProfile.IsBuiltIn(item.Id))];
             return TypedResults.Ok(profiles);
         });
-        group.MapPut("/{id}", async (string id, RuntimeProfile profile, IRuntimeProfileRepository repository, HttpContext context, CancellationToken ct) =>
+        group.MapPut("/{id}", async (string id, RuntimeProfile profile, bool? createOnly,
+            IRuntimeProfileRepository repository, HttpContext context, CancellationToken ct) =>
         {
             if (RuntimeProfile.IsBuiltIn(id))
                 return Results.Problem(AgentProblemDetails.Invalid("内置运行时不允许修改或删除。", context));
@@ -26,7 +31,8 @@ internal static class RuntimeEndpoints
                 return Results.Problem(AgentProblemDetails.Invalid("Only OpenCode is enabled. Runtime name and a timeout between 1 and 86400 seconds are required.", context));
             }
             profile.Id = id;
-            await repository.SaveAsync(Tenant(context), profile, ct).ConfigureAwait(false);
+            if (!await repository.SaveAsync(Tenant(context), profile, createOnly == true, ct).ConfigureAwait(false))
+                return Results.Problem(AgentProblemDetails.Conflict("运行时 ID 已存在，请更换 ID 或编辑已有运行时。", context));
             return Results.Ok(profile);
         });
         group.MapDelete("/{id}", async (string id, IRuntimeProfileRepository repository, HttpContext context, CancellationToken ct) =>

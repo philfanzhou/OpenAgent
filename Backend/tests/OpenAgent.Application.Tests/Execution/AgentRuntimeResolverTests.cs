@@ -35,10 +35,10 @@ public sealed class AgentRuntimeResolverTests
     {
         AgentRuntimeResolver resolver = CreateResolver(new AgentConfig(), null);
 
-        InvalidOperationException exception = await Assert.ThrowsAsync<InvalidOperationException>(
+        AgentException exception = await Assert.ThrowsAsync<AgentException>(
             () => resolver.ResolveAsync("agent-1", "missing", User(), CancellationToken.None));
 
-        Assert.Contains("missing", exception.Message, StringComparison.Ordinal);
+        Assert.Equal(AgentErrorCode.LlmModelNotFound, exception.ErrorCode);
     }
 
     [Fact]
@@ -47,10 +47,29 @@ public sealed class AgentRuntimeResolverTests
         AgentRuntimeResolver resolver = CreateResolver(new AgentConfig(), Profile());
         AgentUserContext foreignUser = new() { UserId = "user-2", TenantId = "tenant-2" };
 
-        InvalidOperationException exception = await Assert.ThrowsAsync<InvalidOperationException>(
+        AgentException exception = await Assert.ThrowsAsync<AgentException>(
             () => resolver.ResolveAsync("agent-1", "profile-1", foreignUser, CancellationToken.None));
 
-        Assert.Contains("agent-1", exception.Message, StringComparison.Ordinal);
+        Assert.Equal(AgentErrorCode.NotFound, exception.ErrorCode);
+    }
+
+    [Theory]
+    [InlineData("mcp")]
+    [InlineData("skill")]
+    [InlineData("rag")]
+    public async Task ResolveAsync_DoesNotApplySelectionsFromAnotherTenant(string resource)
+    {
+        var config = new AgentConfig { TenantId = "other" };
+        if (resource == "mcp") config.Mcp.SelectedServerIds = ["docs"];
+        if (resource == "skill") config.Skills.SelectedSkillIds = ["docs"];
+        if (resource == "rag") config.Rag.SelectedInstanceKeys = ["docs"];
+        var provider = new Mock<IAgentConfigProvider>();
+        provider.Setup(item => item.GetConfigAsync("agent-1", "tenant-1", It.IsAny<CancellationToken>())).ReturnsAsync(config);
+        var resolver = new AgentRuntimeResolver(provider.Object, new StaticLlmConfigProvider(Profile()),
+            new AllowAllAgentAuthorizationService());
+
+        await Assert.ThrowsAsync<TenantDataIsolationException>(() =>
+            resolver.ResolveAsync("agent-1", "profile-1", User(), default));
     }
 
     [Fact]
@@ -144,6 +163,7 @@ public sealed class AgentRuntimeResolverTests
         AgentRuntimeProfile result = await resolver.ResolveAsync(
             "agent-1", string.Empty, User(), CancellationToken.None);
 
+        Assert.Equal("profile-1", result.LlmProfileId);
         Assert.Equal("profile-1", result.Model.Provider);
         Assert.Equal("model-1", result.Model.ModelId);
         Assert.Equal("test-key", result.Model.ApiKey);

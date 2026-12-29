@@ -25,7 +25,7 @@ public sealed class OpenCodeSessionDatabaseTests : IDisposable
         InsertMessage(connection, "user", 3, """{"role":"user"}""");
         Assert.Null(OpenCodeSessionDatabase.ReadUsage(database, Session, row));
         InsertMessage(connection, "tool", 4, call);
-        InsertMessage(connection, "answer", 5, call);
+        InsertMessage(connection, "answer", 5, call.Replace(",\"total\":18", "", StringComparison.Ordinal));
         var usage = OpenCodeSessionDatabase.ReadUsage(database, Session, row);
         Assert.NotNull(usage);
         Assert.Equal(36, usage.TotalTokens);

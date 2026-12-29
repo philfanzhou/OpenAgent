@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Skills;
 using OpenAgent.Framework.Entities;
@@ -51,55 +52,65 @@ internal sealed class EfCoreSkillDefinitionRepository(
         return entities.Select(Map).ToList().AsReadOnly();
     }
 
-    public async Task UpsertAsync(
+    public async Task<bool> SaveAsync(
         SkillInstanceConfig skill,
+        SkillRevision? expected,
         CancellationToken cancellationToken = default)
     {
         Validate(skill);
-        await using OpenAgentDbContext database = await contexts
-            .CreateDbContextAsync(cancellationToken)
-            .ConfigureAwait(false);
-        SkillDefinitionEntity? entity = await database.SkillDefinitions.FindAsync(
-            [skill.TenantId, skill.Id, SkillTypes.AgentSkill],
-            cancellationToken).ConfigureAwait(false);
+        await using var database = await contexts.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         string payload = JsonSerializer.Serialize(skill, JsonOptions);
-        if (entity == null)
+        if (expected != null)
         {
-            database.SkillDefinitions.Add(new SkillDefinitionEntity
-            {
-                TenantId = skill.TenantId,
-                SkillId = skill.Id,
-                Type = skill.Type,
-                SourceType = skill.SourceType,
-                DefinitionJson = payload,
-                UpdatedAt = DateTimeOffset.UtcNow
-            });
-        }
-        else
-        {
-            entity.SourceType = skill.SourceType;
-            entity.DefinitionJson = payload;
-            entity.UpdatedAt = DateTimeOffset.UtcNow;
+            var row = await MatchAsync(database, skill.TenantId, skill.Id, expected, cancellationToken).ConfigureAwait(false);
+            if (row == null) return false;
+            var now = DateTimeOffset.UtcNow;
+            return await row.ExecuteUpdateAsync(set => set
+                .SetProperty(item => item.SourceType, skill.SourceType)
+                .SetProperty(item => item.DefinitionJson, payload)
+                .SetProperty(item => item.UpdatedAt, now), cancellationToken).ConfigureAwait(false) == 1;
         }
 
-        await database.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        database.SkillDefinitions.Add(new SkillDefinitionEntity
+        {
+            TenantId = skill.TenantId,
+            SkillId = skill.Id,
+            Type = skill.Type,
+            SourceType = skill.SourceType,
+            DefinitionJson = payload,
+            UpdatedAt = DateTimeOffset.UtcNow
+        });
+        try
+        {
+            await database.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
+        {
+            return false;
+        }
     }
 
     public async Task<bool> DeleteAsync(
         string tenantId,
         string skillId,
+        SkillRevision expected,
         CancellationToken cancellationToken = default)
     {
-        await using OpenAgentDbContext database = await contexts
-            .CreateDbContextAsync(cancellationToken)
-            .ConfigureAwait(false);
-        int deleted = await database.SkillDefinitions
-            .Where(item => item.TenantId == tenantId
-                && item.SkillId == skillId
-                && item.Type == SkillTypes.AgentSkill)
-            .ExecuteDeleteAsync(cancellationToken)
-            .ConfigureAwait(false);
-        return deleted > 0;
+        await using var database = await contexts.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        var row = await MatchAsync(database, tenantId, skillId, expected, cancellationToken).ConfigureAwait(false);
+        return row != null && await row.ExecuteDeleteAsync(cancellationToken).ConfigureAwait(false) == 1;
+    }
+
+    // 版本检查覆盖调用方读取到提交的间隔，原始 jsonb 比较覆盖本次读取与 UPDATE/DELETE 的间隔。
+    private static async Task<IQueryable<SkillDefinitionEntity>?> MatchAsync(
+        OpenAgentDbContext database, string tenantId, string skillId, SkillRevision expected, CancellationToken ct)
+    {
+        var row = database.SkillDefinitions.Where(item => item.TenantId == tenantId
+            && item.SkillId == skillId && item.Type == SkillTypes.AgentSkill);
+        var existing = await row.AsNoTracking().SingleOrDefaultAsync(ct).ConfigureAwait(false);
+        if (existing == null || SkillRevision.From(Map(existing)) != expected) return null;
+        return row.Where(item => item.DefinitionJson == existing.DefinitionJson);
     }
 
     private static SkillInstanceConfig Map(SkillDefinitionEntity entity)

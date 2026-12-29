@@ -12,6 +12,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using Microsoft.IdentityModel.Tokens;
+using OpenAgent.Contracts.Security;
 using OpenAgent.Engine.Hosting.Authentication;
 using OpenAgent.Engine.Hosting.Security;
 using Xunit;
@@ -53,6 +54,97 @@ public class AgentAccessTests
             Options.Create(Config.GetSection("Authentication").Get<AgentAuthenticationOptions>()!),
             NullLogger<AgentAccessMiddleware>.Instance);
         await middleware.InvokeAsync(http);
+    }
+
+    [Theory]
+    [InlineData("catalog", 200)]
+    [InlineData("valid", 200)]
+    [InlineData("no-owner", 403)]
+    [InlineData("changed-owner", 403)]
+    [InlineData("missing", 403)]
+    [InlineData("outside", 403)]
+    [InlineData("multiple", 403)]
+    [InlineData("jwt", 403)]
+    [InlineData("ordinary-key", 403)]
+    [InlineData("downgrade", 403)]
+    [InlineData("no-contract", 403)]
+    [InlineData("no-agent", 403)]
+    [InlineData("no-scope", 403)]
+    [InlineData("management", 403)]
+    public async Task ChannelAccess_BindsOnlyVerifiedServiceRequests(string scenario, int expected)
+    {
+        var rule = new AgentAccessRule { Actor = "worker", Tenant = "org", Agent = "office",
+            ChannelIssuer = Issuer, ChannelDomains = ["corp.test"] };
+        var policy = new AgentAccessPolicy { Instance = "west", RestrictServices = true, Services = [rule] };
+        var employee = new ChannelUser("org", new(Issuer, "alice"), "reader");
+        var lookup = new Moq.Mock<IChannelUserResolver>();
+        lookup.Setup(x => x.ResolveAsync("org", Issuer, "alice@corp.test", "office", default))
+            .Returns(Task.FromResult<ChannelUser?>(scenario == "missing" ? null : employee));
+        using var services = new ServiceCollection().AddSingleton(lookup.Object).BuildServiceProvider();
+        var http = Chat("""{"agentId":"office"}""");
+        http.RequestServices = services;
+        var headers = http.Request.Headers;
+        headers.Clear();
+        headers.ContentType = "application/json";
+        headers["X-Agent-Id"] = scenario == "no-agent" ? "other" : "office";
+        string owner = AgentAccessPolicy.Owner("west", Issuer, "org", "channel", "worker", "alice", "office", "");
+        if (scenario != "downgrade")
+        {
+            if (scenario != "no-contract") headers[AgentAccessPolicy.ContractHeader] = "channel-v1";
+            headers[AgentAccessPolicy.ChannelEmailHeader] = scenario == "outside" ? "alice@out.test" : "Alice@corp.test";
+            if (scenario == "multiple") headers.Append(AgentAccessPolicy.ChannelEmailHeader, "b@corp.test");
+            if (scenario is not ("catalog" or "no-owner"))
+                headers[AgentAccessPolicy.ChannelOwnerHeader] = scenario == "changed-owner" ? "wrong" : owner;
+        }
+        if (scenario == "catalog")
+        {
+            http.Request.Method = "GET";
+            http.Request.Path = "/api/v1/agent/agents";
+        }
+        if (scenario == "management") http.Request.Path = "/api/v1/admin/role-access/users";
+        string scope = scenario == "no-scope" ? "channel.sso" : "agent.execute model.invoke";
+        if (scenario != "ordinary-key") scope += " channel.sso";
+        http.User = new(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "worker"),
+            new Claim("tenant_id", "org"), new Claim("roles", "service-role"), new Claim("scope", scope)],
+            scenario == "jwt" ? "Bearer" : "ApiKey"));
+        var middleware = new AgentAccessMiddleware(_ => Task.CompletedTask, policy,
+            Options.Create(Config.GetSection("Authentication").Get<AgentAuthenticationOptions>()!),
+            NullLogger<AgentAccessMiddleware>.Instance);
+        await middleware.InvokeAsync(http);
+        Assert.Equal(expected, http.Response.StatusCode);
+        if (expected == 403) return;
+
+        Assert.Equal(employee, http.Features.Get<ChannelUser>());
+        var user = RequestIdentity.Create(http.User, "org", [], employee.Identity);
+        Assert.Equal("reader", Assert.Single(user.Roles));
+        Assert.Equal(owner, user.UserId);
+        Assert.False(user.IsApiKey);
+        if (scenario == "catalog") Assert.Equal(owner, http.Response.Headers[AgentAccessPolicy.ChannelOwnerHeader]);
+        using var forward = new HttpRequestMessage();
+        AgentAccessPolicy.CopyBoundary(user, forward);
+        Assert.Equal("alice@corp.test", Assert.Single(forward.Headers.GetValues(AgentAccessPolicy.ChannelEmailHeader)));
+        Assert.Equal(owner, Assert.Single(forward.Headers.GetValues(AgentAccessPolicy.ChannelOwnerHeader)));
+        Assert.False(forward.Headers.Contains("X-OpenAgent-Verified-Client"));
+    }
+
+    [Fact]
+    public async Task DirectTenant_MissingClientIdOnlyBlocksDirectJwt()
+    {
+        var config = new ConfigurationBuilder().AddConfiguration(Config).AddInMemoryCollection(
+            new Dictionary<string, string?> { ["AgentAccess:DirectTenant"] = "org", ["Authentication:ClientId"] = "" }).Build();
+        var services = new ServiceCollection().AddLogging();
+        services.Configure<AgentAuthenticationOptions>(config.GetSection("Authentication"));
+        services.AddAgentAuthentication(config);
+        using var provider = services.BuildServiceProvider();
+        var options = provider.GetRequiredService<IOptions<AgentAuthenticationOptions>>();
+        Assert.Equal(AgentAuthenticationMode.JwtBearer, options.Value.Mode);
+        var middleware = new AgentAccessMiddleware(_ => Task.CompletedTask, provider.GetRequiredService<AgentAccessPolicy>(),
+            options, NullLogger<AgentAccessMiddleware>.Instance);
+        var http = new DefaultHttpContext();
+        http.User = new(new ClaimsIdentity([new Claim("aud", "interactive"), new Claim("iss", Issuer)], "Bearer"));
+        await middleware.InvokeAsync(http);
+        Assert.Equal(403, http.Response.StatusCode);
+        Assert.Null(TenantIdentityResolver.ResolveClaimsOnly(http.User));
     }
 
     [Fact]

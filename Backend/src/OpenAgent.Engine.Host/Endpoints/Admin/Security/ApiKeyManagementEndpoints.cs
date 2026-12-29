@@ -64,7 +64,7 @@ internal static class ApiKeyManagementEndpoints
     {
         if (string.IsNullOrWhiteSpace(request.Name) || request.Name.Trim().Length > 256)
             return TypedResults.Problem(AgentProblemDetails.Invalid("Name is required (max 256 chars).", context));
-        string tenant = TenantIdentityResolver.ResolveClaimsOnly(context.User);
+        string? tenant = TenantIdentityResolver.ResolveClaimsOnly(context.User);
         if (string.IsNullOrWhiteSpace(tenant))
             return TypedResults.Problem(AgentProblemDetails.Invalid("Tenant could not be resolved from the current user.", context));
         if (request.ExpiresInDays is < 1 or > 3650)

@@ -692,7 +692,11 @@ public sealed class ConversationRunRegistryTests
         Assert.False(runs.StopExact(key with { UserId = "other" }));
         Assert.False(runs.StopExact(key with { TenantId = "other" }));
         Assert.False(runs.StopExact(key with { ConversationId = "other" }));
-        Assert.True(runs.StopExact(key));
+        var pendingInsert = new Moq.Mock<IChatTaskStore>(Moq.MockBehavior.Strict);
+        var response = await OpenAgent.Engine.Host.Endpoints.Conversations.ChatTaskEndpoints.StopExactAsync(
+            key, pendingInsert.Object, runs, default);
+        Assert.Equal(200, ((Microsoft.AspNetCore.Http.IStatusCodeHttpResult)response).StatusCode);
+        pendingInsert.VerifyNoOtherCalls();
         await first.Completion.WaitAsync(TimeSpan.FromSeconds(5));
         var next = runs.Start(CreateRequest("c"), CreateUser("t"));
         Assert.False(runs.StopExact(key));

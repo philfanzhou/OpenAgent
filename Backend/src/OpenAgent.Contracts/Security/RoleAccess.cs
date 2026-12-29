@@ -4,6 +4,14 @@ namespace OpenAgent.Contracts.Security;
 
 public sealed record SsoIdentity(string Issuer, string Subject);
 
+/// <summary>Existing account resolved for one channel request. Never registers a user or claims an invitation.</summary>
+public sealed record ChannelUser(string TenantId, SsoIdentity Identity, string? Role);
+
+public interface IChannelUserResolver
+{
+    Task<ChannelUser?> ResolveAsync(string tenant, string issuer, string email, string agent, CancellationToken ct);
+}
+
 public sealed record AccessRole(Guid Id, string Name)
 {
     public static readonly Guid AdminId = new("e67c0425-a5df-42aa-af58-4c02cf872dc1");
@@ -32,7 +40,8 @@ public enum RoleAccessWriteResult
     Saved,
     InvalidRole,
     NotFound,
-    Conflict
+    Conflict,
+    LastAdministrator
 }
 
 public interface IRoleAccessStore
@@ -52,6 +61,10 @@ public interface IRoleAccessStore
     Task<UserRolePage> ListUsersAsync(string tenantId, string? search, Guid? roleId, bool unassigned, int skip,
         int take, CancellationToken cancellationToken = default);
 
+    /// <summary>Up to two signed-in candidates for explicit assignment by id. A profile label alone cannot grant a role.</summary>
+    Task<IReadOnlyList<UserRoleAssignment>> MatchUsersAsync(string tenantId, string login,
+        CancellationToken cancellationToken = default);
+
     Task<UserRoleSummary> SummarizeUsersAsync(string tenantId, CancellationToken cancellationToken = default);
 
     Task<IReadOnlyList<AccessRole>> ListRolesAsync(string tenantId, CancellationToken cancellationToken = default);
@@ -62,6 +75,9 @@ public interface IRoleAccessStore
     Task<AccessRole?> CreateRoleAsync(string tenantId, string name, CancellationToken cancellationToken = default);
 
     Task<RoleAccessWriteResult> SetUserRoleAsync(string tenantId, Guid userId, Guid? roleId, long expectedRevision,
+        CancellationToken cancellationToken = default);
+
+    Task<RoleAccessWriteResult> DeleteUserAsync(string tenantId, Guid userId, long expectedRevision,
         CancellationToken cancellationToken = default);
 
     /// <summary>Pre-assigns a role to a login that has not signed in yet; Conflict when the login is already listed.</summary>

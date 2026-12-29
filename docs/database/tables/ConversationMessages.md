@@ -62,3 +62,19 @@ C# 契约类型为 `OpenAgent.Contracts.Conversation.ConversationMessageMetadata
   Warning 日志（EventId 5001）。
 - 旧数据不迁移、不回填；归一化（PR-8d）滞后一个发布窗口另行决策。
 
+
+## 大量历史消息的目录搜索
+
+目录搜索对消息正文使用不区分大小写的子串匹配。按会话和序号建立的索引无法直接筛选正文。对历史消息量较大且经查询计划确认正文扫描开销明显的部署，可在应用迁移完成后运行[可选的三元组索引脚本](../../../scripts/conversation-search-index.sql)。它不改变消息可见范围和搜索时间范围。
+
+脚本需要 PostgreSQL 提供 `pg_trgm`，由有权创建扩展和索引的账号执行。索引会增加磁盘占用和消息写入开销，极短的查询词仍可能扫描表。先按实际数据量评估，在低峰运行。并发建索引不能放进事务。
+
+```sh
+psql -v ON_ERROR_STOP=1 -f scripts/conversation-search-index.sql
+```
+
+检查输出中 `valid` 为真且索引定义包含 `lower` 和 `gin_trgm_ops`。用代表性查询的 `EXPLAIN (ANALYZE, BUFFERS)` 核对效果。如需回滚或重建中断后遗留的无效索引，单独执行以下语句。保留可能被其他对象使用的扩展。
+
+```sql
+DROP INDEX CONCURRENTLY IF EXISTS openagent.ix_conversation_messages_content_trgm;
+```

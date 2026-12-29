@@ -4,6 +4,8 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Models;
+using OpenAgent.Contracts.Requests;
+using OpenAgent.Contracts.Security;
 using OpenAgent.Engine.Abstractions;
 using OpenAgent.Engine.Observability;
 using StackExchange.Redis;
@@ -58,51 +60,74 @@ public sealed class ConfigurationService : IAgentConfigProvider, ILlmConfigProvi
         {
             return null;
         }
-        // 使用当前目录重新计算授权，不能从目标 Agent 的缓存复用已撤销的外部授权。
+        // 命中缓存后也要从同一份目录快照读取选用名单和资源范围，避免复用已撤销的授权。
         var sources = await _agents.ListAsync(tenantId, cancellationToken).ConfigureAwait(false);
-        entity.Config.Rag = BuildRagView(agentId, entity.Config.Rag, sources);
-        await ResolveAgentSecretsAsync(entity, cancellationToken).ConfigureAwait(false);
-        return entity.Config;
+        var current = sources.FirstOrDefault(source => source.AgentId == agentId)?.Config ?? entity.Config;
+        var runtime = new AgentConfig
+        {
+            TurnBindings = LegacyBindings.FromAgents(sources),
+            TenantId = entity.Config.TenantId,
+            Instructions = entity.Config.Instructions,
+            ContextPolicy = entity.Config.ContextPolicy,
+            OpenCode = entity.Config.OpenCode,
+            Mcp = current.Mcp,
+            Skills = current.Skills,
+            Rag = BuildRagView(agentId, current.Rag, sources)
+        };
+        await ResolveAgentSecretsAsync(new AgentConfigEntity { TenantId = tenantId, Config = runtime }, cancellationToken)
+            .ConfigureAwait(false);
+        return runtime;
     }
 
     internal static RagConfig BuildRagView(string agentId, RagConfig local, IReadOnlyList<AgentConfigEntity> sources)
     {
         var current = sources.FirstOrDefault(source => source.AgentId == agentId)?.Config.Rag ?? local;
-        var instances = current.Instances.Where(item => item.IsAvailableTo(agentId, agentId))
+        var candidates = current.Instances.Select(item => (SourceId: agentId, Item: item))
             .Concat(sources.Where(source => source.AgentId != agentId)
                 .SelectMany(source => source.Config.Rag.Instances
-                    .Where(item => item.IsAvailableTo(agentId, source.AgentId))))
-            .DistinctBy(item => item.Id, StringComparer.OrdinalIgnoreCase)
-            .ToList();
+                    .Select(item => (SourceId: source.AgentId, Item: item))))
+            .Where(entry => entry.Item.IsAvailableTo(agentId, entry.SourceId));
+        if (current.SelectedInstanceKeys is { } keys)
+        {
+            // 显式选用按来源区分同名实例。旧内联项仍受本 Agent 的总开关约束。
+            var selected = keys.ToHashSet(StringComparer.Ordinal);
+            var view = new RagConfig { SelectedInstanceKeys = [] };
+            foreach (var (sourceId, item) in candidates)
+            {
+                if (selected.Count == 0) break;
+                if (!item.Enabled || (item.AgentIds == null && !current.Enabled)) continue;
+                string key = item.SelectionKey(sourceId);
+                if (!selected.Remove(key)) continue;
+                view.Instances.Add(item.Copy());
+                view.SelectedInstanceKeys.Add(key);
+            }
+            view.Enabled = view.Instances.Count > 0;
+            view.EnabledRagInstanceIds = [.. view.Instances.Select(item => item.Id).Distinct(StringComparer.OrdinalIgnoreCase)];
+            return view;
+        }
+
+        var instances = candidates.Select(entry => entry.Item)
+            .DistinctBy(item => item.Id, StringComparer.OrdinalIgnoreCase).ToList();
         if (current.Instances.All(item => item.AgentIds == null) && instances.All(item => item.AgentIds == null))
-            return current;
+            return new RagConfig
+            {
+                Enabled = current.Enabled,
+                EnabledRagInstanceIds = [.. current.EnabledRagInstanceIds],
+                Instances = [.. current.Instances.Select(item => item.Copy())]
+            };
         if (!current.Enabled)
             instances.RemoveAll(item => item.AgentIds == null);
         return new RagConfig
         {
             Enabled = instances.Any(item => item.Enabled),
-            Instances = instances,
+            Instances = [.. instances.Select(item => item.Copy())],
             EnabledRagInstanceIds = instances.Where(item => item.Enabled).Select(item => item.Id).ToList()
         };
     }
 
-    public async Task<IReadOnlyList<AgentSummary>> ListAgentsAsync(
-        string tenantId, CancellationToken cancellationToken = default)
-    {
-        IReadOnlyList<AgentConfigEntity> entities = await _agents
-            .ListAsync(tenantId, cancellationToken).ConfigureAwait(false);
-        return entities.Select(entity => new AgentSummary
-        {
-            TenantId = entity.TenantId,
-            AgentId = entity.AgentId,
-            Name = entity.Name,
-            Description = entity.Description,
-            Status = (int)entity.Status,
-            CurrentVersion = entity.CurrentVersion,
-            HasEmbeddedModel = entity.Config.OpenCode?.Model != null,
-            DefaultLlmProfileId = entity.Config.OpenCode?.DefaultLlmProfileId
-        }).ToArray();
-    }
+    public Task<IReadOnlyList<AgentSummary>> ListAgentsAsync(
+        string tenantId, CancellationToken cancellationToken = default) =>
+        _agents.ListSummariesAsync(tenantId, cancellationToken);
 
     internal async Task<AgentConfigEntity?> GetAgentAsync(
         string agentId, string tenantId, CancellationToken cancellationToken = default)
@@ -124,14 +149,24 @@ public sealed class ConfigurationService : IAgentConfigProvider, ILlmConfigProvi
         entity.AgentId = agentId;
         entity.TenantId = tenantId;
         entity.Config.TenantId = tenantId;
+        // 只补齐无租户的旧内联项，保存 Agent 时不能把已隔离的异租户记录改为本租户可用。
         foreach (McpServerConfig server in entity.Config.Mcp.Servers)
-            server.TenantId = tenantId;
+        {
+            if (string.IsNullOrEmpty(server.TenantId))
+                server.TenantId = tenantId;
+        }
+        // 用户、组、角色和租户按“或”匹配。仅为未设访问规则的实例补默认租户。
         foreach (RagInstanceConfig rag in entity.Config.Rag.Instances)
-            rag.AllowedTenantIds = [tenantId];
+            if (rag.AllowedTenantIds.Count == 0 && rag.AllowedUserIds.Count == 0
+                && rag.AllowedGroups.Count == 0 && rag.AllowedRoles.Count == 0)
+                rag.AllowedTenantIds = [tenantId];
         foreach (SkillInstanceConfig skill in entity.Config.Skills.Instances)
         {
-            skill.TenantId = tenantId;
-            skill.AllowedTenantIds = [tenantId];
+            if (string.IsNullOrEmpty(skill.TenantId))
+                skill.TenantId = tenantId;
+            if (skill.TenantId == tenantId && skill.AllowedTenantIds.Count == 0 && skill.AllowedUserIds.Count == 0
+                && skill.AllowedGroups.Count == 0 && skill.AllowedRoles.Count == 0)
+                skill.AllowedTenantIds = [tenantId];
         }
 
         AgentConfigEntity? saved = await _agents.UpsertAsync(
@@ -172,6 +207,21 @@ public sealed class ConfigurationService : IAgentConfigProvider, ILlmConfigProvi
         return profile;
     }
 
+    // 新建不读取或继承同名配置的密钥。只有插入成功后才刷新缓存。
+    internal async Task<LlmProviderProfile?> TryCreateLlmAsync(
+        string id, LlmProviderProfile profile, string tenantId, CancellationToken cancellationToken = default)
+    {
+        LlmProviderProfile stored = CopyProfile(profile);
+        stored.Id = id;
+        stored.TenantId = tenantId;
+        stored.ApiKey = string.IsNullOrWhiteSpace(profile.ApiKey) || profile.ApiKey.StartsWith("***", StringComparison.Ordinal)
+            ? string.Empty : await _secrets.ProtectAsync(tenantId, profile.ApiKey, cancellationToken).ConfigureAwait(false);
+        if (!await _models.TryCreateAsync(tenantId, stored, cancellationToken).ConfigureAwait(false))
+            return null;
+        await WriteCacheAsync(BuildCacheKey("llm", tenantId, stored.Id), stored).ConfigureAwait(false);
+        return stored;
+    }
+
     internal async Task<LlmProviderProfile> SaveLlmAsync(
         LlmProviderProfile profile, string tenantId, CancellationToken cancellationToken = default)
     {
@@ -179,11 +229,13 @@ public sealed class ConfigurationService : IAgentConfigProvider, ILlmConfigProvi
             .GetAsync(tenantId, profile.Id, cancellationToken).ConfigureAwait(false);
         LlmProviderProfile toPersist = CopyProfile(profile);
         toPersist.TenantId = tenantId;
-        bool retainExisting = existing != null && (string.IsNullOrWhiteSpace(toPersist.ApiKey)
-            || toPersist.ApiKey.StartsWith("***", StringComparison.Ordinal));
-        if (retainExisting)
-            toPersist.ApiKey = existing!.ApiKey;
-        else if (!string.IsNullOrWhiteSpace(toPersist.ApiKey))
+        if (IsKeyPlaceholder(toPersist.ApiKey))
+        {
+            if (existing != null && !CanReuseLlmKey(existing, toPersist))
+                throw new AgentException(AgentErrorCode.InvalidRequest, EndpointKeyError);
+            toPersist.ApiKey = existing?.ApiKey ?? string.Empty;
+        }
+        else
             toPersist.ApiKey = await _secrets
                 .ProtectAsync(tenantId, toPersist.ApiKey, cancellationToken).ConfigureAwait(false);
 
@@ -192,6 +244,20 @@ public sealed class ConfigurationService : IAgentConfigProvider, ILlmConfigProvi
         await WriteCacheAsync(BuildCacheKey("llm", tenantId, toPersist.Id), saved).ConfigureAwait(false);
         return await ResolveLlmSecretAsync(saved, tenantId, cancellationToken).ConfigureAwait(false);
     }
+
+    internal const string EndpointKeyError = "模型服务地址已更改，请重新填写 API 密钥。";
+
+    internal static bool IsKeyPlaceholder(string? key) =>
+        string.IsNullOrWhiteSpace(key) || key.StartsWith("***", StringComparison.Ordinal);
+
+    internal static bool CanReuseLlmKey(LlmProviderProfile stored, LlmProviderProfile requested) =>
+        CanReuseModelKey(stored.ApiKey, stored.Endpoint, requested.Endpoint);
+
+    // 仅忽略基地址末尾的斜杠。共享网关上的不同路径也可能对应不同服务。
+    internal static bool CanReuseModelKey(string? key, string? stored, string? requested) =>
+        string.IsNullOrWhiteSpace(key)
+        || (!string.IsNullOrWhiteSpace(stored)
+            && string.Equals(stored.TrimEnd('/'), requested?.TrimEnd('/'), StringComparison.Ordinal));
 
     private async Task ProtectAgentSecretsAsync(
         AgentConfigEntity entity,

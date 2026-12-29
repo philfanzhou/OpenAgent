@@ -16,18 +16,20 @@ internal sealed class InMemoryMcpConfigRepository : IMcpConfigRepository
         Task.FromResult(_servers.GetValueOrDefault((tenantId, id)));
 
     public Task<IReadOnlyList<McpServerConfig>> ListAsync(string tenantId, CancellationToken cancellationToken = default) =>
-        Task.FromResult<IReadOnlyList<McpServerConfig>>(_servers.Values
-            .Where(server => server.TenantId == tenantId || string.IsNullOrEmpty(server.TenantId))
+        Task.FromResult<IReadOnlyList<McpServerConfig>>(_servers
+            .Where(entry => entry.Key.TenantId == tenantId)
+            .Select(entry => entry.Value)
             .OrderBy(server => server.Name, StringComparer.Ordinal)
             .ToArray());
 
-    public Task SaveAsync(string tenantId, McpServerConfig server, CancellationToken cancellationToken = default)
+    public Task<bool> SaveAsync(string tenantId, McpServerConfig server, McpServerConfig? expected, CancellationToken cancellationToken = default)
     {
+        if (_servers.GetValueOrDefault((tenantId, server.Name)) != expected) return Task.FromResult(false);
         server.TenantId = tenantId;
         _servers[(tenantId, server.Name)] = server;
-        return Task.CompletedTask;
+        return Task.FromResult(true);
     }
 
-    public Task<bool> DeleteAsync(string tenantId, string id, CancellationToken cancellationToken = default) =>
-        Task.FromResult(_servers.Remove((tenantId, id)));
+    public Task<bool> DeleteAsync(string tenantId, McpServerConfig expected, CancellationToken cancellationToken = default) =>
+        Task.FromResult(_servers.GetValueOrDefault((tenantId, expected.Name)) == expected && _servers.Remove((tenantId, expected.Name)));
 }

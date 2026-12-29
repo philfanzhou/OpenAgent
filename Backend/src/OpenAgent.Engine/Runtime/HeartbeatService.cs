@@ -13,7 +13,7 @@ internal class HeartbeatService : BackgroundService
     private readonly IEngineRegistry _registry;
     private readonly ILogger<HeartbeatService> _logger;
     private readonly IOptionsMonitor<HeartbeatOptions> _options;
-    private bool _portSet;
+    private readonly TaskCompletionSource _portReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public HeartbeatService(
         IEngineRegistry registry,
@@ -34,22 +34,10 @@ internal class HeartbeatService : BackgroundService
                 var port = heartbeatOptions.AdvertisedPort ?? DetectPort();
                 redisRegistry.SetHost(string.IsNullOrWhiteSpace(host) ? Environment.MachineName : host);
                 redisRegistry.SetPort(port);
-                _portSet = true;
                 EngineLog.PortDetected(_logger, port);
-
-                _ = Task.Run(async () =>
-                {
-                    try
-                    {
-                        await _registry.RegisterAsync();
-                        EngineLog.EngineRegisteredAfterPortDetection(_logger);
-                    }
-                    catch (Exception ex)
-                    {
-                        EngineLog.InitialRegistrationFailed(_logger, ex);
-                    }
-                });
             }
+            // The heartbeat loop owns registration, including its first attempt and shutdown.
+            _portReady.TrySetResult();
         });
     }
 
@@ -57,10 +45,7 @@ internal class HeartbeatService : BackgroundService
     {
         EngineLog.HeartbeatServiceStarting(_logger);
 
-        while (!_portSet && !stoppingToken.IsCancellationRequested)
-        {
-            await Task.Delay(100, stoppingToken);
-        }
+        await _portReady.Task.WaitAsync(stoppingToken).ConfigureAwait(false);
 
         while (!stoppingToken.IsCancellationRequested)
         {

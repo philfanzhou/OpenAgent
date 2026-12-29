@@ -16,10 +16,10 @@ public class SkillCatalogStoreTests
 
         Assert.Same(skill, await catalog.GetAsync("tenant-a", "lookup"));
         Assert.Contains(skill, await catalog.ListAsync("tenant-a"));
-        await catalog.PublishAsync(CreateSkill("tenant-a", "updated"));
-        await catalog.RemoveAsync("tenant-a", "lookup");
+        await catalog.PublishAsync(CreateSkill("tenant-a", "updated"), SkillRevision.From(skill));
+        await catalog.RemoveAsync("tenant-a", "lookup", new SkillRevision("2", null));
 
-        Assert.Equal(["get", "list", "upsert", "delete"], repository.Calls);
+        Assert.Equal(["get", "list", "save", "delete"], repository.Calls);
     }
 
     [Theory]
@@ -31,7 +31,7 @@ public class SkillCatalogStoreTests
 
         await Assert.ThrowsAsync<ArgumentException>(() => catalog.ListAsync(tenantId));
         await Assert.ThrowsAsync<ArgumentException>(() => catalog.GetAsync(tenantId, "skill"));
-        await Assert.ThrowsAsync<ArgumentException>(() => catalog.RemoveAsync(tenantId, "skill"));
+        await Assert.ThrowsAsync<ArgumentException>(() => catalog.RemoveAsync(tenantId, "skill", new SkillRevision("1", null)));
     }
 
     [Fact]
@@ -40,7 +40,7 @@ public class SkillCatalogStoreTests
         SkillCatalogStore catalog = new(new RecordingRepository());
 
         await Assert.ThrowsAsync<ArgumentException>(
-            () => catalog.PublishAsync(new SkillInstanceConfig { TenantId = "tenant-a", Id = "" }));
+            () => catalog.PublishAsync(new SkillInstanceConfig { TenantId = "tenant-a", Id = "" }, null));
     }
 
     internal static SkillInstanceConfig CreateSkill(string tenantId, string description) => new()
@@ -69,13 +69,13 @@ public class SkillCatalogStoreTests
             return Task.FromResult<IReadOnlyList<SkillInstanceConfig>>(_skills);
         }
 
-        public Task UpsertAsync(SkillInstanceConfig skill, CancellationToken cancellationToken = default)
+        public Task<bool> SaveAsync(SkillInstanceConfig skill, SkillRevision? expected, CancellationToken cancellationToken = default)
         {
-            Calls.Add("upsert");
-            return Task.CompletedTask;
+            Calls.Add("save");
+            return Task.FromResult(true);
         }
 
-        public Task<bool> DeleteAsync(string tenantId, string skillId, CancellationToken cancellationToken = default)
+        public Task<bool> DeleteAsync(string tenantId, string skillId, SkillRevision expected, CancellationToken cancellationToken = default)
         {
             Calls.Add("delete");
             return Task.FromResult(true);

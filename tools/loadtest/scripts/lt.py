@@ -792,9 +792,9 @@ def container_image(name):
 def run_scenario(name, env, stub=None):
     """跑一个场景（复用 run 命令），返回其结果目录。"""
     args = argparse.Namespace(name=name, via="engine", env=env, stub=stub or [], interval=3.0, settle=2.0)
-    with contextlib.redirect_stdout(io.StringIO()) as buffer:
+    RESULTS.mkdir(parents=True, exist_ok=True)
+    with (RESULTS / f"{name}.log").open("w", encoding="utf-8") as output, contextlib.redirect_stdout(output):
         cmd_run(args)
-    (RESULTS / f"{name}.log").write_text(buffer.getvalue(), encoding="utf-8")
     return max(RESULTS.glob(f"*-{name}"), key=lambda item: item.stat().st_mtime)
 
 

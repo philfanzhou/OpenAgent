@@ -22,9 +22,10 @@ builder.Services.AddAgentHost(builder.Configuration, options =>
 });
 
 builder.Services.AddHttpClient(EngineApiKeyIdentityResolver.ClientName);
-builder.Services.AddHttpClient("PlatformRoles").ConfigurePrimaryHttpMessageHandler(
+builder.Services.AddHttpClient("PlatformRoles", client => client.Timeout = TimeSpan.FromSeconds(5)).ConfigurePrimaryHttpMessageHandler(
     () => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
 builder.Services.AddScoped<EngineRoleReader>();
+builder.Services.AddScoped<IChannelUserResolver, EngineChannelUserResolver>();
 builder.Services.AddScoped<IThirdPartyApiKeyIdentityResolver, EngineApiKeyIdentityResolver>();
 builder.Services.AddAuthorization();
 

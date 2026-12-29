@@ -11,6 +11,32 @@ namespace OpenAgent.Runtime.Tests;
 public sealed class ConversationTurnJournalTests
 {
     [Theory]
+    [InlineData("mcp__filesystem__read_text_file", true)]
+    [InlineData("github_create_pull_request_review", true)]
+    [InlineData("github_create_secret_review", false)]
+    [InlineData("abcdefghijklmnopqrstuvwxyz0123456789", false)]
+    public void Projection_DistinguishesToolNamesFromCredentials(string name, bool visible)
+    {
+        var item = TurnStepProjection.Project([], new()
+        {
+            Type = AgentStreamEventType.ToolCall, ToolCallId = "id", ToolName = name
+        });
+        Assert.Equal(visible ? name : null, item!.Name);
+    }
+
+    [Fact]
+    public void Projection_RecognizesStructuredPathsAndStillRedactsSecrets()
+    {
+        var item = TurnStepProjection.Project([], new()
+        {
+            Type = AgentStreamEventType.PlanUpdated,
+            Content = """{"plan":[{"step":"Modify src/OpenAgent.Application/Execution/RuntimeAgentExecutor.cs"},{"step":"token=private"}]}"""
+        });
+        Assert.Equal("Modify src/OpenAgent.Application/Execution/RuntimeAgentExecutor.cs", item!.Plan![0].Step);
+        Assert.Equal("…", item.Plan[1].Step);
+    }
+
+    [Theory]
     [InlineData("completed", false)]
     [InlineData("failed", false)]
     [InlineData("completed", true)]

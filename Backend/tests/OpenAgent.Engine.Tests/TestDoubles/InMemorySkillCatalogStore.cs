@@ -1,7 +1,7 @@
 using System.Collections.Concurrent;
 using OpenAgent.Contracts.Skills;
 using System.Text.Json;
-using OpenAgent.Contracts.Capabilities;
+using OpenAgent.Engine.Config;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Engine.Abstractions;
 
@@ -32,21 +32,38 @@ internal sealed class InMemorySkillCatalogStore : ISkillCatalogStore, ISkillDefi
         CancellationToken cancellationToken = default) =>
         Task.FromResult(_skills.TryGetValue((tenantId, skillId), out SkillInstanceConfig? skill) ? Clone(skill) : null);
 
-    public Task PublishAsync(SkillInstanceConfig skill, CancellationToken cancellationToken = default)
+    internal List<SkillInstanceConfig> Published { get; } = [];
+
+    public Task PublishAsync(SkillInstanceConfig skill, SkillRevision? expected = null,
+        CancellationToken cancellationToken = default) =>
+        new SkillCatalogStore(this).PublishAsync(skill, expected, cancellationToken);
+
+    public Task<bool> SaveAsync(SkillInstanceConfig skill, SkillRevision? expected, CancellationToken cancellationToken = default)
     {
-        skill.TenantId ??= string.Empty;
-        _skills[(skill.TenantId, skill.Id)] = Clone(skill);
-        return Task.CompletedTask;
+        var key = (skill.TenantId, skill.Id);
+        lock (_skills)
+        {
+            if (SkillRevision.From(_skills.GetValueOrDefault(key)) != expected) return Task.FromResult(false);
+            _skills[key] = Clone(skill);
+            Published.Add(skill);
+            return Task.FromResult(true);
+        }
     }
 
-    public Task UpsertAsync(SkillInstanceConfig skill, CancellationToken cancellationToken = default) =>
-        PublishAsync(skill, cancellationToken);
+    public Task RemoveAsync(string tenantId, string skillId, SkillRevision expected,
+        CancellationToken cancellationToken = default) =>
+        new SkillCatalogStore(this).RemoveAsync(tenantId, skillId, expected, cancellationToken);
 
-    public Task RemoveAsync(string tenantId, string skillId, CancellationToken cancellationToken = default) =>
-        DeleteAsync(tenantId, skillId, cancellationToken);
-
-    public Task<bool> DeleteAsync(string tenantId, string skillId, CancellationToken cancellationToken = default) =>
-        Task.FromResult(_skills.TryRemove((tenantId, skillId), out _));
+    public Task<bool> DeleteAsync(string tenantId, string skillId, SkillRevision expected,
+        CancellationToken cancellationToken = default)
+    {
+        var key = (tenantId, skillId);
+        lock (_skills)
+        {
+            return Task.FromResult(SkillRevision.From(_skills.GetValueOrDefault(key)) == expected
+                && _skills.TryRemove(key, out _));
+        }
+    }
 
     private static SkillInstanceConfig Clone(SkillInstanceConfig skill) =>
         JsonSerializer.Deserialize<SkillInstanceConfig>(JsonSerializer.Serialize(skill))!;

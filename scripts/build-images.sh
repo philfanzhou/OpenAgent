@@ -25,9 +25,15 @@ for service in engine router; do
   docker build --tag "$registry/openagent-$service:latest" "${args[@]}" --file "$dockerfile" .
 done
 chat_image="$registry/openagent.chat:latest"
-docker image inspect "$chat_image" >/dev/null 2>&1 || docker pull --platform linux/amd64 "$chat_image"
+source_image="${OPENAGENT_CHAT_REF:-$chat_image}"
+docker image inspect "$source_image" >/dev/null 2>&1 || docker pull --platform linux/amd64 "$source_image"
+if [[ "$source_image" != "$chat_image" ]]; then
+  docker tag "$source_image" "$chat_image"
+fi
 if [[ -n "$output_directory" ]]; then
   mkdir -p "$output_directory"
+  chat_digest="$(docker image inspect --format '{{if .RepoDigests}}{{index .RepoDigests 0}}{{else}}{{.Id}}{{end}}' "$chat_image")"
+  echo "$chat_digest" > "$output_directory/openagent-chat.digest"
   docker save --output "$output_directory/openagent-images.tar" \
     "$registry/openagent-engine:latest" "$registry/openagent-router:latest" "$chat_image"
 fi

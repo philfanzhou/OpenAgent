@@ -36,7 +36,10 @@ internal sealed class ModelCall(HttpContext context, JsonElement request)
             JsonElement content = user.GetProperty("content");
             return content.ValueKind == JsonValueKind.String
                 ? content.GetString() ?? string.Empty
-                : string.Join("\n", content.EnumerateArray().Select(part => part.GetProperty("text").GetString()));
+                : string.Join("\n", content.EnumerateArray()
+                    .Where(part => part.ValueKind == JsonValueKind.Object && part.TryGetProperty("text", out var text)
+                        && text.ValueKind == JsonValueKind.String)
+                    .Select(part => part.GetProperty("text").GetString()));
         }
     }
 

@@ -195,6 +195,9 @@ namespace OpenAgent.Framework.Persistence.Migrations
                         .HasMaxLength(256)
                         .HasColumnType("character varying(256)");
 
+                    b.Property<bool>("Archived")
+                        .HasColumnType("boolean");
+
                     b.Property<string>("ContextSummariesJson")
                         .IsRequired()
                         .HasColumnType("jsonb");
@@ -208,14 +211,24 @@ namespace OpenAgent.Framework.Persistence.Migrations
                     b.Property<DateTimeOffset?>("DeletedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<bool>("Favorite")
+                        .HasColumnType("boolean");
+
                     b.Property<bool>("IsDeletedByUser")
                         .HasColumnType("boolean");
 
                     b.Property<DateTimeOffset>("LastMessageAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("ManualTitle")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
                     b.Property<int>("MessageCount")
                         .HasColumnType("integer");
+
+                    b.Property<bool>("Pinned")
+                        .HasColumnType("boolean");
 
                     b.Property<int>("Status")
                         .HasColumnType("integer");
@@ -253,6 +266,9 @@ namespace OpenAgent.Framework.Persistence.Migrations
                     b.HasIndex("TenantId", "LastMessageAt");
 
                     b.HasIndex("TenantId", "IsDeletedByUser", "LastMessageAt");
+
+                    b.HasIndex("TenantId", "UserId", "Archived", "Pinned", "LastMessageAt", "ConversationId")
+                        .IsDescending(false, false, false, true, true, false);
 
                     b.ToTable("conversations", "openagent");
                 });
@@ -456,6 +472,9 @@ namespace OpenAgent.Framework.Persistence.Migrations
                         .IsRequired()
                         .HasMaxLength(256)
                         .HasColumnType("character varying(256)");
+
+                    b.Property<DateTimeOffset?>("RevokedAt")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("TenantId")
                         .IsRequired()

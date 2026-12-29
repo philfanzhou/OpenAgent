@@ -1,11 +1,8 @@
-using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 
 namespace OpenAgent.Framework.Persistence.Migrations;
 
-[DbContext(typeof(OpenAgentDbContext))]
-[Migration("20261203021053_AddAgentRoleAccess")]
-public sealed class AddAgentRoleAccess : Migration
+public sealed partial class AddAgentRoleAccess : Migration
 {
     protected override void Up(MigrationBuilder migrationBuilder)
     {

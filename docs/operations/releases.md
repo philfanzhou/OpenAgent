@@ -34,7 +34,7 @@ git push origin v0.1.0-rc.1
 
 推送后 Release 工作流依次执行：
 
-1. 校验版本号。
+1. 校验版本号并检查同名 Release 和镜像。已有 Release 或镜像指向其他提交时停止。查询超时、鉴权失败或无法确认镜像是否存在时也停止。仅部分镜像已发布时，可从同一提交重试。
 2. OpenCode 真实进程回归门禁（Engine 镜像的 `runtime-tests` 目标）。
 3. 推送 Engine 和 Router 镜像到 GHCR。Chat 由独立仓库构建，部署包记录配套的镜像摘要。
 4. 打包 Compose 部署包。
@@ -55,7 +55,9 @@ git push origin v0.1.0-rc.1
 
 ## 部署指定版本
 
-Chat 与后端分别发布。在线更新见[更新正式版](deployment.md#更新正式版)。离线部署和 RC 联调时，先将所选镜像在本地标记为主 Compose 使用的完整 GHCR 名称和 `latest` 标签。部署包不锁定 Chat 版本，回滚前请保留各镜像摘要。
+发布前检查同名 Release 和两个服务的版本标签。只有同一提交的未完成发布可复用已有镜像标签。发布工作流将 Chat 镜像标签解析为摘要并写入部署包的 `RELEASE.md`。默认解析官方 Chat 最新正式版。RC 联调或仓库令牌无法读取 Chat 包时，可设置仓库变量 `OPENAGENT_CHAT_REF`，指定 GHCR 标签或已核验的完整摘要引用。记录摘要不代表完成了跨仓联调。
+
+Chat 与后端分别发布。在线更新见[更新正式版](deployment.md#更新正式版)。离线部署和 RC 联调时，先将所选镜像在本地标记为主 Compose 使用的完整 GHCR 名称和 `latest` 标签。本地构建脚本优先复用本地镜像，支持 OPENAGENT_CHAT_REF 指定镜像。离线导出时将 Chat 的摘要或本地镜像 ID 写入 `openagent-chat.digest`。回滚前请保留各镜像摘要。
 
 在已经部署的主机上，以下示例仅切换 Chat，假定当前目录是部署包根目录。按实际版本替换示例标签。
 

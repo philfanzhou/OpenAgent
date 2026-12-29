@@ -6,6 +6,10 @@ namespace OpenAgent.Contracts.Responses;
 public sealed class SkillMarkdownResponse
 {
     public required string Markdown { get; init; }
+    public required SkillPublishStatus Status { get; init; }
+    public required string CurrentVersion { get; init; }
+    public required IReadOnlyList<string> AgentIds { get; init; }
+    public required bool CanEditDefinition { get; init; }
 }
 
 /// <summary>技能包上传到租户目录的结果。</summary>

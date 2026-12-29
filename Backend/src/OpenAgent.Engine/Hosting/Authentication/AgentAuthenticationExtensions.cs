@@ -6,6 +6,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 using OpenAgent.Engine.Hosting.Security;
@@ -30,6 +31,13 @@ internal static class AgentAuthenticationExtensions
                     || (!string.IsNullOrWhiteSpace(value.Authority)
                         && !string.IsNullOrWhiteSpace(value.Audience)),
                 "JWT Bearer authentication requires Authority and Audience.")
+            .PostConfigure<ILoggerFactory>((value, logging) =>
+            {
+                if (value.Mode == AgentAuthenticationMode.JwtBearer && !string.IsNullOrWhiteSpace(boundary.DirectTenant)
+                    && string.IsNullOrWhiteSpace(value.ClientId))
+                    logging.CreateLogger(nameof(AgentAuthenticationExtensions))
+                        .LogWarning("Direct tenant JWT requests will be denied until Authentication:ClientId is configured.");
+            })
             .Validate(
                 value => value.ClockSkewSeconds is >= 0 and <= 300,
                 "Authentication ClockSkewSeconds must be between 0 and 300.")

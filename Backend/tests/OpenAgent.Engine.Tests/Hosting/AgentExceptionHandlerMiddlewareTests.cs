@@ -2,6 +2,9 @@ using OpenAgent.Engine.Hosting;
 using System.Net;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.AspNetCore.Routing.Patterns;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using OpenAgent.Engine.Hosting.Errors;
@@ -138,6 +141,40 @@ public class AgentExceptionHandlerMiddlewareTests
         Assert.Contains("\"instance\":\"/api/v1/agent/chat\"", payload);
     }
 
+    [Theory]
+    [InlineData("/api/v1/share/{token}", "/api/v1/share/{token}")]
+    [InlineData(null, "unmatched")]
+    public async Task InvokeAsync_LogsOnlyRouteAndRedactsShareInstance(string? template, string expectedRoute)
+    {
+        var context = new DefaultHttpContext();
+        context.Request.Path = "/api/v1/share/private-token";
+        context.Request.Method = "GET\r\n";
+        context.Request.Headers["X-Trace-Id"] = "share_trace-1";
+        context.Response.Body = new MemoryStream();
+        if (template != null)
+        {
+            context.SetEndpoint(new RouteEndpoint(_ => Task.CompletedTask, RoutePatternFactory.Parse(template),
+                0, EndpointMetadataCollection.Empty, "share"));
+        }
+
+        using var provider = new SseToolStreamingTests.CapturingLoggerProvider();
+        using var factory = LoggerFactory.Create(builder => builder.AddProvider(provider));
+        var middleware = CreateMiddleware(_ => throw new InvalidOperationException("boom"),
+            factory.CreateLogger<AgentExceptionHandlerMiddleware>());
+        await middleware.InvokeAsync(context);
+
+        string message = Assert.Single(provider.Logs).Message;
+        Assert.Contains(expectedRoute, message);
+        Assert.Contains("share_trace-1", message);
+        Assert.DoesNotContain("\r", message);
+        Assert.DoesNotContain("\n", message);
+        Assert.DoesNotContain("private-token", message);
+        context.Response.Body.Position = 0;
+        string body = await new StreamReader(context.Response.Body).ReadToEndAsync();
+        Assert.Contains("\"instance\":\"/api/v1/share\"", body);
+        Assert.DoesNotContain("private-token", body);
+    }
+
     [Fact]
     public async Task InvokeAsync_AgentException_InstanceCarriesRequestPathNotMessage()
     {
@@ -251,12 +288,13 @@ public class AgentExceptionHandlerMiddlewareTests
         Assert.Equal(StatusCodes.Status200OK, context.Response.StatusCode);
     }
 
-    private static AgentExceptionHandlerMiddleware CreateMiddleware(RequestDelegate next)
+    private static AgentExceptionHandlerMiddleware CreateMiddleware(RequestDelegate next,
+        ILogger<AgentExceptionHandlerMiddleware>? logger = null)
     {
         var options = Options.Create(new AgentExceptionHandlingOptions());
         return new AgentExceptionHandlerMiddleware(
             next,
-            NullLogger<AgentExceptionHandlerMiddleware>.Instance,
+            logger ?? NullLogger<AgentExceptionHandlerMiddleware>.Instance,
             new AgentExceptionMapper(options),
             options);
     }

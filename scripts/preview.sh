@@ -116,7 +116,7 @@ pick_next() {
 used_ports() { awk -F'\t' -v c="$1" 'NR>0 {print $c}' "$ALLOC_FILE" 2>/dev/null || true; }
 
 cmd_up() {
-  [[ -f deploy/openagent/.env.preview ]] || die "请先按 .env.example 配置 deploy/openagent/.env.preview"
+  [[ -f deploy/openagent/.env.preview ]] || die "请先创建 deploy/openagent/.env.preview 并配置 OPENAGENT_REDIS_PASSWORD，其他必填项见 preview.compose.yml"
   local slug="$2"
   validate_slug "$slug"
   local opencode_version_file opencode_version

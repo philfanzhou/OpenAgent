@@ -28,6 +28,8 @@ public sealed record ContextWindowSnapshot(long Used, long Size, string Source);
 
 public sealed record AgentStreamEvent
 {
+    [JsonIgnore]
+    public string? ResolvedAgentId { get; init; }
     public required AgentStreamEventType Type { get; init; }
     public TurnStep? Step { get; init; }
     public string? Status { get; init; }

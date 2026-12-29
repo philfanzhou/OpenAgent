@@ -102,8 +102,14 @@ internal sealed class RunOptions
     public string BaseUrl { get; init; } = Cfg.Str("TARGET", "http://engine:5208").TrimEnd('/');
 
     private string[] Accounts { get; } = Cfg.Str("AUTH") is { Length: > 0 } auth ? [auth] :
-        Cfg.Str("USERS", Cfg.Str("USER", "admin")).Split(',', StringSplitOptions.TrimEntries)
+        ParseUsers(Cfg.Str("USERS", Cfg.Str("USER", "admin")))
             .Select(user => "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes(user + ":" + Cfg.Str("PASSWORD", "admin")))).ToArray();
+
+    private static string[] ParseUsers(string value)
+    {
+        string[] users = value.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        return users.Length == 0 ? throw new ArgumentException("USERS must contain at least one account.") : users;
+    }
 
     public int AccountCount => Accounts.Length;
 

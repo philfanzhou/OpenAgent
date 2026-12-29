@@ -128,6 +128,10 @@ internal sealed class S3FileObjectStore : IFileObjectStore
                 remaining -= read;
             }
         }
+        catch (AmazonS3Exception exception) when (range != null && exception.StatusCode == System.Net.HttpStatusCode.RequestedRangeNotSatisfiable)
+        {
+            // The only range starts at byte zero. An empty object has no satisfiable prefix.
+        }
         catch (Exception exception) when (exception is AmazonServiceException or AmazonClientException)
         {
             throw StorageUnavailable(exception);

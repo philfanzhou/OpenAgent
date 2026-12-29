@@ -44,6 +44,17 @@ public interface IFileAssetService
         CancellationToken cancellationToken,
         long? maxBytes = null);
 
+    /// <summary>校验会话引用、资产所有权和就绪状态，返回有大小上限的下载。</summary>
+    Task<FileDownload> PrepareDownloadAsync(string fileId, FileAssetScope scope, CancellationToken cancellationToken);
+
+    /// <summary>只允许当前租户分区内的对象，读取量不能超过配置与调用方指定的上限。</summary>
+    Task CopyObjectToAsync(
+        string objectKey,
+        FileAssetScope scope,
+        Stream destination,
+        CancellationToken cancellationToken,
+        long? maxBytes = null);
+
     /// <summary>Read at most the requested prefix for an authorized preview.</summary>
     Task<byte[]> ReadPreviewAsync(string objectKey, FileAssetScope scope, int limit, CancellationToken ct)
         => ReadObjectAsync(objectKey, scope, ct, limit);

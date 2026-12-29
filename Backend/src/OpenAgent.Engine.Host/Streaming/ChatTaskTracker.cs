@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Threading.Channels;
 using OpenAgent.Contracts.Conversation;
 using OpenAgent.Contracts.Requests;
 
@@ -11,61 +12,81 @@ internal sealed class ChatTaskTracker(IChatTaskStore store, ILogger<ChatTaskTrac
         ChatTaskKey key, AgentRequest request, IAsyncEnumerable<AgentStreamEvent> events,
         [EnumeratorCancellation] CancellationToken ct)
     {
-        var title = request.Query.Length > 100 ? request.Query[..100] : request.Query;
-        var task = new ChatTaskStart(key, DateTimeOffset.UtcNow, title.Replace('\0', ' '),
-            request.AgentId ?? "default", request.TraceId);
-        var waiting = new HashSet<string>(StringComparer.Ordinal);
-        bool started = false;
-        await using var stream = events.GetAsyncEnumerator(ct);
-        while (true)
+        // Intermediate states may be coalesced. A slow index must not delay delivery of a stream frame.
+        var changes = Channel.CreateBounded<(string State, string? Approval)>(new BoundedChannelOptions(1)
         {
-            bool available;
-            try
+            SingleReader = true, SingleWriter = true, FullMode = BoundedChannelFullMode.DropOldest
+        });
+        HashSet<string> waiting = new(StringComparer.Ordinal);
+        Task? projection = null;
+        string terminal = "cancelled";
+        try
+        {
+            await using var stream = events.GetAsyncEnumerator(ct);
+            while (true)
             {
-                available = await stream.MoveNextAsync().ConfigureAwait(false);
-            }
-            catch (Exception error)
-            {
-                if (started)
+                try
                 {
-                    string state = error is OperationCanceledException ? "cancelled" : "failed";
-                    await SaveAsync(token => store.UpdateAsync(key, state, null, true, token)).ConfigureAwait(false);
+                    if (!await stream.MoveNextAsync().ConfigureAwait(false))
+                    {
+                        terminal = "completed";
+                        yield break;
+                    }
                 }
-                throw;
-            }
-            if (!available)
-            {
-                if (started)
-                    await SaveAsync(token => store.UpdateAsync(key, "completed", null, true, token)).ConfigureAwait(false);
-                yield break;
-            }
+                catch (Exception error)
+                {
+                    terminal = error is OperationCanceledException ? "cancelled" : "failed";
+                    throw;
+                }
 
-            var item = stream.Current;
+                var item = stream.Current;
+                if (projection == null)
+                {
+                    // Resolve the task only after the executor has validated the request.
+                    string query = request.Query ?? "";
+                    int length = Math.Min(100, query.Length);
+                    if (length > 0 && char.IsHighSurrogate(query[length - 1])) length--;
+                    var task = new ChatTaskStart(key, DateTimeOffset.UtcNow, query[..length].Replace('\0', ' '),
+                        item.ResolvedAgentId ?? request.AgentId ?? "default", request.TraceId);
+                    projection = ProjectAsync(task, item.Status == "queued" ? "queued" : "running");
+                }
+                else if (item.Type == AgentStreamEventType.ExecutionStatus
+                    || (item.Type == AgentStreamEventType.ApprovalRequested && item.ApprovalId != null && waiting.Add(item.ApprovalId))
+                    || (item.Type == AgentStreamEventType.ApprovalResolved && item.ApprovalId != null && waiting.Remove(item.ApprovalId)))
+                {
+                    string state = waiting.Count > 0 ? "waiting_approval" : item.Status == "queued" ? "queued" : "running";
+                    changes.Writer.TryWrite((state, waiting.FirstOrDefault()));
+                }
+                yield return item;
+            }
+        }
+        finally
+        {
+            changes.Writer.TryComplete();
+            if (projection != null) await projection.ConfigureAwait(false);
+        }
+
+        async Task ProjectAsync(ChatTaskStart task, string initial)
+        {
+            bool started = await SaveAsync(token => store.StartAsync(task, initial, token)).ConfigureAwait(false);
             if (!started)
-            {
-                // The executor yields its first frame only after identity, model and admission checks.
-                string state = item.Status == "queued" ? "queued" : "running";
-                await SaveAsync(token => store.StartAsync(task, state, token)).ConfigureAwait(false);
-                started = true;
-            }
-            else if (item.Type == AgentStreamEventType.ExecutionStatus
-                || (item.Type == AgentStreamEventType.ApprovalRequested && item.ApprovalId != null && waiting.Add(item.ApprovalId))
-                || (item.Type == AgentStreamEventType.ApprovalResolved && item.ApprovalId != null && waiting.Remove(item.ApprovalId)))
-            {
-                string state = waiting.Count > 0 ? "waiting_approval" : item.Status == "queued" ? "queued" : "running";
-                await SaveAsync(token => store.UpdateAsync(key, state, waiting.FirstOrDefault(), false, token)).ConfigureAwait(false);
-            }
-            yield return item;
+                await SaveAsync(token => store.StartAsync(task, initial, token)).ConfigureAwait(false);
+            await foreach (var change in changes.Reader.ReadAllAsync().ConfigureAwait(false))
+                await SaveAsync(token => store.UpdateAsync(key, change.State, change.Approval, false, token)).ConfigureAwait(false);
+
+            // Even if the INSERT timed out, it may have committed.
+            await SaveAsync(token => store.UpdateAsync(key, terminal, null, true, token)).ConfigureAwait(false);
         }
     }
 
-    private async Task SaveAsync(Func<CancellationToken, Task> save)
+    private async Task<bool> SaveAsync(Func<CancellationToken, Task> save)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-        try { await save(timeout.Token).ConfigureAwait(false); }
+        try { await save(timeout.Token).ConfigureAwait(false); return true; }
         catch (Exception error)
         {
             logger.LogWarning("Chat task projection unavailable ({ErrorType}).", error.GetType().Name);
+            return false;
         }
     }
 }

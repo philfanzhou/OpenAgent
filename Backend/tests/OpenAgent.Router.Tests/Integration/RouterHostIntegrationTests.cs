@@ -17,6 +17,56 @@ public sealed class RouterHostIntegrationTests : IClassFixture<RouterHostFixture
         _fixture = fixture;
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DownloadShare_ForwardsTokenWithoutUserCredentials(bool authenticated)
+    {
+        using RouterApplicationFactory factory = _fixture.CreateFactory();
+        using HttpClient client = factory.CreateClient();
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/api/v1/share/12345678123456781234567812345678?extra=ignored");
+        request.Headers.Add("X-Conversation-Id", "private-conversation");
+        if (authenticated)
+        {
+            AddAuthentication(request);
+            request.Headers.Add("Cookie", "session=test");
+        }
+
+        using HttpResponseMessage response = await client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(TestEngineHost.ExpectedDownloadBytes.ToArray(), await response.Content.ReadAsByteArrayAsync());
+        Assert.Equal("shared.bin", response.Content.Headers.ContentDisposition?.FileName);
+    }
+
+    [Theory]
+    [InlineData(false, HttpStatusCode.Unauthorized)]
+    [InlineData(true, HttpStatusCode.NoContent)]
+    public async Task RevokeShare_RequiresAuthentication(bool authenticated, HttpStatusCode expected)
+    {
+        using RouterApplicationFactory factory = _fixture.CreateFactory();
+        using HttpClient client = factory.CreateClient();
+        using var request = new HttpRequestMessage(HttpMethod.Delete, "/api/v1/agent/files/shares/share-1");
+        if (authenticated) AddAuthentication(request);
+
+        using HttpResponseMessage response = await client.SendAsync(request);
+
+        Assert.Equal(expected, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task DownloadShare_EngineUnavailable_DoesNotEchoToken()
+    {
+        using RouterApplicationFactory factory = _fixture.CreateFactory("http://127.0.0.1:1");
+        using HttpClient client = factory.CreateClient();
+        const string token = "12345678123456781234567812345678";
+
+        using HttpResponseMessage response = await client.GetAsync("/api/v1/share/" + token);
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        Assert.DoesNotContain(token, await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task Health_DoesNotRequireAnAuthenticatedUser()
     {
@@ -353,10 +403,12 @@ public sealed class RouterHostIntegrationTests : IClassFixture<RouterHostFixture
     [Theory]
     [InlineData("GET", "/api/v1/admin/role-access/configuration")]
     [InlineData("GET", "/api/v1/admin/role-access/users")]
+    [InlineData("GET", "/api/v1/admin/role-access/users/match")]
     [InlineData("GET", "/api/v1/admin/role-access/users/summary")]
     [InlineData("POST", "/api/v1/admin/role-access/roles")]
     [InlineData("POST", "/api/v1/admin/role-access/invitations")]
     [InlineData("PUT", "/api/v1/admin/role-access/users/11111111-1111-1111-1111-111111111111")]
+    [InlineData("DELETE", "/api/v1/admin/role-access/users/11111111-1111-1111-1111-111111111111")]
     [InlineData("PUT", "/api/v1/admin/role-access/invitations/11111111-1111-1111-1111-111111111111")]
     [InlineData("DELETE", "/api/v1/admin/role-access/invitations/11111111-1111-1111-1111-111111111111")]
     [InlineData("PUT", "/api/v1/admin/role-access/agents/default")]
@@ -376,21 +428,60 @@ public sealed class RouterHostIntegrationTests : IClassFixture<RouterHostFixture
     }
 
     [Theory]
+    [InlineData("GET", "/api/v1/agent/me")]
+    [InlineData("GET", "/api/v1/agent/models")]
+    [InlineData("GET", "/api/v1/agent/runtimes")]
+    [InlineData("GET", "/api/v1/agent/health-report")]
+    [InlineData("GET", "/api/v1/agent/tasks?take=25&state=waiting_approval&conversationId=c%262&before=10")]
+    [InlineData("POST", "/api/v1/agent/tasks/turn-1/stop?conversationId=c")]
+    [InlineData("GET", "/api/v1/agent/conversation-directory?keyword=a+%26+b&archived=false&favorite=true&cursor=abc%3D")]
+    [InlineData("POST", "/api/v1/agent/conversation-directory", """{"conversationIds":["c"],"favorite":true}""")]
+    [InlineData("POST", "/api/v1/agent/conversations/c/branches", """{"messageId":"m","operation":"branch","requestId":"r1"}""")]
     [InlineData("GET", "/api/v1/agent/conversations/c/approvals")]
     [InlineData("GET", "/api/v1/agent/conversations/c/approvals/a")]
     [InlineData("POST", "/api/v1/agent/conversations/c/approvals/a/approve")]
     [InlineData("POST", "/api/v1/agent/conversations/c/approvals/a/deny")]
-    public async Task WorkspaceRoutes_Production_RequireIdentityAndForward(string method, string path)
+    [InlineData("GET", "/api/v1/agent/files/catalog/file-1/content?preview=true")]
+    [InlineData("POST", "/api/v1/agent/files/file-1/reference", """{"conversationId":"c"}""")]
+    public async Task WorkspaceRoutes_Production_RequireIdentityAndForward(string method, string path, string? body = null)
     {
-        using RouterApplicationFactory factory = _fixture.CreateFactory(environment: Environments.Production);
+        using RouterApplicationFactory factory = _fixture.CreateFactory(
+            _fixture.PrimaryEngine.Endpoint + "/workspace", environment: Environments.Production);
         using HttpClient client = factory.CreateClient();
         using HttpRequestMessage anonymous = new(new HttpMethod(method), path);
         using var denied = await client.SendAsync(anonymous);
         Assert.Equal(HttpStatusCode.Unauthorized, denied.StatusCode);
         using HttpRequestMessage request = new(new HttpMethod(method), path);
+        if (body != null)
+            request.Content = new StringContent(body, Encoding.UTF8, "application/json");
         AddAuthentication(request);
         using var forwarded = await client.SendAsync(request);
-        Assert.Equal(HttpStatusCode.NoContent, forwarded.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, forwarded.StatusCode);
+        JsonElement received = await forwarded.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.True(received.GetProperty("hasCredentials").GetBoolean());
+        Assert.Equal(method, received.GetProperty("method").GetString());
+        Assert.Equal(path, received.GetProperty("path").GetString());
+        Assert.Equal(body ?? string.Empty, received.GetProperty("body").GetString());
+    }
+
+    [Theory]
+    [InlineData("POST", "/api/v1/agent/models")]
+    [InlineData("POST", "/api/v1/agent/tasks")]
+    [InlineData("GET", "/api/v1/agent/tasks/turn-1/stop")]
+    [InlineData("GET", "/api/v1/agent/conversations/c/branches")]
+    [InlineData("GET", "/api/v1/agent/conversations/c/approvals/a/approve")]
+    [InlineData("GET", "/api/v1/agent/conversations/c/approvals/a/deny")]
+    public async Task WorkspaceRoutes_Production_RejectWrongMethod(string method, string path)
+    {
+        using RouterApplicationFactory factory = _fixture.CreateFactory(
+            _fixture.PrimaryEngine.Endpoint + "/workspace", environment: Environments.Production);
+        using HttpClient client = factory.CreateClient();
+        using HttpRequestMessage request = new(new HttpMethod(method), path);
+        AddAuthentication(request);
+
+        using HttpResponseMessage response = await client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, response.StatusCode);
     }
 
     [Fact]

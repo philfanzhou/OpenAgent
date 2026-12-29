@@ -9,6 +9,7 @@ internal sealed class FileShareService(
     IFileAssetService files,
     IFileShareRepository shares,
     IFileObjectStore objectStore,
+    IOptions<FileAssetOptions> fileOptions,
     IOptions<FileShareOptions> options) : IFileShareService
 {
     public async Task<FileShareLink> CreateAsync(
@@ -72,7 +73,7 @@ internal sealed class FileShareService(
         };
     }
 
-    public async Task<FileShareRedemption?> RedeemAsync(
+    public async Task<FileDownload?> RedeemAsync(
         string token,
         CancellationToken cancellationToken)
     {
@@ -95,14 +96,20 @@ internal sealed class FileShareService(
             return null;
         }
 
-        byte[] data = await objectStore.ReadAsync(record.ObjectKey, cancellationToken).ConfigureAwait(false);
-        return new FileShareRedemption
+        FileObjectTenantScope.EnsureTenantPartition(record.ObjectKey, record.TenantId);
+        long maxBytes = Math.Min(record.Length, fileOptions.Value.MaxFileSizeBytes);
+        return new FileDownload(record.FileName, record.MediaType, record.Length, async (destination, ct) =>
         {
-            FileName = record.FileName,
-            MediaType = record.MediaType,
-            Length = record.Length,
-            Data = data
-        };
+            try
+            {
+                await objectStore.CopyToAsync(record.ObjectKey, destination, maxBytes, ct).ConfigureAwait(false);
+            }
+            catch (AgentException ex) when (ex.ErrorCode == AgentErrorCode.InvalidRequest)
+            {
+                // S3 的超限消息包含对象键，不得返回给匿名接收方。
+                throw new AgentException(ex.ErrorCode, "Shared file exceeds the download limit.", innerException: ex);
+            }
+        });
     }
 
     public async Task<IReadOnlyList<FileShareSummary>> ListAsync(

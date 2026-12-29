@@ -66,6 +66,7 @@ public class AgentExecutorUsageTests
         AgentRequest copy = original.WithConversationId("new-conversation");
 
         Assert.Equal("new-conversation", copy.ConversationId);
+        Assert.Equal(original.TurnId, copy.TurnId);
         Assert.Equal(original.Query, copy.Query);
         Assert.Equal(original.AgentId, copy.AgentId);
         Assert.Equal(original.LlmProfileId, copy.LlmProfileId);

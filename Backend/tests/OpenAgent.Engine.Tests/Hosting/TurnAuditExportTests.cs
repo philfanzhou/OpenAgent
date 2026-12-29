@@ -410,7 +410,7 @@ public sealed class TurnAuditExportTests
         try
         {
             Activity.Current = producer;
-            registered = await bridge.RegisterAsync([tool], cancellationToken, turn.ConversationId!, turn.UserId, "test-user", turn.AgentId!);
+            registered = await bridge.RegisterAsync([tool], cancellationToken, turn, "test-user");
         }
         finally
         {
