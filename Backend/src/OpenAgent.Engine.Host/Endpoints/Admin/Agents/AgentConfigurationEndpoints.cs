@@ -133,10 +133,12 @@ internal static class AgentConfigurationEndpoints
         entity.Config.TenantId = tenantId;
         // OpenCode 内嵌模型的密钥在响应中已脱敏：保存时空值/掩码不覆盖已存密钥。
         if (entity.Config.OpenCode.Model is { } openCodeModel
-            && existing?.Config.OpenCode.Model is { } storedModel
-            && string.IsNullOrWhiteSpace(openCodeModel.ApiKey))
+            && ConfigurationService.IsKeyPlaceholder(openCodeModel.ApiKey))
         {
-            openCodeModel.ApiKey = storedModel.ApiKey;
+            var stored = existing?.Config.OpenCode.Model;
+            if (stored != null && !ConfigurationService.CanReuseModelKey(stored.ApiKey, stored.Endpoint, openCodeModel.Endpoint))
+                return TypedResults.Problem(AgentProblemDetails.Invalid(ConfigurationService.EndpointKeyError, context));
+            openCodeModel.ApiKey = stored?.ApiKey ?? string.Empty;
         }
         if (await ValidateDefaultModelAsync(entity, configuration, tenantId, context, cancellationToken).ConfigureAwait(false)
             is { } problem)
