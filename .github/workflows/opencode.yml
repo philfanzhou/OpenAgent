@@ -20,7 +20,7 @@ jobs:
             target: runtime-results
             exit_file: runtime.exit
             report_glob: runtime*.trx
-            report_count: 5
+            report_count: 4
             # 只有这一份作业负责写 registry 缓存，避免两个作业并发导出互相覆盖。
             write_cache: true
           - suite: sse
