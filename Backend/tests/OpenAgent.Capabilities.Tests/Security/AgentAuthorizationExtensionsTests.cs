@@ -67,6 +67,139 @@ public class AgentAuthorizationExtensionsTests
     }
 
     [Theory]
+    [InlineData("scope", "  agent.execute  ", true)]
+    [InlineData("scope", "AGENT.EXECUTE", true)]
+    [InlineData("scope", "agent.admin", true)]
+    [InlineData("scope", "model.invoke", false)]
+    [InlineData("scp", "tool.use agent.execute", true)]
+    [InlineData("permissions", "\tagent.execute \nmodel.invoke ", true)]
+    [InlineData("oa.direct_scope", "agent.execute", true)]
+    [InlineData("other", "agent.execute", false)]
+    public async Task ScopedAccess_MatchesSpaceSeparatedGrantsIgnoringCase(
+        string claimKey, string grants, bool expected)
+    {
+        var roles = new Moq.Mock<IRoleAccessStore>(Moq.MockBehavior.Strict);
+        if (expected)
+        {
+            roles.Setup(r => r.FindDeniedAgentsAsync("t1", null, Moq.It.IsAny<string[]>(), default))
+                .Returns(Task.FromResult<IReadOnlyList<string>>([]));
+        }
+        var service = new PlatformAgentAuthorizationService(roles.Object);
+        AgentUserContext user = new()
+        {
+            UserId = "caller", TenantId = "t1", IsApiKey = true,
+            Claims = new Dictionary<string, string> { [claimKey] = grants }
+        };
+        Assert.Equal(expected, await service.IsAuthorizedAsync(
+            new("a1", AgentResourceType.Agent, "a1", "execute"), user));
+        if (!expected)
+        {
+            roles.VerifyNoOtherCalls();
+        }
+    }
+
+    [Fact]
+    public async Task ApiKey_AdminRoleBypassesScopeList()
+    {
+        var roles = new Moq.Mock<IRoleAccessStore>(Moq.MockBehavior.Strict);
+        roles.Setup(r => r.FindDeniedAgentsAsync("t1", null, Moq.It.IsAny<string[]>(), default))
+            .Returns(Task.FromResult<IReadOnlyList<string>>([]));
+        var service = new PlatformAgentAuthorizationService(roles.Object);
+        AgentUserContext key = new()
+        {
+            UserId = "client", TenantId = "t1", IsApiKey = true,
+            Roles = ["ADMIN"],
+            Claims = new Dictionary<string, string> { ["scope"] = "" }
+        };
+        Assert.True(await service.IsAuthorizedAsync(new("a1", AgentResourceType.Agent, "a1", "execute"), key));
+    }
+
+    [Theory]
+    [InlineData(AgentResourceType.Mcp, "use", "mcp.use", true)]
+    [InlineData(AgentResourceType.Skill, "use", "skill.use", true)]
+    [InlineData(AgentResourceType.Tool, "invoke", "tool.invoke", true)]
+    [InlineData(AgentResourceType.Function, "invoke", "agent.invoke", true)]
+    [InlineData(AgentResourceType.Tool, "use", "Agent.Use", true)]
+    [InlineData(AgentResourceType.Mcp, "use", "model.use", false)]
+    public async Task ScopedAccess_MatchesResourceAndAgentFallbackGrants(
+        AgentResourceType resourceType, string action, string grants, bool expected)
+    {
+        var roles = new Moq.Mock<IRoleAccessStore>(Moq.MockBehavior.Strict);
+        if (expected)
+        {
+            roles.Setup(r => r.FindDeniedAgentsAsync("t1", null, Moq.It.IsAny<string[]>(), default))
+                .Returns(Task.FromResult<IReadOnlyList<string>>([]));
+        }
+        var service = new PlatformAgentAuthorizationService(roles.Object);
+        AgentUserContext user = new()
+        {
+            UserId = "caller", TenantId = "t1", IsApiKey = true,
+            Claims = new Dictionary<string, string> { ["scope"] = grants }
+        };
+        Assert.Equal(expected, await service.IsAuthorizedAsync(
+            new("a1", resourceType, "r1", action), user));
+        if (!expected)
+        {
+            roles.VerifyNoOtherCalls();
+        }
+    }
+
+    [Fact]
+    public async Task ScopedAccess_CombinesMultipleScopeClaimsAndIgnoresOtherKeys()
+    {
+        var roles = new Moq.Mock<IRoleAccessStore>(Moq.MockBehavior.Strict);
+        roles.Setup(r => r.FindDeniedAgentsAsync("t1", null, Moq.It.IsAny<string[]>(), default))
+            .Returns(Task.FromResult<IReadOnlyList<string>>([]));
+        var service = new PlatformAgentAuthorizationService(roles.Object);
+        AgentUserContext user = new()
+        {
+            UserId = "caller", TenantId = "t1", IsApiKey = true,
+            Claims = new Dictionary<string, string>
+            {
+                ["scope"] = "model.invoke",
+                ["other"] = "agent.execute",
+                ["scp"] = "agent.execute",
+                ["permissions"] = "   "
+            }
+        };
+        Assert.True(await service.IsAuthorizedAsync(
+            new("a1", AgentResourceType.Agent, "a1", "execute"), user));
+        roles.Verify(r => r.FindDeniedAgentsAsync("t1", null, Moq.It.IsAny<string[]>(), default), Moq.Times.Once());
+    }
+
+    [Fact]
+    public async Task ScopedAccess_NonApiKeyIgnoresAdminRoleBypass()
+    {
+        var roles = new Moq.Mock<IRoleAccessStore>(Moq.MockBehavior.Strict);
+        var service = new PlatformAgentAuthorizationService(roles.Object);
+        AgentUserContext user = new()
+        {
+            UserId = "caller", TenantId = "t1",
+            Roles = ["Admin"],
+            Claims = new Dictionary<string, string> { ["oa.direct_scope"] = "model.invoke" }
+        };
+        Assert.False(await service.IsAuthorizedAsync(
+            new("a1", AgentResourceType.Agent, "a1", "execute"), user));
+        roles.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task ScopedAccess_NullClaimValueStillThrowsNullReference()
+    {
+        var roles = new Moq.Mock<IRoleAccessStore>(Moq.MockBehavior.Strict);
+        roles.Setup(r => r.FindDeniedAgentsAsync("t1", null, Moq.It.IsAny<string[]>(), default))
+            .Returns(Task.FromResult<IReadOnlyList<string>>([]));
+        var service = new PlatformAgentAuthorizationService(roles.Object);
+        AgentUserContext user = new()
+        {
+            UserId = "caller", TenantId = "t1", IsApiKey = true,
+            Claims = new Dictionary<string, string> { ["scope"] = "agent.execute", ["scp"] = null! }
+        };
+        await Assert.ThrowsAsync<NullReferenceException>(() => service.IsAuthorizedAsync(
+            new("a1", AgentResourceType.Agent, "a1", "execute"), user));
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task FailedLookupIsNotReused(bool canceled)
