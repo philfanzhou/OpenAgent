@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Security;
 using OpenAgent.Framework.Entities;
 using OpenAgent.Framework.Persistence;
@@ -10,14 +11,30 @@ namespace OpenAgent.Framework.Tests;
 
 /// <summary>
 /// 管理面创建的 Key 必须能被认证面（EfThirdPartyApiKeyIdentityResolver）接受，
-/// 吊销后必须立刻失效；明文只在创建时出现，列表绝不泄露哈希。
+/// 吊销后必须立刻失效；明文按租户加密存储、管理面可回看，列表绝不泄露哈希或明文。
 /// </summary>
 public class ApiKeyManagementStoreTests
 {
+    /// <summary>测试用"加密"：前缀 + 反转。足以证明库里存的不是明文，且按租户隔离。</summary>
+    private sealed class FakeSecretResolver : IAgentSecretResolver
+    {
+        public Task<string> ProtectAsync(string tenantId, string secret, CancellationToken ct = default)
+            => Task.FromResult($"fake:{tenantId}:{new string(secret.Reverse().ToArray())}");
+
+        public Task<string?> ResolveAsync(string tenantId, string protectedSecret, CancellationToken ct = default)
+        {
+            string prefix = $"fake:{tenantId}:";
+            return Task.FromResult<string?>(protectedSecret.StartsWith(prefix)
+                ? new string(protectedSecret[prefix.Length..].Reverse().ToArray())
+                : null);
+        }
+    }
+
     private static (IDbContextFactory<OpenAgentDbContext> Factory, IApiKeyManagementStore Store) Build()
     {
         string name = Guid.NewGuid().ToString();
         var services = new ServiceCollection().AddDbContextFactory<OpenAgentDbContext>(o => o.UseInMemoryDatabase(name))
+            .AddSingleton<IAgentSecretResolver>(new FakeSecretResolver())
             .AddSingleton<IApiKeyManagementStore, EfApiKeyManagementStore>().BuildServiceProvider();
         return (services.GetRequiredService<IDbContextFactory<OpenAgentDbContext>>(),
                 services.GetRequiredService<IApiKeyManagementStore>());
@@ -36,6 +53,15 @@ public class ApiKeyManagementStoreTests
         Assert.StartsWith("oa_", plain);
         Assert.DoesNotContain("=", plain);
         Assert.True(plain.Length >= 40);
+
+        // the plaintext is recoverable by the management side, and the DB never holds it in the clear
+        Assert.Equal(plain, await store.GetPlainKeyAsync(record.ApiKeyId, CancellationToken.None));
+        await using (OpenAgentDbContext db = await factory.CreateDbContextAsync())
+        {
+            ThirdPartyApiKeyEntity row = await db.ThirdPartyApiKeys.SingleAsync();
+            Assert.NotNull(row.EncryptedKey);
+            Assert.DoesNotContain(plain, row.EncryptedKey);
+        }
         Assert.Equal("acme", record.TenantId);
         Assert.Equal(EfApiKeyManagementStore.DefaultScopes, record.Scopes);
         Assert.True(record.IsEnabled);
@@ -50,6 +76,9 @@ public class ApiKeyManagementStoreTests
 
         // a different tenant's key must not resolve for anyone else — hash is unique per key
         Assert.Null(await resolver.ResolveAsync(plain + "x", CancellationToken.None));
+
+        // unknown id → no plaintext
+        Assert.Null(await store.GetPlainKeyAsync("no-such-key", CancellationToken.None));
 
         // revoke → immediately rejected
         ApiKeyRecord? revoked = await store.SetEnabledAsync(record.ApiKeyId, false, CancellationToken.None);

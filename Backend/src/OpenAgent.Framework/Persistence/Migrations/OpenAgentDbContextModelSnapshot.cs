@@ -231,11 +231,11 @@ namespace OpenAgent.Framework.Migrations
 
                     b.HasKey("Cursor");
 
-                    b.HasIndex("TurnId")
-                        .IsUnique();
-
                     b.HasIndex("EndedAt")
                         .HasFilter("\"EndedAt\" IS NULL");
+
+                    b.HasIndex("TurnId")
+                        .IsUnique();
 
                     b.HasIndex("TenantId", "UserId", "Cursor");
 
@@ -913,6 +913,10 @@ namespace OpenAgent.Framework.Migrations
                     b.Property<string>("Email")
                         .HasMaxLength(512)
                         .HasColumnType("character varying(512)");
+
+                    b.Property<string>("EncryptedKey")
+                        .HasMaxLength(1024)
+                        .HasColumnType("character varying(1024)");
 
                     b.Property<DateTimeOffset?>("ExpiresAt")
                         .HasColumnType("timestamp with time zone");

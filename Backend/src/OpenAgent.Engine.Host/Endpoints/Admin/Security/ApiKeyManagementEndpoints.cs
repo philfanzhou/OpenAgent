@@ -9,8 +9,8 @@ using OpenAgent.Framework.Security;
 namespace OpenAgent.Engine.Host.Endpoints.Admin.Security;
 
 /// <summary>
-/// /api/v1/admin/api-keys — 第三方 API Key 管理（列出 / 创建 / 启停 / 删除）。
-/// 创建时明文 Key **只在响应里返回一次**，库里仅保存 SHA256 哈希。
+/// /api/v1/admin/api-keys — 第三方 API Key 管理（列出 / 创建 / 查看 / 启停 / 删除）。
+/// 明文 Key 按租户加密存储，管理员可随时回看（内部平台）。
 /// 吊销为软删除（IsEnabled=false）。分组已要求平台管理员。
 /// </summary>
 internal static class ApiKeyManagementEndpoints
@@ -27,12 +27,15 @@ internal static class ApiKeyManagementEndpoints
 
     internal sealed record CreateApiKeyResponse(ApiKeyView Key, string PlainKey, string Usage);
 
+    internal sealed record ApiKeyDetailResponse(string ApiKeyId, string PlainKey);
+
     internal sealed record SetEnabledRequest(bool IsEnabled);
 
     internal static void MapApiKeyManagementEndpoints(this RouteGroupBuilder group)
     {
         group.MapGet("/api-keys", ListAsync).WithTags(Tag).WithName("ListApiKeys");
         group.MapPost("/api-keys", CreateAsync).WithTags(Tag).WithName("CreateApiKey");
+        group.MapGet("/api-keys/{id}", GetAsync).WithTags(Tag).WithName("GetApiKey");
         group.MapPut("/api-keys/{id}/enabled", SetEnabledAsync).WithTags(Tag).WithName("SetApiKeyEnabled");
         group.MapDelete("/api-keys/{id}", DeleteAsync).WithTags(Tag).WithName("DeleteApiKey");
     }
@@ -83,6 +86,15 @@ internal static class ApiKeyManagementEndpoints
         return r == null
             ? TypedResults.Problem(AgentProblemDetails.NotFound($"API key '{id}' was not found.", context))
             : TypedResults.Ok(View(r));
+    }
+
+    private static async Task<Results<Ok<ApiKeyDetailResponse>, ProblemHttpResult>> GetAsync(
+        string id, [FromServices] IApiKeyManagementStore store, HttpContext context, CancellationToken ct)
+    {
+        string? plain = await store.GetPlainKeyAsync(id, ct).ConfigureAwait(false);
+        if (plain is null)
+            return TypedResults.Problem(AgentProblemDetails.NotFound($"API key '{id}' was not found or has no recoverable plaintext.", context));
+        return TypedResults.Ok(new ApiKeyDetailResponse(id, plain));
     }
 
     private static async Task<Results<NoContent, ProblemHttpResult>> DeleteAsync(
