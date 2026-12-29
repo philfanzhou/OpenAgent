@@ -110,6 +110,33 @@ public sealed class AgentVisibilityServiceTests
         Assert.Equal(1, handler.Calls);
     }
 
+    [Fact]
+    public async Task ChannelAclUsesResolvedEmployeeAndRoleWhileKeepingIsolatedOwner()
+    {
+        var context = new DefaultHttpContext();
+        context.Features.Set(new ChannelUser("org", new SsoIdentity("issuer", "alice"), "Sales"));
+        context.User = new ClaimsPrincipal(new ClaimsIdentity([
+            new Claim("sub", "oa1_partition"), new Claim("tenant_id", "org"),
+            new Claim("oa.actor", "worker"), new Claim("role", "Sales")], "delegated"));
+        await new JwtUserContextMiddleware(_ => Task.CompletedTask, NullLogger<JwtUserContextMiddleware>.Instance)
+            .InvokeAsync(context);
+        var user = context.Features.Get<IAgentUserContext>()!;
+        Assert.Equal("oa1_partition", user.UserId);
+        Mock<IConnectionMultiplexer> redis = new();
+        Mock<IDatabase> db = new();
+        redis.Setup(r => r.GetDatabase(-1, null)).Returns(db.Object);
+        db.Setup(d => d.StringGetAsync("agent:acl:personal", CommandFlags.None))
+            .ReturnsAsync("""{"AllowedUserIds":["alice"]}""");
+        db.Setup(d => d.StringGetAsync("agent:acl:shared", CommandFlags.None))
+            .ReturnsAsync("""{"AllowedRoles":["Sales"]}""");
+        db.Setup(d => d.StringGetAsync("agent:acl:service", CommandFlags.None))
+            .ReturnsAsync("""{"AllowedUserIds":["worker"]}""");
+        AgentVisibilityService service = new(NullLogger<AgentVisibilityService>.Instance, redis.Object);
+        Assert.True(await service.IsAgentVisibleToUserAsync("personal", user));
+        Assert.True(await service.IsAgentVisibleToUserAsync("shared", user));
+        Assert.False(await service.IsAgentVisibleToUserAsync("service", user));
+    }
+
     private sealed class RoleHandler(string tenant, string subject) : HttpMessageHandler
     {
         internal int Calls { get; private set; }

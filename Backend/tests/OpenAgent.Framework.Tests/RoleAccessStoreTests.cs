@@ -12,6 +12,36 @@ public sealed class RoleAccessStoreTests
     private const string Issuer = "https://identity.example";
 
     [RoleDatabaseFact]
+    public async Task ChannelEmail_RequiresOneRealAccountAndCurrentAgentAccess()
+    {
+        await using RoleDatabase db = new("bootstrap");
+        string tenant = db.NewTenant();
+        Guid role = await db.CreateRoleAsync(tenant, "reader");
+        SsoIdentity alice = new(Issuer, "a");
+        Task<ChannelUser?> Resolve(string agent = "public") =>
+            db.Store.ResolveAsync(tenant, Issuer, "alice@corp.test", agent, default);
+
+        await db.Store.CreateInvitationAsync(tenant, "alice@corp.test", role);
+        Assert.Null(await Resolve());
+        Assert.Single(await db.ListPreAssignmentsAsync(tenant));
+        await db.Store.RegisterUserAsync(tenant, alice, "alice@corp.test");
+        Assert.Null(await Resolve());
+        await db.Store.RegisterUserAsync(tenant, alice, "alice", " Alice@Corp.Test ");
+        await db.Store.RegisterUserAsync(db.NewTenant(), new(Issuer, "other"), "other", "alice@corp.test");
+        await db.Store.RegisterUserAsync(tenant, new("urn:openagent:basic", "test"), "test", "alice@corp.test");
+        Assert.Null(await db.Store.ResolveAsync(tenant, "other", "alice@corp.test", "public", default));
+        await db.RestrictAsync(tenant, "private", role);
+        Assert.Equal(new ChannelUser(tenant, alice, "reader"), await Resolve("private"));
+        var account = (await db.ListSignedInUsersAsync(tenant)).Single(item => item.Subject == "a");
+        Assert.Equal(RoleAccessWriteResult.Saved,
+            await db.Store.SetUserRoleAsync(tenant, account.Id, null, account.Revision));
+        Assert.Null(await Resolve("private"));
+        Assert.Equal(new ChannelUser(tenant, alice, null), await Resolve());
+        await db.Store.RegisterUserAsync(tenant, new("another-issuer", "b"), "bob", "ALICE@corp.test");
+        Assert.Null(await Resolve());
+    }
+
+    [RoleDatabaseFact]
     public async Task DesignatedAdmin_RequiresExactUsernameAndCanHandOffWithoutRegrant()
     {
         await using RoleDatabase database = new("real");

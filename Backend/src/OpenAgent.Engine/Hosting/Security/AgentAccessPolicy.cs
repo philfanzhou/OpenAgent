@@ -11,11 +11,17 @@ public sealed class AgentAccessRule
     public string Tenant { get; set; } = "";
     public string Role { get; set; } = "";
     public string Scope { get; set; } = "required";
+    public string[] ChannelDomains { get; set; } = [];
+    public string ChannelIssuer { get; set; } = "";
     public string[] ModelKeys { get; set; } = [];
 }
 
 public sealed class AgentAccessPolicy : IAgentAccessBoundary
 {
+    public const string ChannelEmailHeader = "X-OpenAgent-Channel-Email";
+    public const string ChannelOwnerHeader = "X-OpenAgent-Channel-Owner";
+    public const string ContractHeader = "X-OpenAgent-Contract";
+    public const string ChannelContract = "channel-v1";
     internal const string Prefix = "oa1_";
     internal const string ScopeHeader = "X-OpenAgent-Scope-Id";
     internal const string ActorHeader = "X-OpenAgent-Verified-Client";
@@ -48,6 +54,16 @@ public sealed class AgentAccessPolicy : IAgentAccessBoundary
     public static void CopyBoundary(IAgentUserContext user, HttpRequestMessage request)
     {
         if (!user.UserId.StartsWith(Prefix, StringComparison.Ordinal)) return;
+        if (user.Claims.ContainsKey("oa.channel"))
+        {
+            foreach (var header in new[] { ContractHeader, ChannelEmailHeader, ChannelOwnerHeader, AgentHeader })
+                request.Headers.Remove(header);
+            request.Headers.Add(ContractHeader, ChannelContract);
+            request.Headers.Add(ChannelEmailHeader, user.Email);
+            request.Headers.Add(ChannelOwnerHeader, user.UserId);
+            request.Headers.Add(AgentHeader, user.Claims["oa.agent"]);
+            return;
+        }
         foreach (var (key, header) in new[] { ("oa.scope", ScopeHeader), ("oa.actor", ActorHeader), ("oa.agent", AgentHeader) })
             if (user.Claims.TryGetValue(key, out var value) && value.Length > 0)
             {

@@ -25,9 +25,28 @@
 
 ## 三种入口
 
-1. 直接登录沿用 Authentication 主模式。设置 DirectTenant 后，平台校验 iss、aud、client_id，按配置补齐租户，并以 DirectScopes 进一步限制可执行操作。JWT 模式设置 DirectTenant 却缺少 `Authentication:ClientId` 时，服务启动时记录警告，拒绝直连 JWT 请求。普通登录沿用平台角色授权。委托与服务调用也要通过平台 Agent 名单检查，无法使用仅向指定平台角色开放的 Agent。业务 Agent 在 Delegates 中列出后即排除普通客户端和服务。关闭委托时保留这些规则。
+1. 直接登录沿用 Authentication 主模式。设置 DirectTenant 后，平台校验 iss、aud、client_id，按配置补齐租户，并以 DirectScopes 进一步限制可执行操作。JWT 模式设置 DirectTenant 却缺少 `Authentication:ClientId` 时，服务启动时记录警告，拒绝直连 JWT 请求。普通登录沿用平台角色授权。普通委托与普通服务调用也要通过平台 Agent 名单检查，无法使用仅向指定平台角色开放的 Agent。员工渠道使用已登记的 SSO 身份检查平台角色。业务 Agent 在 Delegates 中列出后即排除普通客户端和服务。关闭委托时保留这些规则。
 2. 后端代调使用独立受众。签发方的 JWT 必须包括唯一的 sub、aud、jti、iat、exp、tenant_id、act.sub、role 和 scope。若有 client_id，要求与 act.sub 相同。最多 300 秒，只下放 agent.execute 与 model.invoke。禁止 admin、嵌套委托和模型、运行时覆盖。注册唯一匹配的 Actor、Tenant、Agent 和 Role。配置 Agent 自带的模型，关闭未分区的向量库、工作区复用、长期记忆和外部工具。不得把配置文件中的业务 Agent 路由到其他 Provider。
 3. 服务密钥沿用第三方凭据表。开启 RestrictServices 后按稳定服务主体和租户限定 Agent，配合服务的数据库 scopes。聊天要求 agent.execute 和 model.invoke，文件按操作增加 file.read 或 file.write，会话按操作增加 conversation.read 或 conversation.write。密钥独立启停和轮换，轮换保持主体不变。数据库只存现有格式的凭据摘要。普通实例可以独立保留 Basic 和原有 API Key 行为。
+
+## 员工渠道的企业邮箱匹配
+
+邮件与 Teams 由可信 Worker 核验发送者。Router 和 Engine 各自校验专用 API Key、租户、Agent 和企业域。保持现有 JwtBearer 和 SSO 配置，两端同时开启 `Authentication__EnableApiKey=true` 和 `AgentAccess__RestrictServices=true`。后者会同时约束其他服务密钥，先为现有服务配置规则。以下示例假设渠道使用第一个 Services 条目，已有条目时追加到空闲下标。
+
+```dotenv
+AgentAccess__Instance=west
+AgentAccess__Services__0__Actor=worker
+AgentAccess__Services__0__Tenant=org
+AgentAccess__Services__0__Agent=office
+AgentAccess__Services__0__ChannelIssuer=https://id.example.org
+AgentAccess__Services__0__ChannelDomains__0=corp.example
+```
+
+- Actor 使用专用密钥的 UserId。密钥仅交给可信 Worker，持有者可以在本规则内声明员工邮箱。限制网络入口，保护密钥，禁止记录原始请求头。不要将渠道密钥分发给用户或其他服务。
+- 密钥 scopes 使用空格分隔的 `channel.sso agent.execute model.invoke conversation.read conversation.write file.read file.write`。工具按需追加最小 scope。禁止 Admin 角色或 `agent.admin`。渠道规则不接受普通密钥。专用密钥仅允许常规 GET /me 自检及渠道协议请求。管理接口、模型覆盖、外部上下文和其他 Agent 仍受限。
+- 渠道先 GET `/api/v1/agent/agents`，携带 `X-OpenAgent-Contract: channel-v1`、`X-Agent-Id` 和 `X-OpenAgent-Channel-Email`。仅在目录包含目标 Agent 时使用响应的 `X-OpenAgent-Channel-Owner`。后续请求同时携带该标识。标识绑定实例、签发方、租户、服务主体、员工 subject 和 Agent。它只用于检查身份一致性，无法独立授权。
+- Engine 在同租户的已登记 SSO 账户中按去首尾空格、忽略大小写的邮箱查找。仅接受唯一匹配且 Issuer 完全等于 ChannelIssuer 的账户。Basic、登录名、预分配邀请和显示名均不参与。无角色员工只能访问对其开放的 Agent。Router 从 Engine 内部查询身份和角色，再执行用户与角色 ACL。Engine 每次重新检查匹配及平台权限。渠道会话和文件与网页登录隔离。
+- 新员工先正常登录一次 OpenAgent。访问令牌需要提供 email 与 email_verified=true。旧邮箱在后续令牌缺失时可能保留，回收邮箱或员工离职时先清理旧账户邮箱和权限。启用前核查邮箱唯一性及签发方可信度。禁止使用未验证地址或共享邮箱代替个人身份。
 
 ## 信任链
 

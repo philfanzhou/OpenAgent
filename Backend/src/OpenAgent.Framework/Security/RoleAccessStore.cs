@@ -8,7 +8,7 @@ using OpenAgent.Framework.Entities;
 namespace OpenAgent.Framework.Security;
 
 internal sealed class RoleAccessStore(IDbContextFactory<OpenAgentDbContext> contexts,
-    string? initialUsername = null) : IRoleAccessStore
+    string? initialUsername = null) : IRoleAccessStore, IChannelUserResolver
 {
     // Composite key includes the tenant. Never promote an existing role by display name.
     private static Guid AdminId => AccessRole.AdminId;
@@ -103,6 +103,27 @@ internal sealed class RoleAccessStore(IDbContextFactory<OpenAgentDbContext> cont
         AccessRole? assigned = await GetAssignedRoleAsync(database, tenantId, identity, cancellationToken).ConfigureAwait(false);
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
         return assigned;
+    }
+
+    public async Task<ChannelUser?> ResolveAsync(
+        string tenant, string issuer, string email, string agent, CancellationToken ct)
+    {
+        // Check ambiguity before filtering by issuer or role. Never pick the more privileged match.
+        await using var database = await contexts.CreateDbContextAsync(ct).ConfigureAwait(false);
+        string normalized = NormalizeLogin(email);
+        var accounts = await database.SsoUserRoles.AsNoTracking()
+            .Where(u => u.TenantId == tenant && u.Issuer != "urn:openagent:basic"
+                && u.Email != null && u.Email.Trim().ToUpper() == normalized)
+            .Select(u => new SsoIdentity(u.Issuer, u.Subject))
+            .Take(2).ToListAsync(ct).ConfigureAwait(false);
+        if (accounts.Count != 1 || accounts[0].Issuer != issuer || string.IsNullOrWhiteSpace(accounts[0].Subject))
+            return null;
+
+        SsoIdentity identity = accounts[0];
+        if ((await FindDeniedAgentsAsync(tenant, identity, [agent], ct).ConfigureAwait(false)).Count != 0)
+            return null;
+        var role = await GetAssignedRoleAsync(database, tenant, identity, ct).ConfigureAwait(false);
+        return new ChannelUser(tenant, identity, role?.Name);
     }
 
     public async Task<AccessRole?> GetAssignedRoleAsync(
