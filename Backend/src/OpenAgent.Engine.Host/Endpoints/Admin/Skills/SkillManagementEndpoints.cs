@@ -216,9 +216,7 @@ internal static class SkillManagementEndpoints
 
         IFormCollection form = await context.Request.ReadFormAsync(cancellationToken).ConfigureAwait(false);
         if (!TryReadStatus(form, out var status)) return InvalidStatus(context);
-        bool createOnly = false;
-        if (form.TryGetValue("createOnly", out var values)
-            && (values.Count != 1 || !bool.TryParse(values[0], out createOnly)))
+        if (!TryReadCreateOnly(form, out bool createOnly))
             return TypedResults.Problem(AgentProblemDetails.Invalid("createOnly must be true or false.", context));
         IFormFile? file = form.Files.GetFile("file");
         if (file == null)
@@ -312,6 +310,8 @@ internal static class SkillManagementEndpoints
 
         IFormCollection form = await context.Request.ReadFormAsync(cancellationToken).ConfigureAwait(false);
         if (!TryReadStatus(form, out var status)) return InvalidStatus(context);
+        if (!TryReadCreateOnly(form, out bool createOnly))
+            return TypedResults.Problem(AgentProblemDetails.Invalid("createOnly must be true or false.", context));
         IFormFile? file = form.Files.GetFile("file");
         if (file == null)
             return TypedResults.Problem(AgentProblemDetails.Invalid(
@@ -343,7 +343,7 @@ internal static class SkillManagementEndpoints
                 stream,
                 cancellationToken,
                 new SkillUploadScope(scope.Accessible, agentId, Status: status,
-                    CurrentVersion: form["currentVersion"].FirstOrDefault())).ConfigureAwait(false);
+                    CurrentVersion: form["currentVersion"].FirstOrDefault(), CreateOnly: createOnly)).ConfigureAwait(false);
             var skill = result.Skill.ForViewer(result.Skill.AgentIds ?? [], scope.Accessible);
             AgentConfigEntity? agent = await configuration.GetAgentAsync(agentId, tenantId, cancellationToken)
                 .ConfigureAwait(false);
@@ -432,6 +432,13 @@ internal static class SkillManagementEndpoints
     {
         AccessScope scope = await AgentAccess.ScopeAsync(context, ownership, roles, cancellationToken).ConfigureAwait(false);
         return await ownership.GetSkillAsync(RequireTenant(context), skillId, scope, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static bool TryReadCreateOnly(IFormCollection form, out bool createOnly)
+    {
+        createOnly = false;
+        return !form.TryGetValue("createOnly", out var values)
+            || (values.Count == 1 && bool.TryParse(values[0], out createOnly));
     }
 
     private static bool TryReadStatus(IFormCollection form, out SkillPublishStatus? status)

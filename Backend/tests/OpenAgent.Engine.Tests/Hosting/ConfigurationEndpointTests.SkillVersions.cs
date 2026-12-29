@@ -101,8 +101,10 @@ public partial class ConfigurationEndpointTests
         Assert.Equal((SkillPublishStatus.Draft, "7"), (saved.Status, saved.CurrentVersion));
     }
 
-    [Fact]
-    public async Task SkillRoutes_CreateOnlyRejectsDuplicateNameWithoutReplacingThePackage()
+    [Theory]
+    [InlineData("/api/v1/admin/skills/packages")]
+    [InlineData("/api/v1/admin/skills/alpha/packages")]
+    public async Task SkillRoutes_CreateOnlyRejectsDuplicateNameWithoutReplacingThePackage(string path)
     {
         await using var host = await OwnershipHost.StartAsync();
         host.Agents.Seed("tenant-a", "alpha");
@@ -110,20 +112,22 @@ public partial class ConfigurationEndpointTests
         created.EnsureSuccessStatusCode();
         var original = (await created.Content.ReadFromJsonAsync<SkillUploadResponse>())!.Skill!;
 
-        async Task<HttpResponseMessage> CreateAsync(string name, string createOnly)
+        async Task<HttpResponseMessage> CreateAsync(string name, params string[] flags)
         {
             using MultipartFormDataContent form = new();
-            form.Add(new StringContent(createOnly), "createOnly");
+            foreach (string flag in flags) form.Add(new StringContent(flag), "createOnly");
             form.Add(new StringContent("0"), "status");
             form.Add(new StringContent(""), "agentIds");
             form.Add(new StringContent($"---\nname: {name}\ndescription: new\n---\n# New"), "file", "new.md");
-            return await host.Client.PostAsync("/api/v1/admin/skills/packages", form);
+            return await host.Client.PostAsync(path, form);
         }
 
         using var duplicate = await CreateAsync("lookup", "true");
         Assert.Equal(HttpStatusCode.Conflict, duplicate.StatusCode);
         using var invalid = await CreateAsync("lookup", "invalid");
         Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+        using var ambiguous = await CreateAsync("lookup", "true", "false");
+        Assert.Equal(HttpStatusCode.BadRequest, ambiguous.StatusCode);
         Assert.Single(host.Skills.Published);
         var after = (await host.Skills.GetAsync("tenant-a", "lookup"))!;
         Assert.Equal(original.ObjectKey, after.ObjectKey);
@@ -135,6 +139,9 @@ public partial class ConfigurationEndpointTests
         using var fresh = await CreateAsync("fresh", "true");
         fresh.EnsureSuccessStatusCode();
         Assert.Equal("1", (await host.Skills.GetAsync("tenant-a", "fresh"))!.CurrentVersion);
+        using var reupload = await CreateAsync("fresh");
+        reupload.EnsureSuccessStatusCode();
+        Assert.Equal("2", (await host.Skills.GetAsync("tenant-a", "fresh"))!.CurrentVersion);
     }
 
     [Fact]
