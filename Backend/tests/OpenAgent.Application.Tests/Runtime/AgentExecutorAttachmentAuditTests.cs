@@ -21,6 +21,7 @@ namespace OpenAgent.Application.Tests.Runtime;
 /// 附件 JSON 必须落在当前 Activity 的 openagent.attachment.N 标签上——
 /// 这是审计网关提取附件的唯一入口。同时验证附件读取失败绝不影响对话。
 /// </summary>
+[Collection("Attachment audit sampling")]
 public class AgentExecutorAttachmentAuditTests
 {
     private static readonly AgentUserContext User = new()
@@ -295,4 +296,11 @@ public class AgentExecutorAttachmentAuditTests
         Assert.Equal(100, json.RootElement.GetProperty("bytes").GetInt64());
         Assert.False(json.RootElement.TryGetProperty("dataB64", out _));
     }
+}
+
+// ActivityListener is process-wide. Other tests sampling OpenAgent.Engine can enable the
+// executor's fallback span even when this test requests ActivitySamplingResult.None.
+[CollectionDefinition("Attachment audit sampling", DisableParallelization = true)]
+public sealed class AttachmentAuditSamplingCollection
+{
 }

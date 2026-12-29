@@ -148,6 +148,8 @@ public class AgentExceptionHandlerMiddlewareTests
     {
         var context = new DefaultHttpContext();
         context.Request.Path = "/api/v1/share/private-token";
+        context.Request.Method = "GET\r\n";
+        context.Request.Headers["X-Trace-Id"] = "share_trace-1";
         context.Response.Body = new MemoryStream();
         if (template != null)
         {
@@ -163,6 +165,9 @@ public class AgentExceptionHandlerMiddlewareTests
 
         string message = Assert.Single(provider.Logs).Message;
         Assert.Contains(expectedRoute, message);
+        Assert.Contains("share_trace-1", message);
+        Assert.DoesNotContain("\r", message);
+        Assert.DoesNotContain("\n", message);
         Assert.DoesNotContain("private-token", message);
         context.Response.Body.Position = 0;
         string body = await new StreamReader(context.Response.Body).ReadToEndAsync();

@@ -258,9 +258,9 @@ public sealed class AgentExceptionHandlerMiddleware
             // 响应已不可写，按 Debug 记录即可，不应产生 Error 堆栈或错误帧。
             _logger.LogDebug(
                 "Client aborted the request. Method: {Method}, Route: {Route}, TraceId: {TraceId}",
-                context.Request.Method,
+                LogValue(context.Request.Method),
                 RequestTelemetryMiddleware.LogRoute(context),
-                AgentProblemDetails.ResolveTraceId(context));
+                LogValue(AgentProblemDetails.ResolveTraceId(context)));
         }
         catch (Exception exception)
         {
@@ -331,7 +331,7 @@ public sealed class AgentExceptionHandlerMiddleware
             _logger.LogError(
                 exception,
                 "Unhandled exception after response started. Method: {Method}, Route: {Route}, TraceId: {TraceId}",
-                context.Request.Method, RequestTelemetryMiddleware.LogRoute(context), traceId);
+                LogValue(context.Request.Method), RequestTelemetryMiddleware.LogRoute(context), LogValue(traceId));
             ExceptionDispatchInfo.Capture(exception).Throw();
         }
 
@@ -361,15 +361,18 @@ public sealed class AgentExceptionHandlerMiddleware
         {
             _logger.LogDebug(
                 "Agent exception mapped to ProblemDetails. Method: {Method}, Route: {Route}, Status: {StatusCode}, TraceId: {TraceId}",
-                context.Request.Method, RequestTelemetryMiddleware.LogRoute(context), statusCode, traceId);
+                LogValue(context.Request.Method), RequestTelemetryMiddleware.LogRoute(context), statusCode, LogValue(traceId));
             return;
         }
 
         _logger.LogError(
             exception,
             "Unhandled exception mapped to ProblemDetails. Method: {Method}, Route: {Route}, Status: {StatusCode}, TraceId: {TraceId}",
-            context.Request.Method, RequestTelemetryMiddleware.LogRoute(context), statusCode, traceId);
+            LogValue(context.Request.Method), RequestTelemetryMiddleware.LogRoute(context), statusCode, LogValue(traceId));
     }
+
+    // Keep request-derived fields on one line even if another host supplies the HTTP context.
+    private static string LogValue(string value) => value.Replace("\r", "").Replace("\n", "");
 
     // Public download URLs contain a bearer token. Keep it out of problem instances and error logs.
     private static PathString ErrorPath(HttpContext context) =>
