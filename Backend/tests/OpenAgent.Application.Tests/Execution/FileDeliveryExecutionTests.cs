@@ -60,7 +60,7 @@ public sealed class FileDeliveryExecutionTests
             : outcome == "failed" ? ConversationStatus.Failed : ConversationStatus.Cancelled;
         Assert.Equal(expected, record.Status);
         ConversationMessage assistant = record.Messages.Last(message => message.Role == "assistant");
-        Assert.Equal(publish ? new[] { driver.ExportedFileId! } : [], assistant.FileIds);
+        Assert.Equal(publish ? new[] { Assert.Single(repository.Assets.Keys) } : [], assistant.FileIds);
         Assert.Equal(publish ? 1 : 0, assistant.Metadata?.Files?.Count ?? 0);
         if (outcome != "success")
         {
@@ -70,9 +70,14 @@ public sealed class FileDeliveryExecutionTests
                 Assert.NotNull(assistant.Metadata?.Error);
             }
         }
+        if (!publish && outcome != "success")
+        {
+            Assert.Empty(repository.Assets);
+            return;
+        }
         // The workspace lease is already gone; the original stored result remains readable.
         FileAssetService files = new(repository, objects, Options.Create(new FileAssetOptions { Enabled = true }));
-        FileAssetContent content = await files.ReadAsync(driver.ExportedFileId!,
+        FileAssetContent content = await files.ReadAsync(Assert.Single(repository.Assets.Keys),
             new() { TenantId = "tenant-1", UserId = "user-1", ConversationId = "delivery" }, default);
         Assert.Equal(FileDeliveryRuntimeDriver.Result, content.Data);
     }
@@ -106,7 +111,8 @@ public sealed class FileDeliveryExecutionTests
                 return Task.FromResult(true);
             });
         FileDeliveryRuntimeDriver driver = new();
-        await using AgentExecutorUsageTests.TestRuntime runtime = CreateRuntime(driver, new(), new(), services =>
+        RecordingFileAssetRepository repository = new();
+        await using AgentExecutorUsageTests.TestRuntime runtime = CreateRuntime(driver, repository, new(), services =>
         {
             services.RemoveAll<IConversationStore>();
             services.AddSingleton(store.Object);
@@ -122,7 +128,7 @@ public sealed class FileDeliveryExecutionTests
         Assert.DoesNotContain(observed, item => item.Type == AgentStreamEventType.Usage);
         Assert.Equal(ConversationStatus.Failed, record!.Status);
         ConversationMessage assistant = Assert.Single(record.Messages.Where(message => message.Role == "assistant" && !string.IsNullOrEmpty(message.Content)));
-        Assert.Equal(new[] { driver.ExportedFileId! }, assistant.FileIds);
+        Assert.Equal(new[] { Assert.Single(repository.Assets.Keys) }, assistant.FileIds);
         Assert.NotNull(assistant.Metadata?.Error);
     }
 

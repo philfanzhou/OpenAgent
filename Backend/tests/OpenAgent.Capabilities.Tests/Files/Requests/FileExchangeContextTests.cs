@@ -32,11 +32,11 @@ public sealed class FileExchangeContextTests
         {
             harness.Objects.WriteFailure = failure;
         }
-        await Assert.ThrowsAsync<AgentException>(() => harness.Context.ExportAsync("outputs/file.bin", null, default));
+        await Assert.ThrowsAsync<AgentException>(() => harness.Context.ExportAsync("outputs/file.bin", default));
         Assert.Empty(harness.Repository.References);
         harness.Repository.ReferenceFailure = null;
         harness.Objects.WriteFailure = null;
-        FileAsset retried = await harness.Context.ExportAsync("outputs/file.bin", null, default);
+        FileAsset retried = await harness.Context.ExportAsync("outputs/file.bin", default);
         Assert.Equal(FileAssetState.Ready, retried.State);
         Assert.Contains("conversation:" + retried.FileId, harness.Repository.References);
         Assert.Equal(referenceFails ? 1 : 2, harness.Repository.Assets.Count);
@@ -48,14 +48,14 @@ public sealed class FileExchangeContextTests
         await harness.Context.PrepareAsync(harness.Workspace, [], default);
         byte[] data = [0, 255, 128, 10];
         harness.Workspace.Outputs["outputs/result.xlsx"] = data;
-        FileAsset first = await harness.Context.ExportAsync("outputs/result.xlsx", null, default);
-        FileAsset retried = await harness.Context.ExportAsync("outputs/result.xlsx", null, default);
+        FileAsset first = await harness.Context.ExportAsync("outputs/result.xlsx", default);
+        FileAsset retried = await harness.Context.ExportAsync("outputs/result.xlsx", default);
         Assert.Equal(first.FileId, retried.FileId);
         Assert.Single(harness.Repository.Assets);
         Assert.Equal(data, (await harness.Files.ReadAsync(first.FileId, new() { TenantId = "tenant", UserId = "user", ConversationId = "conversation" }, default)).Data);
         Assert.Contains("conversation:" + first.FileId, harness.Repository.References);
         harness.Workspace.Outputs["outputs/result.xlsx"] = [1, 2, 3];
-        FileAsset revised = await harness.Context.ExportAsync("outputs/result.xlsx", null, default);
+        FileAsset revised = await harness.Context.ExportAsync("outputs/result.xlsx", default);
         Assert.NotEqual(first.FileId, revised.FileId);
         Assert.Equal(FileAssetSource.Agent, revised.Source);
     }
@@ -69,9 +69,9 @@ public sealed class FileExchangeContextTests
         await harness.Context.PrepareAsync(harness.Workspace, [], default);
         harness.Workspace.Outputs["outputs/first.bin"] = [1, 2];
         harness.Workspace.Outputs["outputs/second.bin"] = [3, 4];
-        FileAsset first = await harness.Context.ExportAsync("outputs/first.bin", null, default);
-        await Assert.ThrowsAsync<AgentException>(() => harness.Context.ExportAsync("outputs/second.bin", null, default));
-        Assert.Equal(first.FileId, (await harness.Context.ExportAsync("outputs/first.bin", null, default)).FileId);
+        FileAsset first = await harness.Context.ExportAsync("outputs/first.bin", default);
+        await Assert.ThrowsAsync<AgentException>(() => harness.Context.ExportAsync("outputs/second.bin", default));
+        Assert.Equal(first.FileId, (await harness.Context.ExportAsync("outputs/first.bin", default)).FileId);
         Assert.Single(harness.Repository.Assets);
     }
 
@@ -103,10 +103,10 @@ public sealed class FileExchangeContextTests
         await prepared.SaveOutputsAsync!(default);
 
         Assert.Empty(harness.Repository.References);
-        AgentException failed = await Assert.ThrowsAsync<AgentException>(() => harness.Context.ExportAsync(path, null, default));
+        AgentException failed = await Assert.ThrowsAsync<AgentException>(() => harness.Context.ExportAsync(path, default));
         Assert.Equal(AgentErrorCode.DependencyUnavailable, failed.ErrorCode);
         harness.Objects.WriteFailure = null;
-        FileAsset retried = await harness.Context.ExportAsync(path, null, default);
+        FileAsset retried = await harness.Context.ExportAsync(path, default);
         Assert.Equal(FileAssetState.Ready, retried.State);
         Assert.Contains("conversation:" + retried.FileId, harness.Repository.References);
     }
@@ -147,7 +147,7 @@ public sealed class FileExchangeContextTests
         Assert.Empty(harness.Workspace.Outputs);
 
         harness.Workspace.Outputs[path] = bytes;
-        FileAsset replaced = await harness.Context.ExportAsync(path, null, default);
+        FileAsset replaced = await harness.Context.ExportAsync(path, default);
 
         Assert.NotEqual(damaged.FileId, replaced.FileId);
         Assert.Equal(damaged.Sha256, replaced.Sha256);
@@ -187,35 +187,37 @@ public sealed class FileExchangeContextTests
             started.SetResult();
             await Task.Delay(Timeout.Infinite, token);
         };
-        Task<FileAsset> exporting = harness.Context.ExportAsync("outputs/file.bin", null, default);
+        Task<FileAsset> exporting = harness.Context.ExportAsync("outputs/file.bin", default);
         await started.Task;
         await harness.Context.DisposeAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => exporting);
         Assert.Empty(harness.Repository.Assets);
-        await Assert.ThrowsAnyAsync<Exception>(() => harness.Context.ExportAsync("outputs/file.bin", null, default));
+        await Assert.ThrowsAnyAsync<Exception>(() => harness.Context.ExportAsync("outputs/file.bin", default));
     }
 
     [Theory]
-    [InlineData("../leak")]
+    [InlineData("..")]
     [InlineData("bad\\name")]
     [InlineData("bad\nname")]
-    public async Task ExportAsync_RejectsUnsafeSuggestedName(string name)
+    public async Task ExportAsync_RejectsUnsafeSnapshotName(string name)
     {
         await using Harness harness = new();
         await harness.Context.PrepareAsync(harness.Workspace, [], default);
-        harness.Workspace.Outputs["outputs/file.bin"] = [1, 2];
-        await Assert.ThrowsAsync<AgentException>(() => harness.Context.ExportAsync("outputs/file.bin", name, default));
+        string path = "outputs/" + name;
+        harness.Workspace.Outputs[path] = [1, 2];
+        await Assert.ThrowsAsync<AgentException>(() => harness.Context.ExportAsync(path, default));
         Assert.Empty(harness.Repository.Assets);
     }
+
     [Fact]
     public async Task ExportAsync_RejectsNamesTooLongForAssetStorage()
     {
         await using Harness harness = new();
         await harness.Context.PrepareAsync(harness.Workspace, [], default);
-        harness.Workspace.Outputs["outputs/file.bin"] = [1, 2];
+        string path = "outputs/" + new string('a', FileAsset.MaxFileNameLength + 1);
+        harness.Workspace.Outputs[path] = [1, 2];
 
-        AgentException error = await Assert.ThrowsAsync<AgentException>(() =>
-            harness.Context.ExportAsync("outputs/file.bin", new string('a', FileAsset.MaxFileNameLength + 1), default));
+        AgentException error = await Assert.ThrowsAsync<AgentException>(() => harness.Context.ExportAsync(path, default));
 
         Assert.Equal(AgentErrorCode.InvalidRequest, error.ErrorCode);
         Assert.Contains(FileAsset.MaxFileNameLength.ToString(), error.Message);
