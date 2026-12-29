@@ -31,7 +31,19 @@ public sealed partial class OpenCodeSseTests
         {
             if (call.ToolResults.Length == 0)
             {
-                return call.CallAsync(call.Tool(tool), arguments);
+                string? target = call.TryTool(tool);
+                if (target is not null)
+                {
+                    return call.CallAsync(target, arguments);
+                }
+                // 运行时会在主轮次外并发发起会话标题等不携带场景工具的辅助请求；
+                // 它们不属于场景步骤，返回普通文本结束请求，避免把辅助请求误判为脚本失败。
+                if (call.ToolNames.Count == 0)
+                {
+                    return call.TextAsync("Local test");
+                }
+                throw new InvalidOperationException(
+                    $"Model request did not expose the expected tool '{tool}': {string.Join(", ", call.ToolNames)}");
             }
             observe(ScenarioScripts.ToolText(call.LastToolResult));
             return call.TextAsync(reply);
