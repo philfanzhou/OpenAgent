@@ -96,10 +96,20 @@ internal static class AcpPrompt
                 + JsonSerializer.Serialize(files.Outputs.Select(file => file.RelativePath), PromptJson) + "\n";
         }
         manifest += "Keep intermediate files outside outputs/. Files in outputs/ are auto-saved.";
-        if (tools.Any(tool => tool.Name == "publish_files"))
+        if (HasPublishFilesTool(tools))
         {
             manifest += " Confirm download availability only after publish_files succeeds.";
         }
         return manifest;
+    }
+
+    private static bool HasPublishFilesTool(IReadOnlyList<RuntimeTool> tools)
+    {
+        for (int i = 0; i < tools.Count; i++)
+        {
+            if (tools[i].Name == "publish_files") return true;
+        }
+
+        return false;
     }
 }
