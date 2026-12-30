@@ -34,7 +34,7 @@ internal static class AgentChatEndpoints
     private static async Task CheckContinuationAsync(ChatRequest request, HttpContext context, CancellationToken ct)
     {
         var user = context.GetAgentRequest().User;
-        if (!user.Claims.TryGetValue("oa.agent", out var agent)) return;
+        if (!user.Claims.TryGetValue(AgentClaimTypes.Agent, out var agent)) return;
         var id = OpenAgent.Engine.Hosting.ChatRequestContext.ReadString(request.Context, "conversationId")
             ?? context.Request.Headers["X-Conversation-Id"].FirstOrDefault();
         if (id == null) return;

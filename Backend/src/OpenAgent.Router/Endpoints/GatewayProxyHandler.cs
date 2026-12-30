@@ -36,7 +36,7 @@ internal static class GatewayProxyHandler
         string? targetEndpoint = null;
         if (routeTable is CompositeRouteTable { Discovery: { } discovery }
             && !string.IsNullOrWhiteSpace(tenantId) && !string.IsNullOrWhiteSpace(conversationId)
-            && !userContext.Claims.ContainsKey("oa.agent"))
+            && !userContext.Claims.ContainsKey(AgentClaimTypes.Agent))
         {
             try
             {

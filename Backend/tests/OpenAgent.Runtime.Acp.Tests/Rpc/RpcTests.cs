@@ -9,6 +9,39 @@ namespace OpenAgent.Runtime.Acp.Tests.Rpc;
 public sealed class RpcTests
 {
     [Fact]
+    public async Task RequestAsync_HandlerThrowsUnexpectedly_ReportsMinus32603AndNotifiesObserver()
+    {
+        // The library has no logger; without the observer a crashing handler was an opaque
+        // -32603 with the exception (and its stack trace) dropped on the floor.
+        List<(Exception Error, string Method)> observed = [];
+        await using RpcPair pair = await RpcPair.CreateAsync(
+            server: c => c.On<Empty, Empty>("boom", (_, _) => throw new InvalidOperationException("agent tool exploded")),
+            options: new AcpConnectionOptions { OnHandlerException = (error, method) => observed.Add((error, method)) });
+
+        AcpRpcException error = await Assert.ThrowsAsync<AcpRpcException>(
+            () => pair.Client.RequestAsync<Empty, Empty>("boom", new()).WaitAsync(TimeSpan.FromSeconds(5)));
+
+        Assert.Equal(-32603, error.Code);
+        (Exception reported, string method) = Assert.Single(observed);
+        Assert.IsType<InvalidOperationException>(reported);
+        Assert.Equal("agent tool exploded", reported.Message);
+        Assert.Equal("boom", method);
+    }
+
+    [Fact]
+    public async Task RequestAsync_ObserverItselfThrows_StillReturnsMinus32603()
+    {
+        // An observer must never break the RPC error path.
+        await using RpcPair pair = await RpcPair.CreateAsync(
+            server: c => c.On<Empty, Empty>("boom", (_, _) => throw new InvalidOperationException("x")),
+            options: new AcpConnectionOptions { OnHandlerException = (_, _) => throw new InvalidOperationException("observer bug") });
+
+        AcpRpcException error = await Assert.ThrowsAsync<AcpRpcException>(
+            () => pair.Client.RequestAsync<Empty, Empty>("boom", new()).WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(-32603, error.Code);
+    }
+
+    [Fact]
     public async Task RequestAsync_NestedBidirectionalCalls_CompleteWithoutReaderDeadlock()
     {
         AcpRpcConnection? left = null, right = null;

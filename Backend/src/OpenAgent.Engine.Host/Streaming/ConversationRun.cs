@@ -48,7 +48,7 @@ internal sealed class ConversationRun
         _producer = producer;
         _finalized = finalized;
         _executionCancellation = CancellationTokenSource.CreateLinkedTokenSource(hostShutdown);
-        if (User.Claims.TryGetValue("oa.expires", out string? expiry) && long.TryParse(expiry, out long seconds))
+        if (User.Claims.TryGetValue(AgentClaimTypes.Expires, out string? expiry) && long.TryParse(expiry, out long seconds))
         {
             TimeSpan left = DateTimeOffset.FromUnixTimeSeconds(seconds) - StartedAt;
             _executionCancellation.CancelAfter(left > TimeSpan.Zero ? left : TimeSpan.Zero);

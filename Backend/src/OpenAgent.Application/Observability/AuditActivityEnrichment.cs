@@ -60,20 +60,6 @@ public static class AuditActivityEnrichment
         return !string.IsNullOrWhiteSpace(turn.ConversationId) && !string.IsNullOrWhiteSpace(turn.UserId);
     }
 
-    /// <summary>
-    /// 把 Agent 的可读名称写入当前 Activity 的 openagent.agent_name 标签。
-    /// </summary>
-    public static void PublishAgentName(string? agentName)
-    {
-        Activity? activity = Activity.Current;
-        if (activity is null || string.IsNullOrEmpty(agentName))
-        {
-            return;
-        }
-
-        activity.SetTag("openagent.agent_name", agentName);
-    }
-
     /// <summary>Uses the observation fields masked by the audit gateway.</summary>
     public static void PublishContent(string? query, string? response)
     {

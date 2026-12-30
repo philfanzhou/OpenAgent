@@ -52,7 +52,7 @@ app.UseMiddleware<JwtUserContextMiddleware>();
 app.UseWhen(RateLimitingMiddleware.AppliesTo,
     branch => branch.UseMiddleware<RateLimitingMiddleware>());
 app.UseWhen(
-    context => !context.Items.ContainsKey("oa.context")
+    context => !context.Items.ContainsKey(AgentClaimTypes.Context)
         && context.Request.Path.StartsWithSegments("/api/v1/agent/chat"),
     branch =>
     {

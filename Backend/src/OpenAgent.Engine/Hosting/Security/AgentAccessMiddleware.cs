@@ -182,28 +182,28 @@ public sealed class AgentAccessMiddleware(RequestDelegate next, AgentAccessPolic
         var identity = new ClaimsIdentity(channel ? "delegated" : kind);
         identity.AddClaim(new("sub", owner));
         identity.AddClaim(new(ClaimTypes.NameIdentifier, owner));
-        identity.AddClaim(new("oa.subject", subject));
-        identity.AddClaim(new("oa.agent", agent));
+        identity.AddClaim(new(AgentClaimTypes.Subject, subject));
+        identity.AddClaim(new(AgentClaimTypes.Agent, agent));
         identity.AddClaim(new("tenant_id", tenant));
         identity.AddClaim(new("scope", delegated ? "agent.execute model.invoke" : string.Join(' ', permissions)));
         if (employee != null)
         {
-            identity.AddClaim(new("oa.actor", actor));
-            identity.AddClaim(new("oa.channel", "true"));
+            identity.AddClaim(new(AgentClaimTypes.Actor, actor));
+            identity.AddClaim(new(AgentClaimTypes.Channel, "true"));
             identity.AddClaim(new("email", email!));
             if (employee.Role != null) identity.AddClaim(new("role", employee.Role));
         }
         else if (delegated)
         {
-            identity.AddClaim(new("oa.actor", actor));
-            identity.AddClaim(new("oa.expires", One("exp")!));
+            identity.AddClaim(new(AgentClaimTypes.Actor, actor));
+            identity.AddClaim(new(AgentClaimTypes.Expires, One("exp")!));
             identity.AddClaim(new("role", rule.Role));
         }
-        else identity.AddClaim(new("oa.service", actor));
-        if (scope != null) identity.AddClaim(new("oa.scope", scope));
+        else identity.AddClaim(new(AgentClaimTypes.Service, actor));
+        if (scope != null) identity.AddClaim(new(AgentClaimTypes.Scope, scope));
         http.User = new(identity);
-        http.Items["oa.scope"] = scope;
-        http.Items["oa.context"] = data;
+        http.Items[AgentClaimTypes.Scope] = scope;
+        http.Items[AgentClaimTypes.Context] = data;
         headers[AgentHeader] = agent;
         if (scope != null) headers[ScopeHeader] = scope;
         if (!channel && http.Request.Headers.TryGetValue(ContractHeader, out var version) && version != "1") return false;

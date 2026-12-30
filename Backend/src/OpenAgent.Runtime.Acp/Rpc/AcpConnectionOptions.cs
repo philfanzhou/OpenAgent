@@ -23,4 +23,11 @@ public sealed record AcpConnectionOptions
     public TimeSpan CancelGracePeriod { get; init; } = TimeSpan.FromSeconds(5);
     /// <summary>Deadline for closing the transport and for draining in-flight work during shutdown.</summary>
     public TimeSpan ShutdownTimeout { get; init; } = TimeSpan.FromSeconds(5);
+    /// <summary>
+    /// Observes an unexpected exception thrown by a registered request handler. The library
+    /// itself carries no logging dependency; the host supplies this so that an agent-side
+    /// tool crash is not reduced to an opaque -32603 with no stack trace anywhere.
+    /// Exceptions thrown by the observer itself are ignored.
+    /// </summary>
+    public Action<Exception, string>? OnHandlerException { get; init; }
 }

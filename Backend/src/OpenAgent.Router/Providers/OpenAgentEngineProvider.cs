@@ -7,6 +7,7 @@ using OpenAgent.Contracts.Requests;
 using OpenAgent.Contracts.Routing;
 using OpenAgent.Router.Models;
 using OpenAgent.Router.Observability;
+using OpenAgent.Contracts.Security;
 
 namespace OpenAgent.Router.Providers;
 
@@ -76,7 +77,7 @@ internal sealed class OpenAgentEngineProvider : IAgentProvider, IDisposable
         using HttpResponseMessage response = await _httpClient.SendAsync(
             request,
             cancellationToken).ConfigureAwait(false);
-        if (requestContext.UserContext.Claims.ContainsKey("oa.agent")
+        if (requestContext.UserContext.Claims.ContainsKey(AgentClaimTypes.Agent)
             && (!response.Headers.TryGetValues("X-OpenAgent-Contract", out var versions)
                 || !versions.SequenceEqual(["1"]))) return new AgentProviderCatalog([], false);
         if (_logger.IsEnabled(LogLevel.Information))
