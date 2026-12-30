@@ -32,6 +32,16 @@ public sealed class EfThirdPartyApiKeyIdentityResolver(
             return null;
         }
 
+        var claims = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["scope"] = credential.Scopes };
+        if (credential.ChannelAgent != null || credential.ChannelDomain != null || credential.ChannelIssuer != null)
+        {
+            if (string.IsNullOrWhiteSpace(credential.ChannelAgent) || string.IsNullOrWhiteSpace(credential.ChannelDomain)
+                || string.IsNullOrWhiteSpace(credential.ChannelIssuer)) return null;
+            claims[AgentClaimTypes.KeyChannelAgent] = credential.ChannelAgent;
+            claims[AgentClaimTypes.KeyChannelDomain] = credential.ChannelDomain;
+            claims[AgentClaimTypes.KeyChannelIssuer] = credential.ChannelIssuer;
+        }
+
         return new ThirdPartyApiKeyIdentity
         {
             UserId = credential.UserId,
@@ -40,10 +50,7 @@ public sealed class EfThirdPartyApiKeyIdentityResolver(
             TenantId = credential.TenantId,
             Roles = Split(credential.Roles),
             Groups = Split(credential.Groups),
-            Claims = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["scope"] = credential.Scopes
-            },
+            Claims = claims,
             Audience = ["openagent-api"]
         };
     }

@@ -11,6 +11,9 @@ internal sealed class ThirdPartyApiKeyEntity
     public required string TenantId { get; init; }
     public string? Username { get; init; }
     public string? Email { get; init; }
+    public string? ChannelAgent { get; init; }
+    public string? ChannelDomain { get; init; }
+    public string? ChannelIssuer { get; init; }
     public string Scopes { get; init; } = string.Empty;
     public string Roles { get; init; } = string.Empty;
     public string Groups { get; init; } = string.Empty;

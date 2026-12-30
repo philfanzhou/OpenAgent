@@ -45,9 +45,15 @@ public sealed class AgentAccessMiddleware(RequestDelegate next, AgentAccessPolic
         var auth = authentication.Value;
         bool service = principal.Identity?.AuthenticationType == "ApiKey";
         bool delegated = policy.IsDelegated(principal);
-        bool restricted = service && policy.RestrictServices;
-        bool channel = restricted && Header(ContractHeader) == ChannelContract;
         bool channelKey = service && (One("scope") ?? "").Split(' ').Contains("channel.sso");
+        string? keyAgent = service ? One(AgentClaimTypes.KeyChannelAgent) : null;
+        string? keyDomain = service ? One(AgentClaimTypes.KeyChannelDomain) : null;
+        string? keyIssuer = service ? One(AgentClaimTypes.KeyChannelIssuer) : null;
+        bool managed = keyAgent != null || keyDomain != null || keyIssuer != null;
+        if (managed && (!channelKey || string.IsNullOrWhiteSpace(keyAgent) || string.IsNullOrWhiteSpace(keyDomain)
+            || string.IsNullOrWhiteSpace(keyIssuer) || keyIssuer != auth.Authority)) return false;
+        bool restricted = service && (managed || policy.RestrictServices);
+        bool channel = restricted && Header(ContractHeader) == ChannelContract;
         bool lookup = channel && path == "/api/v1/agent/current-roles" && HttpMethods.IsGet(request.Method);
         bool catalog = channel && path == "/api/v1/agent/agents" && HttpMethods.IsGet(request.Method);
         if (!channel && (headers.ContainsKey(ChannelEmailHeader) || headers.ContainsKey(ChannelOwnerHeader))) return false;
@@ -90,7 +96,7 @@ public sealed class AgentAccessMiddleware(RequestDelegate next, AgentAccessPolic
         // Router 的 API Key 内部查询仅用于解析服务身份。
         if (restricted && !delegated && !channel && path == "/api/v1/agent/me") return true;
         if (principal.Identity?.IsAuthenticated != true || principal.Identities.Count() != 1
-            || string.IsNullOrWhiteSpace(policy.Instance)
+            || (!managed && string.IsNullOrWhiteSpace(policy.Instance))
             || (!lookup && !Regex.IsMatch(path, @"\A/api/v1/agent/(agents|chat(/stream)?|(?:provider/)?conversations(/[a-zA-Z0-9_-]+(/(stream|cancel))?)?|files(/[a-zA-Z0-9_-]+(/(content|download))?)?)\z"))
             || path.Equals("/api/v1/agent/files/shares", StringComparison.OrdinalIgnoreCase)
             || path.Equals("/api/v1/agent/files/object", StringComparison.OrdinalIgnoreCase)
@@ -133,8 +139,13 @@ public sealed class AgentAccessMiddleware(RequestDelegate next, AgentAccessPolic
         if (string.IsNullOrWhiteSpace(agent) || (scope != null && !Regex.IsMatch(scope, @"\A[a-zA-Z0-9._~-]{1,128}\z"))) return false;
         if (service && (scope != null || data.Count > 0 || policy.Delegates.Any(r =>
             r.Agent.Equals(agent, StringComparison.OrdinalIgnoreCase)))) return false;
-        var rule = (delegated ? policy.Delegates : policy.Services).SingleOrDefault(r =>
-            r.Actor == actor && r.Tenant == tenant && r.Agent == agent);
+        // A database-bound key must never fall back to another rule for the same service.
+        if (managed && keyAgent != agent) return false;
+        var rule = managed
+            ? new AgentAccessRule { Actor = actor, Tenant = tenant, Agent = agent,
+                ChannelDomains = [keyDomain!], ChannelIssuer = keyIssuer! }
+            : (delegated ? policy.Delegates : policy.Services).SingleOrDefault(r =>
+                r.Actor == actor && r.Tenant == tenant && r.Agent == agent);
         var roles = AgentRoleClaims.Read(principal);
         string[] permissions = (One("scope") ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries);
         if (rule == null || !permissions.Contains("agent.execute") || !permissions.Contains("model.invoke")
@@ -170,7 +181,9 @@ public sealed class AgentAccessMiddleware(RequestDelegate next, AgentAccessPolic
             subject = employee.Identity.Subject;
         }
         else if (rule.ChannelDomains.Length > 0 || rule.ChannelIssuer.Length > 0) return false;
-        string owner = Owner(policy.Instance, issuer, tenant, kind, actor, subject, agent, scope ?? "");
+        // Managed keys have a unique, server-generated actor even without a static Instance.
+        string instance = managed && string.IsNullOrWhiteSpace(policy.Instance) ? actor : policy.Instance;
+        string owner = Owner(instance, issuer, tenant, kind, actor, subject, agent, scope ?? "");
         if (employee != null)
         {
             // Pin the account across Router, Engine, follow-up calls and delayed delivery.

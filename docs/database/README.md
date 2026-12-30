@@ -20,7 +20,7 @@ PostgreSQL 是当前 OpenAgent 持久化业务数据的唯一事实源；EF Core
 | `openagent.runtime_configurations` | 独立 Runtime 设置，主键 `(TenantId, RuntimeId)`，JSON 保存名称、类型与单轮时限，不包含资源绑定 |
 | `openagent.mcp_configurations` | 持久化 MCP 定义，主键 `(TenantId, Name)` |
 | `openagent.skill_definitions` | 租户 Skill 目录的定义、发布状态、版本、归属和包引用，见[配置表](tables/Configurations.md#skill-目录) |
-| `openagent.third_party_api_keys` | 第三方服务 API Key，租户绑定、服务端加密保存，经授权的集成按租户解析 |
+| `openagent.third_party_api_keys` | 第三方服务密钥按租户绑定。普通 Key 可保存加密副本。[后台签发的渠道 Key](../integrations/delegated-access.md#后台创建渠道密钥)只存摘要和渠道规则，`ChannelAgent`、`ChannelDomain`、`ChannelIssuer` 一起填写，旧记录三项均为空 |
 | `openagent.llm_interaction_logs` | 历史模型交互日志（已脱敏），按会话与轮次 TraceId 检索 |
 | `openagent.tool_approvals` | 工具审批状态机（Pending→批准/拒绝/超时/取消，单次迁移），详见 [ToolApprovals](./tables/ToolApprovals.md) |
 | `openagent.access_roles` | 租户本地业务角色，主键 `(TenantId, Id)`，同租户角色名忽略大小写唯一 |

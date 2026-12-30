@@ -18,6 +18,9 @@ internal sealed class ThirdPartyApiKeyEntityConfiguration : IEntityTypeConfigura
         entity.Property(item => item.TenantId).HasMaxLength(256);
         entity.Property(item => item.Username).HasMaxLength(256);
         entity.Property(item => item.Email).HasMaxLength(512);
+        entity.Property(item => item.ChannelAgent).HasMaxLength(128);
+        entity.Property(item => item.ChannelDomain).HasMaxLength(253);
+        entity.Property(item => item.ChannelIssuer).HasMaxLength(512);
         entity.Property(item => item.Scopes).HasMaxLength(2048);
         entity.Property(item => item.Roles).HasMaxLength(2048);
         entity.Property(item => item.Groups).HasMaxLength(2048);
