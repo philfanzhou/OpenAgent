@@ -35,6 +35,9 @@ export const FIELDS = [
   field('auth', 'metadataAddress', '内部 HTTPS Discovery URL', { env: 'Authentication__MetadataAddress', file: 'shared', cond: 'jwt', wide: true }),
   field('auth', 'audience', 'Audience', { env: 'Authentication__Audience', file: 'shared', default: 'openagent-api', cond: 'jwt', required: true }),
   field('auth', 'clientId', 'Client ID', { env: 'Authentication__ClientId', file: 'shared', default: 'openagent-chat', cond: 'jwt', required: true }),
+  field('auth', 'chatLoginMode', 'Chat 登录方式', { env: 'OPENAGENT_CHAT_LOGIN_MODE', file: 'chat', type: 'select', options: ['Redirect', 'Inline'], default: 'Redirect', omitDefault: true, cond: 'jwt' }),
+  field('auth', 'embeddedBase', '身份服务内网 HTTPS 源', { env: 'OPENAGENT_CHAT_EMBEDDED_BASE_URL', file: 'chat', cond: 'inline', help: '留空使用发行人地址。' }),
+  field('auth', 'grantKey', 'Chat 授权保护密钥', { env: 'OPENAGENT_CHAT_GRANT_KEY', file: 'chat', type: 'password', required: true, cond: 'inline', help: '使用 32 字节独立随机密钥的 Base64 编码。' }),
   field('auth', 'chatClientSecret', 'Chat 客户端密钥', { env: 'OPENAGENT_CHAT_OIDC_CLIENT_SECRET', file: 'chat', type: 'password', cond: 'jwt', help: '公开客户端留空。仅写入可选的 chat/.env。' }),
   field('auth', 'basicTenantId', 'Basic 租户 ID', { env: 'Authentication__BasicTenantId', file: 'shared', default: 'development', cond: 'basic', required: true }),
   field('auth', 'basicPassword', 'Basic 密码', { env: 'Authentication__BasicPassword', file: 'shared', type: 'password', gen: true, cond: 'basic', required: true }),
@@ -76,7 +79,7 @@ export const FIELDS = [
   field('probe', 'keycloakProbeUrl', 'OIDC Discovery 探测地址', { wide: true }),
 ];
 
-export const active = (f, form) => !f.cond || ({ jwt: form.authMode === 'JwtBearer', basic: form.authMode === 'Basic', storage: form.fileAssetsEnabled })[f.cond];
+export const active = (f, form) => !f.cond || ({ inline: form.authMode === 'JwtBearer' && form.chatLoginMode === 'Inline', jwt: form.authMode === 'JwtBearer', basic: form.authMode === 'Basic', storage: form.fileAssetsEnabled })[f.cond];
 export function defaultForm() {
   return Object.fromEntries(FIELDS.map(f => [f.key, f.type === 'switch' ? (f.default ?? false) : String(f.default ?? '')]));
 }
@@ -116,6 +119,17 @@ export function buildEnvs(values = {}) {
     if (f.required && !value.trim()) error(f.key, `请填写${f.label}`);
     if (value && ['port', 'number'].includes(f.type) && (!/^\d+$/.test(value) || Number(value) < (f.min ?? 1) || !Number.isSafeInteger(Number(value)) || (f.type === 'port' && Number(value) > 65535))) error(f.key, `${f.label}数值无效`);
   }
+  if (form.authMode === 'JwtBearer' && form.chatLoginMode === 'Inline') {
+    if (!form.chatClientSecret?.trim()) error('chatClientSecret', '站内登录需要机密客户端密钥');
+    if (!/^[A-Za-z0-9+/]{43}=$/.test(form.grantKey || '')) error('grantKey', '请填写 32 字节密钥的 Base64 编码');
+    for (const key of ['authority', 'embeddedBase']) {
+      if (key === 'embeddedBase' && !form[key]) continue;
+      try {
+        const url = new URL(form[key]);
+        if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) throw new Error();
+      } catch { error(key, '站内登录需要无路径的 HTTPS 源'); }
+    }
+  }
   // StackExchange.Redis splits at commas and trims values; it provides no escaping.
   for (const key of ['redisUser', 'redisPassword']) {
     if (String(form[key]).includes(',') || String(form[key]) !== String(form[key]).trim()) error(key, 'Redis 用户名 / 密码不支持逗号或首尾空白');
@@ -151,6 +165,10 @@ export function buildEnvs(values = {}) {
         url.search || url.hash || url.hostname.includes('*') || url.hostname === '_') throw new Error();
     if (!invalidKeys.has('chatOrigin')) append('shared', 'OPENAGENT_CHAT_PUBLIC_ORIGIN', url.origin);
   } catch { error('chatOrigin', '请填写无路径的 Chat 公开 HTTPS 地址'); }
+  if (form.authMode === 'JwtBearer' && form.chatLoginMode === 'Inline') {
+    append('chat', 'OPENAGENT_CHAT_GRANT_DIRECTORY', '/home/app/grants');
+    append('chat', 'OPENAGENT_CHAT_OIDC_SCOPES', 'openid profile offline_access');
+  }
   for (const f of FIELDS) {
     if (!f.env || !active(f, form) || invalidKeys.has(f.key)) continue;
     const value = form[f.key];

@@ -222,6 +222,10 @@ with patch('secrets.token_hex', return_value=sys.argv[1]) as generate:
             'OPENAGENT_CHAT_OIDC_REQUIRE_RESPONSE_ISSUER': 'true',
             'OPENAGENT_CHAT_OIDC_REQUIRED_ROLE': 'staff',
             'OPENAGENT_CHAT_LOGIN_FLOW_CAPACITY': '800',
+            'OPENAGENT_CHAT_LOGIN_MODE': 'Inline',
+            'OPENAGENT_CHAT_EMBEDDED_BASE_URL': 'https://identity.internal',
+            'OPENAGENT_CHAT_GRANT_DIRECTORY': '/home/app/grants',
+            'OPENAGENT_CHAT_GRANT_KEY': 'test-only',
             'OPENAGENT_CHAT_OIDC_CLIENT_SECRET': 'test-chat-$literal#value',
         }
         with self.env_file.open('a') as stream:
@@ -234,6 +238,7 @@ with patch('secrets.token_hex', return_value=sys.argv[1]) as generate:
             self.assertNotIn(key, chat)
         for name in ('engine', 'router'):
             self.assertFalse(services[name]['environment'].get('OPENAGENT_CHAT_OIDC_CLIENT_SECRET'))
+            self.assertFalse(services[name]['environment'].get('OPENAGENT_CHAT_GRANT_KEY'))
 
     def test_chat_private_overrides_and_legacy_origin_are_preserved(self):
         private = self.tmp / 'openagent/chat/.env'
