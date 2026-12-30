@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Text;
 using System.Text.Json;
 using OpenAgent.Contracts.Requests;
 
@@ -7,6 +9,7 @@ internal static class AgentStreamWriter
 {
     private static readonly TimeSpan StreamHeartbeatInterval = TimeSpan.FromSeconds(15);
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    private static readonly byte[] HeartbeatBytes = ": heartbeat\n\n"u8.ToArray();
 
     internal static async Task WriteSseStreamAsync(
         HttpContext context,
@@ -55,7 +58,7 @@ internal static class AgentStreamWriter
         await WriteSseEventAsync(
             context,
             "conversation",
-            JsonSerializer.Serialize(new { conversationId, turnId, traceId }, JsonOptions),
+            new { conversationId, turnId, traceId },
             cancellationToken).ConfigureAwait(false);
         for (; available; available = await enumerator.MoveNextAsync().ConfigureAwait(false))
         {
@@ -83,7 +86,7 @@ internal static class AgentStreamWriter
                 AgentStreamEventType.TitleUpdated => "title_updated",
                 _ => "content"
             };
-            string data = JsonSerializer.Serialize(new
+            var payload = new
             {
                 turnId,
                 traceId,
@@ -100,9 +103,10 @@ internal static class AgentStreamWriter
                 approvalId = streamEvent.ApprovalId,
                 approvalState = streamEvent.ApprovalState,
                 expiresAt = streamEvent.ApprovalExpiresAt
-            }, JsonOptions);
+            };
             await heartbeat.WriteAsync(
-                token => WriteSseEventAsync(context, eventName, data, token),
+                (context, eventName, payload),
+                static (state, token) => WriteSseEventAsync(state.context, state.eventName, state.payload, token),
                 cancellationToken).ConfigureAwait(false);
         }
 
@@ -111,27 +115,94 @@ internal static class AgentStreamWriter
         object donePayload = status is null
             ? new { done = true, usage, contextWindow, modelId, conversationId, turnId, traceId = turnTraceId ?? traceId }
             : new { done = true, status, usage, contextWindow, modelId, conversationId, turnId, traceId = turnTraceId ?? traceId };
-        string done = JsonSerializer.Serialize(donePayload, JsonOptions);
-        await WriteSseEventAsync(context, "done", done, cancellationToken).ConfigureAwait(false);
+        await WriteSseEventAsync(context, "done", donePayload, cancellationToken).ConfigureAwait(false);
     }
 
     private static async Task WriteHeartbeatAsync(
         HttpContext context,
         CancellationToken cancellationToken)
     {
-        await context.Response.WriteAsync(": heartbeat\n\n", cancellationToken).ConfigureAwait(false);
+        await context.Response.Body.WriteAsync(HeartbeatBytes, cancellationToken).ConfigureAwait(false);
         await context.Response.Body.FlushAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    private static async Task WriteSseEventAsync(
+    private static async Task WriteSseEventAsync<TPayload>(
         HttpContext context,
         string eventName,
-        string data,
+        TPayload payload,
         CancellationToken cancellationToken)
     {
-        await context.Response.WriteAsync(
-            $"event: {eventName}\ndata: {data}\n\n",
-            cancellationToken).ConfigureAwait(false);
+        using PooledBufferWriter buffer = new();
+        int nameByteCount = Encoding.UTF8.GetByteCount(eventName.AsSpan());
+        int headerBytes = 14 + nameByteCount;
+        Span<byte> header = buffer.GetSpan(headerBytes);
+        "event: "u8.CopyTo(header);
+        Encoding.UTF8.GetBytes(eventName.AsSpan(), header.Slice(7, nameByteCount));
+        "\ndata: "u8.CopyTo(header.Slice(7 + nameByteCount, 7));
+        buffer.Advance(headerBytes);
+
+        using (Utf8JsonWriter jsonWriter = new(buffer))
+        {
+            JsonSerializer.Serialize(jsonWriter, payload, JsonOptions);
+            jsonWriter.Flush();
+        }
+
+        Span<byte> tail = buffer.GetSpan(2);
+        "\n\n"u8.CopyTo(tail);
+        buffer.Advance(2);
+
+        await context.Response.Body.WriteAsync(buffer.WrittenMemory, cancellationToken).ConfigureAwait(false);
         await context.Response.Body.FlushAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private sealed class PooledBufferWriter : IBufferWriter<byte>, IDisposable
+    {
+        private byte[] _buffer;
+        private int _written;
+        private bool _disposed;
+
+        public PooledBufferWriter()
+        {
+            _buffer = ArrayPool<byte>.Shared.Rent(512);
+        }
+
+        public ReadOnlyMemory<byte> WrittenMemory => _buffer.AsMemory(0, _written);
+
+        public void Advance(int count) => _written += count;
+
+        public Memory<byte> GetMemory(int sizeHint = 0)
+        {
+            EnsureCapacity(sizeHint);
+            return _buffer.AsMemory(_written);
+        }
+
+        public Span<byte> GetSpan(int sizeHint = 0)
+        {
+            EnsureCapacity(sizeHint);
+            return _buffer.AsSpan(_written);
+        }
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            ArrayPool<byte>.Shared.Return(_buffer);
+            _buffer = Array.Empty<byte>();
+            _written = 0;
+        }
+
+        private void EnsureCapacity(int sizeHint)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (sizeHint < 0) throw new ArgumentOutOfRangeException(nameof(sizeHint));
+            if (_buffer.Length - _written >= sizeHint) return;
+
+            long required = (long)_written + Math.Max(sizeHint, 256);
+            int newSize = (int)Math.Min(int.MaxValue, Math.Max((long)_buffer.Length * 2, required));
+            byte[] larger = ArrayPool<byte>.Shared.Rent(newSize);
+            Buffer.BlockCopy(_buffer, 0, larger, 0, _written);
+            ArrayPool<byte>.Shared.Return(_buffer);
+            _buffer = larger;
+        }
     }
 }
