@@ -121,14 +121,43 @@ public static class AgentProblemDetails
 
     private static readonly object TraceKey = new();
 
-    private static bool IsTraceKey(string? value) => value is { Length: >= 1 and <= 64 }
-        && value.All(character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_');
+    private static bool IsTraceKey(string? value)
+    {
+        if (value is not { Length: >= 1 and <= 64 }) return false;
+        for (int i = 0; i < value.Length; i++)
+        {
+            char character = value[i];
+            if (!char.IsAsciiLetterOrDigit(character) && character != '-' && character != '_')
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
 
     private static string? TraceId(HttpContext? context) =>
         context is null ? null : ResolveTraceId(context);
 
+    private static readonly Dictionary<AgentErrorCode, string> SymbolicNames = BuildSymbolicNames();
+
     /// <summary>枚举名转 kebab-case 符号名（TenantDataIsolationViolation → tenant-data-isolation-violation），用于 type URI。</summary>
-    internal static string ToSymbolicName(AgentErrorCode errorCode)
+    internal static string ToSymbolicName(AgentErrorCode errorCode) =>
+        SymbolicNames.TryGetValue(errorCode, out string? name) ? name : BuildSymbolicName(errorCode);
+
+    private static Dictionary<AgentErrorCode, string> BuildSymbolicNames()
+    {
+        AgentErrorCode[] values = Enum.GetValues<AgentErrorCode>();
+        Dictionary<AgentErrorCode, string> names = new(values.Length);
+        foreach (AgentErrorCode value in values)
+        {
+            names[value] = BuildSymbolicName(value);
+        }
+
+        return names;
+    }
+
+    private static string BuildSymbolicName(AgentErrorCode errorCode)
     {
         StringBuilder builder = new();
         foreach (char character in errorCode.ToString())
