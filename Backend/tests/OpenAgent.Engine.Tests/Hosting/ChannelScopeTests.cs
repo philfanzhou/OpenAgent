@@ -13,6 +13,7 @@ using Microsoft.Extensions.Logging;
 using Moq;
 using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Security;
+using OpenAgent.Engine.Config;
 using OpenAgent.Engine.Host.Endpoints.Admin.Security;
 using OpenAgent.Engine.Host.Middleware;
 using OpenAgent.Engine.Host.Security;
@@ -24,10 +25,12 @@ using Xunit;
 
 namespace OpenAgent.Engine.Tests.Hosting;
 
-public sealed class ChannelKeyTests
+public sealed class ChannelScopeTests
 {
     private const string Issuer = "https://sso.example";
-    private const string Create = "/api/v1/admin/api-keys/channel";
+    private const string Create = "/api/v1/admin/api-keys";
+    private const string BaseScopes = "channel.sso agent.execute model.invoke conversation.read conversation.write";
+    private const string Scopes = BaseScopes + " channel.agent:default channel.domain:corp.test";
     private const string Catalog = "/api/v1/agent/agents";
 
     private static async Task<WebApplication> StartAsync()
@@ -54,7 +57,7 @@ public sealed class ChannelKeyTests
         var services = builder.Services;
         string database = Guid.NewGuid().ToString();
         services.AddDbContextFactory<OpenAgentDbContext>(o => o.UseInMemoryDatabase(database));
-        services.AddSingleton(Mock.Of<IAgentSecretResolver>());
+        services.AddSingleton<IAgentSecretResolver>(new ConfigurationSecretResolver(builder.Configuration));
         services.AddSingleton<IApiKeyManagementStore, EfApiKeyManagementStore>();
         services.AddSingleton<IThirdPartyApiKeyIdentityResolver, EfThirdPartyApiKeyIdentityResolver>();
         services.AddSingleton(agents.Object);
@@ -84,31 +87,32 @@ public sealed class ChannelKeyTests
         app.UseMiddleware<AgentAccessMiddleware>();
         app.UseMiddleware<AgentUserContextMiddleware>();
         app.MapGroup("/api/v1/admin").RequireAuthorization(PlatformAdminPolicy.Name).MapApiKeyManagementEndpoints();
-        app.MapGet(Catalog, (HttpContext ctx) => ctx.GetAgentRequest().User.Roles).RequireAuthorization();
+        app.MapGet(Catalog, (HttpContext ctx) =>
+        {
+            var user = ctx.GetAgentRequest().User;
+            return new { user.Roles, user.SsoIdentity, user.UserId };
+        }).RequireAuthorization();
         app.MapGet("/api/v1/agent/me", (HttpContext ctx) => ctx.GetAgentRequest().User.Claims).RequireAuthorization();
         await app.StartAsync();
         return app;
     }
 
     [Fact]
-    public async Task ChannelKeyBindsTenantAgentIssuerAndDomainWithoutStaticRules()
+    public async Task ApiKeyScopesBindEmployeeIdentityWithoutStaticRules()
     {
         await using var app = await StartAsync();
         using var admin = app.GetTestClient();
-        using var result = await admin.PostAsJsonAsync(Create, new
-        {
-            allowedDomain = "CORP.test", allowFiles = false, roles = "Admin", scopes = "agent.admin", userId = "override"
-        });
+        using var result = await admin.PostAsJsonAsync(Create, new { name = "Worker", scopes = Scopes });
         Assert.Equal(HttpStatusCode.Created, result.StatusCode);
         var body = await result.Content.ReadFromJsonAsync<JsonElement>();
         var key = body.GetProperty("key");
         Assert.Equal("org", key.GetProperty("tenantId").GetString());
-        Assert.StartsWith("channel-", key.GetProperty("userId").GetString());
+        Assert.StartsWith("integration:", key.GetProperty("userId").GetString());
         Assert.Equal("", key.GetProperty("roles").GetString());
-        Assert.Equal("channel.sso agent.execute model.invoke conversation.read conversation.write", key.GetProperty("scopes").GetString());
-        Assert.Equal("corp.test", key.GetProperty("channel").GetProperty("allowedDomain").GetString());
+        Assert.Equal(Scopes, key.GetProperty("scopes").GetString());
         string location = result.Headers.Location!.ToString();
-        Assert.Equal(HttpStatusCode.NotFound, (await admin.GetAsync(location)).StatusCode);
+        var detail = await admin.GetFromJsonAsync<JsonElement>(location);
+        Assert.Equal(body.GetProperty("plainKey").GetString(), detail.GetProperty("plainKey").GetString());
 
         Assert.Equal(HttpStatusCode.Forbidden, (await admin.GetAsync("/api/v1/admin/api-keys?tenantId=other")).StatusCode);
         string listing = await admin.GetStringAsync("/api/v1/admin/api-keys");
@@ -118,16 +122,19 @@ public sealed class ChannelKeyTests
         using var worker = app.GetTestClient();
         worker.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", body.GetProperty("plainKey").GetString());
         var claims = await worker.GetFromJsonAsync<Dictionary<string, string>>("/api/v1/agent/me");
-        Assert.Equal("default", claims![AgentClaimTypes.KeyChannelAgent]);
-        Assert.Equal(Issuer, claims[AgentClaimTypes.KeyChannelIssuer]);
+        Assert.Equal(Scopes, claims!["scope"]);
         Assert.Equal(HttpStatusCode.Forbidden, (await worker.GetAsync(Catalog)).StatusCode);
         worker.DefaultRequestHeaders.Add(AgentAccessPolicy.ContractHeader, AgentAccessPolicy.ChannelContract);
         worker.DefaultRequestHeaders.Add(AgentAccessPolicy.ChannelEmailHeader, "alice@corp.test");
         worker.DefaultRequestHeaders.Add("X-Agent-Id", "default");
         using var catalog = await worker.GetAsync(Catalog);
         Assert.Equal(HttpStatusCode.OK, catalog.StatusCode);
-        Assert.True(catalog.Headers.Contains(AgentAccessPolicy.ChannelOwnerHeader));
-        Assert.Equal("member", Assert.Single((await catalog.Content.ReadFromJsonAsync<string[]>())!));
+        var employee = await catalog.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("member", Assert.Single(employee.GetProperty("roles").EnumerateArray()).GetString());
+        Assert.Equal("alice", employee.GetProperty("ssoIdentity").GetProperty("subject").GetString());
+        Assert.Equal(Issuer, employee.GetProperty("ssoIdentity").GetProperty("issuer").GetString());
+        Assert.Equal(Assert.Single(catalog.Headers.GetValues(AgentAccessPolicy.ChannelOwnerHeader)),
+            employee.GetProperty("userId").GetString());
         worker.DefaultRequestHeaders.Add(AgentAccessPolicy.ChannelOwnerHeader, catalog.Headers.GetValues(AgentAccessPolicy.ChannelOwnerHeader));
         Assert.Equal(HttpStatusCode.Forbidden, (await worker.GetAsync("/api/v1/agent/files/sample")).StatusCode);
         worker.DefaultRequestHeaders.Remove(AgentAccessPolicy.ChannelOwnerHeader);
@@ -144,17 +151,39 @@ public sealed class ChannelKeyTests
     }
 
     [Fact]
-    public async Task OnlyAdminsCanCreateKeysForAccessibleConfiguredAgentsAndExactDomains()
+    public async Task OrdinaryScopesCannotAssertEmployeeIdentity()
     {
         await using var app = await StartAsync();
         using var client = app.GetTestClient();
-        foreach (string agent in new[] { "hidden", "unconfigured", "unknown" })
-            Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(Create,
-                new { agentId = agent, allowedDomain = "corp.test" })).StatusCode);
-        foreach (string domain in new[] { "*", "@corp.test", "corp.test,other.test", "" })
-            Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(Create,
-                new { allowedDomain = domain })).StatusCode);
+        using var response = await client.PostAsJsonAsync(Create, new { name = "normal" });
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var key = await response.Content.ReadFromJsonAsync<JsonElement>();
+        client.DefaultRequestHeaders.Authorization = new("Bearer", key.GetProperty("plainKey").GetString());
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync(Catalog)).StatusCode);
+        client.DefaultRequestHeaders.Add(AgentAccessPolicy.ContractHeader, AgentAccessPolicy.ChannelContract);
+        client.DefaultRequestHeaders.Add(AgentAccessPolicy.ChannelEmailHeader, "alice@corp.test");
+        client.DefaultRequestHeaders.Add("X-Agent-Id", "default");
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(Catalog)).StatusCode);
+    }
+
+    [Fact]
+    public async Task OnlyAdminsCanGrantBoundScopesForVisibleConfiguredAgents()
+    {
+        await using var app = await StartAsync();
+        using var client = app.GetTestClient();
+        foreach (string scopes in new[]
+        {
+            BaseScopes, BaseScopes + " channel.agent:default", BaseScopes + " channel.domain:corp.test",
+            "agent.execute model.invoke channel.agent:default channel.domain:corp.test",
+            Scopes + " channel.domain:other.test", Scopes + " channel.agent:other", Scopes + " agent.admin",
+            Scopes.Replace("corp.test", "*.corp.test"), Scopes.Replace("corp.test", "corp.test,other.test"),
+            Scopes.Replace("default", "hidden"), Scopes.Replace("default", "unconfigured"), Scopes.Replace("default", "unknown")
+        })
+            Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(Create, new { name = "Worker", scopes })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(Create,
+            new { name = "Worker", scopes = Scopes, roles = "Admin" })).StatusCode);
         client.DefaultRequestHeaders.Add("X-Member", "true");
-        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(Create, new { allowedDomain = "corp.test" })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(Create,
+            new { name = "Worker", scopes = Scopes })).StatusCode);
     }
 }

@@ -14,10 +14,6 @@ public static class AgentClaimTypes
     public const string Actor = "oa.actor";
     /// <summary>Present (value "true") when the request arrived over a user-facing channel.</summary>
     public const string Channel = "oa.channel";
-    // Only meaningful on a database-authenticated API key. Forwarded by Engine /me to Router.
-    public const string KeyChannelAgent = "key_channel_agent";
-    public const string KeyChannelDomain = "key_channel_domain";
-    public const string KeyChannelIssuer = "key_channel_issuer";
     /// <summary>Caller-supplied external context (also used as an <c>HttpContext.Items</c> key).</summary>
     public const string Context = "oa.context";
     /// <summary>Delegation expiry, as Unix seconds.</summary>

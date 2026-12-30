@@ -1,4 +1,3 @@
-using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
@@ -15,7 +14,7 @@ namespace OpenAgent.Engine.Host.Endpoints.Admin.Security;
 
 /// <summary>
 /// /api/v1/admin/api-keys — 第三方 API Key 管理（列出 / 创建 / 查看 / 启停 / 删除）。
-/// 普通 Key 的明文按租户加密，渠道 Key 仅在创建时返回一次。
+/// 明文 Key 按租户加密存储，管理员可随时回看（内部平台）。
 /// 吊销为软删除（IsEnabled=false）。分组已要求平台管理员。
 /// </summary>
 internal static class ApiKeyManagementEndpoints
@@ -24,15 +23,11 @@ internal static class ApiKeyManagementEndpoints
 
     internal sealed record ApiKeyView(
         string ApiKeyId, string Name, string UserId, string TenantId, string? Username,
-        string Scopes, string Roles, bool IsEnabled, DateTimeOffset CreatedAt, DateTimeOffset? ExpiresAt, ChannelKeyPolicy? Channel);
+        string Scopes, string Roles, bool IsEnabled, DateTimeOffset CreatedAt, DateTimeOffset? ExpiresAt);
 
     internal sealed record CreateApiKeyRequest(
         string Name, string? UserId = null, string? Username = null, string? Scopes = null,
         string? Roles = null, int? ExpiresInDays = null);
-
-    internal sealed record CreateChannelKeyRequest(
-        string AllowedDomain, string AgentId = "default", string Name = "ChannelWorker",
-        bool AllowFiles = true, int? ExpiresInDays = null);
 
     internal sealed record CreateApiKeyResponse(ApiKeyView Key, string PlainKey, string Usage);
 
@@ -48,7 +43,6 @@ internal static class ApiKeyManagementEndpoints
     {
         group.MapGet("/api-keys", ListAsync).WithTags(Tag).WithName("ListApiKeys");
         group.MapPost("/api-keys", CreateAsync).WithTags(Tag).WithName("CreateApiKey");
-        group.MapPost("/api-keys/channel", CreateChannelAsync).WithTags(Tag).WithName("CreateChannelApiKey");
         group.MapGet("/api-keys/{id}", GetAsync).WithTags(Tag).WithName("GetApiKey");
         group.MapPut("/api-keys/{id}/enabled", SetEnabledAsync).WithTags(Tag).WithName("SetApiKeyEnabled");
         group.MapDelete("/api-keys/{id}", DeleteAsync).WithTags(Tag).WithName("DeleteApiKey");
@@ -56,7 +50,7 @@ internal static class ApiKeyManagementEndpoints
 
     private static ApiKeyView View(ApiKeyRecord r) => new(
         r.ApiKeyId, r.Name, r.UserId, r.TenantId, r.Username, r.Scopes, r.Roles,
-        r.IsEnabled, r.CreatedAt, r.ExpiresAt, r.Channel);
+        r.IsEnabled, r.CreatedAt, r.ExpiresAt);
 
     private static async Task<Results<Ok<ApiKeyPageResponse>, ProblemHttpResult>> ListAsync(
         [FromServices] IApiKeyManagementStore store,
@@ -100,51 +94,13 @@ internal static class ApiKeyManagementEndpoints
             Limit: EfApiKeyManagementStore.MaxKeysPerTenant));
     }
 
-    private static async Task<Results<Created<CreateApiKeyResponse>, ProblemHttpResult>> CreateChannelAsync(
-        [FromBody] CreateChannelKeyRequest request,
+    private static async Task<Results<Created<CreateApiKeyResponse>, ProblemHttpResult>> CreateAsync(
+        [FromBody] CreateApiKeyRequest request,
         [FromServices] IApiKeyManagementStore store,
         [FromServices] IOptions<AgentAuthenticationOptions> authentication,
         [FromServices] IAgentConfigProvider agents,
         [FromServices] IRoleAccessStore roles,
         [FromServices] AgentAccessPolicy policy,
-        HttpContext context, CancellationToken ct)
-    {
-        var auth = authentication.Value;
-        string? tenant = TenantIdentityResolver.ResolveClaimsOnly(context.User);
-        string? issuer = RoleAccessIdentity.Read(context.User)?.Issuer;
-        if (auth.Mode != AgentAuthenticationMode.JwtBearer || !auth.EnableApiKey
-            || string.IsNullOrWhiteSpace(tenant) || string.IsNullOrWhiteSpace(issuer) || issuer != auth.Authority)
-            return TypedResults.Problem(AgentProblemDetails.Invalid(
-                "Channel keys require API key authentication and an administrator signed in through the configured SSO issuer.", context));
-
-        string domain = request.AllowedDomain?.Trim().ToLowerInvariant() ?? "";
-        string agent = request.AgentId?.Trim() ?? "";
-        if (domain.Length > 253 || !Regex.IsMatch(domain,
-            @"\A(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9][a-z0-9-]{0,62}\z"))
-            return TypedResults.Problem(AgentProblemDetails.Invalid("Specify one corporate email domain without @ or wildcards.", context));
-        if (!Regex.IsMatch(agent, @"\A[a-zA-Z0-9_][a-zA-Z0-9_.:-]{0,127}\z"))
-            return TypedResults.Problem(AgentProblemDetails.Invalid("Invalid channel Agent ID.", context));
-
-        var catalog = await agents.ListAgentsAsync(tenant, ct).ConfigureAwait(false);
-        var visible = await AgentAccess.FilterAsync(context, roles, catalog, ct).ConfigureAwait(false);
-        if (!visible.Any(a => a.AgentId == agent && (a.HasEmbeddedModel || !string.IsNullOrWhiteSpace(a.DefaultLlmProfileId)))
-            || policy.Delegates.Any(rule => rule.Agent.Equals(agent, StringComparison.OrdinalIgnoreCase)))
-            return TypedResults.Problem(AgentProblemDetails.Invalid("Select an accessible, non-delegated Agent with a configured model.", context));
-
-        string scopes = "channel.sso agent.execute model.invoke conversation.read conversation.write";
-        if (request.AllowFiles) scopes += " file.read file.write";
-        var key = new CreateApiKeyRequest(request.Name, $"channel-{Guid.NewGuid():N}", Scopes: scopes,
-            ExpiresInDays: request.ExpiresInDays);
-        return await IssueAsync(key, new ChannelKeyPolicy(agent, domain, issuer), store, context, ct).ConfigureAwait(false);
-    }
-
-    private static Task<Results<Created<CreateApiKeyResponse>, ProblemHttpResult>> CreateAsync(
-        [FromBody] CreateApiKeyRequest request,
-        [FromServices] IApiKeyManagementStore store,
-        HttpContext context, CancellationToken ct) => IssueAsync(request, null, store, context, ct);
-
-    private static async Task<Results<Created<CreateApiKeyResponse>, ProblemHttpResult>> IssueAsync(
-        CreateApiKeyRequest request, ChannelKeyPolicy? channel, IApiKeyManagementStore store,
         HttpContext context, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(request.Name) || request.Name.Trim().Length > 256)
@@ -155,19 +111,48 @@ internal static class ApiKeyManagementEndpoints
         if (request.ExpiresInDays is < 1 or > 3650)
             return TypedResults.Problem(AgentProblemDetails.Invalid("ExpiresInDays must be between 1 and 3650.", context));
 
+        string[] scopes = (request.Scopes ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (!ChannelScopes.TryRead(scopes, out var bounds))
+            return TypedResults.Problem(AgentProblemDetails.Invalid(
+                "Use channel.sso with one channel.agent:<id> and one channel.domain:<domain>.", context));
+        if (scopes.Contains(ChannelScopes.Permission))
+        {
+            var auth = authentication.Value;
+            if (!auth.EnableApiKey || auth.Mode != AgentAuthenticationMode.JwtBearer
+                || string.IsNullOrWhiteSpace(auth.Authority) || RoleAccessIdentity.Read(context.User)?.Issuer != auth.Authority)
+                return TypedResults.Problem(AgentProblemDetails.Invalid(
+                    "Enable API keys and sign in through the configured SSO issuer.", context));
+            if (!scopes.Contains("agent.execute") || !scopes.Contains("model.invoke")
+                || scopes.Contains("agent.admin", StringComparer.OrdinalIgnoreCase) || !string.IsNullOrWhiteSpace(request.Roles))
+                return TypedResults.Problem(AgentProblemDetails.Invalid(
+                    "channel.sso requires agent.execute and model.invoke, without roles or agent.admin.", context));
+            if (bounds == null && !policy.RestrictServices)
+                return TypedResults.Problem(AgentProblemDetails.Invalid(
+                    "Specify channel.agent:<id> and channel.domain:<domain> when static service restrictions are off.", context));
+            if (bounds != null)
+            {
+                var catalog = await agents.ListAgentsAsync(tenant, ct).ConfigureAwait(false);
+                var visible = await AgentAccess.FilterAsync(context, roles, catalog, ct).ConfigureAwait(false);
+                if (!visible.Any(a => a.AgentId == bounds.Agent && (a.HasEmbeddedModel || !string.IsNullOrWhiteSpace(a.DefaultLlmProfileId)))
+                    || policy.Delegates.Any(rule => rule.Agent.Equals(bounds.Agent, StringComparison.OrdinalIgnoreCase)))
+                    return TypedResults.Problem(AgentProblemDetails.Invalid(
+                        "Select an accessible, non-delegated Agent with a configured model.", context));
+            }
+        }
+
         ApiKeyRecord record;
         string plain;
         try
         {
             (record, plain) = await store.CreateAsync(new ApiKeyRecordSpec(
-                request.Name, tenant, request.UserId, request.Username, request.Scopes, request.Roles, request.ExpiresInDays, channel), ct)
+                request.Name, tenant, request.UserId, request.Username, request.Scopes, request.Roles, request.ExpiresInDays), ct)
                 .ConfigureAwait(false);
         }
         catch (InvalidOperationException e) when (e.Message.Contains("the limit is", StringComparison.Ordinal))
         {
             return TypedResults.Problem(AgentProblemDetails.Conflict(e.Message, context));
         }
-        string usage = channel == null ? $"Authorization: Bearer {plain}" : "Store plainKey in OpenAgent__ApiKey. It is shown only once.";
+        string usage = $"Authorization: Bearer {plain}";
         return TypedResults.Created($"/api/v1/admin/api-keys/{record.ApiKeyId}",
             new CreateApiKeyResponse(View(record), plain, usage));
     }

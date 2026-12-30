@@ -8,7 +8,7 @@ namespace OpenAgent.Framework.Security;
 
 /// <summary>
 /// 第三方 API Key 的管理面存储。认证校验用 SHA256 哈希（与
-/// <see cref="EfThirdPartyApiKeyIdentityResolver"/> 一致）；普通密钥另存一份按租户加密的明文副本，
+/// <see cref="EfThirdPartyApiKeyIdentityResolver"/> 一致）；另存一份按租户加密的明文副本，
 /// 供管理页回看（内部平台需要能查看明文）。吊销为 IsEnabled=false（软删除，便于审计）。
 /// 管理面按租户分页查询（每页最多 <see cref="MaxPageSize"/> 条，最多 <see cref="MaxPages"/> 页）；
 /// 每租户最多 <see cref="MaxKeysPerTenant"/> 个 Key（100），超出拒绝创建。
@@ -17,7 +17,7 @@ public interface IApiKeyManagementStore
 {
     Task<ApiKeyPage> ListAsync(ApiKeyQuery query, CancellationToken ct);
     Task<(ApiKeyRecord Record, string PlainKey)> CreateAsync(ApiKeyRecordSpec spec, CancellationToken ct);
-    /// <summary>回看明文 Key。渠道密钥和仅存摘要的旧记录返回 null。</summary>
+    /// <summary>回看明文 Key。仅存摘要的旧记录返回 null。</summary>
     Task<string?> GetPlainKeyAsync(string tenant, string id, CancellationToken ct);
     Task<ApiKeyRecord?> SetEnabledAsync(string tenant, string id, bool enabled, CancellationToken ct);
     Task<bool> DeleteAsync(string tenant, string id, CancellationToken ct);
@@ -42,15 +42,13 @@ public sealed record ApiKeyQuery(
 /// <summary>过期筛选：不限 / 永不过期 / 未过期（含永不过期）/ 已过期。</summary>
 public enum ExpiredFilter { Any, Never, Active, Expired }
 
-public sealed record ChannelKeyPolicy(string AgentId, string AllowedDomain, string Issuer);
-
 public sealed record ApiKeyRecord(
     string ApiKeyId, string Name, string UserId, string TenantId, string? Username,
-    string Scopes, string Roles, bool IsEnabled, DateTimeOffset CreatedAt, DateTimeOffset? ExpiresAt, ChannelKeyPolicy? Channel = null);
+    string Scopes, string Roles, bool IsEnabled, DateTimeOffset CreatedAt, DateTimeOffset? ExpiresAt);
 
 public sealed record ApiKeyRecordSpec(
     string Name, string TenantId, string? UserId, string? Username, string? Scopes,
-    string? Roles, int? ExpiresInDays, ChannelKeyPolicy? Channel = null);
+    string? Roles, int? ExpiresInDays);
 
 public sealed class EfApiKeyManagementStore(
     IDbContextFactory<OpenAgentDbContext> contexts,
@@ -126,18 +124,13 @@ public sealed class EfApiKeyManagementStore(
         string hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
             System.Text.Encoding.UTF8.GetBytes(plain)));
         // 明文副本按租户加密存储（"v1." 前缀，DataProtection），供管理页解密回看。
-        // A channel key can assert employee identities. Only the creation response may contain it.
-        string? encrypted = spec.Channel == null
-            ? await secrets.ProtectAsync(spec.TenantId, plain, ct).ConfigureAwait(false) : null;
+        string encrypted = await secrets.ProtectAsync(spec.TenantId, plain, ct).ConfigureAwait(false);
         var entity = new ThirdPartyApiKeyEntity
         {
             ApiKeyId = Guid.NewGuid().ToString("N"),
             Name = spec.Name.Trim(),
             KeyHash = hash,
             EncryptedKey = encrypted,
-            ChannelAgent = spec.Channel?.AgentId,
-            ChannelDomain = spec.Channel?.AllowedDomain,
-            ChannelIssuer = spec.Channel?.Issuer,
             UserId = string.IsNullOrWhiteSpace(spec.UserId) ? $"integration:{Guid.NewGuid():N}" : spec.UserId.Trim(),
             TenantId = spec.TenantId,
             Username = string.IsNullOrWhiteSpace(spec.Username) ? null : spec.Username.Trim(),
@@ -186,7 +179,5 @@ public sealed class EfApiKeyManagementStore(
 
     private static ApiKeyRecord ToRecord(ThirdPartyApiKeyEntity e) => new(
         e.ApiKeyId, e.Name, e.UserId, e.TenantId, e.Username, e.Scopes, e.Roles,
-        e.IsEnabled, e.CreatedAt, e.ExpiresAt,
-        e.ChannelAgent != null && e.ChannelDomain != null && e.ChannelIssuer != null
-            ? new ChannelKeyPolicy(e.ChannelAgent, e.ChannelDomain, e.ChannelIssuer) : null);
+        e.IsEnabled, e.CreatedAt, e.ExpiresAt);
 }
