@@ -100,8 +100,22 @@ public sealed class RuntimeAgentExecutor
     {
         try
         {
+            // GetReferencedAsync only returns a file once it is bound to the conversation, and that
+            // binding normally happens later, when the workspace import runs. Bind first, or every
+            // attachment resolves to null here and the audit plane never sees it — which is exactly
+            // what happened in production: the model read the file, the console showed no attachment.
+            if (_fileReader is not null)
+            {
+                await _fileReader.EnsureReferencesAsync(request.FileIds, turn.ToFileAssetScope(), cancellationToken).ConfigureAwait(false);
+            }
             IReadOnlyList<AuditAttachment> attachments = await AuditAttachmentBuilder.BuildAsync(
                 _fileReader, request.FileIds, turn.ToFileAssetScope(), cancellationToken).ConfigureAwait(false);
+            if (attachments.Count == 0)
+            {
+                // Resolved nothing even though files were requested: say so, the console will
+                // otherwise show this turn without its files and nobody can tell why.
+                _auditWarning.ReportAttachmentsUnresolved(request.FileIds.Count);
+            }
             AuditActivityEnrichment.PublishAttachments(attachments);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -251,7 +265,15 @@ public sealed class RuntimeAgentExecutor
     {
         cancellationToken.ThrowIfCancellationRequested();
         // 审计正文占用当前轮次的名额和超时预算。仅传播上下文时无需读取文件。
-        if (request.FileIds.Count > 0 && Activity.Current?.IsAllDataRequested == true && CanAuditContent(user))
+        bool allData = Activity.Current?.IsAllDataRequested == true;
+        bool auditContent = CanAuditContent(user);
+        if (request.FileIds.Count > 0 && (!allData || !auditContent))
+        {
+            // Attachments were requested but will not reach the audit plane. Say why, once per turn:
+            // otherwise the console silently shows this turn without its files.
+            _auditWarning.ReportAttachmentsSkipped(request.FileIds.Count, allData, auditContent);
+        }
+        if (request.FileIds.Count > 0 && allData && auditContent)
         {
             await PublishAuditAttachmentsAsync(request, turn, cancellationToken).ConfigureAwait(false);
         }
