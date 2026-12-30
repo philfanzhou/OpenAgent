@@ -286,6 +286,10 @@ Redis 行为细节见 [Redis 集成](../overview/DataOwnership.md#redis-键与�
 
 Chat 使用 8080 端口，Nginx 宿主机端口仍由 `deploy/nginx/.env` 中的 `OPENAGENT_CHAT_PORT` 指定。Compose 只向 Chat 传入所需变量，不传后端密码或连接字符串。浏览器通过 `GET /auth/session` 获取登录方式。
 
+支持角色准入的 Chat 版本可在 JwtBearer 模式下设置 `OPENAGENT_CHAT_OIDC_REQUIRED_ROLE`，例如 `staff`。默认留空。登录和续期时，Chat 要求签名有效的 JWT 访问令牌（类型 `at+jwt` 或 `application/at+jwt`），签发方匹配配置、受众包含客户端 ID、主体与 ID 令牌一致，且 `role` 中包含该角色（区分大小写）。角色缺失时拒绝建立或延续会话。角色变更在下一次换取令牌时生效。此设置只保护 Chat 会话，直接暴露的 API 仍需独立授权。Basic 模式下配置非空角色会阻止启动。部署前请确认 Chat 镜像已支持此设置，旧版会忽略它。
+
+如只需个人工作台，请在共享及专用环境文件里移除 `OPENAGENT_CHAT_CONTEXT_PROVIDER`，重建 Chat 容器。工作台将隐藏上下文选择器，服务端也不再代理外部上下文。
+
 ### Chat 环境变量及优先级
 
 1. 在共享 `deploy/openagent/.env` 中设置 `Authentication__Mode`。JwtBearer 模式复用 `Authentication__Authority`，将旧 Chat 客户端 ID 迁到 `Authentication__ClientId`。
