@@ -24,6 +24,9 @@ public class IntentAgentSelectorTests
     [InlineData("FINANCE", 0.9, "finance")]
     [InlineData("unknown", 0.9, null)]
     [InlineData("finance", 0.1, null)]
+    [InlineData("finance", 0.5, "finance")]
+    [InlineData("finance", 1.0, "finance")]
+    [InlineData("finance", 1.0001, null)]
     public void ValidateResult_ProviderResult_ValidatesCandidateAndConfidence(
         string agentId,
         double confidence,
