@@ -222,7 +222,6 @@ with patch('secrets.token_hex', return_value=sys.argv[1]) as generate:
             'OPENAGENT_CHAT_OIDC_REQUIRE_RESPONSE_ISSUER': 'true',
             'OPENAGENT_CHAT_OIDC_REQUIRED_ROLE': 'staff',
             'OPENAGENT_CHAT_LOGIN_FLOW_CAPACITY': '800',
-            'OPENAGENT_CHAT_CONTEXT_PROVIDER': 'https://context.example',
             'OPENAGENT_CHAT_OIDC_CLIENT_SECRET': 'test-chat-$literal#value',
         }
         with self.env_file.open('a') as stream:

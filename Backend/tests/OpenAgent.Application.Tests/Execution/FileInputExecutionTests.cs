@@ -88,7 +88,9 @@ public sealed class FileInputExecutionTests
 
         // Other tests run in parallel in the same process and also stop ConversationTurn spans;
         // pick the one that actually carries our attachment.
-        Activity? turn = stopped.FirstOrDefault(a => a.GetTagItem("openagent.attachment.0") is not null);
+        Activity? turn = stopped.FirstOrDefault(a =>
+            a.GetTagItem("openagent.attachment.0") is string json &&
+            json.Contains($"\"fileId\":\"{asset.FileId}\"", StringComparison.Ordinal));
         Assert.NotNull(turn);
         string published = (string)turn.GetTagItem("openagent.attachment.0")!;
         Assert.Contains("\"fileName\":\"notes.txt\"", published);

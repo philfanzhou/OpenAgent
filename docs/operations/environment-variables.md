@@ -259,7 +259,7 @@ Redis 行为细节见 [Redis 集成](../overview/DataOwnership.md#redis-键与�
 
 | 变量 | 默认 | 作用 |
 |---|---|---|
-| `OPENAGENT_ALLOW_INSECURE_TLS` | `false` | 正式与预览 Compose 共用此开关。设为 `true` 会跳过 Engine、Router 和 Chat 服务端的出站证书校验，涉及 LLM、S3、MCP、RAG 及 Chat 访问的 OIDC、Router 和上下文服务。浏览器仍校验证书。仅限受控环境临时使用，生产请安装内部 CA |
+| `OPENAGENT_ALLOW_INSECURE_TLS` | `false` | 正式与预览 Compose 共用此开关。设为 `true` 会跳过 Engine、Router 和 Chat 服务端的出站证书校验，涉及 LLM、S3、MCP、RAG 及 Chat 访问的 OIDC 和 Router。浏览器仍校验证书。仅限受控环境临时使用，生产请安装内部 CA |
 | `Secrets__{tenantId}__{name}` | 无 | 租户密钥的配置引用形式（`Backend/src/OpenAgent.Engine/Config/ConfigurationSecretResolver.cs`） |
 
 ## 6. Compose 部署配置
@@ -288,12 +288,10 @@ Chat 使用 8080 端口，Nginx 宿主机端口仍由 `deploy/nginx/.env` 中的
 
 支持角色准入的 Chat 版本可在 JwtBearer 模式下设置 `OPENAGENT_CHAT_OIDC_REQUIRED_ROLE`，例如 `staff`。默认留空。登录和续期时，Chat 要求签名有效的 JWT 访问令牌（类型 `at+jwt` 或 `application/at+jwt`），签发方匹配配置、受众包含客户端 ID、主体与 ID 令牌一致，且 `role` 中包含该角色（区分大小写）。角色缺失时拒绝建立或延续会话。角色变更在下一次换取令牌时生效。此设置只保护 Chat 会话，直接暴露的 API 仍需独立授权。Basic 模式下配置非空角色会阻止启动。部署前请确认 Chat 镜像已支持此设置，旧版会忽略它。
 
-如只需个人工作台，请在共享及专用环境文件里移除 `OPENAGENT_CHAT_CONTEXT_PROVIDER`，重建 Chat 容器。工作台将隐藏上下文选择器，服务端也不再代理外部上下文。
-
 ### Chat 环境变量及优先级
 
 1. 在共享 `deploy/openagent/.env` 中设置 `Authentication__Mode`。JwtBearer 模式复用 `Authentication__Authority`，将旧 Chat 客户端 ID 迁到 `Authentication__ClientId`。
-2. 共享文件中的 `OPENAGENT_CHAT_PUBLIC_ORIGIN` 与浏览器的 HTTPS 来源一致，包含非默认端口。主 Compose 通过 [chat.keys](../../deploy/openagent/chat.keys) 读取此项及可选的 OIDC 客户端密钥、作用域、退出提示、响应签发方校验、登录容量和上下文服务地址。若 `chat/.env` 也配置了其中某项，以专用文件为准。建议将 `OPENAGENT_CHAT_OIDC_CLIENT_SECRET` 放在专用文件中。即使写在共享文件中，Compose 也会在 Engine 和 Router 中清空该值。
+2. 共享文件中的 `OPENAGENT_CHAT_PUBLIC_ORIGIN` 与浏览器的 HTTPS 来源一致，包含非默认端口。主 Compose 通过 [chat.keys](../../deploy/openagent/chat.keys) 读取此项及可选的 OIDC 客户端密钥、作用域、退出提示、响应签发方校验、登录容量。若 `chat/.env` 也配置了其中某项，以专用文件为准。建议将 `OPENAGENT_CHAT_OIDC_CLIENT_SECRET` 放在专用文件中。即使写在共享文件中，Compose 也会在 Engine 和 Router 中清空该值。
 3. 认证模式、公开 Issuer、客户端 ID、出站 TLS 开关和 `OPENAGENT_CHAT_OIDC_AUTO_LOGIN` 由共享配置直接传入，优先于专用文件。主 Compose 固定连接 `http://router:5001`，默认启用一次静默登录。预览从 `.env.preview` 读取同一组配置，公开地址按分配的端口生成，不加载主实例的 `chat/.env`。
 
 独立开发保留 Chat 仓库的 `.env.local`。独立运行时使用 `OPENAGENT_CHAT_AUTH_MODE` 和 `OPENAGENT_CHAT_OIDC_ISSUER`，本地证书使用 `OPENAGENT_CHAT_TLS_CERT` 与 `OPENAGENT_CHAT_TLS_KEY`。
