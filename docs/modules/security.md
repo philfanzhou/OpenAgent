@@ -10,7 +10,7 @@
 |---|---|
 | Basic 登录 | Chat 通过 `POST /auth/login/password` 接收账号密码，向配置的 Router 请求 `GET /api/v1/agent/me` 验证身份。浏览器不保存 Basic 凭据。 |
 | OIDC 登录 | Chat 服务端与企业 IdP 执行 OIDC Authorization Code + PKCE |
-| JwtBearer API | JWT Bearer 校验 issuer、audience、签名和 lifetime，不接受 URL token；启用第三方 API Key 后，API Key 请求由数据库校验 Bearer 凭据，不访问 Keycloak |
+| JwtBearer API | JWT Bearer 校验 issuer、audience、签名和 lifetime，不接受 URL token；第三方 API Key 由 Engine 查询数据库校验，无需访问 Keycloak |
 | 登录态 | Chat 服务端在内存中保存并续期凭据。浏览器使用 HttpOnly 会话 Cookie 和 CSRF 校验值 |
 | 租户 | Production 仅信任 `tenant_id`/`tid` claim；客户端 tenant header 不覆盖 claim，不一致返回 403 |
 | Development 兼容 | 仅 Development 的 Basic 认证允许 `X-Tenant-Id` 作为 claim 缺失时的回退，并由 Router 净化后转发 |
@@ -38,11 +38,13 @@
 
 Router 查询角色失败或返回的租户、用户不匹配时，目录排除无法确认权限的 Agent，保留同一或其他服务商中独立通过授权的 Agent。如果发生授权服务故障且没有可返回的 Agent，目录返回 HTTP 503。显式指定 Agent 时只校验同名候选。目标授权查询失败返回 HTTP 503，目标不存在或确认无权访问返回 HTTP 404。
 
-第三方 API Key 是独立于 Basic/JWT Bearer 的新增认证方案，可以与原有方案并存。第三方集成只需开启 `Authentication:EnableApiKey`（默认关闭）；API Key 和其绑定的用户、租户、权限全部保存在 PostgreSQL 的 `openagent.third_party_api_keys` 表中；Router 将 Bearer 凭据交给内部 Engine 查询，明文 Key 不进入配置文件或代码库。
+Router 和 Engine 在 Basic 和 JwtBearer 模式下均默认支持第三方 API Key。调用方使用 `Authorization: Bearer <api-key>`。JwtBearer 模式下，符合 JWT 格式的令牌只走 JWT 校验，校验失败时不会转为 API Key。其余 Bearer 凭据由 Router 转交内网 Engine 校验，Engine 按密钥哈希查询 PostgreSQL 的 `openagent.third_party_api_keys` 表，仅接受已启用且未过期的密钥。
 
-请求只支持 `Authorization: Bearer <api-key>`。当前迁移包含两个仅用于本地演示的种子：`oa_demo_tenant_a_2026` 和 `oa_demo_tenant_b_2026`，分别绑定 `tenant-a` 和 `tenant-b`，权限为 `agent.execute model.invoke`，且默认 `IsEnabled=false`；本地联调时需在数据库中显式启用。生产部署必须替换种子凭据或保持禁用。
+管理员在工作台「设置 → API Key」中签发、吊销或删除密钥。旧版全局开关不再生效，原先关闭 API Key 认证的环境升级后也会接受有效密钥。
 
-API Key 的启用状态、租户和 scope 由数据库记录决定，调用方不能通过租户 Header 覆盖。轮换时新增记录、切换调用方凭据，再将旧记录的 `IsEnabled` 设置为 `false`。API Key 模式仍然执行 Agent ACL、能力权限、租户隔离、限流和审计。生产环境应将 Engine 保持为内网服务；Router 与 Engine 必须使用同一个数据库。
+当前迁移包含两个仅用于本地演示的种子：`oa_demo_tenant_a_2026` 和 `oa_demo_tenant_b_2026`，分别绑定 `tenant-a` 和 `tenant-b`，权限为 `agent.execute model.invoke`，且默认 `IsEnabled=false`；本地联调时需在数据库中显式启用。生产部署必须替换种子凭据或保持禁用。
+
+API Key 的启用状态、租户和 scope 由数据库记录决定，调用方不能通过租户 Header 覆盖。轮换时新增记录、切换调用方凭据，再将旧记录的 `IsEnabled` 设置为 `false`。API Key 模式仍然执行 Agent ACL、能力权限、租户隔离、限流和审计。生产环境应将 Engine 保持为内网服务，确保 Router 可访问 Engine 的 `/api/v1/agent/me`。
 
 ### 邮件与 Teams
 

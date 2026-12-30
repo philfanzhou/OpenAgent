@@ -9,7 +9,6 @@ public enum AgentAuthenticationMode
 public sealed class AgentAuthenticationOptions
 {
     public AgentAuthenticationMode Mode { get; set; } = AgentAuthenticationMode.Basic;
-    public bool EnableApiKey { get; set; }
     public bool AllowDevelopmentAnonymous { get; set; }
     public string? BasicAdminPassword { get; set; }
     public string? BasicPassword { get; set; }

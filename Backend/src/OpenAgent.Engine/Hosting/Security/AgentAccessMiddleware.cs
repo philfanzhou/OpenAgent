@@ -59,9 +59,13 @@ public sealed partial class AgentAccessMiddleware(RequestDelegate next, AgentAcc
         var auth = authentication.Value;
         bool service = principal.Identity?.AuthenticationType == "ApiKey";
         bool delegated = policy.IsDelegated(principal);
-        bool restricted = service && policy.RestrictServices;
+        string[] permissions = service || delegated
+            ? (One("scope") ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries) : [];
+        ChannelScopes? bounds = null;
+        if (service && !ChannelScopes.TryRead(permissions, out bounds)) return false;
+        bool restricted = service && (policy.RestrictServices || bounds != null);
         bool channel = restricted && Header(ContractHeader) == ChannelContract;
-        bool channelKey = service && (One("scope") ?? "").Split(' ').Contains("channel.sso");
+        bool channelKey = service && permissions.Contains(ChannelScopes.Permission);
         bool lookup = channel && path == "/api/v1/agent/current-roles" && HttpMethods.IsGet(request.Method);
         bool catalog = channel && path == "/api/v1/agent/agents" && HttpMethods.IsGet(request.Method);
         if (!channel && (headers.ContainsKey(ChannelEmailHeader) || headers.ContainsKey(ChannelOwnerHeader))) return false;
@@ -118,7 +122,7 @@ public sealed partial class AgentAccessMiddleware(RequestDelegate next, AgentAcc
         // Router 的 API Key 内部查询仅用于解析服务身份。
         if (restricted && !delegated && !channel && path == "/api/v1/agent/me") return true;
         if (principal.Identity?.IsAuthenticated != true || principal.Identities.Count() != 1
-            || string.IsNullOrWhiteSpace(policy.Instance)
+            || ((bounds == null || policy.RestrictServices) && string.IsNullOrWhiteSpace(policy.Instance))
             || (!lookup && !RestrictedPathRegex().IsMatch(path))
             || path.Equals("/api/v1/agent/files/shares", StringComparison.OrdinalIgnoreCase)
             || path.Equals("/api/v1/agent/files/object", StringComparison.OrdinalIgnoreCase)
@@ -168,8 +172,16 @@ public sealed partial class AgentAccessMiddleware(RequestDelegate next, AgentAcc
             r.Agent.Equals(agent, StringComparison.OrdinalIgnoreCase)))) return false;
         var rule = (delegated ? policy.Delegates : policy.Services).SingleOrDefault(r =>
             r.Actor == actor && r.Tenant == tenant && r.Agent == agent);
+        if (bounds != null)
+        {
+            if (agent != bounds.Agent || string.IsNullOrWhiteSpace(auth.Authority)) return false;
+            // Global service restrictions remain an additional ceiling, never bypassed by scopes.
+            if (policy.RestrictServices && (rule?.ChannelIssuer != auth.Authority
+                || !rule.ChannelDomains.Contains(bounds.Domain, StringComparer.OrdinalIgnoreCase))) return false;
+            rule = new AgentAccessRule { Actor = actor, Tenant = tenant, Agent = agent,
+                ChannelIssuer = auth.Authority, ChannelDomains = [bounds.Domain] };
+        }
         var roles = AgentRoleClaims.Read(principal);
-        string[] permissions = (One("scope") ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries);
         if (rule == null || !permissions.Contains("agent.execute") || !permissions.Contains("model.invoke")
             || (service && !lookup && !chat && !path.EndsWith("/agents", StringComparison.Ordinal)
                 && !path.Contains("/provider/conversations/", StringComparison.Ordinal)
@@ -203,7 +215,8 @@ public sealed partial class AgentAccessMiddleware(RequestDelegate next, AgentAcc
             subject = employee.Identity.Subject;
         }
         else if (rule.ChannelDomains.Length > 0 || rule.ChannelIssuer.Length > 0) return false;
-        string owner = Owner(policy.Instance, issuer, tenant, kind, actor, subject, agent, scope ?? "");
+        string instance = string.IsNullOrWhiteSpace(policy.Instance) ? actor : policy.Instance;
+        string owner = Owner(instance, issuer, tenant, kind, actor, subject, agent, scope ?? "");
         if (employee != null)
         {
             // Pin the account across Router, Engine, follow-up calls and delayed delivery.

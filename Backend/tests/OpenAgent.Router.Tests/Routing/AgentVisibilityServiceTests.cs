@@ -226,6 +226,27 @@ public sealed class AgentVisibilityServiceTests
         Assert.False(await service.IsAgentVisibleToUserAsync("service", user));
     }
 
+    [Theory]
+    [InlineData("groupa", "GroupA", false)]
+    [InlineData("GroupA", "GroupA", true)]
+    public async Task ApiKeyAclGroupMatch_IsCaseSensitive(string userGroup, string aclGroup, bool expected)
+    {
+        Mock<IConnectionMultiplexer> redis = new();
+        Mock<IDatabase> db = new();
+        redis.Setup(r => r.GetDatabase(-1, null)).Returns(db.Object);
+        db.Setup(d => d.StringGetAsync("agent:acl:g", CommandFlags.None))
+            .ReturnsAsync($"{{\"AllowedGroups\":[\"{aclGroup}\"]}}");
+        var user = new AgentUserContext
+        {
+            UserId = "u",
+            IsApiKey = true,
+            Groups = [userGroup]
+        };
+        AgentVisibilityService service = new(NullLogger<AgentVisibilityService>.Instance, redis.Object);
+
+        Assert.Equal(expected, await service.IsAgentVisibleToUserAsync("g", user));
+    }
+
     private sealed class RoleHandler(string tenant, string subject) : HttpMessageHandler
     {
         internal int Calls { get; private set; }

@@ -55,7 +55,6 @@ export const FIELDS = [
   field('nginx', 'certDir', 'TLS 证书目录', { env: 'OPENAGENT_TLS_CERT_DIR', file: 'nginx', default: './certs', required: true, help: '相对 deploy/nginx；已有证书也可填绝对路径。' }),
   field('nginx', 'maintenanceDir', '维护页目录', { env: 'OPENAGENT_MAINTENANCE_DIR', file: 'nginx', default: './maintenance', required: true, help: '目录内存在 maintenance.html 时，前端返回维护页。' }),
   field('advanced', 'environment', '运行环境', { env: 'ASPNETCORE_ENVIRONMENT', file: 'shared', type: 'select', options: ['Production', 'Development'], default: 'Production' }),
-  field('advanced', 'enableApiKey', '启用 API Key 认证', { env: 'Authentication__EnableApiKey', file: 'shared', type: 'switch', omitDefault: true }),
   field('advanced', 'allowDevAnonymous', '允许开发匿名访问', { env: 'Authentication__AllowDevelopmentAnonymous', file: 'shared', type: 'switch', omitDefault: true }),
   field('advanced', 'allowedOrigin', 'CORS 来源（单个）', { env: 'Cors__AllowedOrigins__0', file: 'shared' }),
   field('advanced', 'applyMigrations', '启动时应用数据库迁移', { env: 'Database__ApplyMigrationsOnStartup', file: 'engine', type: 'switch', default: true }),

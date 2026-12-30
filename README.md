@@ -20,7 +20,7 @@ OpenAgent 是基于 .NET 10 与 ASP.NET Core 的多服务 Agent 平台：后端�
 
 **安全与多租户**
 
-- 认证：生产 OIDC（Authorization Code + PKCE）/ JWT Bearer，开发态 Basic 与 API Key（[Security](docs/modules/security.md)）
+- 认证：生产 OIDC（Authorization Code + PKCE）/ JWT Bearer，开发态 Basic，两种模式均支持第三方 API Key（[Security](docs/modules/security.md)）
 - 权限评估、租户校验与模型授权
 
 **网关与运维**

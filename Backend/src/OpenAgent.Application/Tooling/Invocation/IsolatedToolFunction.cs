@@ -189,7 +189,7 @@ internal sealed class IsolatedToolFunction : AIFunction
         // 预算的 60% 给头部、40% 给尾部，折叠标记从尾部份额里扣除，
         // 保证截断后长度绝不超预算。
         int head = (int)(maxChars * HeadRatio);
-        string marker = BuildMarker(omitted: content.Length - head, maxChars);
+        string marker = BuildMarker(content.Length - head, maxChars, _budget.TruncationHint);
         int tailLength = maxChars - head - marker.Length;
         if (tailLength <= 0)
         {
@@ -197,11 +197,11 @@ internal sealed class IsolatedToolFunction : AIFunction
             return content[..maxChars];
         }
         // 尾部确定后省略数只会变小，标记只会变短，总长仍不超过预算。
-        marker = BuildMarker(content.Length - head - tailLength, maxChars);
-        return content[..head] + marker + content[^tailLength..];
-
-        string BuildMarker(int omitted, int budget) =>
-            $"\n[... {omitted} characters omitted: result exceeded the {budget}-character budget; "
-            + $"{_budget.TruncationHint}. ...]\n";
+        marker = BuildMarker(content.Length - head - tailLength, maxChars, _budget.TruncationHint);
+        return string.Concat(content.AsSpan(0, head), marker.AsSpan(), content.AsSpan(content.Length - tailLength));
     }
+
+    private static string BuildMarker(int omitted, int budget, string hint) =>
+        $"\n[... {omitted} characters omitted: result exceeded the {budget}-character budget; "
+        + $"{hint}. ...]\n";
 }

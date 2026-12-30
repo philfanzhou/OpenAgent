@@ -1,18 +1,20 @@
+using System.Buffers;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using OpenAgent.Contracts.Runtime;
 
 namespace OpenAgent.Runtime.OpenCode;
 
 /// <summary>Copies authorized packages into the process-owned workspace without following links.</summary>
-internal static class OpenCodeSkills
+internal static partial class OpenCodeSkills
 {
     internal static void Materialize(string workspace, IReadOnlyList<RuntimeSkill>? skills, CancellationToken cancellationToken = default)
     {
         foreach (RuntimeSkill skill in skills ?? [])
         {
             string name = skill.Name ?? string.Empty;
-            if (!System.Text.RegularExpressions.Regex.IsMatch(name, "^[a-z0-9]+(?:-[a-z0-9]+)*$")
+            if (!SkillNameRegex().IsMatch(name)
                 || !Path.IsPathRooted(skill.Path))
             {
                 throw new InvalidOperationException("Invalid skill package reference.");
@@ -36,21 +38,42 @@ internal static class OpenCodeSkills
         foreach (RuntimeSkill skill in (skills ?? []).OrderBy(skill => skill.Name, StringComparer.Ordinal))
         {
             ct.ThrowIfCancellationRequested();
-            hash.AppendData(Encoding.UTF8.GetBytes(skill.Name + "\0"));
+            AppendUtf8WithNull(hash, skill.Name);
             if (!string.IsNullOrWhiteSpace(skill.ContentHash))
             {
-                hash.AppendData(Encoding.UTF8.GetBytes(skill.ContentHash + "\0"));
+                AppendUtf8WithNull(hash, skill.ContentHash);
                 continue;
             }
             foreach (FileInfo file in PackageFiles(new DirectoryInfo(skill.Path), ct))
             {
-                hash.AppendData(Encoding.UTF8.GetBytes(Path.GetRelativePath(skill.Path, file.FullName) + "\0"));
+                AppendUtf8WithNull(hash, Path.GetRelativePath(skill.Path, file.FullName));
                 await using FileStream content = file.OpenRead();
                 hash.AppendData(await SHA256.HashDataAsync(content, ct).ConfigureAwait(false));
             }
         }
         return Convert.ToHexStringLower(hash.GetHashAndReset());
     }
+
+    private static void AppendUtf8WithNull(IncrementalHash hash, string? value)
+    {
+        string text = value ?? string.Empty;
+        int byteCount = Encoding.UTF8.GetByteCount(text);
+        byte[]? rented = null;
+        Span<byte> buffer = byteCount <= 512 ? stackalloc byte[512] : (rented = ArrayPool<byte>.Shared.Rent(byteCount));
+        try
+        {
+            int written = Encoding.UTF8.GetBytes(text.AsSpan(), buffer);
+            hash.AppendData(buffer[..written]);
+            hash.AppendData("\0"u8);
+        }
+        finally
+        {
+            if (rented is not null) ArrayPool<byte>.Shared.Return(rented);
+        }
+    }
+
+    [GeneratedRegex("^[a-z0-9]+(?:-[a-z0-9]+)*$")]
+    private static partial Regex SkillNameRegex();
 
     private static IEnumerable<FileInfo> PackageFiles(DirectoryInfo directory, CancellationToken ct)
     {

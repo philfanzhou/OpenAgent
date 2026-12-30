@@ -55,7 +55,7 @@ public class ApiKeyManagementStoreTests
         Assert.True(plain.Length >= 40);
 
         // the plaintext is recoverable by the management side, and the DB never holds it in the clear
-        Assert.Equal(plain, await store.GetPlainKeyAsync(record.ApiKeyId, CancellationToken.None));
+        Assert.Equal(plain, await store.GetPlainKeyAsync("acme", record.ApiKeyId, CancellationToken.None));
         await using (OpenAgentDbContext db = await factory.CreateDbContextAsync())
         {
             ThirdPartyApiKeyEntity row = await db.ThirdPartyApiKeys.SingleAsync();
@@ -77,11 +77,16 @@ public class ApiKeyManagementStoreTests
         // a different tenant's key must not resolve for anyone else — hash is unique per key
         Assert.Null(await resolver.ResolveAsync(plain + "x", CancellationToken.None));
 
+        Assert.Null(await store.GetPlainKeyAsync("other", record.ApiKeyId, CancellationToken.None));
+        Assert.Null(await store.SetEnabledAsync("other", record.ApiKeyId, false, CancellationToken.None));
+        Assert.False(await store.DeleteAsync("other", record.ApiKeyId, CancellationToken.None));
+        Assert.NotNull(await resolver.ResolveAsync(plain));
+
         // unknown id → no plaintext
-        Assert.Null(await store.GetPlainKeyAsync("no-such-key", CancellationToken.None));
+        Assert.Null(await store.GetPlainKeyAsync("acme", "no-such-key", CancellationToken.None));
 
         // revoke → immediately rejected
-        ApiKeyRecord? revoked = await store.SetEnabledAsync(record.ApiKeyId, false, CancellationToken.None);
+        ApiKeyRecord? revoked = await store.SetEnabledAsync("acme", record.ApiKeyId, false, CancellationToken.None);
         Assert.NotNull(revoked);
         Assert.False(revoked!.IsEnabled);
         Assert.Null(await resolver.ResolveAsync(plain, CancellationToken.None));
@@ -121,8 +126,8 @@ public class ApiKeyManagementStoreTests
         var (_, store) = Build();
         (ApiKeyRecord record, string plain) = await store.CreateAsync(
             new ApiKeyRecordSpec("temp", "acme", null, null, null, null, null), CancellationToken.None);
-        Assert.True(await store.DeleteAsync(record.ApiKeyId, CancellationToken.None));
-        Assert.False(await store.DeleteAsync(record.ApiKeyId, CancellationToken.None));
+        Assert.True(await store.DeleteAsync("acme", record.ApiKeyId, CancellationToken.None));
+        Assert.False(await store.DeleteAsync("acme", record.ApiKeyId, CancellationToken.None));
         Assert.Equal(0, (await store.ListAsync(new ApiKeyQuery(TenantId: "acme"), CancellationToken.None)).Total);
     }
 
@@ -151,7 +156,7 @@ public class ApiKeyManagementStoreTests
 
         // status
         ApiKeyRecord any = p1.Items[0];
-        await store.SetEnabledAsync(any.ApiKeyId, false, CancellationToken.None);
+        await store.SetEnabledAsync("acme", any.ApiKeyId, false, CancellationToken.None);
         ApiKeyPage disabled = await store.ListAsync(new ApiKeyQuery(TenantId: "acme", IsEnabled: false), CancellationToken.None);
         Assert.Equal(1, disabled.Total);
         Assert.Equal(any.ApiKeyId, Assert.Single(disabled.Items).ApiKeyId);

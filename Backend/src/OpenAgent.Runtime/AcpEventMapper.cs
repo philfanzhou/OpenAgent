@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using OpenAgent.Contracts.Requests;
 using OpenAgent.Runtime.Acp.Protocol;
@@ -160,19 +161,38 @@ internal sealed class AcpEventMapper(string? toolNamePrefix = null, string? sess
     {
         // OpenCode 2 puts rendered output in content and only metadata/error in rawOutput.
         if (tool.Output is { } raw && (raw.ValueKind != JsonValueKind.Object
-            || raw.EnumerateObject().Any(property => !property.NameEquals("metadata") && !property.NameEquals("error"))))
+            || HasNonMetadataOrErrorProperty(raw)))
         {
             return Output(raw);
         }
 
-        string text = string.Join("\n", (tool.Content ?? []).Select(content => content switch
+        ToolCallContent[] items = tool.Content ?? [];
+        StringBuilder builder = new();
+        for (int i = 0; i < items.Length; i++)
         {
-            ToolContent { Content: TextContent item } => item.Text,
-            ToolDiff diff => diff.NewText,
-            ToolTerminal terminal => "Terminal: " + terminal.TerminalId,
-            _ => string.Empty
-        }));
+            if (i > 0) builder.Append('\n');
+            string part = items[i] switch
+            {
+                ToolContent { Content: TextContent item } => item.Text,
+                ToolDiff diff => diff.NewText,
+                ToolTerminal terminal => "Terminal: " + terminal.TerminalId,
+                _ => string.Empty
+            };
+            builder.Append(part);
+        }
+
+        string text = builder.ToString();
         return text.Length == 0 && tool.Output is { } fallback ? Output(fallback) : text;
+    }
+
+    private static bool HasNonMetadataOrErrorProperty(JsonElement raw)
+    {
+        foreach (JsonProperty property in raw.EnumerateObject())
+        {
+            if (!property.NameEquals("metadata") && !property.NameEquals("error")) return true;
+        }
+
+        return false;
     }
 
     private sealed class ToolState(string name, JsonElement? input, ToolCallContent[]? content, JsonElement? output)

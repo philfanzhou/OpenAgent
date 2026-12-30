@@ -122,8 +122,7 @@ internal sealed class CapabilityToolFactory
             _definition = definition;
             _logger = logger;
             _environment = environment;
-            using JsonDocument schema = JsonDocument.Parse(NormalizeSchema(definition.ParametersJsonSchema));
-            _schema = schema.RootElement.Clone();
+            _schema = CreateSchema(definition.ParametersJsonSchema);
         }
 
         public override string Name => _definition.Name;
@@ -136,9 +135,7 @@ internal sealed class CapabilityToolFactory
             AIFunctionArguments arguments,
             CancellationToken cancellationToken)
         {
-            IReadOnlyDictionary<string, object?> values = arguments.ToDictionary(
-                item => item.Key,
-                item => item.Value);
+            IReadOnlyDictionary<string, object?> values = new Dictionary<string, object?>(arguments);
             // 错误信封已在 ToolResult.Error 构造时渲染成 Content；此处直接落成
             // 字符串，保证任何调用路径（含未包 IsolatedToolFunction 的测试/诊断
             // 路径）拿到的都是模型可读文本而不是 record 序列化。
@@ -146,20 +143,20 @@ internal sealed class CapabilityToolFactory
             return result.Content;
         }
 
-        private string NormalizeSchema(string? schema)
+        private JsonElement CreateSchema(string? schema)
         {
             if (string.IsNullOrWhiteSpace(schema))
             {
                 _logger.LogWarning(
                     "Capability {CapabilityName} has no parameter schema; falling back to {{\"type\":\"object\"}}",
                     _definition.Name);
-                return "{\"type\":\"object\"}";
+                return ParseFallbackSchema();
             }
 
             try
             {
                 using JsonDocument document = JsonDocument.Parse(schema);
-                return document.RootElement.GetRawText();
+                return document.RootElement.Clone();
             }
             catch (JsonException exception)
             {
@@ -174,8 +171,14 @@ internal sealed class CapabilityToolFactory
                     throw new InvalidOperationException(
                         $"Capability '{_definition.Name}' has an invalid ParametersJsonSchema.", exception);
                 }
-                return "{\"type\":\"object\"}";
+                return ParseFallbackSchema();
             }
+        }
+
+        private static JsonElement ParseFallbackSchema()
+        {
+            using JsonDocument document = JsonDocument.Parse("{\"type\":\"object\"}");
+            return document.RootElement.Clone();
         }
     }
 }
