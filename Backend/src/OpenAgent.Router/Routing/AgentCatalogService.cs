@@ -50,11 +50,17 @@ internal sealed class AgentCatalogService(
             hasAvailableProvider = true;
 
             // 显式选择只校验同名候选，避免其他可用条目掩盖目标的授权故障。
-            IReadOnlyList<AgentSummary> authorized = catalog.Agents
-                .Where(agent => !string.IsNullOrWhiteSpace(agent.AgentId)
+            List<AgentSummary> matching = [];
+            foreach (AgentSummary agent in catalog.Agents)
+            {
+                if (!string.IsNullOrWhiteSpace(agent.AgentId)
                     && (requestedAgentId == null || string.Equals(
                         agent.AgentId, requestedAgentId, StringComparison.OrdinalIgnoreCase)))
-                .ToArray();
+                {
+                    matching.Add(agent);
+                }
+            }
+            IReadOnlyList<AgentSummary> authorized = matching.ToArray();
             if (authorized.Count == 0) continue;
 
             try
@@ -74,9 +80,10 @@ internal sealed class AgentCatalogService(
                 continue;
             }
 
-            entries.AddRange(authorized.Select(agent => new AgentCatalogEntry(
-                agent,
-                provider.Id)));
+            foreach (AgentSummary agent in authorized)
+            {
+                entries.Add(new AgentCatalogEntry(agent, provider.Id));
+            }
         }
 
         if (!hasAvailableProvider)
@@ -86,10 +93,26 @@ internal sealed class AgentCatalogService(
 
         if (entries.Count == 0 && unavailable != null) throw unavailable;
 
-        string? conflict = entries
-            .GroupBy(entry => entry.Agent.AgentId, StringComparer.OrdinalIgnoreCase)
-            .FirstOrDefault(group => group.Count() > 1)
-            ?.Key;
+        Dictionary<string, int>? agentCounts = null;
+        foreach (AgentCatalogEntry entry in entries)
+        {
+            string id = entry.Agent.AgentId;
+            agentCounts ??= new(StringComparer.OrdinalIgnoreCase);
+            agentCounts[id] = agentCounts.TryGetValue(id, out int count) ? count + 1 : 1;
+        }
+
+        string? conflict = null;
+        if (agentCounts is not null)
+        {
+            foreach (KeyValuePair<string, int> pair in agentCounts)
+            {
+                if (pair.Value > 1)
+                {
+                    conflict = pair.Key;
+                    break;
+                }
+            }
+        }
         if (conflict != null)
         {
             throw new AgentRoutingException(

@@ -651,6 +651,38 @@ public class FileAssetServiceTests
         Assert.Equal("text/plain", asset.MediaType);
     }
 
+    [Fact]
+    public void ValidateFileNameLength_CountsRunesRatherThanUtf16CodeUnits()
+    {
+        FileAssetService.ValidateFileNameLength(new string('a', FileAsset.MaxFileNameLength));
+        FileAssetService.ValidateFileNameLength(string.Concat(Enumerable.Range(0, FileAsset.MaxFileNameLength).Select(_ => "🚀")));
+
+        Assert.Equal(AgentErrorCode.InvalidRequest, Assert.Throws<AgentException>(() =>
+            FileAssetService.ValidateFileNameLength(new string('a', FileAsset.MaxFileNameLength + 1))).ErrorCode);
+        Assert.Equal(AgentErrorCode.InvalidRequest, Assert.Throws<AgentException>(() =>
+            FileAssetService.ValidateFileNameLength(string.Concat(Enumerable.Range(0, FileAsset.MaxFileNameLength + 1).Select(_ => "🚀")))).ErrorCode);
+    }
+
+    [Fact]
+    public async Task ReadObjectAsync_NormalizesBackslashesAndRejectsDotOrEmptySegments()
+    {
+        var repository = new RecordingFileAssetRepository();
+        var objects = new RecordingFileObjectStore { Content = [1, 2, 3] };
+        IFileAssetService service = CreateService(repository, objects);
+        string key = TenantObjectKey("dir/a.txt");
+
+        byte[] data = await service.ReadObjectAsync("/" + key.Replace('/', '\\') + "\\", Scope("conversation-a"), default);
+        Assert.Equal(new byte[] { 1, 2, 3 }, data);
+
+        foreach (string invalid in new[] { "a//b", "a/./b", "a/../b", "..", "a/..", "//" })
+        {
+            AgentException error = await Assert.ThrowsAsync<AgentException>(() =>
+                service.ReadObjectAsync(invalid, Scope("conversation-a"), default));
+            Assert.Equal(AgentErrorCode.InvalidRequest, error.ErrorCode);
+            Assert.Equal("Object storage key is invalid.", error.Message);
+        }
+    }
+
     private static FileAssetScope Scope(string conversationId) => new()
     {
         TenantId = "tenant-a",

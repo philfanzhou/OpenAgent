@@ -40,7 +40,6 @@ Engine 与 Router 共用同一套认证（都经 `AddAgentHost` 组合，`Backen
 | `Authentication__MetadataAddress` | 可选 | 默认根据 Authority 发现；仅内部地址不同才填写 | 服务端发现地址，与公开 Issuer 分开配置 |
 | `Authentication__RequireHttpsMetadata` | 可选 | 默认 true | 生产 metadata 必须 HTTPS |
 | `Authentication__ClockSkewSeconds` | 可选 | 默认 60（0..300） | JWT 时钟容差 |
-| `Authentication__EnableApiKey` | 可选 | 默认 false | 叠加第三方 API Key 认证 |
 
 **校验规则**（`Backend/src/OpenAgent.Engine/Hosting/Authentication/AgentAuthenticationOptionsValidator.cs`，启动即校验、失败拒绝启动）：
 
@@ -122,11 +121,7 @@ Redis 行为细节见 [Redis 集成](../overview/DataOwnership.md#redis-键与�
 
 ### 5.4 认证（Engine 与 Router 共用）
 
-完整清单与规则见第 3、4 节；实现：`Backend/src/OpenAgent.Engine/Hosting/Authentication/`。补充第 3、4 节未覆盖项：
-
-| 变量 | 默认 | 作用 |
-|---|---|---|
-| `Authentication__EnableApiKey` | `false` | 开启后 `Authorization: Bearer` 非 JWT 时按第三方 API Key（数据库 `third_party_api_keys` 表）解析；Router 侧会调 Engine 换取身份，要求 Router 可达 Engine。见 [认证模块文档](../modules/security.md) |
+主认证模式和配置见第 3、4 节。Basic 与 JwtBearer 均默认支持[第三方 API Key](../modules/security.md#第三方-api-key-模式)，无需额外环境变量。升级前请核查已启用的密钥。
 
 ### 5.5 授权（Engine 能力域）
 
@@ -270,7 +265,7 @@ Redis 行为细节见 [Redis 集成](../overview/DataOwnership.md#redis-键与�
 
 | 位置 | 主要配置 |
 |---|---|
-| `deploy/openagent/.env` | Production、Redis、客户端 ID、JWT/Keycloak、Issuer/discovery、Audience、Chat 公开地址与可选登录配置、Basic、API Key、CORS、OTLP 与服务版本 |
+| `deploy/openagent/.env` | Production、Redis、客户端 ID、JWT/Keycloak、Issuer/discovery、Audience、Chat 公开地址与可选登录配置、Basic、CORS、OTLP 与服务版本 |
 | `deploy/openagent/engine/.env` | 完整数据库连接串、迁移开关、S3 地址与凭据、文件资产、心跳；可选 bucket/region、分享基地址、Node TLS |
 | `deploy/openagent/router/.env` | Engine 内部地址、意图识别超时；可选 Intern-Decision 密钥 |
 | `deploy/openagent/chat/.env` | 可选。Chat 的私有配置和同名覆盖项 |

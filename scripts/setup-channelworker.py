@@ -77,8 +77,7 @@ def main():
     prefix = f'AgentAccess__Services__{index}__'
     os.umask(0o077)
     OUTPUT.mkdir(mode=0o700)
-    (OUTPUT / 'openagent.env').write_text(f"""Authentication__EnableApiKey=true
-AgentAccess__RestrictServices=true
+    (OUTPUT / 'openagent.env').write_text(f"""AgentAccess__RestrictServices=true
 AgentAccess__Instance={instance}
 {prefix}Actor={actor}
 {prefix}Tenant={tenant}

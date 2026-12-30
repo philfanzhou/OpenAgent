@@ -6,12 +6,34 @@ internal static class RouterCachePolicy
 {
     internal static bool IsStreamingRequest(HttpRequest request)
     {
-        string? action = request.HttpContext.Request.Path.Value?
-            .Split('/', StringSplitOptions.RemoveEmptyEntries)
-            .LastOrDefault();
-        return ChatAction.StreamingName(action) != null
-            || request.Headers.Accept.Any(value =>
-                value?.Contains("text/event-stream", StringComparison.OrdinalIgnoreCase) == true);
+        ReadOnlySpan<char> remaining = request.Path.Value.AsSpan();
+        while (remaining.Length > 0)
+        {
+            int slash = remaining.LastIndexOf('/');
+            ReadOnlySpan<char> segment = slash >= 0 ? remaining[(slash + 1)..] : remaining;
+            remaining = slash >= 0 ? remaining[..slash] : [];
+            if (segment.Length == 0)
+            {
+                continue;
+            }
+
+            if (segment.Equals("stream", StringComparison.OrdinalIgnoreCase)
+                || segment.Equals("sse", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+            break;
+        }
+
+        foreach (string? value in request.Headers.Accept)
+        {
+            if (value?.Contains("text/event-stream", StringComparison.OrdinalIgnoreCase) == true)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     internal static bool IsStreamingContentType(string? contentType)
@@ -105,8 +127,26 @@ internal static class RouterCachePolicy
             return false;
         }
 
-        return values.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Any(value => value.Equals(directive, StringComparison.OrdinalIgnoreCase)
-                || value.StartsWith(directive + "=", StringComparison.OrdinalIgnoreCase));
+        ReadOnlySpan<char> remaining = values.AsSpan();
+        while (!remaining.IsEmpty)
+        {
+            int comma = remaining.IndexOf(',');
+            ReadOnlySpan<char> segment = (comma >= 0 ? remaining[..comma] : remaining).Trim();
+            remaining = comma >= 0 ? remaining[(comma + 1)..] : [];
+            if (segment.IsEmpty)
+            {
+                continue;
+            }
+
+            if (segment.Equals(directive, StringComparison.OrdinalIgnoreCase)
+                || (segment.Length > directive.Length
+                    && segment.StartsWith(directive, StringComparison.OrdinalIgnoreCase)
+                    && segment[directive.Length] == '='))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

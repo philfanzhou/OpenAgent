@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Microsoft.Extensions.Primitives;
 using OpenAgent.Contracts.Requests;
 using OpenAgent.Engine.Hosting;
 using OpenAgent.Router.Middleware;
@@ -21,12 +22,12 @@ internal static class ChatRequestReader
             {
                 IFormCollection form = await request.ReadFormAsync(cancellationToken).ConfigureAwait(false);
                 return new ParsedChatRequest(
-                    form["message"].FirstOrDefault()
-                        ?? form["query"].FirstOrDefault()
+                    FirstOrNull(form["message"])
+                        ?? FirstOrNull(form["query"])
                         ?? string.Empty,
-                    form[ChatRequestContext.ConversationIdKey].FirstOrDefault(),
-                    form[ChatRequestContext.AgentIdKey].FirstOrDefault(),
-                    form[ChatRequestContext.LlmProfileIdKey].FirstOrDefault());
+                    FirstOrNull(form[ChatRequestContext.ConversationIdKey]),
+                    FirstOrNull(form[ChatRequestContext.AgentIdKey]),
+                    FirstOrNull(form[ChatRequestContext.LlmProfileIdKey]));
             }
 
             if (RequestBodySnapshot.TryGet(request.HttpContext, out Task<RequestBodySnapshot> snapshotTask))
@@ -58,6 +59,9 @@ internal static class ChatRequestReader
             }
         }
     }
+
+    private static string? FirstOrNull(StringValues values) =>
+        values.Count > 0 ? values[0] : null;
 
     private static ParsedChatRequest ToParsedRequest(ChatRequest body)
     {
