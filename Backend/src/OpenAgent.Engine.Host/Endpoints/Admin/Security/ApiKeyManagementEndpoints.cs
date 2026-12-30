@@ -1,7 +1,11 @@
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Options;
+using OpenAgent.Contracts.Configuration;
 using OpenAgent.Contracts.Security;
 using OpenAgent.Engine.Host.Middleware;
+using OpenAgent.Engine.Host.Security;
+using OpenAgent.Engine.Hosting.Authentication;
 using OpenAgent.Engine.Hosting.Errors;
 using OpenAgent.Engine.Hosting.Security;
 using OpenAgent.Framework.Security;
@@ -48,7 +52,7 @@ internal static class ApiKeyManagementEndpoints
         r.ApiKeyId, r.Name, r.UserId, r.TenantId, r.Username, r.Scopes, r.Roles,
         r.IsEnabled, r.CreatedAt, r.ExpiresAt);
 
-    private static async Task<Ok<ApiKeyPageResponse>> ListAsync(
+    private static async Task<Results<Ok<ApiKeyPageResponse>, ProblemHttpResult>> ListAsync(
         [FromServices] IApiKeyManagementStore store,
         [FromQuery] string? tenantId,
         [FromQuery] string? name,
@@ -62,8 +66,9 @@ internal static class ApiKeyManagementEndpoints
         HttpContext context,
         CancellationToken ct)
     {
-        // 非管理员看不到跨租户；管理员可按 tenantId 过滤。默认取当前租户。
-        string tenant = tenantId ?? TenantIdentityResolver.ResolveClaimsOnly(context.User) ?? "";
+        string tenant = AgentEndpointRequestMapper.RequireTenant(context);
+        if (!string.IsNullOrWhiteSpace(tenantId) && tenantId != tenant)
+            return AgentAccess.Forbidden(context);
         bool? isEnabled = status?.Trim().ToLowerInvariant() switch
         {
             "enabled" or "active" => true,
@@ -92,8 +97,11 @@ internal static class ApiKeyManagementEndpoints
     private static async Task<Results<Created<CreateApiKeyResponse>, ProblemHttpResult>> CreateAsync(
         [FromBody] CreateApiKeyRequest request,
         [FromServices] IApiKeyManagementStore store,
-        HttpContext context,
-        CancellationToken ct)
+        [FromServices] IOptions<AgentAuthenticationOptions> authentication,
+        [FromServices] IAgentConfigProvider agents,
+        [FromServices] IRoleAccessStore roles,
+        [FromServices] AgentAccessPolicy policy,
+        HttpContext context, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(request.Name) || request.Name.Trim().Length > 256)
             return TypedResults.Problem(AgentProblemDetails.Invalid("Name is required (max 256 chars).", context));
@@ -102,6 +110,35 @@ internal static class ApiKeyManagementEndpoints
             return TypedResults.Problem(AgentProblemDetails.Invalid("Tenant could not be resolved from the current user.", context));
         if (request.ExpiresInDays is < 1 or > 3650)
             return TypedResults.Problem(AgentProblemDetails.Invalid("ExpiresInDays must be between 1 and 3650.", context));
+
+        string[] scopes = (request.Scopes ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (!ChannelScopes.TryRead(scopes, out var bounds))
+            return TypedResults.Problem(AgentProblemDetails.Invalid(
+                "Use channel.sso with one channel.agent:<id> and one channel.domain:<domain>.", context));
+        if (scopes.Contains(ChannelScopes.Permission))
+        {
+            var auth = authentication.Value;
+            if (auth.Mode != AgentAuthenticationMode.JwtBearer
+                || string.IsNullOrWhiteSpace(auth.Authority) || RoleAccessIdentity.Read(context.User)?.Issuer != auth.Authority)
+                return TypedResults.Problem(AgentProblemDetails.Invalid(
+                    "Sign in through the configured SSO issuer.", context));
+            if (!scopes.Contains("agent.execute") || !scopes.Contains("model.invoke")
+                || scopes.Contains("agent.admin", StringComparer.OrdinalIgnoreCase) || !string.IsNullOrWhiteSpace(request.Roles))
+                return TypedResults.Problem(AgentProblemDetails.Invalid(
+                    "channel.sso requires agent.execute and model.invoke, without roles or agent.admin.", context));
+            if (bounds == null && !policy.RestrictServices)
+                return TypedResults.Problem(AgentProblemDetails.Invalid(
+                    "Specify channel.agent:<id> and channel.domain:<domain> when static service restrictions are off.", context));
+            if (bounds != null)
+            {
+                var catalog = await agents.ListAgentsAsync(tenant, ct).ConfigureAwait(false);
+                var visible = await AgentAccess.FilterAsync(context, roles, catalog, ct).ConfigureAwait(false);
+                if (!visible.Any(a => a.AgentId == bounds.Agent && (a.HasEmbeddedModel || !string.IsNullOrWhiteSpace(a.DefaultLlmProfileId)))
+                    || policy.Delegates.Any(rule => rule.Agent.Equals(bounds.Agent, StringComparison.OrdinalIgnoreCase)))
+                    return TypedResults.Problem(AgentProblemDetails.Invalid(
+                        "Select an accessible, non-delegated Agent with a configured model.", context));
+            }
+        }
 
         ApiKeyRecord record;
         string plain;
@@ -113,7 +150,6 @@ internal static class ApiKeyManagementEndpoints
         }
         catch (InvalidOperationException e) when (e.Message.Contains("the limit is", StringComparison.Ordinal))
         {
-            // 每租户 200 上限：分页最多 20 页 × 每页 10 条，超出则拒绝（409），提示先清理旧 Key。
             return TypedResults.Problem(AgentProblemDetails.Conflict(e.Message, context));
         }
         string usage = $"Authorization: Bearer {plain}";
@@ -125,7 +161,7 @@ internal static class ApiKeyManagementEndpoints
         string id, [FromBody] SetEnabledRequest request,
         [FromServices] IApiKeyManagementStore store, HttpContext context, CancellationToken ct)
     {
-        ApiKeyRecord? r = await store.SetEnabledAsync(id, request.IsEnabled, ct).ConfigureAwait(false);
+        ApiKeyRecord? r = await store.SetEnabledAsync(AgentEndpointRequestMapper.RequireTenant(context), id, request.IsEnabled, ct).ConfigureAwait(false);
         return r == null
             ? TypedResults.Problem(AgentProblemDetails.NotFound($"API key '{id}' was not found.", context))
             : TypedResults.Ok(View(r));
@@ -134,7 +170,7 @@ internal static class ApiKeyManagementEndpoints
     private static async Task<Results<Ok<ApiKeyDetailResponse>, ProblemHttpResult>> GetAsync(
         string id, [FromServices] IApiKeyManagementStore store, HttpContext context, CancellationToken ct)
     {
-        string? plain = await store.GetPlainKeyAsync(id, ct).ConfigureAwait(false);
+        string? plain = await store.GetPlainKeyAsync(AgentEndpointRequestMapper.RequireTenant(context), id, ct).ConfigureAwait(false);
         if (plain is null)
             return TypedResults.Problem(AgentProblemDetails.NotFound($"API key '{id}' was not found or has no recoverable plaintext.", context));
         return TypedResults.Ok(new ApiKeyDetailResponse(id, plain));
@@ -143,7 +179,7 @@ internal static class ApiKeyManagementEndpoints
     private static async Task<Results<NoContent, ProblemHttpResult>> DeleteAsync(
         string id, [FromServices] IApiKeyManagementStore store, HttpContext context, CancellationToken ct)
     {
-        bool removed = await store.DeleteAsync(id, ct).ConfigureAwait(false);
+        bool removed = await store.DeleteAsync(AgentEndpointRequestMapper.RequireTenant(context), id, ct).ConfigureAwait(false);
         return removed ? TypedResults.NoContent()
             : TypedResults.Problem(AgentProblemDetails.NotFound($"API key '{id}' was not found.", context));
     }
