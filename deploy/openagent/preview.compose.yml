@@ -93,12 +93,14 @@ services:
       retries: 30
 
   chat:
+    volumes:
+      - chat-grants:/home/app/grants
     image: ghcr.io/philfanzhou/openagent.chat:latest
     platform: linux/amd64
     env_file:
       - ./chat.keys
     environment:
-      OPENAGENT_CHAT_PUBLIC_ORIGIN: http://localhost:${PREVIEW_CHAT_PORT:-8090}
+      OPENAGENT_CHAT_PUBLIC_ORIGIN: ${PREVIEW_CHAT_ORIGIN:-http://localhost:${PREVIEW_CHAT_PORT:-8090}}
       OPENAGENT_ALLOW_INSECURE_TLS: *preview-tls
       OPENAGENT_CHAT_ROUTER_URL: http://router:5001
       OPENAGENT_CHAT_AUTH_MODE: *preview-mode
@@ -119,4 +121,5 @@ networks:
     external: true
 
 volumes:
+  chat-grants:
   engine-sessions:

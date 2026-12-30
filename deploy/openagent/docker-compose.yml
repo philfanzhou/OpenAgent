@@ -5,6 +5,7 @@ x-backend: &backend
   environment:
     # Both backends load .env in full. Keep the Chat credential out of them.
     OPENAGENT_CHAT_OIDC_CLIENT_SECRET: ""
+    OPENAGENT_CHAT_GRANT_KEY: ""
 
 services:
   engine:
@@ -46,6 +47,8 @@ services:
       retries: 30
 
   chat:
+    volumes:
+      - chat-grants:/home/app/grants
     image: ghcr.io/philfanzhou/openagent.chat:latest
     platform: linux/amd64
     env_file:
@@ -74,5 +77,6 @@ networks:
     name: openagent-infrastructure
 
 volumes:
+  chat-grants:
   engine-data-protection:
   engine-sessions:
