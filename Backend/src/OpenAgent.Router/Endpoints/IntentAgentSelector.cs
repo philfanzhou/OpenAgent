@@ -103,8 +103,14 @@ internal sealed class IntentAgentSelector(
             return null;
         }
 
-        AgentSummary? selected = candidates.FirstOrDefault(candidate =>
-            string.Equals(candidate.AgentId, result.AgentId, StringComparison.OrdinalIgnoreCase));
-        return selected?.AgentId;
+        for (int i = 0; i < candidates.Count; i++)
+        {
+            if (string.Equals(candidates[i].AgentId, result.AgentId, StringComparison.OrdinalIgnoreCase))
+            {
+                return candidates[i].AgentId;
+            }
+        }
+
+        return null;
     }
 }

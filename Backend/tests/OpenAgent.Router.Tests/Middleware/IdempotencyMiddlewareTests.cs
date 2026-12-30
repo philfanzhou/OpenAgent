@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Primitives;
 using OpenAgent.Contracts.Security;
 using OpenAgent.Router.Middleware;
 using StackExchange.Redis;
@@ -244,6 +245,37 @@ public class IdempotencyMiddlewareTests
         await middleware.InvokeAsync(CreateIdempotentContext(), user, store);
 
         Assert.Equal(2, callCount);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_MultipleIdempotencyKeyHeaders_UsesOnlyFirstValue()
+    {
+        int callCount = 0;
+        var middleware = CreateMiddleware(context =>
+        {
+            callCount++;
+            context.Response.ContentType = "application/json";
+            return context.Response.WriteAsync("{\"ok\":true}");
+        });
+        var store = new IdempotencyStore();
+        AgentUserContext user = CacheMiddlewareTestHelper.CreateUser();
+
+        DefaultHttpContext first = CreateIdempotentContext();
+        first.Request.Headers["Idempotency-Key"] = new StringValues(["first-key", "ignored-key"]);
+        DefaultHttpContext second = CreateIdempotentContext();
+        second.Request.Headers["Idempotency-Key"] = new StringValues(["first-key", "another-key"]);
+
+        await middleware.InvokeAsync(first, user, store);
+        await middleware.InvokeAsync(second, user, store);
+        Assert.Equal(1, callCount);
+
+        DefaultHttpContext blankFirstA = CreateIdempotentContext();
+        blankFirstA.Request.Headers["Idempotency-Key"] = new StringValues([" ", "non-blank"]);
+        DefaultHttpContext blankFirstB = CreateIdempotentContext();
+        blankFirstB.Request.Headers["Idempotency-Key"] = new StringValues([" ", "non-blank"]);
+        await middleware.InvokeAsync(blankFirstA, user, store);
+        await middleware.InvokeAsync(blankFirstB, user, store);
+        Assert.Equal(3, callCount);
     }
 
     private static IdempotencyMiddleware CreateMiddleware(RequestDelegate next) => new(
