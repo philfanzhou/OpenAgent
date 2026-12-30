@@ -130,11 +130,11 @@ internal sealed class IsolatedToolFunction : AIFunction
                     ? $"Tool '{_inner.Name}' timed out after {(int)_callTimeout.TotalSeconds}s while waiting for another exclusive tool call to finish"
                     : $"Tool '{_inner.Name}' timed out after {(int)_callTimeout.TotalSeconds}s and was cancelled"
                 : $"Tool '{_inner.Name}' timed out: the transport layer cancelled the call";
-            return ToolResult.Error(
+            return Failure(ToolResult.Error(
                 error,
                 code: "tool_timeout",
                 hint: "Retry only if this tool is expected to be slow; otherwise find a faster path.",
-                timedOut: true).Content;
+                timedOut: true));
         }
         catch (Exception exception)
         {
@@ -147,11 +147,11 @@ internal sealed class IsolatedToolFunction : AIFunction
                 "Tool {ToolName} invocation failed (errorId {ErrorId})",
                 _inner.Name,
                 errorId);
-            return ToolResult.Error(
+            return Failure(ToolResult.Error(
                 $"Tool '{_inner.Name}' failed with an unexpected error.",
                 code: "tool_error",
                 hint: "Check the arguments; if they look correct, avoid this tool for the current turn.",
-                errorId: errorId).Content;
+                errorId: errorId));
         }
         finally
         {
@@ -163,10 +163,16 @@ internal sealed class IsolatedToolFunction : AIFunction
         }
     }
 
+    private object Failure(ToolResult error)
+    {
+        if (_inner is IToolApprovalProvider { Approval: not null }) return error;
+        return error.Content;
+    }
+
     private object? Render(object? result) => result switch
     {
         // 错误信封已经短小且结构化，不再截断；成功内容过预算管道。
-        ToolResult { IsError: true } toolResult => toolResult.Content,
+        ToolResult { IsError: true } toolResult => Failure(toolResult),
         ToolResult toolResult => Truncate(toolResult.Content),
         string text => Truncate(text),
         // MCP 工具多内容块返回 AIContent（或其数组）：这里就是工具回传模型的

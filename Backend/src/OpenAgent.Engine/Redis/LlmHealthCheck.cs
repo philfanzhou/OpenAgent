@@ -37,9 +37,9 @@ internal sealed class LlmHealthCheck(
                 return HealthCheckResult.Unhealthy("LLM configuration contains invalid data.", data: data);
             }
 
-            if (validProviderCount == 0 && inlineModelCount == 0)
+            if (inlineModelCount == 0 && profiles.All(profile => profile.Format.IsImageGeneration()))
             {
-                return HealthCheckResult.Degraded("No LLM provider is configured.", data: data);
+                return HealthCheckResult.Degraded("No chat model is configured.", data: data);
             }
 
             return HealthCheckResult.Healthy("LLM provider configuration is available.", data);

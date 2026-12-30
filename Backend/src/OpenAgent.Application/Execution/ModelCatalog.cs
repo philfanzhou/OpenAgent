@@ -14,7 +14,8 @@ internal sealed class ModelCatalog(IAgentAuthorizationService authorization, ILl
         // No key resolution. Agent-specific authorization is checked again on invocation.
         foreach (var profile in await profiles.ListAsync(tenantId, cancellationToken).ConfigureAwait(false))
         {
-            if (profile.TenantId != tenantId || !await authorization.IsAuthorizedAsync(
+            if (profile.TenantId != tenantId || profile.Format.IsImageGeneration()
+                || !await authorization.IsAuthorizedAsync(
                 new(string.Empty, AgentResourceType.Model, $"{profile.Id}/{profile.ModelId}", "invoke"), user,
                 cancellationToken).ConfigureAwait(false)) continue;
             result.Add(new(profile.Id, profile.Name, profile.ModelId, profile.ContextTokens));

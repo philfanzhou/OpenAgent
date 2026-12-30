@@ -1,10 +1,5 @@
-using System.Net;
 using System.Net.Http;
-using System.Net.Security;
-using System.Net.Sockets;
 using OpenAgent.Contracts.Capabilities;
-using OpenAgent.Contracts.Requests;
-using OpenAgent.Contracts.Security;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.DependencyInjection;
@@ -15,6 +10,7 @@ using OpenAgent.Capabilities.Files.Requests;
 using OpenAgent.Capabilities.Files.Services;
 using OpenAgent.Capabilities.Files.Sharing;
 using OpenAgent.Capabilities.Files.Tools;
+using OpenAgent.Capabilities.Files.Tools.Images;
 
 namespace OpenAgent.Capabilities.Extensions;
 
@@ -66,6 +62,7 @@ internal static class FileAssetServiceExtensions
                 client.Timeout = TimeSpan.FromSeconds(FileAssetUrlDownloader.DefaultTimeoutSeconds);
                 client.DefaultRequestHeaders.UserAgent.ParseAdd("OpenAgent-FileDownloader/1.0");
             })
+            .RemoveAllLoggers()
             .ConfigurePrimaryHttpMessageHandler(() =>
             {
                 // DNS rebinding 防护：地址校验阶段解析的 IP 与 HttpClient 实际连接时重新解析
@@ -74,19 +71,9 @@ internal static class FileAssetServiceExtensions
                 {
                     AllowAutoRedirect = false,
                     UseProxy = false,
-                    ConnectCallback = async (context, cancellationToken) =>
-                    {
-                        if (!IPAddress.TryParse(context.DnsEndPoint.Host, out IPAddress? address))
-                        {
-                            throw new AgentException(
-                                AgentErrorCode.InvalidRequest,
-                                "只支持不带账号密码的 HTTP(S) 下载地址。");
-                        }
-                        FileAssetUrlDownloader.EnsureAddressAllowed(address);
-                        return await FileAssetUrlDownloader
-                            .ConnectAsync(address, context.DnsEndPoint.Port, cancellationToken)
-                            .ConfigureAwait(false);
-                    },
+                    UseCookies = false,
+                    ConnectCallback = (context, ct) => FileAssetUrlDownloader.ConnectPublicAsync(
+                        context.DnsEndPoint.Host, context.DnsEndPoint.Port, ct)
                 };
                 if (allowInsecureTls)
                 {
@@ -96,6 +83,29 @@ internal static class FileAssetServiceExtensions
                 return handler;
             });
         services.AddScoped<FileAssetUrlDownloader>();
+        services.AddHttpClient<IImageGenerationProvider, OpenAICompatibleImageProvider>(nameof(OpenAICompatibleImageProvider), client =>
+        {
+            client.Timeout = TimeSpan.FromSeconds(180);
+            client.MaxResponseContentBufferSize = OpenAICompatibleImageProvider.MaxResponseBytes;
+        }).ConfigurePrimaryHttpMessageHandler((handler, _) =>
+        {
+            // 保留宿主配置的出站 TLS 策略，禁止认证请求重定向及跨租户复用 Cookie。
+            switch (handler)
+            {
+                case HttpClientHandler http:
+                    http.AllowAutoRedirect = false;
+                    http.UseCookies = false;
+                    break;
+                case SocketsHttpHandler sockets:
+                    sockets.AllowAutoRedirect = false;
+                    sockets.UseCookies = false;
+                    break;
+                default:
+                    throw new InvalidOperationException("Unsupported image HTTP handler.");
+            }
+        });
+        services.AddScoped<ImageModelResolver>();
+        services.TryAddEnumerable(ServiceDescriptor.Scoped<ICapabilitySource, ImageGenerationCapabilitySource>());
         services.AddScoped<ICapabilitySource, FileAssetCapabilitySource>();
         return services;
     }

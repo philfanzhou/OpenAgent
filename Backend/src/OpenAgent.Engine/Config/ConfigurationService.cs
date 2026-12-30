@@ -251,7 +251,11 @@ public sealed class ConfigurationService : IAgentConfigProvider, ILlmConfigProvi
         string.IsNullOrWhiteSpace(key) || key.StartsWith("***", StringComparison.Ordinal);
 
     internal static bool CanReuseLlmKey(LlmProviderProfile stored, LlmProviderProfile requested) =>
-        CanReuseModelKey(stored.ApiKey, stored.Endpoint, requested.Endpoint);
+        CanReuseModelKey(stored.ApiKey, stored.Endpoint, requested.Endpoint)
+        || (stored.Format == ApiFormat.OpenAIImages && requested.Format == ApiFormat.OpenAIImages
+            && OpenAIImagesEndpoint.TryGetBaseUrl(stored.Endpoint, out string? existing)
+            && OpenAIImagesEndpoint.TryGetBaseUrl(requested.Endpoint, out string? proposed)
+            && string.Equals(existing, proposed, StringComparison.Ordinal));
 
     // 仅忽略基地址末尾的斜杠。共享网关上的不同路径也可能对应不同服务。
     internal static bool CanReuseModelKey(string? key, string? stored, string? requested) =>

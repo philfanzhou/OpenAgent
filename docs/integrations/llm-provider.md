@@ -1,6 +1,6 @@
 # LLM Provider
 
-模型推理与自动压缩统一由 ACP 对端 OpenCode 按运行时配置执行。平台只解析、授权并传递模型配置，不创建模型 SDK 客户端或单独调用摘要模型。连接格式包括 OpenAI Chat Completions、OpenAI Responses 与 Anthropic Messages，由运行时适配。
+聊天模型推理与自动压缩统一由 ACP 对端 OpenCode 按运行时配置执行。平台只解析、授权并传递模型配置，不创建模型 SDK 客户端或单独调用摘要模型。连接格式包括 OpenAI Chat Completions、OpenAI Responses 与 Anthropic Messages，由运行时适配。
 
 ## 配置与选择
 
@@ -14,7 +14,9 @@
 - Temperature
 - API Key（服务端租户绑定加密存储）
 
-Agent 不再绑定 Provider 或 Model。执行请求携带 `llmProfileId`，`AgentRuntimeResolver` 按已验证的 tenantId 分别加载 Agent 与 LLM Profile，完成资源授权后创建本次执行的 `LlmConfig`。平台将 LLM 的 `ContextTokens` 传给运行时；压缩策略由 OpenCode 管理，旧 Agent `ContextPolicy` 不再用于平台摘要调用。
+`OpenAIImages` 连接供 [文生图工具](image-generation.md) 使用，单独配置在 `config.openCode.imageModels`。
+
+聊天请求可携带 `llmProfileId`，未选择时优先使用 Agent 的默认连接，再回落到内嵌模型。`AgentRuntimeResolver` 按已验证的 tenantId 分别加载 Agent 与 LLM Profile，完成资源授权后创建本次执行的 `LlmConfig`。平台将 LLM 的 `ContextTokens` 传给运行时；压缩策略由 OpenCode 管理，旧 Agent `ContextPolicy` 不再用于平台摘要调用。
 
 当 Profile 的 Modality 为 `Multimodal` 时，受控大小的 `image/*` 文件会以内联二进制内容发送给模型；文本模型、超出限制的图片或读取失败时只保留 fileId manifest，由文件工具按需读取。默认每张图片最多 4 MiB，每次最多 4 张。
 
