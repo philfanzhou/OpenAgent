@@ -66,6 +66,12 @@ public class AgentAccessTests
     [InlineData("multiple", 403)]
     [InlineData("jwt", 403)]
     [InlineData("ordinary-key", 403)]
+    [InlineData("bounded", 200)]
+    [InlineData("bounded-other-agent", 403)]
+    [InlineData("bounded-other-domain", 403)]
+    [InlineData("bounded-other-issuer", 403)]
+    [InlineData("bounded-no-rule", 403)]
+    [InlineData("bounded-partial", 403)]
     [InlineData("downgrade", 403)]
     [InlineData("no-contract", 403)]
     [InlineData("no-agent", 403)]
@@ -76,6 +82,9 @@ public class AgentAccessTests
         var rule = new AgentAccessRule { Actor = "worker", Tenant = "org", Agent = "office",
             ChannelIssuer = Issuer, ChannelDomains = ["corp.test"] };
         var policy = new AgentAccessPolicy { Instance = "west", RestrictServices = true, Services = [rule] };
+        if (scenario == "bounded-no-rule") policy.Services = [];
+        if (scenario == "bounded-other-issuer") rule.ChannelIssuer = "https://other.example";
+        if (scenario == "bounded-other-domain") rule.ChannelDomains = ["different.test"];
         var employee = new ChannelUser("org", new(Issuer, "alice"), "reader");
         var lookup = new Moq.Mock<IChannelUserResolver>();
         lookup.Setup(x => x.ResolveAsync("org", Issuer, "alice@corp.test", "office", default))
@@ -104,6 +113,11 @@ public class AgentAccessTests
         if (scenario == "management") http.Request.Path = "/api/v1/admin/role-access/users";
         string scope = scenario == "no-scope" ? "channel.sso" : "agent.execute model.invoke";
         if (scenario != "ordinary-key") scope += " channel.sso";
+        if (scenario.StartsWith("bounded", StringComparison.Ordinal))
+        {
+            scope += scenario == "bounded-other-agent" ? " channel.agent:other" : " channel.agent:office";
+            if (scenario != "bounded-partial") scope += " channel.domain:corp.test";
+        }
         http.User = new(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "worker"),
             new Claim("tenant_id", "org"), new Claim("roles", "service-role"), new Claim("scope", scope)],
             scenario == "jwt" ? "Bearer" : "ApiKey"));

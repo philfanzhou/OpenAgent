@@ -77,7 +77,14 @@ public class RedisRateLimiter : IRateLimiter
         string clientId,
         CancellationToken cancellationToken = default)
     {
-        RateLimitSettings settings = clientId.Split(':', 2)[0] switch
+        ReadOnlySpan<char> prefix = clientId.AsSpan();
+        int colonIndex = prefix.IndexOf(':');
+        if (colonIndex >= 0)
+        {
+            prefix = prefix[..colonIndex];
+        }
+
+        RateLimitSettings settings = prefix switch
         {
             "uploads" => _uploads ?? _settings,
             "conversations" => _conversations ?? _settings,

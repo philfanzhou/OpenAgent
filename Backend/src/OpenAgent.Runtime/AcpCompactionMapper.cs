@@ -35,7 +35,7 @@ internal sealed class AcpCompactionMapper(string sessionId, string? modelId = nu
         BreakSequence();
         if (window is null || string.IsNullOrWhiteSpace(modelId) || sessionId == "unknown")
             return null;
-        if (_states.Values.Any(value => value.Status == "in_progress")) return null;
+        if (HasInProgress()) return null;
         _last = new(window, DateTimeOffset.UtcNow);
         if (id is null) return null;
         State state = _states[id];
@@ -55,15 +55,16 @@ internal sealed class AcpCompactionMapper(string sessionId, string? modelId = nu
         if (!_states.TryGetValue(id, out State? state))
         {
             if (_states.Count >= 128) throw new InvalidOperationException("Too many compaction entities in one turn.");
-            bool overlapping = _states.Values.Any(value => value.Status == "in_progress");
-            _states[id] = state = new()
+            bool overlapping = HasInProgress();
+            _states[id] = state = new(ComputeCompressionId(sessionId, id))
             {
                 Before = !overlapping && update is CompactionUpdate { Status: "in_progress" } ? _last : null,
                 Ambiguous = overlapping
             };
             if (overlapping)
-                foreach (State other in _states.Values.Where(value => value.Status == "in_progress"))
-                    other.Ambiguous = true;
+                foreach (State other in _states.Values)
+                    if (other.Status == "in_progress")
+                        other.Ambiguous = true;
             ClearObservation();
         }
         if (update is CompactionUpdate patchUpdate)
@@ -76,7 +77,7 @@ internal sealed class AcpCompactionMapper(string sessionId, string? modelId = nu
             }
             if (patchUpdate.Summary.IsDefined)
             {
-                state.Summary = string.Concat((patchUpdate.Summary.Value ?? []).OfType<TextContent>().Select(block => block.Text));
+                state.Summary = ConcatTextBlocks(patchUpdate.Summary.Value ?? []);
             }
             if (patchUpdate.Error.IsDefined)
             {
@@ -95,11 +96,29 @@ internal sealed class AcpCompactionMapper(string sessionId, string? modelId = nu
         return Build(id, state);
     }
 
+    private bool HasInProgress()
+    {
+        foreach (State state in _states.Values)
+            if (state.Status == "in_progress") return true;
+        return false;
+    }
+
+    private static string ComputeCompressionId(string sessionId, string id) =>
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(sessionId + "\0" + id)));
+
+    private static string ConcatTextBlocks(ContentBlock[] blocks)
+    {
+        StringBuilder builder = new();
+        foreach (ContentBlock block in blocks)
+            if (block is TextContent text) builder.Append(text.Text);
+        return builder.ToString();
+    }
+
     private ContextSummary Build(string id, State state)
     {
         return new ContextSummary
         {
-            CompressionId = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(sessionId + "\0" + id))),
+            CompressionId = state.CompressionId,
             Strategy = "runtime", Trigger = "Runtime", IsRuntimeEvent = true,
             RuntimeSessionId = sessionId, RuntimeCompactionId = id,
             Status = state.Status switch
@@ -116,8 +135,9 @@ internal sealed class AcpCompactionMapper(string sessionId, string? modelId = nu
 
     private sealed record Observation(ContextWindowSnapshot Window, DateTimeOffset At);
 
-    private sealed class State
+    private sealed class State(string compressionId)
     {
+        internal readonly string CompressionId = compressionId;
         internal Observation? Before;
         internal Observation? After;
         internal bool Ambiguous;

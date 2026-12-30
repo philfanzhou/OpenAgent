@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
@@ -36,9 +37,25 @@ internal sealed class JumpHashConsistentHashRing : IConsistentHashRing
 
     private static ulong ComputeHash(string key)
     {
-        byte[] bytes = Encoding.UTF8.GetBytes(key);
-        byte[] hash = SHA1.HashData(bytes);
-        return BinaryPrimitives.ReadUInt64LittleEndian(hash);
+        int byteCount = Encoding.UTF8.GetByteCount(key);
+        byte[]? rented = null;
+        Span<byte> utf8 = byteCount <= 256
+            ? stackalloc byte[256]
+            : (rented = ArrayPool<byte>.Shared.Rent(byteCount));
+        try
+        {
+            int written = Encoding.UTF8.GetBytes(key.AsSpan(), utf8);
+            Span<byte> hash = stackalloc byte[20];
+            SHA1.HashData(utf8[..written], hash);
+            return BinaryPrimitives.ReadUInt64LittleEndian(hash);
+        }
+        finally
+        {
+            if (rented is not null)
+            {
+                ArrayPool<byte>.Shared.Return(rented);
+            }
+        }
     }
 
     private static int JumpHash(ulong key, int bucketCount)
