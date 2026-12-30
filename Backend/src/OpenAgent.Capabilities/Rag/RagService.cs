@@ -27,16 +27,21 @@ internal sealed class RagService(
     {
         List<RagInstanceConfig> configs = GetAllowedRagConfigs(userContext, ragConfig);
 
-        if (!configs.Any())
+        if (configs.Count == 0)
         {
             return;
         }
 
-        var targetConfigs = configs;
+        List<RagInstanceConfig> targetConfigs = configs;
         if (!string.IsNullOrEmpty(ragInstanceId))
         {
-            targetConfigs = configs.Where(c => c.Id == ragInstanceId).ToList();
-            if (!targetConfigs.Any())
+            List<RagInstanceConfig> matched = [];
+            foreach (RagInstanceConfig config in configs)
+            {
+                if (config.Id == ragInstanceId) matched.Add(config);
+            }
+            targetConfigs = matched;
+            if (targetConfigs.Count == 0)
             {
                 return;
             }
@@ -69,7 +74,9 @@ internal sealed class RagService(
             ragConfig,
             userContext,
             cancellationToken).ConfigureAwait(false);
-        return results.Select(r => r.Content).ToList();
+        List<string> contents = new(results.Count);
+        foreach (SearchResult result in results) contents.Add(result.Content);
+        return contents;
     }
 
     public async Task<List<SearchResult>> SearchDetailedAsync(
@@ -81,7 +88,7 @@ internal sealed class RagService(
     {
         List<RagInstanceConfig> configs = GetAllowedRagConfigs(userContext, ragConfig);
 
-        if (!configs.Any())
+        if (configs.Count == 0)
         {
             return new List<SearchResult>();
         }
@@ -164,7 +171,7 @@ internal sealed class RagService(
         if (ragConfig.SelectedInstanceKeys is { Count: 0 }) return [];
         var instances = new List<RagInstanceConfig>();
 
-        if (ragConfig.Instances != null && ragConfig.Instances.Any())
+        if (ragConfig.Instances is { Count: > 0 })
         {
             instances.AddRange(ragConfig.Instances);
         }
@@ -172,13 +179,18 @@ internal sealed class RagService(
         {
             var allInstances = ragRegistry.GetAllInstances();
             var enabledSet = new HashSet<string>(ragConfig.EnabledRagInstanceIds, StringComparer.OrdinalIgnoreCase);
-            instances = allInstances.Where(i => enabledSet.Contains(i.Id)).ToList();
+            foreach (RagInstanceConfig instance in allInstances)
+            {
+                if (enabledSet.Contains(instance.Id)) instances.Add(instance);
+            }
         }
 
-        return instances
-            .Where(c => c.Enabled)
-            .Where(c => IsAllowedForUser(c, userContext))
-            .ToList();
+        List<RagInstanceConfig> allowed = new(instances.Count);
+        foreach (RagInstanceConfig instance in instances)
+        {
+            if (instance.Enabled && IsAllowedForUser(instance, userContext)) allowed.Add(instance);
+        }
+        return allowed;
     }
 
     private bool IsAllowedForUser(RagInstanceConfig config, IAgentUserContext? userContext)
@@ -199,7 +211,7 @@ internal sealed class RagService(
             return true;
         }
 
-        if (config.AllowedGroups.Count > 0 && userContext.Groups != null && config.AllowedGroups.Intersect(userContext.Groups).Any())
+        if (config.AllowedGroups.Count > 0 && userContext.Groups != null && AnyCommon(config.AllowedGroups, userContext.Groups))
         {
             return true;
         }
@@ -209,9 +221,26 @@ internal sealed class RagService(
             return true;
         }
 
-        if (config.AllowedRoles.Count > 0 && userContext.Roles != null && config.AllowedRoles.Intersect(userContext.Roles).Any())
+        if (config.AllowedRoles.Count > 0 && userContext.Roles != null && AnyCommon(config.AllowedRoles, userContext.Roles))
         {
             return true;
+        }
+
+        return false;
+    }
+
+    private static bool AnyCommon(List<string> allowed, IReadOnlyList<string> candidates)
+    {
+        for (int i = 0; i < allowed.Count; i++)
+        {
+            string allowedValue = allowed[i];
+            for (int j = 0; j < candidates.Count; j++)
+            {
+                if (string.Equals(allowedValue, candidates[j], StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
         }
 
         return false;
@@ -301,7 +330,12 @@ internal sealed class RagService(
 
     private IRagAdapter? GetAdapter(RagInstanceConfig config)
     {
-        return adapters.FirstOrDefault(adapter => adapter.CanHandle(config));
+        foreach (IRagAdapter adapter in adapters)
+        {
+            if (adapter.CanHandle(config)) return adapter;
+        }
+
+        return null;
     }
 
     private static Dictionary<string, object> EnrichMetadata(Dictionary<string, object>? metadata, IAgentUserContext? userContext)
