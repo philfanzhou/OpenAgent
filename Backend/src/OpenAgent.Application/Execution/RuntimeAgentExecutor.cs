@@ -108,9 +108,11 @@ public sealed class RuntimeAgentExecutor
         {
             throw;
         }
-        catch
+        catch (Exception error)
         {
             // 审计发布失败不影响轮次执行：网关只会看到没有附件标签的 span。
+            // 但必须留痕，否则审计台"看不到附件"时无从排查。
+            _auditWarning.ReportAttachmentPublishFailure(error.GetType().Name);
         }
     }
 

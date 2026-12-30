@@ -9,9 +9,15 @@ internal sealed partial class TurnAuditWarning(ILogger logger, bool traceExportC
 
     internal void ReportProgressFailure(string errorType) => LogProgressFailure(logger, errorType);
 
+    internal void ReportAttachmentPublishFailure(string errorType) => LogAttachmentPublishFailure(logger, errorType);
+
     [LoggerMessage(EventId = 4201, Level = LogLevel.Warning,
         Message = "Could not persist turn progress ({ErrorType}).")]
     private static partial void LogProgressFailure(ILogger logger, string errorType);
+
+    [LoggerMessage(EventId = 4202, Level = LogLevel.Warning,
+        Message = "Could not publish turn attachments to the audit plane ({ErrorType}); the audit console will show this turn without its attachments.")]
+    private static partial void LogAttachmentPublishFailure(ILogger logger, string errorType);
 
     internal void ReportMissingIdentity()
     {

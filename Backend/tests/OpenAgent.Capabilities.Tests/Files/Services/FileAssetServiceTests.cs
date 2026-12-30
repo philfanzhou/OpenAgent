@@ -63,6 +63,49 @@ public class FileAssetServiceTests
         Assert.Equal(4, content.Position);
     }
 
+    [Theory]
+    [InlineData("report.docx")]
+    [InlineData("report.doc")]
+    [InlineData("report.xls")]
+    [InlineData("report.xlsx")]
+    [InlineData("photo.PNG")]
+    public async Task UploadAsync_AcceptsCataloguedOfficeAndImageTypes(string fileName)
+    {
+        var service = CreateService(new RecordingFileAssetRepository(), new RecordingFileObjectStore());
+        await using var content = new MemoryStream("x"u8.ToArray());
+
+        FileAsset asset = await service.UploadAsync(
+            new FileAssetCreateRequest { FileName = fileName, Source = FileAssetSource.UserUpload },
+            content,
+            new FileAssetScope { TenantId = "t", UserId = "u", ConversationId = "c" },
+            CancellationToken.None);
+
+        Assert.Equal(FileAssetState.Ready, asset.State);
+        Assert.NotEqual("application/octet-stream", asset.MediaType);
+    }
+
+    [Theory]
+    [InlineData("setup.exe")]
+    [InlineData("script.sh")]
+    [InlineData("noextension")]
+    [InlineData("trailing.")]
+    public async Task UploadAsync_RejectsExtensionsOutsideTheCatalog(string fileName)
+    {
+        // Admission control: before this check an unknown extension was stored under whatever
+        // type the caller declared, and the file reached the runtime workspace.
+        var service = CreateService(new RecordingFileAssetRepository(), new RecordingFileObjectStore());
+        await using var content = new MemoryStream("x"u8.ToArray());
+
+        AgentException error = await Assert.ThrowsAsync<AgentException>(() => service.UploadAsync(
+            new FileAssetCreateRequest { FileName = fileName, Source = FileAssetSource.UserUpload },
+            content,
+            new FileAssetScope { TenantId = "t", UserId = "u", ConversationId = "c" },
+            CancellationToken.None));
+
+        Assert.Equal(AgentErrorCode.InvalidRequest, error.ErrorCode);
+        Assert.Contains("not supported", error.Message);
+    }
+
     [Fact]
     public async Task PrepareDownloadAsync_RequiresReferenceAndStreamsWithSnapshotLimitAndCancellation()
     {
@@ -398,22 +441,24 @@ public class FileAssetServiceTests
     }
 
     [Theory]
-    [InlineData("macro.xlsm", "application/octet-stream", "application/octet-stream")]
-    [InlineData("script.py", null, "application/octet-stream")]
-    [InlineData("script.py", "text/x-python", "text/x-python")]
-    [InlineData("app.js", "application/octet-stream", "application/octet-stream")]
-    [InlineData("run.sh", null, "application/octet-stream")]
-    public async Task UploadAsync_ExtensionsOutsideCatalog_AcceptedAsDeclared(
+    [InlineData("macro.xlsm", "application/octet-stream")]
+    [InlineData("script.py", null)]
+    [InlineData("script.py", "text/x-python")]
+    [InlineData("app.js", "application/octet-stream")]
+    [InlineData("run.sh", null)]
+    public async Task UploadAsync_ExtensionsOutsideCatalog_AreRejectedRegardlessOfDeclaredType(
         string fileName,
-        string? requestedMediaType,
-        string expectedMediaType)
+        string? requestedMediaType)
     {
+        // Contract reversed by request: an extension outside the catalog used to be accepted under
+        // whatever type the caller declared. Admission is now enforced on the extension, so a
+        // declared type cannot smuggle an unknown file into the runtime workspace.
         var repository = new RecordingFileAssetRepository();
         var objects = new RecordingFileObjectStore();
         IFileAssetService service = CreateService(repository, objects);
         await using var content = new MemoryStream("payload"u8.ToArray());
 
-        FileAsset asset = await service.UploadAsync(
+        AgentException error = await Assert.ThrowsAsync<AgentException>(() => service.UploadAsync(
             new FileAssetCreateRequest
             {
                 FileName = fileName,
@@ -422,11 +467,29 @@ public class FileAssetServiceTests
             },
             content,
             Scope("conversation-a"),
+            CancellationToken.None));
+
+        Assert.Equal(AgentErrorCode.InvalidRequest, error.ErrorCode);
+        Assert.Null(objects.LastRequest);
+    }
+
+    [Fact]
+    public async Task UploadAsync_AgentOutputWithAnyExtensionIsStillAccepted()
+    {
+        // Admission control is for user uploads only: an agent must be able to emit .py/.sh/.bin
+        // or the platform could not produce code. Reuse the existing output.bin case as the guard.
+        var objects = new RecordingFileObjectStore();
+        IFileAssetService service = CreateService(new RecordingFileAssetRepository(), objects);
+        await using var content = new MemoryStream("print(1)"u8.ToArray());
+
+        FileAsset asset = await service.UploadAsync(
+            new FileAssetCreateRequest { FileName = "script.py", Source = FileAssetSource.Agent },
+            content,
+            Scope("conversation-a"),
             CancellationToken.None);
 
         Assert.Equal(FileAssetState.Ready, asset.State);
-        Assert.Equal(fileName, asset.FileName);
-        Assert.Equal(expectedMediaType, asset.MediaType);
+        Assert.NotNull(objects.LastRequest);
     }
 
     [Theory]

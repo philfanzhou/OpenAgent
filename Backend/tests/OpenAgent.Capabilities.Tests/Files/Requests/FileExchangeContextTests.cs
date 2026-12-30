@@ -316,7 +316,9 @@ public sealed class FileExchangeContextTests
         internal async Task<FileAsset> AddAsync(string name, byte[] data, FileAssetScope? scope = null)
         {
             await using MemoryStream stream = new(data);
-            FileAsset asset = await Files.UploadAsync(new() { FileName = name, Source = FileAssetSource.UserUpload }, stream,
+            // These harness files (.bin) exercise exchange logic, not user-upload admission (which
+            // now rejects non-catalogued extensions); seed them as agent outputs.
+            FileAsset asset = await Files.UploadAsync(new() { FileName = name, Source = FileAssetSource.Agent }, stream,
                 scope ?? new() { TenantId = "tenant", UserId = "user", ConversationId = "conversation" }, default);
             if (scope is null)
             {
