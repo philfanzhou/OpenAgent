@@ -12,8 +12,21 @@ import { FILES, FIELDS, buildEnvs, defaultForm, postgresConnection, redisConnect
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const complete = overrides => ({ ...defaultForm(), pgPassword: 'pg-pass', s3AccessKey: 'access', s3SecretKey: 'secret', ...overrides });
-const envMap = text => Object.fromEntries(text.split('\n').filter(l => l && !l.startsWith('#')).map(l => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
+const envMap = text => Object.fromEntries(text.split(/\r?\n/).filter(l => l && !l.startsWith('#')).map(l => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
 const outputMap = form => Object.fromEntries(buildEnvs(form).files.map(f => [f.id, envMap(f.text)]));
+
+test('Inline requires private configuration and isolates the closure key', () => {
+  const form = complete({ chatLoginMode: 'Inline', authority: 'https://id.internal', chatClientSecret: 'test-client',
+    grantKey: Buffer.alloc(32, 1).toString('base64') });
+  assert.deepEqual(buildEnvs(form).errors, []);
+  const env = outputMap(form);
+  assert.equal(env.chat.OPENAGENT_CHAT_LOGIN_MODE, 'Inline');
+  assert.equal(env.chat.OPENAGENT_CHAT_GRANT_KEY, form.grantKey);
+  assert.equal(env.shared.OPENAGENT_CHAT_GRANT_KEY, undefined);
+  assert.equal(env.chat.OPENAGENT_CHAT_GRANT_DIRECTORY, '/home/app/grants');
+  for (const bad of [{ grantKey: '' }, { chatClientSecret: '' }, { embeddedBase: 'http://id.internal' }])
+    assert.ok(buildEnvs({ ...form, ...bad }).errors.length);
+});
 
 test('default deployment matches all active dev example keys and scopes secrets', () => {
   const { files, errors } = buildEnvs(complete());
