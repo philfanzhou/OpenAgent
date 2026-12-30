@@ -125,7 +125,6 @@ internal sealed class ScenarioHost(
         Dictionary<string, string?> settings = new(StringComparer.OrdinalIgnoreCase)
         {
             ["Authentication:Mode"] = "Basic",
-            ["Authentication:EnableApiKey"] = "true",
             ["OpenCode:Executable"] = ScenarioFactAttribute.Executable("OPENAGENT_TEST_OPENCODE"),
             ["OpenCode:WorkspaceRoot"] = Path.Combine(root, "workspaces"),
             ["OpenCode:SessionStateRoot"] = Path.Combine(root, "sessions"),

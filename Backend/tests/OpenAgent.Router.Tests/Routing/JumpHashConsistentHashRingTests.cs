@@ -93,4 +93,28 @@ public class JumpHashConsistentHashRingTests
 
         Assert.Equal(3, assignedNodes.Count);
     }
+
+    [Theory]
+    [InlineData(255)]
+    [InlineData(256)]
+    [InlineData(257)]
+    [InlineData(5000)]
+    public void GetNode_LongAndMultibyteKeys_AreDeterministicAndAssigned(int length)
+    {
+        var ring = new JumpHashConsistentHashRing();
+        ring.UpdateNodes(["n1", "n2", "n3"]);
+        string longKey = new string('界', length) + "🚀" + new string('k', length);
+        string asciiKey = new('a', length);
+
+        string? firstLong = ring.GetNode(longKey);
+        string? firstAscii = ring.GetNode(asciiKey);
+
+        Assert.Contains(firstLong, new[] { "n1", "n2", "n3" });
+        Assert.Contains(firstAscii, new[] { "n1", "n2", "n3" });
+        for (int i = 0; i < 5; i++)
+        {
+            Assert.Equal(firstLong, ring.GetNode(longKey));
+            Assert.Equal(firstAscii, ring.GetNode(asciiKey));
+        }
+    }
 }

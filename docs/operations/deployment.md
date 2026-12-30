@@ -121,6 +121,8 @@ Engine 支持按执行进程树配置 cgroup v2 资源约束：`OpenCode__CpuQuo
 
 ## 证书、数据卷与迁移
 
+升级 Router 和 Engine 前，请在工作台「设置 → API Key」中核查各租户已启用的密钥，吊销不再使用的密钥，并清理旧版 API Key 认证开关。升级后两种主认证模式均默认接受[有效的第三方密钥](../modules/security.md#第三方-api-key-模式)。
+
 Nginx 默认证书放在 `deploy/nginx/certs/tls.crt` 和 `tls.key`。
 `OPENAGENT_TLS_CERT_DIR=./certs` 相对 `deploy/nginx` 解析，也可直接填写绝对路径。
 Keycloak（infrastructure）同样从 `deploy/nginx/certs` 读取证书，与 Nginx 共用同一目录。

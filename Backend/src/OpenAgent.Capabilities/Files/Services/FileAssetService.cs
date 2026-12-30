@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Extensions.Options;
@@ -379,22 +380,29 @@ internal sealed class FileAssetService : IFileAssetService
     private async Task<long> HashUploadAsync(Stream content, FileStream? buffer, IncrementalHash hash, CancellationToken cancellationToken)
     {
         long length = 0;
-        byte[] chunk = new byte[65536];
-        int read;
-        while ((read = await content.ReadAsync(chunk, cancellationToken).ConfigureAwait(false)) != 0)
+        byte[] chunk = ArrayPool<byte>.Shared.Rent(65536);
+        try
         {
-            if (read > _options.MaxFileSizeBytes - length)
+            int read;
+            while ((read = await content.ReadAsync(chunk, cancellationToken).ConfigureAwait(false)) != 0)
             {
-                throw InvalidFileSize();
+                if (read > _options.MaxFileSizeBytes - length)
+                {
+                    throw InvalidFileSize();
+                }
+                hash.AppendData(chunk, 0, read);
+                if (buffer is not null)
+                {
+                    await buffer.WriteAsync(chunk.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+                }
+                length += read;
             }
-            hash.AppendData(chunk, 0, read);
-            if (buffer is not null)
-            {
-                await buffer.WriteAsync(chunk.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
-            }
-            length += read;
+            return length == 0 ? throw InvalidFileSize() : length;
         }
-        return length == 0 ? throw InvalidFileSize() : length;
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(chunk);
+        }
     }
 
     private static FileStream CreateUploadBuffer()
@@ -414,7 +422,18 @@ internal sealed class FileAssetService : IFileAssetService
 
     internal static void ValidateFileNameLength(string fileName)
     {
-        if (fileName.Length > FileAsset.MaxFileNameLength && fileName.EnumerateRunes().Count() > FileAsset.MaxFileNameLength)
+        if (fileName.Length <= FileAsset.MaxFileNameLength)
+        {
+            return;
+        }
+
+        int runeCount = 0;
+        foreach (Rune _ in fileName.EnumerateRunes())
+        {
+            runeCount++;
+            if (runeCount > FileAsset.MaxFileNameLength) break;
+        }
+        if (runeCount > FileAsset.MaxFileNameLength)
         {
             throw new AgentException(AgentErrorCode.InvalidRequest, $"FileName must not exceed {FileAsset.MaxFileNameLength} characters.");
         }
@@ -446,12 +465,29 @@ internal sealed class FileAssetService : IFileAssetService
     private static string NormalizeObjectKey(string value)
     {
         string normalized = value.Replace('\\', '/').Trim('/');
-        if (string.IsNullOrWhiteSpace(normalized)
-            || normalized.Split('/').Any(segment => segment is "" or "." or ".."))
+        if (string.IsNullOrWhiteSpace(normalized) || !HasOnlyNonSpecialSegments(normalized))
         {
             throw new AgentException(AgentErrorCode.InvalidRequest, "Object storage key is invalid.");
         }
         return normalized;
+    }
+
+    private static bool HasOnlyNonSpecialSegments(string normalized)
+    {
+        ReadOnlySpan<char> remaining = normalized.AsSpan();
+        while (true)
+        {
+            int slash = remaining.IndexOf('/');
+            ReadOnlySpan<char> segment = slash >= 0 ? remaining[..slash] : remaining;
+            if (segment.IsEmpty
+                || segment.Equals(".", StringComparison.Ordinal)
+                || segment.Equals("..", StringComparison.Ordinal))
+            {
+                return false;
+            }
+            if (slash < 0) return true;
+            remaining = remaining[(slash + 1)..];
+        }
     }
 
     private static string ResolveMediaType(string extension, string? requestedMediaType)
@@ -470,9 +506,14 @@ internal sealed class FileAssetService : IFileAssetService
 
     private static bool IsTextMediaType(string mediaType) => FileMediaTypeCatalog.IsTextMediaType(mediaType);
 
-    private static string NormalizeMediaType(string? mediaType) => string.IsNullOrWhiteSpace(mediaType)
-        ? GenericMediaType
-        : mediaType.Split(';', 2)[0].Trim();
+    private static string NormalizeMediaType(string? mediaType)
+    {
+        if (string.IsNullOrWhiteSpace(mediaType)) return GenericMediaType;
+        ReadOnlySpan<char> span = mediaType.AsSpan();
+        int semicolon = span.IndexOf(';');
+        if (semicolon >= 0) span = span[..semicolon];
+        return span.Trim().ToString();
+    }
 
     private static FileAsset CopyWithStorage(FileAsset asset, string objectKey, FileAssetState state) => new()
     {
