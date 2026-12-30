@@ -26,24 +26,45 @@ public static class ChatRequestContext
     /// </summary>
     public static string? ReadString(Dictionary<string, object>? context, string key)
     {
-        KeyValuePair<string, object> entry = context?.FirstOrDefault(item =>
-            item.Key.Equals(key, StringComparison.OrdinalIgnoreCase)) ?? default;
-        if (entry.Value == null)
+        object? value = null;
+        if (context is not null)
+        {
+            foreach (KeyValuePair<string, object> item in context)
+            {
+                if (item.Key.Equals(key, StringComparison.OrdinalIgnoreCase))
+                {
+                    value = item.Value;
+                    break;
+                }
+            }
+        }
+
+        if (value == null)
         {
             return null;
         }
 
-        return entry.Value switch
+        return value switch
         {
             JsonElement { ValueKind: JsonValueKind.String } element => element.GetString(),
             JsonElement { ValueKind: JsonValueKind.Null } => null,
-            string value => value,
+            string text => text,
             _ => throw new JsonException(
                 $"The chat request context property '{key}' must be a string.")
         };
     }
 
     /// <summary>判断是否保留键（忽略大小写）。</summary>
-    public static bool IsReservedKey(string key) =>
-        ReservedKeys.Any(reserved => key.Equals(reserved, StringComparison.OrdinalIgnoreCase));
+    public static bool IsReservedKey(string key)
+    {
+        foreach (string reserved in ReservedKeys)
+        {
+            if (key.Equals(reserved, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 }

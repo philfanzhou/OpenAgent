@@ -106,6 +106,41 @@ public class AgentUserContextMiddlewareTests
         Assert.Null(context.Features.Get<AgentRequestFeature>());
     }
 
+    [Fact]
+    public async Task InvokeAsync_HeaderAudience_DeduplicatesAndTrimsIgnoringCase()
+    {
+        DefaultHttpContext context = CreateContext("trusted-tenant");
+        context.Request.Headers["X-Agent-Audience"] = "work-api, Other ,work-api,,OTHER,  third  ";
+
+        await CreateMiddleware().InvokeAsync(context);
+
+        Assert.Equal(["work-api", "Other", "third"], context.GetAgentRequest().User.Audience);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_AudienceItemPresent_TakesPrecedenceOverHeader()
+    {
+        DefaultHttpContext context = CreateContext("trusted-tenant");
+        context.Items["Audience"] = new[] { "one", "ONE", " ", "two" };
+        context.Request.Headers["X-Agent-Audience"] = "ignored";
+
+        await CreateMiddleware().InvokeAsync(context);
+
+        Assert.Equal(["one", "two"], context.GetAgentRequest().User.Audience);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_ConflictingTenantClaimsAndHeaders_ThrowsTenantMismatch()
+    {
+        DefaultHttpContext context = CreateContext(" tenant-a ");
+        ((ClaimsIdentity)context.User.Identity!).AddClaim(new Claim("tenant_id", "tenant-b"));
+
+        AgentException error = await Assert.ThrowsAsync<AgentException>(() =>
+            CreateMiddleware().InvokeAsync(context));
+
+        Assert.Equal(AgentErrorCode.TenantMismatch, error.ErrorCode);
+    }
+
     private static AgentUserContextMiddleware CreateMiddleware()
     {
         return new AgentUserContextMiddleware(

@@ -53,7 +53,7 @@ internal sealed class AgentVisibilityService : IAgentAccessControl
         {
             var reader = context.RequestServices.GetRequiredService<EngineRoleReader>();
             var roles = await reader.ReadAsync(context, userContext, cancellationToken).ConfigureAwait(false);
-            allowed = acl.AllowedRoles.Intersect(roles).Any();
+            allowed = AnyCommon(acl.AllowedRoles, roles);
         }
         if (!allowed)
         {
@@ -171,9 +171,26 @@ internal sealed class AgentVisibilityService : IAgentAccessControl
             && acl.AllowedRoles.Count == 0
         || acl.AllowedUserIds.Contains(userContext.SsoIdentity?.Subject ?? userContext.UserId)
         || userContext.IsApiKey && userContext.Groups != null
-            && acl.AllowedGroups.Intersect(userContext.Groups).Any()
+            && AnyCommon(acl.AllowedGroups, userContext.Groups)
         || userContext.TenantId != null
             && acl.AllowedTenantIds.Contains(userContext.TenantId)
         || (userContext.IsApiKey || userContext.IsDelegated) && userContext.Roles != null
-            && acl.AllowedRoles.Intersect(userContext.Roles).Any();
+            && AnyCommon(acl.AllowedRoles, userContext.Roles);
+
+    private static bool AnyCommon(List<string> allowed, IReadOnlyList<string> candidates)
+    {
+        for (int i = 0; i < allowed.Count; i++)
+        {
+            string allowedValue = allowed[i];
+            for (int j = 0; j < candidates.Count; j++)
+            {
+                if (string.Equals(allowedValue, candidates[j], StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
 }
