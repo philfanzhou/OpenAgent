@@ -33,6 +33,25 @@ public sealed class AcpCompactionMapperTests
     }
 
     [Fact]
+    public void Map_SummaryReplacementWithMixedBlocks_ConcatenatesOnlyTextBlocks()
+    {
+        AcpEventMapper mapper = new(sessionId: "s");
+        ContextSummary result = Assert.Single(mapper.Map(new CompactionUpdate("c1", "completed")
+        {
+            Summary = new ContentBlock[]
+            {
+                new TextContent("a"),
+                new ImageContent("aGVsbG8=", "image/png"),
+                new EmbeddedResource(new ResourceContents("uri", "text/plain", "embedded")),
+                new TextContent("b")
+            }
+        })).Compaction!;
+
+        Assert.Equal("ab", result.Summary);
+        Assert.Equal("Succeeded", result.Status);
+    }
+
+    [Fact]
     public void Map_SessionScopedIdsAndFailures_DoNotLeakProviderErrors()
     {
         CompactionUpdate failed = new("same-id", "failed") { Error = "api-key=must-not-leak" };
