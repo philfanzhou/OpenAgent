@@ -39,7 +39,18 @@ internal sealed class FileAssetService : IFileAssetService
         }
         string fileName = Path.GetFileName(request.FileName);
         ValidateFileNameLength(fileName);
-        string mediaType = ResolveMediaType(Path.GetExtension(fileName), request.MediaType);
+        string extension = Path.GetExtension(fileName);
+        // Admission control for USER uploads only: the extension must be in the catalog. The catalog
+        // itself stays a pure inference table; this is the one place that enforces it, so an unknown
+        // or missing extension cannot be stored under a caller-declared type and reach the runtime
+        // workspace. Agent outputs and skill packages are exempt — an agent must be able to emit
+        // .py/.sh/.bin or the platform could not produce code at all.
+        if (request.Source == FileAssetSource.UserUpload && !FileMediaTypeCatalog.TryGetMediaType(extension, out _))
+        {
+            throw new AgentException(AgentErrorCode.InvalidRequest,
+                $"File type '{extension}' is not supported. Supported: {string.Join(", ", FileMediaTypeCatalog.AllExtensions)}.");
+        }
+        string mediaType = ResolveMediaType(extension, request.MediaType);
         // S3 signing and retry need a seekable stream. Buffer non-seekable sources on disk.
         await using FileStream? buffer = content.CanSeek && content.Position == 0 ? null : CreateUploadBuffer();
         using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);

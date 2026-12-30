@@ -274,7 +274,10 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
             IReadOnlyList<SessionUpdate> buffered = await SelectModelAsync(session, invocation.Profile.Model.ModelId,
                 settings.RequestTimeoutSeconds, cancellationToken).ConfigureAwait(false);
             ContentBlock[] prompt = AcpPrompt.Build(resume ? [invocation.Messages[^1]] : invocation.Messages,
-                invocation.Tools, files, settings.MaxPromptCharacters, settings.AllowedNativeTools.Length > 0);
+                invocation.Tools, files, settings.MaxPromptCharacters, settings.AllowedNativeTools.Length > 0,
+                // Only inline images when the runtime declared the ACP image-prompt capability; otherwise
+                // AcpSession rejects the whole prompt with -32602 and the turn fails on any attachment.
+                inlineImages: initialized.AgentCapabilities?.PromptCapabilities?.Image == true);
             string database = Path.Combine(agent.Home, ".state", "data", "opencode", "opencode.db");
             long? beforePrompt = initialized.AgentInfo?.Version?.StartsWith("1.", StringComparison.Ordinal) == true
                 ? OpenCodeSessionDatabase.LastRow(database) : null;

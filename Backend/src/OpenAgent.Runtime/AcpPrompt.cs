@@ -19,7 +19,7 @@ internal static class AcpPrompt
     };
 
     internal static ContentBlock[] Build(IReadOnlyList<RuntimeMessage> messages, IReadOnlyList<RuntimeTool> tools,
-        RuntimeFilePreparation? files, int maxCharacters, bool hasNativeTools = false)
+        RuntimeFilePreparation? files, int maxCharacters, bool hasNativeTools = false, bool inlineImages = true)
     {
         if (messages.Count == 0)
         {
@@ -41,22 +41,37 @@ internal static class AcpPrompt
         }
         content.Add(new TextContent(current.Content));
         // 历史图片已由平台按窗口筛选；保留其数据，才能继续讨论上一轮上传的图片。
+        // 但只有运行时在 ACP 握手里声明了 promptCapabilities.Image 时才能作为 ImageContent 发送——
+        // 否则 AcpSession 会按协议拒绝整个 prompt（-32602），连文字一起丢掉。运行时不支持时
+        // 退化为文本提示：图片仍以文件形式在 uploads/ 下，Agent 可用工具查看。
         int attachmentCount = 0;
+        int imagesNotInlined = 0;
         foreach (RuntimeMessage message in messages)
         {
             foreach (RuntimeAttachment attachment in message.Attachments ?? [])
             {
                 attachmentCount++;
-                if (attachment.MediaType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
+                bool isImage = attachment.MediaType.StartsWith("image/", StringComparison.OrdinalIgnoreCase);
+                if (!isImage)
+                {
+                    continue;
+                }
+                if (inlineImages)
                 {
                     content.Add(new ImageContent(Convert.ToBase64String(attachment.Data.Span), attachment.MediaType));
+                }
+                else
+                {
+                    imagesNotInlined++;
                 }
             }
         }
         if (attachmentCount > 0)
         {
-            content.Add(new TextContent(
-                $"Attachments are also saved as files under uploads/ in the workspace ({attachmentCount} attachment(s)) for closer inspection."));
+            string hint = imagesNotInlined > 0
+                ? $"Attachments are saved as files under uploads/ in the workspace ({attachmentCount} attachment(s)). {imagesNotInlined} image(s) were NOT inlined because this runtime does not accept image prompts — read them from uploads/ with the file tools."
+                : $"Attachments are also saved as files under uploads/ in the workspace ({attachmentCount} attachment(s)) for closer inspection.";
+            content.Add(new TextContent(hint));
         }
         if (manifest.Length > 0)
         {

@@ -65,6 +65,38 @@ public sealed class AcpPromptTests
     }
 
     [Fact]
+    public void Build_WithoutImageCapability_DegradesImagesToAFileHintInsteadOfImageContent()
+    {
+        // Regression (production): the runtime did not declare promptCapabilities.Image, yet every
+        // image attachment was sent as ImageContent; AcpSession rejected the whole prompt with
+        // -32602 and ANY turn with an attachment failed — the text was lost too.
+        RuntimeMessage[] messages =
+        [
+            new("user", "what is in these?", [new("image/png", new byte[] { 1 }), new("text/plain", new byte[] { 2 })])
+        ];
+
+        ContentBlock[] prompt = AcpPrompt.Build(messages, [], null, 1024, inlineImages: false);
+
+        Assert.DoesNotContain(prompt, item => item is ImageContent);
+        Assert.Equal("what is in these?", Assert.IsType<TextContent>(prompt[0]).Text);
+        string hint = Assert.IsType<TextContent>(prompt[^1]).Text;
+        Assert.Contains("2 attachment(s)", hint);
+        Assert.Contains("1 image(s) were NOT inlined", hint);
+        Assert.Contains("uploads/", hint);
+    }
+
+    [Fact]
+    public void Build_WithImageCapability_InlinesImagesAsBefore()
+    {
+        RuntimeMessage[] messages = [new("user", "look", [new("image/png", new byte[] { 1 })])];
+
+        ContentBlock[] prompt = AcpPrompt.Build(messages, [], null, 1024, inlineImages: true);
+
+        Assert.Single(prompt.OfType<ImageContent>());
+        Assert.DoesNotContain("NOT inlined", Assert.IsType<TextContent>(prompt[^1]).Text);
+    }
+
+    [Fact]
     public void Build_Manifest_CountsTowardLimitAndReflectsAvailableTools()
     {
         using MemoryStream lease = new();

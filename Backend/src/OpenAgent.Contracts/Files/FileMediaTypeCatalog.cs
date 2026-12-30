@@ -1,7 +1,8 @@
 namespace OpenAgent.Contracts.Files;
 
 /// <summary>
-/// 文件扩展名与媒体类型的唯一事实源，仅做类型推断，不做准入限制：
+/// 文件扩展名与媒体类型的唯一事实源。它本身只做类型推断；上传准入（拒绝目录外扩展名）
+/// 由 <c>FileAssetService.UploadAsync</c> 基于本目录执行：
 /// 媒体类型推断（缺省或通用类型按扩展名取规范类型）、download_file 的无扩展名补全、
 /// 对象下发的 Content-Type 与 read_file 的文本判定全部由此派生。
 /// 目录之外的扩展名不拒绝入库，一律按调用方声明类型（缺省 application/octet-stream）存储。
@@ -32,6 +33,9 @@ public static class FileMediaTypeCatalog
         new(".htm", "text/html", []),
         new(".css", "text/css", []),
         new(".zip", "application/zip", []),
+        new(".docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", []),
+        new(".doc", "application/msword", []),
+        new(".xls", "application/vnd.ms-excel", []),
         new(".pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation", []),
         new(".xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", [])
     ];
