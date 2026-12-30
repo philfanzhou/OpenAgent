@@ -73,6 +73,7 @@ with patch('secrets.token_hex', return_value=sys.argv[1]) as generate:
         sql = (bundle / 'register.sql').read_text()
         policy = (bundle / 'openagent.env').read_text()
         self.assertNotIn(key, run.stdout + run.stderr + sql + policy)
+        self.assertTrue(all(line.startswith('AgentAccess__') for line in policy.splitlines()))
         self.assertRegex(key, r'^[0-9a-f]{64}$')
         self.assertIn(config['OpenAgent__ExpectedUserId'], sql)
         self.assertIn('channel.sso agent.execute model.invoke', sql)
@@ -86,7 +87,6 @@ with patch('secrets.token_hex', return_value=sys.argv[1]) as generate:
             env = services[service]['environment']
             self.assertEqual(env['AgentAccess__Instance'], 'west')
             self.assertEqual(env['AgentAccess__Services__0__Actor'], 'existing')
-            self.assertEqual(env['Authentication__EnableApiKey'], 'true')
             self.assertEqual(env['AgentAccess__RestrictServices'], 'true')
             for name, value in [('Agent', config['OpenAgent__AgentId']), ('Tenant', 'work'),
                                 ('Actor', config['OpenAgent__ExpectedUserId']), ('ChannelDomains__0', 'corp.example'),

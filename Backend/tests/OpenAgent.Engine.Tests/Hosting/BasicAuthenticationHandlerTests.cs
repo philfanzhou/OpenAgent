@@ -22,7 +22,7 @@ public class BasicAuthenticationHandlerTests
         var context = new DefaultHttpContext { RequestServices = provider };
         context.Request.Headers.Authorization = $"Basic {Convert.ToBase64String(Encoding.UTF8.GetBytes("admin:admin"))}";
 
-        AuthenticateResult result = await context.AuthenticateAsync(BasicAuthenticationHandler.SchemeName);
+        AuthenticateResult result = await context.AuthenticateAsync();
 
         Assert.True(result.Succeeded);
         Assert.Equal("admin", result.Principal?.FindFirst("sub")?.Value);

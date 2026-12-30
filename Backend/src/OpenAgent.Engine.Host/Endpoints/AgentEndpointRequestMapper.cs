@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Microsoft.Extensions.Primitives;
 using OpenAgent.Contracts.Conversation;
 using OpenAgent.Contracts.Requests;
 using OpenAgent.Contracts.Security;
@@ -22,20 +23,29 @@ internal static class AgentEndpointRequestMapper
         AgentRequestFeature feature = context.GetAgentRequest();
         string? conversationId = createConversation
             ? ReadContextString(request.Context, ChatRequestContext.ConversationIdKey)
-                ?? context.Request.Headers["X-Conversation-Id"].FirstOrDefault()
+                ?? FirstOrNull(context.Request.Headers["X-Conversation-Id"])
                 ?? Guid.NewGuid().ToString()
             : null;
-        Dictionary<string, string>? externalContext = request.Context?
-            .Where(item => !ChatRequestContext.IsReservedKey(item.Key))
-            .ToDictionary(item => item.Key, item => item.Value?.ToString() ?? string.Empty);
+        Dictionary<string, string>? externalContext = null;
+        if (request.Context is { } contextMap)
+        {
+            externalContext = new Dictionary<string, string>(contextMap.Count);
+            foreach (KeyValuePair<string, object> item in contextMap)
+            {
+                if (!ChatRequestContext.IsReservedKey(item.Key))
+                {
+                    externalContext.Add(item.Key, item.Value?.ToString() ?? string.Empty);
+                }
+            }
+        }
         return new AgentRequest
         {
             Query = request.Message,
             AgentId = ReadContextString(request.Context, ChatRequestContext.AgentIdKey)
-                ?? context.Request.Headers["X-Agent-Id"].FirstOrDefault(),
+                ?? FirstOrNull(context.Request.Headers["X-Agent-Id"]),
             RuntimeId = ReadContextString(request.Context, ChatRequestContext.RuntimeIdKey),
             LlmProfileId = ReadContextString(request.Context, ChatRequestContext.LlmProfileIdKey)
-                ?? context.Request.Headers["X-OpenAgent-Llm-Profile-Id"].FirstOrDefault(),
+                ?? FirstOrNull(context.Request.Headers["X-OpenAgent-Llm-Profile-Id"]),
             ConversationId = conversationId,
             ConversationType = ReadContextEnum(
                 request.Context,
@@ -72,6 +82,9 @@ internal static class AgentEndpointRequestMapper
             throw new AgentException(AgentErrorCode.InvalidRequest, $"The chat request context property '{key}' must be a string.");
         }
     }
+
+    private static string? FirstOrNull(StringValues values) =>
+        values.Count > 0 ? values[0] : null;
 
     private static TEnum ReadContextEnum<TEnum>(
         Dictionary<string, object>? context,

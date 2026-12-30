@@ -53,7 +53,7 @@ internal static class AgentAuthenticationExtensions
         string primaryScheme = options.Mode == AgentAuthenticationMode.Basic
             ? BasicAuthenticationHandler.SchemeName
             : JwtBearerDefaults.AuthenticationScheme;
-        string defaultScheme = options.EnableApiKey ? "Agent" : primaryScheme;
+        const string defaultScheme = "Agent";
         AuthenticationBuilder authentication = services.AddAuthentication(defaultScheme);
         if (options.Mode == AgentAuthenticationMode.Basic)
         {
@@ -122,29 +122,26 @@ internal static class AgentAuthenticationExtensions
                 });
         }
 
-        if (options.EnableApiKey)
+        authentication
+            .AddScheme<AuthenticationSchemeOptions, ApiKeyAuthenticationHandler>(
+                ApiKeyAuthenticationHandler.SchemeName, _ => { });
+        authentication.AddPolicyScheme(defaultScheme, null, policy =>
         {
-            authentication
-                .AddScheme<AuthenticationSchemeOptions, ApiKeyAuthenticationHandler>(
-                    ApiKeyAuthenticationHandler.SchemeName, _ => { });
-            authentication.AddPolicyScheme("Agent", null, policy =>
+            policy.ForwardDefaultSelector = context =>
             {
-                policy.ForwardDefaultSelector = context =>
+                string? authorization = context.Request.Headers.Authorization.FirstOrDefault();
+                if (authorization?.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) == true)
                 {
-                    string? authorization = context.Request.Headers.Authorization.FirstOrDefault();
-                    if (authorization?.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) == true)
-                    {
-                        string token = authorization["Bearer ".Length..].Trim();
-                        return options.Mode == AgentAuthenticationMode.JwtBearer
-                            && new JwtSecurityTokenHandler().CanReadToken(token)
-                            ? JwtBearerDefaults.AuthenticationScheme
-                            : ApiKeyAuthenticationHandler.SchemeName;
-                    }
+                    string token = authorization["Bearer ".Length..].Trim();
+                    return options.Mode == AgentAuthenticationMode.JwtBearer
+                        && new JwtSecurityTokenHandler().CanReadToken(token)
+                        ? JwtBearerDefaults.AuthenticationScheme
+                        : ApiKeyAuthenticationHandler.SchemeName;
+                }
 
-                    return primaryScheme;
-                };
-            });
-        }
+                return primaryScheme;
+            };
+        });
 
         services.AddAuthorization(authorization =>
         {
