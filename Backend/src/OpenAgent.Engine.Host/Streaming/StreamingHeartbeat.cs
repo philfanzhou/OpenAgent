@@ -55,6 +55,19 @@ internal sealed class StreamingHeartbeat : IAsyncDisposable
         }
     }
 
+    public async Task WriteAsync<TState>(TState state, Func<TState, CancellationToken, Task> writeAsync, CancellationToken cancellationToken)
+    {
+        await _writeLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await writeAsync(state, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
+    }
+
     public async ValueTask DisposeAsync()
     {
         await _stopTokenSource.CancelAsync().ConfigureAwait(false);
