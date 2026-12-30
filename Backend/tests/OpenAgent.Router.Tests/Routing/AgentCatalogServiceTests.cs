@@ -51,6 +51,25 @@ public class AgentCatalogServiceTests
         Assert.Equal(RouterErrorCodes.AgentProviderUnavailable, exception.Code);
     }
 
+    [Fact]
+    public async Task GetAuthorizedAsync_ConflictingAgents_ReportsEarliestGroupInFirstAppearanceOrder()
+    {
+        var first = new StubProvider(
+            "first",
+            new AgentProviderCatalog([new AgentSummary { AgentId = "A" }, new AgentSummary { AgentId = "B" }]));
+        var second = new StubProvider(
+            "second",
+            new AgentProviderCatalog([new AgentSummary { AgentId = "B" }, new AgentSummary { AgentId = "a" }]));
+        var service = new AgentCatalogService(new StubProviderRegistry([first, second]), []);
+
+        AgentRoutingException error = await Assert.ThrowsAsync<AgentRoutingException>(() =>
+            service.GetAuthorizedAsync(RequestContext(), CancellationToken.None));
+
+        Assert.Equal(StatusCodes.Status409Conflict, error.StatusCode);
+        Assert.Equal(RouterErrorCodes.AgentIdConflict, error.Code);
+        Assert.Equal("Agent ID 'A' is not unique", error.Message);
+    }
+
     private static AgentProviderRequestContext RequestContext() => new(
         new AgentUserContext
         {
