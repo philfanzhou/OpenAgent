@@ -13,7 +13,7 @@ using static OpenAgent.Engine.Hosting.Security.AgentAccessPolicy;
 namespace OpenAgent.Engine.Hosting.Security;
 
 /// <summary>认证完成后、缓存和用户上下文建立前，在 Router 和 Engine 各自执行。</summary>
-public sealed class AgentAccessMiddleware(RequestDelegate next, AgentAccessPolicy policy,
+public sealed partial class AgentAccessMiddleware(RequestDelegate next, AgentAccessPolicy policy,
     IOptions<AgentAuthenticationOptions> authentication,
     ILogger<AgentAccessMiddleware> logger)
 {
@@ -40,7 +40,21 @@ public sealed class AgentAccessMiddleware(RequestDelegate next, AgentAccessPolic
         var request = http.Request;
         var headers = request.Headers;
         string path = request.Path.Value?.TrimEnd('/') ?? "";
-        string? One(string name) => principal.FindAll(name).SingleOrDefault()?.Value;
+        string? One(string name)
+        {
+            string? found = null;
+            bool seen = false;
+            foreach (Claim c in principal.Claims)
+            {
+                if (string.Equals(c.Type, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (seen) throw new InvalidOperationException("Sequence contains more than one value.");
+                    seen = true;
+                    found = c.Value;
+                }
+            }
+            return found;
+        }
         string? Header(string name) => headers[name].SingleOrDefault();
         var auth = authentication.Value;
         bool service = principal.Identity?.AuthenticationType == "ApiKey";
@@ -62,9 +76,15 @@ public sealed class AgentAccessMiddleware(RequestDelegate next, AgentAccessPolic
         bool chat = path.Equals("/api/v1/agent/chat", StringComparison.OrdinalIgnoreCase)
             || path.Equals("/api/v1/agent/chat/stream", StringComparison.OrdinalIgnoreCase);
         if (headers.Authorization.Count > 1) return false;
-        if (principal.Claims.Any(c => c.Type.StartsWith("oa.", StringComparison.OrdinalIgnoreCase)
-            || (c.Type is "sub" or ClaimTypes.NameIdentifier or ClaimTypes.Name
-                && c.Value.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase)))) return false;
+        foreach (Claim c in principal.Claims)
+        {
+            if (c.Type.StartsWith("oa.", StringComparison.OrdinalIgnoreCase)
+                || (c.Type is "sub" or ClaimTypes.NameIdentifier or ClaimTypes.Name
+                    && c.Value.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase)))
+            {
+                return false;
+            }
+        }
         if (!delegated && ((!channel && headers.ContainsKey(ContractHeader)) || headers.ContainsKey(ScopeHeader) || headers.ContainsKey(ActorHeader)
             || (policy.Enabled && principal.HasClaim(c => c.Type == "act")))) return false;
 
@@ -76,26 +96,34 @@ public sealed class AgentAccessMiddleware(RequestDelegate next, AgentAccessPolic
             {
                 if (string.IsNullOrWhiteSpace(auth.ClientId) || One("client_id") != auth.ClientId || One("aud") != auth.Audience
                     || One("iss") != auth.Authority || One("act") != null) return false;
-                if (TenantIdentityResolver.ResolveClaimsOnly(principal) == null)
+                string? claimTenant = TenantIdentityResolver.ResolveClaimsOnly(principal);
+                if (claimTenant == null)
                     direct.AddClaim(new("tenant_id", policy.DirectTenant));
-                else if (TenantIdentityResolver.ResolveClaimsOnly(principal) != policy.DirectTenant) return false;
+                else if (claimTenant != policy.DirectTenant) return false;
                 foreach (var c in direct.FindAll("scope").ToArray()) direct.RemoveClaim(c);
                 direct.AddClaim(new("oa.direct_scope", string.Join(' ', policy.DirectScopes)));
             }
             if (!chat || !request.HasJsonContentType() || !principal.Identities.Any(i => i.IsAuthenticated)) return true;
             // 旧版仍接受平铺扩展字段。显式范围请求不能降级。
             using var legacy = await ReadAsync(request, strict: false);
-            return !legacy.RootElement.EnumerateObject().Any(p =>
-                p.Name.Equals("context", StringComparison.OrdinalIgnoreCase) && p.Value.ValueKind == JsonValueKind.Object
-                && p.Value.EnumerateObject().Any(k => k.Name.Equals("scopeId", StringComparison.OrdinalIgnoreCase)
-                    || k.Name.Equals("externalContext", StringComparison.OrdinalIgnoreCase)));
+            foreach (JsonProperty p in legacy.RootElement.EnumerateObject())
+            {
+                if (!p.Name.Equals("context", StringComparison.OrdinalIgnoreCase) || p.Value.ValueKind != JsonValueKind.Object)
+                    continue;
+                foreach (JsonProperty k in p.Value.EnumerateObject())
+                {
+                    if (k.Name.Equals("scopeId", StringComparison.OrdinalIgnoreCase)
+                        || k.Name.Equals("externalContext", StringComparison.OrdinalIgnoreCase)) return false;
+                }
+            }
+            return true;
         }
 
         // Router 的 API Key 内部查询仅用于解析服务身份。
         if (restricted && !delegated && !channel && path == "/api/v1/agent/me") return true;
         if (principal.Identity?.IsAuthenticated != true || principal.Identities.Count() != 1
             || ((bounds == null || policy.RestrictServices) && string.IsNullOrWhiteSpace(policy.Instance))
-            || (!lookup && !Regex.IsMatch(path, @"\A/api/v1/agent/(agents|chat(/stream)?|(?:provider/)?conversations(/[a-zA-Z0-9_-]+(/(stream|cancel))?)?|files(/[a-zA-Z0-9_-]+(/(content|download))?)?)\z"))
+            || (!lookup && !RestrictedPathRegex().IsMatch(path))
             || path.Equals("/api/v1/agent/files/shares", StringComparison.OrdinalIgnoreCase)
             || path.Equals("/api/v1/agent/files/object", StringComparison.OrdinalIgnoreCase)
             || headers.ContainsKey("X-OpenAgent-Llm-Profile-Id") || headers.ContainsKey("X-Gina-Agent-Id")) return false;
@@ -118,10 +146,15 @@ public sealed class AgentAccessMiddleware(RequestDelegate next, AgentAccessPolic
                 || !policy.TrustedPeers.Contains(peer.IsIPv4MappedToIPv6 ? peer.MapToIPv4().ToString() : peer.ToString()))
                 return false;
             using var act = JsonDocument.Parse(One("act") ?? "null", Strict);
-            if (act.RootElement.EnumerateObject().Count() != 1
-                || !act.RootElement.TryGetProperty("sub", out var name)
-                || string.IsNullOrWhiteSpace(name.GetString()) || name.GetString() != Header(ActorHeader)) return false;
-            actor = name.GetString()!;
+            int actPropertyCount = 0;
+            foreach (JsonProperty _ in act.RootElement.EnumerateObject())
+            {
+                if (++actPropertyCount > 1) break;
+            }
+            if (actPropertyCount != 1 || !act.RootElement.TryGetProperty("sub", out JsonElement name)) return false;
+            string? actSubject = name.GetString();
+            if (string.IsNullOrWhiteSpace(actSubject) || actSubject != Header(ActorHeader)) return false;
+            actor = actSubject;
             if (One("client_id") is string client && client != actor) return false;
             issuer = policy.Issuer;
         }
@@ -134,7 +167,7 @@ public sealed class AgentAccessMiddleware(RequestDelegate next, AgentAccessPolic
             using var body = await ReadAsync(request, strict: true);
             if (!ReadContext(body.RootElement, ref agent, ref scope, data)) return false;
         }
-        if (string.IsNullOrWhiteSpace(agent) || (scope != null && !Regex.IsMatch(scope, @"\A[a-zA-Z0-9._~-]{1,128}\z"))) return false;
+        if (string.IsNullOrWhiteSpace(agent) || (scope != null && !ScopeRegex().IsMatch(scope))) return false;
         if (service && (scope != null || data.Count > 0 || policy.Delegates.Any(r =>
             r.Agent.Equals(agent, StringComparison.OrdinalIgnoreCase)))) return false;
         var rule = (delegated ? policy.Delegates : policy.Services).SingleOrDefault(r =>
@@ -246,15 +279,17 @@ public sealed class AgentAccessMiddleware(RequestDelegate next, AgentAccessPolic
                 switch (p.Name)
                 {
                     case "agentId":
-                        if (agent != null && agent != p.Value.GetString()) return false;
-                        agent = p.Value.GetString();
+                        string? agentValue = p.Value.GetString();
+                        if (agent != null && agent != agentValue) return false;
+                        agent = agentValue;
                         break;
                     case "scopeId":
-                        if (p.Value.GetString() == null || (scope != null && scope != p.Value.GetString())) return false;
-                        scope = p.Value.GetString();
+                        string? scopeValue = p.Value.GetString();
+                        if (scopeValue == null || (scope != null && scope != scopeValue)) return false;
+                        scope = scopeValue;
                         break;
                     case "conversationId":
-                        if (!Regex.IsMatch(p.Value.GetString() ?? "", @"\A[A-Za-z0-9_-]{1,64}\z")) return false;
+                        if (!ConversationIdRegex().IsMatch(p.Value.GetString() ?? "")) return false;
                         break;
                     case "externalContext":
                         foreach (var item in p.Value.EnumerateObject())
@@ -271,7 +306,22 @@ public sealed class AgentAccessMiddleware(RequestDelegate next, AgentAccessPolic
 
     private static bool Add(Dictionary<string, string> data, JsonProperty p) =>
         !ChatRequestContext.IsReservedKey(p.Name)
-        && Regex.IsMatch(p.Name, @"\A[a-zA-Z][a-zA-Z0-9_]{0,47}\z")
-        && !Regex.IsMatch(p.Name, @"^(sub|tenantId|userId|act|scope|roles?|permissions?|issuer|aud|sourceApp)$", RegexOptions.IgnoreCase)
+        && KeyRegex().IsMatch(p.Name)
+        && !ReservedKeyRegex().IsMatch(p.Name)
         && p.Value.GetString() is { Length: <= 512 } value && data.TryAdd(p.Name, value);
+
+    [GeneratedRegex(@"\A/api/v1/agent/(agents|chat(/stream)?|(?:provider/)?conversations(/[a-zA-Z0-9_-]+(/(stream|cancel))?)?|files(/[a-zA-Z0-9_-]+(/(content|download))?)?)\z")]
+    private static partial Regex RestrictedPathRegex();
+
+    [GeneratedRegex(@"\A[a-zA-Z0-9._~-]{1,128}\z")]
+    private static partial Regex ScopeRegex();
+
+    [GeneratedRegex(@"\A[A-Za-z0-9_-]{1,64}\z")]
+    private static partial Regex ConversationIdRegex();
+
+    [GeneratedRegex(@"\A[a-zA-Z][a-zA-Z0-9_]{0,47}\z")]
+    private static partial Regex KeyRegex();
+
+    [GeneratedRegex(@"^(sub|tenantId|userId|act|scope|roles?|permissions?|issuer|aud|sourceApp)$", RegexOptions.IgnoreCase)]
+    private static partial Regex ReservedKeyRegex();
 }

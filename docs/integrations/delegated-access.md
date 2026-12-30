@@ -7,7 +7,7 @@
   "Authentication": {
     "Mode": "JwtBearer", "Authority": "https://id.example.org",
     "Audience": "chat-west", "ClientId": "chat-west",
-    "RequireHttpsMetadata": true, "EnableApiKey": true
+    "RequireHttpsMetadata": true
   },
   "AgentAccess": {
     "Enabled": true, "Instance": "west", "Issuer": "https://id.example.org",
@@ -39,7 +39,7 @@
 
 ### 使用普通 API Key 授权
 
-Router 和 Engine 都需启用 `Authentication__Mode=JwtBearer` 和 `Authentication__EnableApiKey=true`，使用相同的 `Authentication__Authority`。升级到支持下列 Scope 的版本后，不需要新增数据库字段。保留现有的 SSO 邮箱验证迁移。
+Router 和 Engine 都需启用 `Authentication__Mode=JwtBearer`，使用相同的 `Authentication__Authority`。API Key 认证默认可用。升级到支持下列 Scope 的版本后，不需要新增数据库字段。保留现有的 SSO 邮箱验证迁移。
 
 管理员通过原有的 API Key 管理功能创建普通密钥。名称可用 `ChannelWorker`，角色留空。在 `Scopes` 中填一行，以空格分隔。将 `default` 和 `corp.example` 换成实际 Agent ID 与员工邮箱域。
 
@@ -105,7 +105,7 @@ psql -X -v ON_ERROR_STOP=1 -f .env.channelworker/register.sql
 
 ### 手动配置静态规则
 
-邮件与 Teams 由可信 Worker 核验发送者。Router 和 Engine 各自校验 API Key、租户、Agent 和企业域。保持现有 JwtBearer 和 SSO 配置，两端同时开启 `Authentication__EnableApiKey=true` 和 `AgentAccess__RestrictServices=true`。后者会同时约束其他服务密钥，先为现有服务配置规则。以下示例假设渠道使用第一个 Services 条目，已有条目时追加到空闲下标。
+邮件与 Teams 由可信 Worker 核验发送者。Router 和 Engine 各自校验 API Key、租户、Agent 和企业域。保持现有 JwtBearer 和 SSO 配置，在两端设置 `AgentAccess__RestrictServices=true`。该限制也适用于其他服务密钥，先为现有服务配置规则。以下示例假设渠道使用第一个 Services 条目，已有条目时追加到空闲下标。
 
 ```dotenv
 AgentAccess__Instance=west

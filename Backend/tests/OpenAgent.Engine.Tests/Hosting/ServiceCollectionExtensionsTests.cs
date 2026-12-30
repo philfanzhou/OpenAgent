@@ -3,6 +3,7 @@ using OpenAgent.Engine.Hosting;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -68,13 +69,12 @@ public class ServiceCollectionExtensionsTests
 
 
     [Fact]
-    public async Task AddAgentHost_WithBasicModeAndApiKeyEnabled_RegistersBothSchemes()
+    public async Task AddAgentHost_WithBasicMode_RegistersBasicAndApiKey()
     {
         var configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
-                ["Authentication:Mode"] = "Basic",
-                ["Authentication:EnableApiKey"] = "true"
+                ["Authentication:Mode"] = "Basic"
             })
             .Build();
         var services = new ServiceCollection();
@@ -94,7 +94,7 @@ public class ServiceCollectionExtensionsTests
     }
 
     [Fact]
-    public async Task AddAgentHost_WithJwtBearerMode_RegistersBearerScheme()
+    public async Task AddAgentHost_WithJwtBearerMode_RoutesJwtAndApiKeySeparately()
     {
         var configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
@@ -118,10 +118,25 @@ public class ServiceCollectionExtensionsTests
         var schemes = provider.GetRequiredService<IAuthenticationSchemeProvider>();
 
         Assert.NotNull(await schemes.GetSchemeAsync("Bearer"));
+        Assert.NotNull(await schemes.GetSchemeAsync("ApiKey"));
         Assert.Null(await schemes.GetSchemeAsync("Basic"));
         Assert.Equal(
             "http://keycloak:8080/realms/openagent/.well-known/openid-configuration",
             provider.GetRequiredService<IOptions<AgentAuthenticationOptions>>().Value.MetadataAddress);
+
+        AuthorizationPolicy policy = provider
+            .GetRequiredService<IOptions<AuthorizationOptions>>()
+            .Value
+            .DefaultPolicy;
+        string scheme = Assert.Single(policy.AuthenticationSchemes);
+        Assert.Equal((await schemes.GetDefaultAuthenticateSchemeAsync())?.Name, scheme);
+        var select = provider.GetRequiredService<IOptionsMonitor<PolicySchemeOptions>>()
+            .Get(scheme).ForwardDefaultSelector!;
+        var context = new DefaultHttpContext();
+        context.Request.Headers.Authorization = "Bearer eyJhbGciOiJIUzI1NiJ9.e30.c2ln";
+        Assert.Equal("Bearer", select(context));
+        context.Request.Headers.Authorization = "Bearer oa_test";
+        Assert.Equal("ApiKey", select(context));
     }
 
     [Fact]
@@ -156,52 +171,12 @@ public class ServiceCollectionExtensionsTests
     }
 
     [Fact]
-    public async Task AddAgentHost_WithApiKeyEnabled_RegistersApiKeyAlongsideJwtBearerScheme()
+    public void AddAgentHost_WithIncompleteJwtBearerConfiguration_FailsValidation()
     {
         var configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
-                ["Authentication:Mode"] = "JwtBearer",
-                ["Authentication:EnableApiKey"] = "true",
-                ["Authentication:Authority"] = "https://identity.example",
-                ["Authentication:Audience"] = "openagent-api",
-            })
-            .Build();
-        var services = new ServiceCollection();
-        services.AddLogging();
-
-        services.AddAgentHost(configuration, options =>
-        {
-            DisableOptionalFeatures(options);
-            options.EnableJwtAuth = true;
-        });
-
-        using ServiceProvider provider = services.BuildServiceProvider();
-        var schemes = provider.GetRequiredService<IAuthenticationSchemeProvider>();
-
-        Assert.NotNull(await schemes.GetSchemeAsync("ApiKey"));
-        Assert.NotNull(await schemes.GetSchemeAsync("Bearer"));
-        Assert.Null(await schemes.GetSchemeAsync("Basic"));
-
-        AuthorizationPolicy policy = provider
-            .GetRequiredService<IOptions<AuthorizationOptions>>()
-            .Value
-            .DefaultPolicy;
-        // 分派到唯一的认证器，不能把人员令牌同时发送给 API Key 解析端。
-        Assert.Equal("Agent", Assert.Single(policy.AuthenticationSchemes));
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void AddAgentHost_WithIncompleteJwtBearerConfiguration_FailsValidation(bool enableApiKey)
-    {
-        // ApiKey 开关不能替代主 Jwt 配置校验：EnableApiKey=true 时依然必须抛出。
-        var configuration = new ConfigurationBuilder()
-            .AddInMemoryCollection(new Dictionary<string, string?>
-            {
-                ["Authentication:Mode"] = "JwtBearer",
-                ["Authentication:EnableApiKey"] = enableApiKey ? "true" : null
+                ["Authentication:Mode"] = "JwtBearer"
             })
             .Build();
         var services = new ServiceCollection();

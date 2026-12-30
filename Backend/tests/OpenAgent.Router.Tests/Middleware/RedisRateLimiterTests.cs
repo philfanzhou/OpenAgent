@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using OpenAgent.Router.Options;
 using Xunit;
@@ -45,5 +46,33 @@ public class RedisRateLimiterTests
 
         Assert.Equal(5, decisions.Count(decision => decision.IsAllowed));
         Assert.All(decisions, decision => Assert.Equal("local", decision.Source));
+    }
+
+    [Theory]
+    [InlineData("uploads:tenant:user", 2)]
+    [InlineData("conversations:tenant:user", 3)]
+    [InlineData("chat:tenant:user", 5)]
+    [InlineData("uploadsExtra:tenant:user", 5)]
+    public async Task AcquireAsync_LocalFallback_SelectsExactPrefixSettings(string clientId, int burst)
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["RouterSettings:RateLimiting:FailureMode"] = "Local",
+                ["RouterSettings:RateLimiting:RequestsPerSecond"] = "0.001",
+                ["RouterSettings:RateLimiting:BurstCapacity"] = "5",
+                ["RouterSettings:RateLimiting:Uploads:RequestsPerSecond"] = "0.001",
+                ["RouterSettings:RateLimiting:Uploads:BurstCapacity"] = "2",
+                ["RouterSettings:RateLimiting:Conversations:RequestsPerSecond"] = "0.001",
+                ["RouterSettings:RateLimiting:Conversations:BurstCapacity"] = "3"
+            })
+            .Build();
+        var limiter = new RedisRateLimiter(configuration, NullLogger<RedisRateLimiter>.Instance, redis: null);
+
+        for (int i = 0; i < burst; i++)
+        {
+            Assert.True((await limiter.AcquireAsync(clientId)).IsAllowed);
+        }
+        Assert.False((await limiter.AcquireAsync(clientId)).IsAllowed);
     }
 }

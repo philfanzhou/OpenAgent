@@ -118,10 +118,10 @@ internal static class ApiKeyManagementEndpoints
         if (scopes.Contains(ChannelScopes.Permission))
         {
             var auth = authentication.Value;
-            if (!auth.EnableApiKey || auth.Mode != AgentAuthenticationMode.JwtBearer
+            if (auth.Mode != AgentAuthenticationMode.JwtBearer
                 || string.IsNullOrWhiteSpace(auth.Authority) || RoleAccessIdentity.Read(context.User)?.Issuer != auth.Authority)
                 return TypedResults.Problem(AgentProblemDetails.Invalid(
-                    "Enable API keys and sign in through the configured SSO issuer.", context));
+                    "Sign in through the configured SSO issuer.", context));
             if (!scopes.Contains("agent.execute") || !scopes.Contains("model.invoke")
                 || scopes.Contains("agent.admin", StringComparer.OrdinalIgnoreCase) || !string.IsNullOrWhiteSpace(request.Roles))
                 return TypedResults.Problem(AgentProblemDetails.Invalid(

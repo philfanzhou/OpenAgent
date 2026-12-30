@@ -23,8 +23,7 @@ public class ApiKeyAuthenticationHandlerTests
         var context = new DefaultHttpContext { RequestServices = provider };
         context.Request.Headers.Authorization = $"Bearer {ApiKey}";
 
-        AuthenticateResult result = await context.AuthenticateAsync(
-            ApiKeyAuthenticationHandler.SchemeName);
+        AuthenticateResult result = await context.AuthenticateAsync();
 
         Assert.True(result.Succeeded);
         Assert.Single(result.Principal!.FindAll(System.Security.Claims.ClaimTypes.NameIdentifier));
@@ -43,8 +42,7 @@ public class ApiKeyAuthenticationHandlerTests
         var context = new DefaultHttpContext { RequestServices = provider };
         context.Request.Headers["X-API-Key"] = ApiKey;
 
-        AuthenticateResult result = await context.AuthenticateAsync(
-            ApiKeyAuthenticationHandler.SchemeName);
+        AuthenticateResult result = await context.AuthenticateAsync();
 
         Assert.False(result.Succeeded);
     }
@@ -56,8 +54,7 @@ public class ApiKeyAuthenticationHandlerTests
         var context = new DefaultHttpContext { RequestServices = provider };
         context.Request.Headers.Authorization = "Bearer oa_live_wrong";
 
-        AuthenticateResult result = await context.AuthenticateAsync(
-            ApiKeyAuthenticationHandler.SchemeName);
+        AuthenticateResult result = await context.AuthenticateAsync();
 
         Assert.False(result.Succeeded);
     }
@@ -69,20 +66,14 @@ public class ApiKeyAuthenticationHandlerTests
         var context = new DefaultHttpContext { RequestServices = provider };
         context.Request.Headers.Authorization = "Bearer ";
 
-        AuthenticateResult result = await context.AuthenticateAsync(
-            ApiKeyAuthenticationHandler.SchemeName);
+        AuthenticateResult result = await context.AuthenticateAsync();
 
         Assert.False(result.Succeeded);
     }
 
     private static ServiceProvider CreateProvider()
     {
-        var configuration = new ConfigurationBuilder()
-            .AddInMemoryCollection(new Dictionary<string, string?>
-            {
-                ["Authentication:EnableApiKey"] = "true"
-            })
-            .Build();
+        var configuration = new ConfigurationBuilder().Build();
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton<IHostEnvironment>(new TestEnvironment());

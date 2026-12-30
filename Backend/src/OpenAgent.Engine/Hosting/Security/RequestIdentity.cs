@@ -6,11 +6,24 @@ namespace OpenAgent.Engine.Hosting.Security;
 /// <summary>Router 与 Engine 使用相同的主体和资料映射。普通登录不使用令牌中的权限声明。</summary>
 public static class RequestIdentity
 {
-    public static string Subject(ClaimsPrincipal principal) =>
-        principal.FindFirst("sub")?.Value
-        ?? principal.FindFirst(ClaimTypes.NameIdentifier)?.Value
-        ?? principal.Identity?.Name
-        ?? string.Empty;
+    public static string Subject(ClaimsPrincipal principal)
+    {
+        string? sub = null;
+        string? nameIdentifier = null;
+        foreach (Claim claim in principal.Claims)
+        {
+            if (sub is null && claim.Type.Equals("sub", StringComparison.OrdinalIgnoreCase))
+            {
+                sub = claim.Value;
+            }
+            else if (nameIdentifier is null && claim.Type.Equals(ClaimTypes.NameIdentifier, StringComparison.OrdinalIgnoreCase))
+            {
+                nameIdentifier = claim.Value;
+            }
+        }
+
+        return sub ?? nameIdentifier ?? principal.Identity?.Name ?? string.Empty;
+    }
 
     internal static string? LoginName(ClaimsIdentity? identity) =>
         ProfileValue(identity?.FindFirst("preferred_username")?.Value)

@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Microsoft.Extensions.Primitives;
 
 namespace OpenAgent.Router.Middleware;
 
@@ -52,7 +53,13 @@ internal sealed record RequestBodySnapshot(
             return false;
         }
 
-        string mediaType = contentType.Split(';', 2)[0].Trim();
+        ReadOnlySpan<char> mediaType = contentType.AsSpan();
+        int semicolon = mediaType.IndexOf(';');
+        if (semicolon >= 0)
+        {
+            mediaType = mediaType[..semicolon];
+        }
+        mediaType = mediaType.Trim();
         return mediaType.Equals("application/json", StringComparison.OrdinalIgnoreCase)
             || mediaType.EndsWith("+json", StringComparison.OrdinalIgnoreCase);
     }
@@ -118,10 +125,12 @@ internal sealed record RequestBodySnapshot(
             }
 
             byte[] canonicalBody = canonical.ToArray();
+            Span<byte> digest = stackalloc byte[SHA256.HashSizeInBytes];
+            SHA256.HashData(canonicalBody, digest);
             return new RequestBodySnapshot(
                 false,
                 canonicalBody,
-                Convert.ToHexString(SHA256.HashData(canonicalBody)).ToLowerInvariant());
+                Convert.ToHexStringLower(digest));
         }
         catch (JsonException)
         {
@@ -134,16 +143,34 @@ internal sealed record RequestBodySnapshot(
         switch (element.ValueKind)
         {
             case JsonValueKind.Object:
+            {
                 writer.WriteStartObject();
-                foreach (JsonProperty property in element.EnumerateObject()
-                    .OrderBy(property => property.Name, StringComparer.Ordinal))
+                int count = 0;
+                foreach (JsonProperty _ in element.EnumerateObject())
                 {
-                    writer.WritePropertyName(property.Name);
-                    WriteCanonical(writer, property.Value);
+                    count++;
+                }
+                if (count > 0)
+                {
+                    (JsonProperty Property, int Index)[] items = new (JsonProperty Property, int Index)[count];
+                    int index = 0;
+                    foreach (JsonProperty property in element.EnumerateObject())
+                    {
+                        items[index] = (property, index);
+                        index++;
+                    }
+                    Array.Sort(items, PropertyOrderComparer.Instance);
+                    for (int i = 0; i < items.Length; i++)
+                    {
+                        JsonProperty property = items[i].Property;
+                        writer.WritePropertyName(property.Name);
+                        WriteCanonical(writer, property.Value);
+                    }
                 }
 
                 writer.WriteEndObject();
                 break;
+            }
             case JsonValueKind.Array:
                 writer.WriteStartArray();
                 foreach (JsonElement item in element.EnumerateArray())
@@ -172,19 +199,32 @@ internal sealed record RequestBodySnapshot(
                 throw new JsonException($"Unsupported JSON value kind: {element.ValueKind}.");
         }
     }
+
+    private sealed class PropertyOrderComparer : IComparer<(JsonProperty Property, int Index)>
+    {
+        internal static readonly PropertyOrderComparer Instance = new();
+
+        public int Compare((JsonProperty Property, int Index) x, (JsonProperty Property, int Index) y)
+        {
+            int byName = StringComparer.Ordinal.Compare(x.Property.Name, y.Property.Name);
+            return byName != 0 ? byName : x.Index.CompareTo(y.Index);
+        }
+    }
 }
 
 internal static class RouterCacheKeyFactory
 {
     internal static string GetRouteIdentity(HttpRequest request)
     {
-        string query = string.Join(
-            '&',
-            request.Query
-                .OrderBy(pair => pair.Key, StringComparer.Ordinal)
-                .SelectMany(pair => pair.Value
-                    .OrderBy(value => value, StringComparer.Ordinal)
-                    .Select(value => $"{Uri.EscapeDataString(pair.Key)}={Uri.EscapeDataString(value ?? string.Empty)}")));
+        string query = request.Query.Count == 0
+            ? string.Empty
+            : string.Join(
+                '&',
+                request.Query
+                    .OrderBy(pair => pair.Key, StringComparer.Ordinal)
+                    .SelectMany(pair => pair.Value
+                        .OrderBy(value => value, StringComparer.Ordinal)
+                        .Select(value => $"{Uri.EscapeDataString(pair.Key)}={Uri.EscapeDataString(value ?? string.Empty)}")));
         string path = request.Path.Value?.ToLowerInvariant() ?? "/";
         return query.Length == 0
             ? $"{request.Method.ToUpperInvariant()}:{path}"
@@ -193,11 +233,11 @@ internal static class RouterCacheKeyFactory
 
     internal static string GetRequestDigest(HttpRequest request, RequestBodySnapshot snapshot)
     {
-        string material = string.Join(
-            '\n',
-            snapshot.Digest,
-            request.Headers["X-Agent-Id"].FirstOrDefault() ?? string.Empty,
-            request.Headers["X-Conversation-Id"].FirstOrDefault() ?? string.Empty);
+        StringValues agentValues = request.Headers["X-Agent-Id"];
+        StringValues conversationValues = request.Headers["X-Conversation-Id"];
+        string agentHeader = agentValues.Count > 0 ? agentValues[0] ?? string.Empty : string.Empty;
+        string conversationHeader = conversationValues.Count > 0 ? conversationValues[0] ?? string.Empty : string.Empty;
+        string material = string.Join('\n', snapshot.Digest, agentHeader, conversationHeader);
         return Hash(material);
     }
 
@@ -221,6 +261,9 @@ internal static class RouterCacheKeyFactory
 
     private static string Hash(string value)
     {
-        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value))).ToLowerInvariant();
+        byte[] utf8 = Encoding.UTF8.GetBytes(value);
+        Span<byte> digest = stackalloc byte[SHA256.HashSizeInBytes];
+        SHA256.HashData(utf8, digest);
+        return Convert.ToHexStringLower(digest);
     }
 }

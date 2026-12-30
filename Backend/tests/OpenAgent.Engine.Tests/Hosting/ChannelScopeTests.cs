@@ -68,7 +68,6 @@ public sealed class ChannelScopeTests
         {
             o.Mode = AgentAuthenticationMode.JwtBearer;
             o.Authority = Issuer;
-            o.EnableApiKey = true;
         });
         services.AddAuthentication("ApiKey")
             .AddScheme<AuthenticationSchemeOptions, ApiKeyAuthenticationHandler>("ApiKey", _ => { });
