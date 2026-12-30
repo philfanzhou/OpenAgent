@@ -15,7 +15,6 @@ x-backend-environment: &backend-environment
   Authentication__AllowDevelopmentAnonymous: "false"
   Authentication__Mode: &preview-mode ${Authentication__Mode:-JwtBearer}
   Authentication__BasicPassword: ${Authentication__BasicPassword:-}
-  Authentication__EnableApiKey: "${OPENAGENT_AUTH_ENABLE_API_KEY:-false}"
   Authentication__Authority: &preview-issuer ${Authentication__Authority:-}
   Authentication__ClientId: &preview-client ${Authentication__ClientId:-}
   Authentication__Audience: ${Authentication__Audience:-openagent-api}
