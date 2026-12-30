@@ -71,6 +71,31 @@ public class JwtUserContextMiddlewareTests
         Assert.Equal("alice@example.com", user.Email);
     }
 
+    [Fact]
+    public async Task InvokeAsync_AudienceClaims_ReadsAllIdentitiesCaseInsensitivelyWithoutDeduplicating()
+    {
+        var first = new ClaimsIdentity(
+            [
+                new Claim("sub", "u1"),
+                new Claim("tenant_id", "trusted-tenant"),
+                new Claim("aud", "a1")
+            ],
+            "Bearer");
+        var second = new ClaimsIdentity(
+        [
+            new Claim("AUD", "A1"),
+            new Claim("aud", "a2")
+        ], "Bearer");
+        DefaultHttpContext context = CreateContext();
+        context.User = new ClaimsPrincipal([first, second]);
+
+        await CreateMiddleware(_ => Task.CompletedTask).InvokeAsync(context);
+
+        AgentUserContext user = Assert.IsType<AgentUserContext>(context.Features.Get<IAgentUserContext>());
+        Assert.Equal(["a1", "A1", "a2"], user.Audience);
+        Assert.Equal("u1", user.UserId);
+    }
+
     private static JwtUserContextMiddleware CreateMiddleware(RequestDelegate next)
     {
         return new JwtUserContextMiddleware(
