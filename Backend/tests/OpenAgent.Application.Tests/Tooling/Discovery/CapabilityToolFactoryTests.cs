@@ -120,6 +120,48 @@ public class CapabilityToolFactoryTests
         Assert.Empty(tools);
     }
 
+    [Fact]
+    public async Task CreateAsync_Schemas_DetachedAndHandleFallbackByEnvironment()
+    {
+        string customSchema = "  { \"type\":\"object\", \"properties\": { \"k\": { \"type\":\"string\" } } }  ";
+        var definitions = new[]
+        {
+            new CapabilityDefinition("custom", "d", customSchema, AgentResourceType.Tool, "custom",
+                (_, _) => Task.FromResult(ToolResult.Text("ok"))),
+            new CapabilityDefinition("blank", "d", "  ", AgentResourceType.Tool, "blank",
+                (_, _) => Task.FromResult(ToolResult.Text("ok")))
+        };
+        var source = new FakeCapabilitySource(definitions);
+        var factory = new CapabilityToolFactory(
+            [source], new AllowAllAgentAuthorizationService(), NullLogger<CapabilityToolFactory>.Instance,
+            new TestEnv("Production"));
+
+        IReadOnlyList<AITool> tools = await factory.CreateAsync("a1", new AgentConfig(), Context(), default);
+
+        Assert.Equal(2, tools.Count);
+        using var expectedJson = System.Text.Json.JsonDocument.Parse(customSchema);
+        Assert.Equal(expectedJson.RootElement.GetRawText(), ((AIFunction)tools[0]).JsonSchema.GetRawText());
+        Assert.Equal("{\"type\":\"object\"}", ((AIFunction)tools[1]).JsonSchema.GetRawText());
+
+        var devFactory = new CapabilityToolFactory(
+            [new FakeCapabilitySource([new CapabilityDefinition("bad", "d", "{broken", AgentResourceType.Tool, "bad",
+                (_, _) => Task.FromResult(ToolResult.Text("ok")))])],
+            new AllowAllAgentAuthorizationService(), NullLogger<CapabilityToolFactory>.Instance,
+            new TestEnv("Development"));
+        InvalidOperationException error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            devFactory.CreateAsync("a1", new AgentConfig(), Context(), default));
+        Assert.IsAssignableFrom<System.Text.Json.JsonException>(error.InnerException);
+    }
+
+    private sealed class TestEnv(string name) : Microsoft.Extensions.Hosting.IHostEnvironment
+    {
+        public string EnvironmentName { get; set; } = name;
+        public string ApplicationName { get; set; } = "test";
+        public string ContentRootPath { get; set; } = ".";
+        public Microsoft.Extensions.FileProviders.IFileProvider ContentRootFileProvider { get; set; } =
+            new Microsoft.Extensions.FileProviders.NullFileProvider();
+    }
+
     private class DenyAuthorizationService : IAgentAuthorizationService
     {
         public Task<bool> IsAuthorizedAsync(

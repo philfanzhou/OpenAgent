@@ -87,6 +87,23 @@ public class ToolResultBudgetTests
         Assert.Equal(options.DefaultToolResultCharBudget, ToolResultBudgets.Resolve(options, "unknown_tool").MaxChars);
     }
 
+    [Fact]
+    public async Task Wrap_TinyBudgetSmallerThanMarker_FallsBackToExactPrefix()
+    {
+        const string content = "abcdefghijklmnopqrstuvwxyz0123456789";
+        foreach (int budget in new[] { 1, 3, 5, 10 })
+        {
+            AITool wrapped = IsolatedToolFunction.Wrap(
+                new StubTool("read_file", _ => ValueTask.FromResult<object?>(content)),
+                budget: new ToolResultBudget(budget, "hint"));
+
+            string result = await InvokeAsync(wrapped);
+            Assert.True(result.Length <= budget);
+            if (budget <= 5) Assert.Equal(content[..budget], result);
+            else Assert.StartsWith(content[..2], result, StringComparison.Ordinal);
+        }
+    }
+
     private static async Task<string> InvokeAsync(AITool wrapped) =>
         Assert.IsType<string>(await Assert.IsAssignableFrom<AIFunction>(wrapped)
             .InvokeAsync(new AIFunctionArguments(), CancellationToken.None));
