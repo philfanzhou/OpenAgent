@@ -106,6 +106,83 @@ public class AuditActivityEnrichmentTests
     }
 
     [Fact]
+    public void BeginTurn_UnderAPropagatedUpstreamSpan_OwnsATurnSpanParentedOntoIt()
+    {
+        // 回归（线上实证）：同步 /chat 路径里 Activity.Current 是 Router 经 traceparent 传入、
+        // 由 ASP.NET 在本进程重建的 HTTP span。它只是副本：写在它上面的标签不随本进程导出，
+        // 于是 Engine 的工具/模型子 span 全都没有会话身份，审计台按会话只看得到 Router 那一个
+        // span——"有原文、没过程"。BeginTurn 必须在它之下新建本进程拥有的回合 span，并挂到
+        // 同一条 trace 上，这样身份、内容和子 span 都能到达审计链路。
+        ConcurrentQueue<Activity> stopped = new();
+        using ActivityListener listener = new()
+        {
+            ShouldListenTo = source => source.Name == "OpenAgent.Engine",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            ActivityStopped = stopped.Enqueue,
+        };
+        ActivitySource.AddActivityListener(listener);
+
+        // Stand-in for the framework-rebuilt upstream HTTP span: a *different* source, W3C ids.
+        using ActivitySource upstreamSource = new("Microsoft.AspNetCore.Hosting");
+        using ActivityListener upstreamListener = new()
+        {
+            ShouldListenTo = source => ReferenceEquals(source, upstreamSource),
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+        };
+        ActivitySource.AddActivityListener(upstreamListener);
+        Activity? previous = Activity.Current;
+        Activity upstream = upstreamSource.StartActivity("POST /api/v1/agent/chat", ActivityKind.Server)!;
+        Activity.Current = upstream;
+        try
+        {
+            using Activity? turn = AuditActivityEnrichment.BeginTurn();
+            Assert.NotNull(turn);
+            Assert.Equal("OpenAgent.ConversationTurn", turn.OperationName);
+            // Same trace as the upstream span, and parented onto it.
+            Assert.Equal(upstream.TraceId, turn.TraceId);
+            Assert.Equal(upstream.SpanId, turn.ParentSpanId);
+            Assert.NotEqual(upstream.SpanId, turn.SpanId);
+            // It is this process's own span, so what we publish lands on an exported activity.
+            Assert.True(ReferenceEquals(Activity.Current, turn));
+        }
+        finally
+        {
+            Activity.Current = previous;
+        }
+    }
+
+    [Fact]
+    public void BeginTurn_InsideThisProcesssOwnSpan_ReusesItAndCreatesNothing()
+    {
+        // 流式路径：ConversationRun 已经用本进程的 source 建好了 OpenAgent.ConversationRun，
+        // 工具 span 已正确挂在它下面。BeginTurn 不得再插一层，否则 bridge.ParentId == producer.SpanId
+        // 的契约（TurnAuditExportTests）会被打破。
+        int created = 0;
+        using ActivityListener listener = new()
+        {
+            ShouldListenTo = source => source.Name == "OpenAgent.Engine",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            ActivityStarted = _ => created++,
+        };
+        ActivitySource.AddActivityListener(listener);
+        using ActivitySource own = new("OpenAgent.Engine");
+        Activity? previous = Activity.Current;
+        using Activity producer = own.StartActivity("OpenAgent.ConversationRun", ActivityKind.Internal)!;
+        Activity.Current = producer;
+        int before = created;
+        try
+        {
+            using Activity? turn = AuditActivityEnrichment.BeginTurn();
+            Assert.Null(turn);
+            Assert.Equal(before, created);
+        }
+        finally
+        {
+            Activity.Current = previous;
+        }
+    }
+
+    [Fact]
     public void Publish_WithoutListenerAndWithoutCurrentActivity_ReturnsFalseAndDropsNothingLoudly()
     {
         // 完全未开启追踪的部署：没有监听器，自建 span 也会是 null。此时返回 false

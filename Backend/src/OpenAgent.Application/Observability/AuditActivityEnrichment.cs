@@ -18,12 +18,47 @@ public static class AuditActivityEnrichment
 {
     private static readonly ActivitySource TurnSource = new("OpenAgent.Engine");
 
-    /// <summary>仅在宿主没有具名 span 时启动本轮 span，调用方只负责结束自己创建的 Activity。</summary>
-    internal static Activity? BeginTurn() => Target() is null
-        ? TurnSource.StartActivity("OpenAgent.ConversationTurn", ActivityKind.Internal)
-        : null;
+    /// <summary>
+    /// 启动本轮 Engine 侧审计 span，仅当当前 Activity 不是<b>本进程自己</b>建的 span 时。
+    /// </summary>
+    /// <remarks>
+    /// 两种"已有 Activity"要区别对待：
+    /// <list type="bullet">
+    ///   <item>流式路径的 <c>OpenAgent.ConversationRun</c>：由 <see cref="TurnSource"/>（或同名的宿主
+    ///   source）创建、本进程拥有，直接复用——工具 span 已正确挂在它下面。</item>
+    ///   <item>同步 /chat 路径：Router 经 traceparent 传入的 HTTP span 在本进程只是<b>副本</b>，
+    ///   写在它上面的标签不随本进程导出，Engine 的工具/模型子 span 也就没有会话身份——审计台按
+    ///   会话只能看到 Router 那一个 span，看不到过程。此时以它为父级新建本进程拥有的 span。</item>
+    /// </list>
+    /// 判据是 <see cref="Activity.Source"/> 的名字：本进程的 ActivitySource 让 Activity 成为本进程
+    /// 可导出的 span；ASP.NET 从 traceparent 重建的 span 其 Source 是框架的 instrumentation source。
+    /// 按名字而非引用比较，因为宿主在另一处也创建了同名的 <c>OpenAgent.Engine</c> source。
+    /// </remarks>
+    internal static Activity? BeginTurn()
+    {
+        Activity? current = Activity.Current;
+        // No current span (HTTP request span absent, or running on a detached thread): own the turn.
+        if (current is null)
+        {
+            return TurnSource.StartActivity("OpenAgent.ConversationTurn", ActivityKind.Internal);
+        }
 
-    /// <summary>写入目标：当前 Activity（宿主已建的 span，或 <see cref="BeginTurn"/> 自建的回合 span）。</summary>
+        // Already inside a span this process created (streaming producer): reuse it.
+        if (string.Equals(current.Source.Name, TurnSource.Name, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        // A span propagated from upstream (Router's HTTP span via traceparent) is only a copy here;
+        // tags written onto it are not exported by this process. Own a turn span beneath it so
+        // Engine's identity, content and child tool/model spans all reach the audit pipeline.
+        return current.IdFormat == ActivityIdFormat.W3C
+            ? TurnSource.StartActivity("OpenAgent.ConversationTurn", ActivityKind.Internal,
+                new ActivityContext(current.TraceId, current.SpanId, current.ActivityTraceFlags, current.TraceStateString))
+            : TurnSource.StartActivity("OpenAgent.ConversationTurn", ActivityKind.Internal);
+    }
+
+    /// <summary>写入目标：当前 Activity（<see cref="BeginTurn"/> 建的回合 span，或宿主自建的可导出 span）。</summary>
     private static Activity? Target()
     {
         Activity? current = Activity.Current;
