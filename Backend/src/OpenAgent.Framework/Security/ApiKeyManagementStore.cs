@@ -17,10 +17,10 @@ public interface IApiKeyManagementStore
 {
     Task<ApiKeyPage> ListAsync(ApiKeyQuery query, CancellationToken ct);
     Task<(ApiKeyRecord Record, string PlainKey)> CreateAsync(ApiKeyRecordSpec spec, CancellationToken ct);
-    /// <summary>回看明文 Key。旧记录（加列前创建）没有密文，返回 null。</summary>
-    Task<string?> GetPlainKeyAsync(string id, CancellationToken ct);
-    Task<ApiKeyRecord?> SetEnabledAsync(string id, bool enabled, CancellationToken ct);
-    Task<bool> DeleteAsync(string id, CancellationToken ct);
+    /// <summary>回看明文 Key。仅存摘要的旧记录返回 null。</summary>
+    Task<string?> GetPlainKeyAsync(string tenant, string id, CancellationToken ct);
+    Task<ApiKeyRecord?> SetEnabledAsync(string tenant, string id, bool enabled, CancellationToken ct);
+    Task<bool> DeleteAsync(string tenant, string id, CancellationToken ct);
  }
 
 /// <summary>一页结果：当前页记录 + 过滤后的总数，供前端算页数。</summary>
@@ -112,7 +112,6 @@ public sealed class EfApiKeyManagementStore(
 
     public async Task<(ApiKeyRecord, string)> CreateAsync(ApiKeyRecordSpec spec, CancellationToken ct)
     {
-        // 每租户上限：分页最多 20 页 × 每页 10 条，超出则拒绝（不能让列表溢出分页能覆盖的范围）。
         await using OpenAgentDbContext countDb = await contexts.CreateDbContextAsync(ct).ConfigureAwait(false);
         int existing = await countDb.ThirdPartyApiKeys.CountAsync(k => k.TenantId == spec.TenantId, ct).ConfigureAwait(false);
         if (existing >= MaxKeysPerTenant)
@@ -147,28 +146,31 @@ public sealed class EfApiKeyManagementStore(
         return (ToRecord(entity), plain);
     }
 
-    public async Task<string?> GetPlainKeyAsync(string id, CancellationToken ct)
+    public async Task<string?> GetPlainKeyAsync(string tenant, string id, CancellationToken ct)
     {
         await using OpenAgentDbContext db = await contexts.CreateDbContextAsync(ct).ConfigureAwait(false);
-        ThirdPartyApiKeyEntity? e = await db.ThirdPartyApiKeys.AsNoTracking().FirstOrDefaultAsync(k => k.ApiKeyId == id, ct).ConfigureAwait(false);
+        ThirdPartyApiKeyEntity? e = await db.ThirdPartyApiKeys.AsNoTracking()
+            .SingleOrDefaultAsync(k => k.TenantId == tenant && k.ApiKeyId == id, ct).ConfigureAwait(false);
         if (e?.EncryptedKey is null) return null;
         return await secrets.ResolveAsync(e.TenantId, e.EncryptedKey, ct).ConfigureAwait(false);
     }
 
-    public async Task<ApiKeyRecord?> SetEnabledAsync(string id, bool enabled, CancellationToken ct)
+    public async Task<ApiKeyRecord?> SetEnabledAsync(string tenant, string id, bool enabled, CancellationToken ct)
     {
         await using OpenAgentDbContext db = await contexts.CreateDbContextAsync(ct).ConfigureAwait(false);
-        ThirdPartyApiKeyEntity? e = await db.ThirdPartyApiKeys.FindAsync([id], ct).ConfigureAwait(false);
+        ThirdPartyApiKeyEntity? e = await db.ThirdPartyApiKeys
+            .SingleOrDefaultAsync(k => k.TenantId == tenant && k.ApiKeyId == id, ct).ConfigureAwait(false);
         if (e == null) return null;
         e.IsEnabled = enabled;
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
         return ToRecord(e);
     }
 
-    public async Task<bool> DeleteAsync(string id, CancellationToken ct)
+    public async Task<bool> DeleteAsync(string tenant, string id, CancellationToken ct)
     {
         await using OpenAgentDbContext db = await contexts.CreateDbContextAsync(ct).ConfigureAwait(false);
-        ThirdPartyApiKeyEntity? e = await db.ThirdPartyApiKeys.FindAsync([id], ct).ConfigureAwait(false);
+        ThirdPartyApiKeyEntity? e = await db.ThirdPartyApiKeys
+            .SingleOrDefaultAsync(k => k.TenantId == tenant && k.ApiKeyId == id, ct).ConfigureAwait(false);
         if (e == null) return false;
         db.ThirdPartyApiKeys.Remove(e);
         await db.SaveChangesAsync(ct).ConfigureAwait(false);

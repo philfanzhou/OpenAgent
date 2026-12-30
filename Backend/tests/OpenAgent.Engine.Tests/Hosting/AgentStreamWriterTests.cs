@@ -129,6 +129,28 @@ public class AgentStreamWriterTests
         Assert.DoesNotContain("event: content", body);
     }
 
+    [Fact]
+    public async Task WriteSseStreamAsync_LargeUnicodeAndHtmlPayload_ProducesExactFrameBoundaries()
+    {
+        string largeContent = string.Concat(Enumerable.Range(0, 3000).Select(i => $"界🚀<{i}>&\n\"\\"));
+        DefaultHttpContext context = new();
+        context.Response.Body = new MemoryStream();
+        List<AgentStreamEvent> events = [new AgentStreamEvent { Type = AgentStreamEventType.Content, Content = largeContent }];
+
+        await AgentStreamWriter.WriteSseStreamAsync(
+            context, events.ToAsyncEnumerable(), "trace-large", "conv-large", NullLogger.Instance, default);
+
+        context.Response.Body.Seek(0, SeekOrigin.Begin);
+        string body = await new StreamReader(context.Response.Body).ReadToEndAsync();
+        string[] frames = body.Split("\n\n", StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(3, frames.Length);
+        Assert.StartsWith("event: conversation\ndata: {", frames[0], StringComparison.Ordinal);
+        Assert.StartsWith("event: content\ndata: {", frames[1], StringComparison.Ordinal);
+        Assert.StartsWith("event: done\ndata: {", frames[2], StringComparison.Ordinal);
+        using System.Text.Json.JsonDocument contentJson = System.Text.Json.JsonDocument.Parse(frames[1]["event: content\ndata: ".Length..]);
+        Assert.Equal(largeContent, contentJson.RootElement.GetProperty("content").GetString());
+    }
+
     private static async IAsyncEnumerable<AgentStreamEvent> TitleEvents()
     {
         yield return new AgentStreamEvent { Type = AgentStreamEventType.TitleUpdated, Title = "Credential refresh tokens" };

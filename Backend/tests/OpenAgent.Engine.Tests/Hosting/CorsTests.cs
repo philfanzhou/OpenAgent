@@ -10,6 +10,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using OpenAgent.Contracts.Security;
 using OpenAgent.Engine.Hosting;
 using Xunit;
 
@@ -47,6 +48,11 @@ public sealed class CorsTests
         using HttpResponseMessage unauthenticated = await client.GetAsync("/protected");
         Assert.Equal(HttpStatusCode.Unauthorized, unauthenticated.StatusCode);
         Assert.Equal("*", Assert.Single(unauthenticated.Headers.GetValues("Access-Control-Allow-Origin")));
+
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "unknown-key");
+        using HttpResponseMessage rejected = await client.GetAsync("/protected");
+        Assert.Equal(HttpStatusCode.Unauthorized, rejected.StatusCode);
+        Assert.Equal("*", Assert.Single(rejected.Headers.GetValues("Access-Control-Allow-Origin")));
 
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
             "Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes("admin:admin")));
@@ -101,6 +107,7 @@ public sealed class CorsTests
         }
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Logging.ClearProviders();
+        builder.Services.AddSingleton<IThirdPartyApiKeyIdentityResolver, ScenarioIdentities>();
         builder.Services.AddAgentHost(builder.Configuration, options =>
         {
             options.EnableSwagger = false;

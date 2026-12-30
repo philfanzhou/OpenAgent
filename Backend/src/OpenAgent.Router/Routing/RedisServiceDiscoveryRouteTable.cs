@@ -33,17 +33,14 @@ internal sealed class RedisServiceDiscoveryRouteTable : IRouteTable
     {
         try
         {
-            EngineRegistryEntry[] eligibleEngines = Eligible(intent)
-                .OrderBy(entry => entry.Load)
-                .ThenBy(entry => entry.EngineId, StringComparer.Ordinal)
-                .ToArray();
-
-            if (eligibleEngines.Length == 0)
+            List<EngineRegistryEntry> eligibleEngines = Eligible(intent);
+            if (eligibleEngines.Count == 0)
             {
                 RouterLog.NoEligibleEngines(_logger, intent);
                 return null;
             }
 
+            eligibleEngines.Sort(EngineLoadComparer.Instance);
             EngineRegistryEntry? selectedEngine = SelectAffinityEngine(
                 eligibleEngines, tenantId, conversationId) ?? eligibleEngines[0];
             return SelectedEndpoint(selectedEngine, intent, conversationId);
@@ -56,27 +53,64 @@ internal sealed class RedisServiceDiscoveryRouteTable : IRouteTable
         }
     }
 
-    private IEnumerable<EngineRegistryEntry> Eligible(string intent) =>
-        _snapshotCache.Snapshot
-            .Where(entry => SupportsIntent(entry.Intents, intent))
-            .Where(entry => _healthTracker.IsAvailable(BuildEndpoint(entry)));
+    private List<EngineRegistryEntry> Eligible(string intent)
+    {
+        string? normalizedIntent = string.IsNullOrWhiteSpace(intent) ? null : intent.Trim();
+        List<EngineRegistryEntry> result = [];
+        foreach (EngineRegistryEntry entry in _snapshotCache.Snapshot)
+        {
+            if (SupportsIntent(entry.Intents, normalizedIntent)
+                && _healthTracker.IsAvailable(entry.Endpoint))
+            {
+                result.Add(entry);
+            }
+        }
+
+        return result;
+    }
 
     // Only persist a deviation from the ordinary session hash on first binding.
     internal string? SelectOverflowEngine(string tenantId, string conversationId)
     {
-        EngineRegistryEntry[] engines = Eligible("chat").ToArray();
-        if (!engines.Any(e => e.Load >= FullLoad) || !engines.Any(e => e.Load < FullLoad)
+        List<EngineRegistryEntry> engines = Eligible("chat");
+        bool hasFull = false;
+        bool hasUnderFull = false;
+        for (int i = 0; i < engines.Count; i++)
+        {
+            if (engines[i].Load >= FullLoad) hasFull = true;
+            else hasUnderFull = true;
+        }
+
+        if (!hasFull || !hasUnderFull
             || SelectAffinityEngine(engines, tenantId, conversationId) is not { Load: >= FullLoad })
         {
             return null;
         }
 
-        return SelectAffinityEngine(engines.Where(e => e.Load < FullLoad).ToArray(), tenantId, conversationId)?.EngineId;
+        List<EngineRegistryEntry> underFull = [];
+        for (int i = 0; i < engines.Count; i++)
+        {
+            if (engines[i].Load < FullLoad) underFull.Add(engines[i]);
+        }
+
+        return SelectAffinityEngine(underFull, tenantId, conversationId)?.EngineId;
     }
 
-    internal string? BoundEndpoint(string? engineId, string? conversationId) =>
-        engineId != null && Eligible("chat").FirstOrDefault(e => e.EngineId == engineId) is { } engine
-            ? SelectedEndpoint(engine, "chat", conversationId) : null;
+    internal string? BoundEndpoint(string? engineId, string? conversationId)
+    {
+        if (engineId == null) return null;
+        foreach (EngineRegistryEntry entry in _snapshotCache.Snapshot)
+        {
+            if (SupportsIntent(entry.Intents, "chat")
+                && _healthTracker.IsAvailable(entry.Endpoint)
+                && entry.EngineId == engineId)
+            {
+                return SelectedEndpoint(entry, "chat", conversationId);
+            }
+        }
+
+        return null;
+    }
 
     private string SelectedEndpoint(EngineRegistryEntry engine, string intent, string? conversationId)
     {
@@ -85,7 +119,7 @@ internal sealed class RedisServiceDiscoveryRouteTable : IRouteTable
             RouterLog.SessionAffinityEngineSelected(_logger, engine.EngineId, conversationId);
         }
 
-        string endpoint = BuildEndpoint(engine);
+        string endpoint = engine.Endpoint;
         RouterLog.EngineSelected(_logger, engine.EngineId, endpoint, engine.Load);
         RouterMeter.RecordDiscoverySelection(intent, "dynamic");
         return endpoint;
@@ -104,21 +138,55 @@ internal sealed class RedisServiceDiscoveryRouteTable : IRouteTable
         string hashKey = string.IsNullOrWhiteSpace(tenantId)
             ? conversationId
             : $"{tenantId}:{conversationId}";
+        List<string> nodeIds = new(eligibleEngines.Count);
+        for (int i = 0; i < eligibleEngines.Count; i++)
+        {
+            nodeIds.Add(eligibleEngines[i].EngineId);
+        }
+
         string? targetEngineId;
         lock (_hashLock)
         {
-            _hashRing.UpdateNodes(eligibleEngines.Select(entry => entry.EngineId));
+            _hashRing.UpdateNodes(nodeIds);
             targetEngineId = _hashRing.GetNode(hashKey);
         }
-        return eligibleEngines.FirstOrDefault(
-            entry => string.Equals(entry.EngineId, targetEngineId, StringComparison.Ordinal));
+
+        for (int i = 0; i < eligibleEngines.Count; i++)
+        {
+            if (string.Equals(eligibleEngines[i].EngineId, targetEngineId, StringComparison.Ordinal))
+            {
+                return eligibleEngines[i];
+            }
+        }
+
+        return null;
     }
 
-    private static bool SupportsIntent(IReadOnlyCollection<string> intents, string? requestedIntent) =>
-        string.IsNullOrWhiteSpace(requestedIntent)
-        || intents.Count == 0
-        || intents.Contains(requestedIntent.Trim(), StringComparer.OrdinalIgnoreCase);
+    private static bool SupportsIntent(string[] intents, string? normalizedIntent)
+    {
+        if (normalizedIntent == null || intents.Length == 0) return true;
+        for (int i = 0; i < intents.Length; i++)
+        {
+            if (string.Equals(intents[i], normalizedIntent, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
 
-    private static string BuildEndpoint(EngineRegistryEntry entry) =>
-        new UriBuilder("http", entry.Host, entry.Port).Uri.GetLeftPart(UriPartial.Authority);
+        return false;
+    }
+
+    private sealed class EngineLoadComparer : IComparer<EngineRegistryEntry>
+    {
+        internal static readonly EngineLoadComparer Instance = new();
+
+        public int Compare(EngineRegistryEntry? x, EngineRegistryEntry? y)
+        {
+            if (ReferenceEquals(x, y)) return 0;
+            if (x is null) return -1;
+            if (y is null) return 1;
+            int byLoad = x.Load.CompareTo(y.Load);
+            return byLoad != 0 ? byLoad : StringComparer.Ordinal.Compare(x.EngineId, y.EngineId);
+        }
+    }
 }
