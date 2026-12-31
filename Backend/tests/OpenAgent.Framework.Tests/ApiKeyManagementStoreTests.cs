@@ -93,18 +93,18 @@ public class ApiKeyManagementStoreTests
     }
 
     [Fact]
-    public async Task ListingNeverExposesTheHashAndFiltersByTenant()
+    public async Task GetReturnsOnlyThisTenantsKeyAndNeverExposesTheHash()
     {
-        var (factory, store) = Build();
+        var (_, store) = Build();
         await store.CreateAsync(new ApiKeyRecordSpec("a", "t1", null, null, null, null, null), CancellationToken.None);
         await store.CreateAsync(new ApiKeyRecordSpec("b", "t2", null, null, null, null, null), CancellationToken.None);
 
-        ApiKeyPage all = await store.ListAsync(new ApiKeyQuery(), CancellationToken.None);
-        ApiKeyPage t1 = await store.ListAsync(new ApiKeyQuery(TenantId: "t1"), CancellationToken.None);
+        ApiKeyRecord? t1 = await store.GetAsync("t1", CancellationToken.None);
+        ApiKeyRecord? none = await store.GetAsync("no-such-tenant", CancellationToken.None);
 
-        Assert.Equal(2, all.Total);
-        ApiKeyRecord only = Assert.Single(t1.Items);
-        Assert.Equal("a", only.Name);
+        Assert.NotNull(t1);
+        Assert.Equal("a", t1!.Name);
+        Assert.Null(none);
         // ApiKeyRecord has no hash field at all — assert the type surface stays that way
         Assert.Null(typeof(ApiKeyRecord).GetProperty("KeyHash"));
     }
@@ -128,68 +128,33 @@ public class ApiKeyManagementStoreTests
             new ApiKeyRecordSpec("temp", "acme", null, null, null, null, null), CancellationToken.None);
         Assert.True(await store.DeleteAsync("acme", record.ApiKeyId, CancellationToken.None));
         Assert.False(await store.DeleteAsync("acme", record.ApiKeyId, CancellationToken.None));
-        Assert.Equal(0, (await store.ListAsync(new ApiKeyQuery(TenantId: "acme"), CancellationToken.None)).Total);
+        Assert.Null(await store.GetAsync("acme", CancellationToken.None));
     }
 
     [Fact]
-    public async Task ListingPagesInTensAndFiltersByEveryColumn()
+    public async Task OnlyOneEnabledKeyPerTenant_RejectsSecond_AllowsRebuildAfterRevoke()
     {
         var (_, store) = Build();
-        for (int i = 0; i < 12; i++)
-            await store.CreateAsync(new ApiKeyRecordSpec($"key-{i:D2}", "acme", $"integration:u{i:D2}", $"bot-{i:D2}", "agent.execute", null, i % 3 == 0 ? 1 : null), CancellationToken.None);
+        (ApiKeyRecord first, string firstPlain) = await store.CreateAsync(
+            new ApiKeyRecordSpec("one", "acme", null, null, null, null, null), CancellationToken.None);
+        Assert.Equal(1, await store.CountEnabledAsync("acme", CancellationToken.None));
 
-        // paging: 10 per page, 12 total → page 1 has 10, page 2 has 2, ordered newest first
-        ApiKeyPage p1 = await store.ListAsync(new ApiKeyQuery(TenantId: "acme", Page: 1), CancellationToken.None);
-        ApiKeyPage p2 = await store.ListAsync(new ApiKeyQuery(TenantId: "acme", Page: 2), CancellationToken.None);
-        Assert.Equal(12, p1.Total);
-        Assert.Equal(10, p1.Items.Count);
-        Assert.Equal(2, p2.Items.Count);
-        Assert.Equal("key-11", p1.Items[0].Name);
-
-        // name / userId / scopes are case-insensitive contains
-        Assert.Equal(1, (await store.ListAsync(new ApiKeyQuery(TenantId: "acme", Name: "KEY-05"), CancellationToken.None)).Total);
-        Assert.Equal(1, (await store.ListAsync(new ApiKeyQuery(TenantId: "acme", UserId: "U05"), CancellationToken.None)).Total);
-        // the identity filter also matches the display username, since users search by what they typed
-        Assert.Equal(1, (await store.ListAsync(new ApiKeyQuery(TenantId: "acme", UserId: "BOT-07"), CancellationToken.None)).Total);
-        Assert.Equal(12, (await store.ListAsync(new ApiKeyQuery(TenantId: "acme", Scopes: "execute"), CancellationToken.None)).Total);
-        Assert.Equal(0, (await store.ListAsync(new ApiKeyQuery(TenantId: "acme", Scopes: "model.invoke"), CancellationToken.None)).Total);
-
-        // status
-        ApiKeyRecord any = p1.Items[0];
-        await store.SetEnabledAsync("acme", any.ApiKeyId, false, CancellationToken.None);
-        ApiKeyPage disabled = await store.ListAsync(new ApiKeyQuery(TenantId: "acme", IsEnabled: false), CancellationToken.None);
-        Assert.Equal(1, disabled.Total);
-        Assert.Equal(any.ApiKeyId, Assert.Single(disabled.Items).ApiKeyId);
-
-        // expired: i % 3 == 0 → 4 keys expire in 1 day (not yet) → Active counts them, Expired counts none, Never counts the other 8
-        Assert.Equal(0, (await store.ListAsync(new ApiKeyQuery(TenantId: "acme", Expired: ExpiredFilter.Expired), CancellationToken.None)).Total);
-        Assert.Equal(12, (await store.ListAsync(new ApiKeyQuery(TenantId: "acme", Expired: ExpiredFilter.Active), CancellationToken.None)).Total);
-        Assert.Equal(8, (await store.ListAsync(new ApiKeyQuery(TenantId: "acme", Expired: ExpiredFilter.Never), CancellationToken.None)).Total);
-
-        // created time window
-        DateTimeOffset now = DateTimeOffset.UtcNow;
-        Assert.Equal(0, (await store.ListAsync(new ApiKeyQuery(TenantId: "acme", CreatedFrom: now.AddMinutes(1)), CancellationToken.None)).Total);
-        Assert.Equal(12, (await store.ListAsync(new ApiKeyQuery(TenantId: "acme", CreatedTo: now.AddMinutes(1)), CancellationToken.None)).Total);
-
-        // page is clamped into 1..20 so a wild page number never silently returns a huge offset
-        ApiKeyPage clamped = await store.ListAsync(new ApiKeyQuery(TenantId: "acme", Page: 999), CancellationToken.None);
-        Assert.Empty(clamped.Items);
-        Assert.Equal(12, clamped.Total);
-    }
-
-    [Fact]
-    public async Task CreatingBeyondTheTenantLimitIsRejected()
-    {
-        var (_, store) = Build();
-        for (int i = 0; i < EfApiKeyManagementStore.MaxKeysPerTenant; i++)
-            await store.CreateAsync(new ApiKeyRecordSpec($"k{i}", "full", null, null, null, null, null), CancellationToken.None);
-
+        // second create while the first is enabled → rejected
         InvalidOperationException error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            store.CreateAsync(new ApiKeyRecordSpec("one-too-many", "full", null, null, null, null, null), CancellationToken.None));
-        Assert.Contains("the limit is 100", error.Message);
+            store.CreateAsync(new ApiKeyRecordSpec("two", "acme", null, null, null, null, null), CancellationToken.None));
+        Assert.Contains("already has an API key", error.Message);
+
+        // revoke → can create again, and Get surfaces the newest
+        await store.SetEnabledAsync("acme", first.ApiKeyId, false, CancellationToken.None);
+        Assert.Equal(0, await store.CountEnabledAsync("acme", CancellationToken.None));
+        (ApiKeyRecord second, _) = await store.CreateAsync(
+            new ApiKeyRecordSpec("two", "acme", null, null, null, null, null), CancellationToken.None);
+        ApiKeyRecord? latest = await store.GetAsync("acme", CancellationToken.None);
+        Assert.Equal(second.ApiKeyId, latest!.ApiKeyId);
+        Assert.NotEqual(firstPlain, (await store.GetPlainKeyAsync("acme", second.ApiKeyId, CancellationToken.None)));
 
         // another tenant is unaffected
         await store.CreateAsync(new ApiKeyRecordSpec("elsewhere", "other", null, null, null, null, null), CancellationToken.None);
-        Assert.Equal(1, (await store.ListAsync(new ApiKeyQuery(TenantId: "other"), CancellationToken.None)).Total);
+        Assert.Equal(1, await store.CountEnabledAsync("other", CancellationToken.None));
     }
 }
