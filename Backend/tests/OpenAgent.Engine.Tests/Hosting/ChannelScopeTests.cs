@@ -110,12 +110,16 @@ public sealed class ChannelScopeTests
         Assert.Equal("", key.GetProperty("roles").GetString());
         Assert.Equal(Scopes, key.GetProperty("scopes").GetString());
         string location = result.Headers.Location!.ToString();
+        // The tenant's key is a singleton: GET returns it in full, plaintext included (the page shows it).
         var detail = await admin.GetFromJsonAsync<JsonElement>(location);
         Assert.Equal(body.GetProperty("plainKey").GetString(), detail.GetProperty("plainKey").GetString());
+        Assert.Equal(Scopes, detail.GetProperty("key").GetProperty("scopes").GetString());
+        Assert.Equal(body.GetProperty("key").GetProperty("userId").GetString(),
+            detail.GetProperty("key").GetProperty("userId").GetString());
 
+        // Tenant-scoped: cannot ask for another tenant, and only this tenant's identity is visible.
         Assert.Equal(HttpStatusCode.Forbidden, (await admin.GetAsync("/api/v1/admin/api-keys?tenantId=other")).StatusCode);
         string listing = await admin.GetStringAsync("/api/v1/admin/api-keys");
-        Assert.DoesNotContain(body.GetProperty("plainKey").GetString()!, listing);
         Assert.Contains("corp.test", listing);
 
         using var worker = app.GetTestClient();
@@ -145,7 +149,8 @@ public sealed class ChannelScopeTests
         worker.DefaultRequestHeaders.Remove(AgentAccessPolicy.ChannelEmailHeader);
         worker.DefaultRequestHeaders.Add(AgentAccessPolicy.ChannelEmailHeader, "alice@other.test");
         Assert.Equal(HttpStatusCode.Forbidden, (await worker.GetAsync(Catalog)).StatusCode);
-        Assert.Equal(HttpStatusCode.OK, (await admin.PutAsJsonAsync(location + "/enabled", new { isEnabled = false })).StatusCode);
+        string keyId = detail.GetProperty("key").GetProperty("apiKeyId").GetString()!;
+        Assert.Equal(HttpStatusCode.OK, (await admin.PutAsJsonAsync($"/api/v1/admin/api-keys/{keyId}/enabled", new { isEnabled = false })).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await worker.GetAsync(Catalog)).StatusCode);
     }
 

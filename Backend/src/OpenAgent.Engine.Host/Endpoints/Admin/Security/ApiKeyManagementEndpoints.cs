@@ -50,10 +50,14 @@ internal static class ApiKeyManagementEndpoints
         r.ApiKeyId, r.Name, r.UserId, r.TenantId, r.Username, r.Scopes, r.Roles,
         r.IsEnabled, r.CreatedAt, r.ExpiresAt);
 
-    private static async Task<Ok<ApiKeyResponse>> GetAsync(
+    private static async Task<Results<Ok<ApiKeyResponse>, ProblemHttpResult>> GetAsync(
+        [FromQuery] string? tenantId,
         [FromServices] IApiKeyManagementStore store, HttpContext context, CancellationToken ct)
     {
         string tenant = AgentEndpointRequestMapper.RequireTenant(context);
+        // The key is always the caller's own; an explicit foreign tenantId is rejected rather than ignored.
+        if (!string.IsNullOrWhiteSpace(tenantId) && tenantId != tenant)
+            return AgentAccess.Forbidden(context);
         ApiKeyRecord? record = await store.GetAsync(tenant, ct).ConfigureAwait(false);
         if (record is null)
             return TypedResults.Ok(new ApiKeyResponse(null, null, null, CanCreate: true));
@@ -122,7 +126,8 @@ internal static class ApiKeyManagementEndpoints
             return TypedResults.Problem(AgentProblemDetails.Conflict(e.Message, context));
         }
         string usage = $"Authorization: Bearer {plain}";
-        return TypedResults.Created($"/api/v1/admin/api-keys/{record.ApiKeyId}",
+        // The tenant's key is a singleton: Location is the collection root (GET returns it in full).
+        return TypedResults.Created("/api/v1/admin/api-keys",
             new CreateApiKeyResponse(View(record), plain, usage));
     }
 
