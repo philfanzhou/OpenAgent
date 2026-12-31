@@ -22,6 +22,8 @@ public sealed class AgentAccessPolicy : IAgentAccessBoundary
     public const string ChannelOwnerHeader = "X-OpenAgent-Channel-Owner";
     public const string ContractHeader = "X-OpenAgent-Contract";
     public const string ChannelContract = "channel-v1";
+    /// <summary>SSO login name of the user a platform API key request is made for.</summary>
+    public const string OnBehalfOfHeader = "X-OpenAgent-On-Behalf-Of";
     internal const string Prefix = "oa1_";
     internal const string ScopeHeader = "X-OpenAgent-Scope-Id";
     internal const string ActorHeader = "X-OpenAgent-Verified-Client";

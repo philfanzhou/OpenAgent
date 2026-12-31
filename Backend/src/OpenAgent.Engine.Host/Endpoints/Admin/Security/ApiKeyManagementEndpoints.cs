@@ -13,9 +13,11 @@ using OpenAgent.Framework.Security;
 namespace OpenAgent.Engine.Host.Endpoints.Admin.Security;
 
 /// <summary>
-/// /api/v1/admin/api-keys — 第三方 API Key 管理（列出 / 创建 / 查看 / 启停 / 删除）。
-/// 明文 Key 按租户加密存储，管理员可随时回看（内部平台）。
-/// 吊销为软删除（IsEnabled=false）。分组已要求平台管理员。
+/// /api/v1/admin/api-keys — 第三方 API Key 管理。整个平台只有一个 Key，所有业务系统共用：
+/// 页面直接展示它的全部信息与调用方式；已有启用中的 Key 时拒绝再创建（吊销后可重建）。
+/// 管理面不按租户隔离（本组端点已要求平台管理员）。Key 记录带创建者的租户，决定其调用落在哪个租户。
+/// 明文 Key 按租户加密存储，管理员可随时回看（内部平台）。吊销为软删除（IsEnabled=false）。
+/// 分组已要求平台管理员。
 /// </summary>
 internal static class ApiKeyManagementEndpoints
 {
@@ -29,21 +31,18 @@ internal static class ApiKeyManagementEndpoints
         string Name, string? UserId = null, string? Username = null, string? Scopes = null,
         string? Roles = null, int? ExpiresInDays = null);
 
-    internal sealed record CreateApiKeyResponse(ApiKeyView Key, string PlainKey, string Usage);
+    /// <summary>页面所需的全部信息一次给齐：Key 元数据、明文、调用方式、是否可新建。</summary>
+    internal sealed record ApiKeyResponse(
+        ApiKeyView? Key, string? PlainKey, string? Usage, bool CanCreate);
 
-    internal sealed record ApiKeyDetailResponse(string ApiKeyId, string PlainKey);
+    internal sealed record CreateApiKeyResponse(ApiKeyView Key, string PlainKey, string Usage);
 
     internal sealed record SetEnabledRequest(bool IsEnabled);
 
-    /// <summary>分页列表响应：当前页 + 过滤后总数 + 分页上限，前端据此渲染分页器和"已达上限"状态。</summary>
-    internal sealed record ApiKeyPageResponse(
-        IReadOnlyList<ApiKeyView> Items, int Total, int Page, int PageSize, int MaxPages, int Limit);
-
     internal static void MapApiKeyManagementEndpoints(this RouteGroupBuilder group)
     {
-        group.MapGet("/api-keys", ListAsync).WithTags(Tag).WithName("ListApiKeys");
+        group.MapGet("/api-keys", GetAsync).WithTags(Tag).WithName("GetApiKey");
         group.MapPost("/api-keys", CreateAsync).WithTags(Tag).WithName("CreateApiKey");
-        group.MapGet("/api-keys/{id}", GetAsync).WithTags(Tag).WithName("GetApiKey");
         group.MapPut("/api-keys/{id}/enabled", SetEnabledAsync).WithTags(Tag).WithName("SetApiKeyEnabled");
         group.MapDelete("/api-keys/{id}", DeleteAsync).WithTags(Tag).WithName("DeleteApiKey");
     }
@@ -52,46 +51,16 @@ internal static class ApiKeyManagementEndpoints
         r.ApiKeyId, r.Name, r.UserId, r.TenantId, r.Username, r.Scopes, r.Roles,
         r.IsEnabled, r.CreatedAt, r.ExpiresAt);
 
-    private static async Task<Results<Ok<ApiKeyPageResponse>, ProblemHttpResult>> ListAsync(
-        [FromServices] IApiKeyManagementStore store,
-        [FromQuery] string? tenantId,
-        [FromQuery] string? name,
-        [FromQuery] string? userId,
-        [FromQuery] string? scopes,
-        [FromQuery] string? status,
-        [FromQuery] DateTimeOffset? createdFrom,
-        [FromQuery] DateTimeOffset? createdTo,
-        [FromQuery] string? expired,
-        [FromQuery] int? page,
-        HttpContext context,
-        CancellationToken ct)
+    private static async Task<Ok<ApiKeyResponse>> GetAsync(
+        [FromServices] IApiKeyManagementStore store, CancellationToken ct)
     {
-        string tenant = AgentEndpointRequestMapper.RequireTenant(context);
-        if (!string.IsNullOrWhiteSpace(tenantId) && tenantId != tenant)
-            return AgentAccess.Forbidden(context);
-        bool? isEnabled = status?.Trim().ToLowerInvariant() switch
-        {
-            "enabled" or "active" => true,
-            "disabled" or "revoked" => false,
-            _ => null
-        };
-        ExpiredFilter expiredFilter = expired?.Trim().ToLowerInvariant() switch
-        {
-            "never" => ExpiredFilter.Never,
-            "active" => ExpiredFilter.Active,
-            "expired" => ExpiredFilter.Expired,
-            _ => ExpiredFilter.Any
-        };
-        ApiKeyPage result = await store.ListAsync(new ApiKeyQuery(
-            TenantId: tenant, Name: name, UserId: userId, Scopes: scopes, IsEnabled: isEnabled,
-            CreatedFrom: createdFrom, CreatedTo: createdTo, Expired: expiredFilter,
-            Page: page ?? 1, PageSize: EfApiKeyManagementStore.DefaultPageSize), ct).ConfigureAwait(false);
-        return TypedResults.Ok(new ApiKeyPageResponse(
-            result.Items.Select(View).ToList(), result.Total,
-            Page: Math.Clamp(page ?? 1, 1, EfApiKeyManagementStore.MaxPages),
-            PageSize: EfApiKeyManagementStore.DefaultPageSize,
-            MaxPages: EfApiKeyManagementStore.MaxPages,
-            Limit: EfApiKeyManagementStore.MaxKeysPerTenant));
+        ApiKeyRecord? record = await store.GetAsync(ct).ConfigureAwait(false);
+        if (record is null)
+            return TypedResults.Ok(new ApiKeyResponse(null, null, null, CanCreate: true));
+        string? plain = await store.GetPlainKeyAsync(record.ApiKeyId, ct).ConfigureAwait(false);
+        return TypedResults.Ok(new ApiKeyResponse(
+            View(record), plain, plain is null ? null : $"Authorization: Bearer {plain}",
+            CanCreate: !record.IsEnabled));
     }
 
     private static async Task<Results<Created<CreateApiKeyResponse>, ProblemHttpResult>> CreateAsync(
@@ -148,12 +117,13 @@ internal static class ApiKeyManagementEndpoints
                 request.Name, tenant, request.UserId, request.Username, request.Scopes, request.Roles, request.ExpiresInDays), ct)
                 .ConfigureAwait(false);
         }
-        catch (InvalidOperationException e) when (e.Message.Contains("the limit is", StringComparison.Ordinal))
+        catch (InvalidOperationException e) when (e.Message.Contains("already has an API key", StringComparison.Ordinal))
         {
             return TypedResults.Problem(AgentProblemDetails.Conflict(e.Message, context));
         }
         string usage = $"Authorization: Bearer {plain}";
-        return TypedResults.Created($"/api/v1/admin/api-keys/{record.ApiKeyId}",
+        // The platform's key is a singleton: Location is the collection root (GET returns it in full).
+        return TypedResults.Created("/api/v1/admin/api-keys",
             new CreateApiKeyResponse(View(record), plain, usage));
     }
 
@@ -161,25 +131,16 @@ internal static class ApiKeyManagementEndpoints
         string id, [FromBody] SetEnabledRequest request,
         [FromServices] IApiKeyManagementStore store, HttpContext context, CancellationToken ct)
     {
-        ApiKeyRecord? r = await store.SetEnabledAsync(AgentEndpointRequestMapper.RequireTenant(context), id, request.IsEnabled, ct).ConfigureAwait(false);
+        ApiKeyRecord? r = await store.SetEnabledAsync(id, request.IsEnabled, ct).ConfigureAwait(false);
         return r == null
             ? TypedResults.Problem(AgentProblemDetails.NotFound($"API key '{id}' was not found.", context))
             : TypedResults.Ok(View(r));
     }
 
-    private static async Task<Results<Ok<ApiKeyDetailResponse>, ProblemHttpResult>> GetAsync(
-        string id, [FromServices] IApiKeyManagementStore store, HttpContext context, CancellationToken ct)
-    {
-        string? plain = await store.GetPlainKeyAsync(AgentEndpointRequestMapper.RequireTenant(context), id, ct).ConfigureAwait(false);
-        if (plain is null)
-            return TypedResults.Problem(AgentProblemDetails.NotFound($"API key '{id}' was not found or has no recoverable plaintext.", context));
-        return TypedResults.Ok(new ApiKeyDetailResponse(id, plain));
-    }
-
     private static async Task<Results<NoContent, ProblemHttpResult>> DeleteAsync(
         string id, [FromServices] IApiKeyManagementStore store, HttpContext context, CancellationToken ct)
     {
-        bool removed = await store.DeleteAsync(AgentEndpointRequestMapper.RequireTenant(context), id, ct).ConfigureAwait(false);
+        bool removed = await store.DeleteAsync(id, ct).ConfigureAwait(false);
         return removed ? TypedResults.NoContent()
             : TypedResults.Problem(AgentProblemDetails.NotFound($"API key '{id}' was not found.", context));
     }

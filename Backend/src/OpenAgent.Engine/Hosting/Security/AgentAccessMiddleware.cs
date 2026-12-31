@@ -66,6 +66,9 @@ public sealed partial class AgentAccessMiddleware(RequestDelegate next, AgentAcc
         bool restricted = service && (policy.RestrictServices || bounds != null);
         bool channel = restricted && Header(ContractHeader) == ChannelContract;
         bool channelKey = service && permissions.Contains(ChannelScopes.Permission);
+        // Only the ordinary platform API key may speak for a user; never a delegated token, a restricted
+        // service key, or a channel request.
+        if (headers.ContainsKey(OnBehalfOfHeader) && (!service || delegated || restricted)) return false;
         bool lookup = channel && path == "/api/v1/agent/current-roles" && HttpMethods.IsGet(request.Method);
         bool catalog = channel && path == "/api/v1/agent/agents" && HttpMethods.IsGet(request.Method);
         if (!channel && (headers.ContainsKey(ChannelEmailHeader) || headers.ContainsKey(ChannelOwnerHeader))) return false;
@@ -90,6 +93,8 @@ public sealed partial class AgentAccessMiddleware(RequestDelegate next, AgentAcc
 
         if (!delegated && !restricted)
         {
+            if (service && Header(OnBehalfOfHeader) is { } login)
+                return await BindOnBehalfOfAsync(http, login, One(ClaimTypes.NameIdentifier), permissions);
             if (auth.Mode == AgentAuthenticationMode.JwtBearer && !service
                 && principal.Identity is ClaimsIdentity { IsAuthenticated: true } direct
                 && !string.IsNullOrWhiteSpace(policy.DirectTenant))
@@ -261,6 +266,40 @@ public sealed partial class AgentAccessMiddleware(RequestDelegate next, AgentAcc
         return true;
     }
 
+    /// <summary>
+    /// The platform has one API key; the request names the SSO user it is made for. The request then runs
+    /// as that user: the user's tenant, the user's own id (so conversations land in their history), and
+    /// the ordinary per-user agent policy decide which agents may run. The key's scopes remain the ceiling.
+    /// The login is self-declared: this identifies a user, it does not prove one.
+    /// </summary>
+    private async Task<bool> BindOnBehalfOfAsync(HttpContext http, string login, string? actor, string[] permissions)
+    {
+        login = login.Trim();
+        if (login.Length == 0 || !LoginRegex().IsMatch(login) || string.IsNullOrWhiteSpace(actor)) return false;
+        var resolver = http.RequestServices.GetRequiredService<IChannelUserResolver>();
+        ChannelUser? user = await resolver.ResolveLoginAsync(login, http.RequestAborted).ConfigureAwait(false);
+        if (user is null || string.IsNullOrWhiteSpace(user.TenantId) || string.IsNullOrWhiteSpace(user.Identity.Subject)) return false;
+
+        string subject = user.Identity.Subject;
+        ClaimsIdentity identity = new("delegated");
+        identity.AddClaim(new("sub", subject));
+        identity.AddClaim(new(ClaimTypes.NameIdentifier, subject));
+        identity.AddClaim(new(AgentClaimTypes.Subject, subject));
+        identity.AddClaim(new("username", login));
+        identity.AddClaim(new("tenant_id", user.TenantId));
+        identity.AddClaim(new("scope", string.Join(' ', permissions)));
+        identity.AddClaim(new(AgentClaimTypes.Actor, actor));
+        if (user.Role != null) identity.AddClaim(new("role", user.Role));
+        http.Features.Set(user);
+        http.User = new(identity);
+        http.Response.Headers.CacheControl = "private, no-store";
+        logger.LogInformation("Agent access granted for on-behalf {Source} {Tenant} {TraceId}",
+            actor, user.TenantId, http.TraceIdentifier);
+        Activity.Current?.SetTag("agent.source", actor).SetTag("agent.principal_type", "on-behalf")
+            .SetTag("agent.authorized", true);
+        return true;
+    }
+
     private static async Task<JsonDocument> ReadAsync(HttpRequest request, bool strict)
     {
         request.EnableBuffering();
@@ -318,6 +357,10 @@ public sealed partial class AgentAccessMiddleware(RequestDelegate next, AgentAcc
 
     [GeneratedRegex(@"\A[A-Za-z0-9_-]{1,64}\z")]
     private static partial Regex ConversationIdRegex();
+
+    // SSO login names: plain, domain\user or user@domain. No whitespace or control characters.
+    [GeneratedRegex(@"\A[A-Za-z0-9._%+@\\-]{1,128}\z")]
+    private static partial Regex LoginRegex();
 
     [GeneratedRegex(@"\A[a-zA-Z][a-zA-Z0-9_]{0,47}\z")]
     private static partial Regex KeyRegex();

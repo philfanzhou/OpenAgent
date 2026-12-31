@@ -10,6 +10,12 @@ public sealed record ChannelUser(string TenantId, SsoIdentity Identity, string? 
 public interface IChannelUserResolver
 {
     Task<ChannelUser?> ResolveAsync(string tenant, string issuer, string email, string agent, CancellationToken ct);
+
+    /// <summary>
+    /// Resolves the platform-wide API key request sent on behalf of an SSO login name. The login
+    /// identifies the user across every tenant; null when unknown or ambiguous. Never registers a user.
+    /// </summary>
+    Task<ChannelUser?> ResolveLoginAsync(string username, CancellationToken ct);
 }
 
 public sealed record AccessRole(Guid Id, string Name)
