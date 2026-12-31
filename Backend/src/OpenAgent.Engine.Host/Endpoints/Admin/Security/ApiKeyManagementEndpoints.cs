@@ -13,8 +13,9 @@ using OpenAgent.Framework.Security;
 namespace OpenAgent.Engine.Host.Endpoints.Admin.Security;
 
 /// <summary>
-/// /api/v1/admin/api-keys — 第三方 API Key 管理。每租户只保留一个 Key：
+/// /api/v1/admin/api-keys — 第三方 API Key 管理。整个平台只有一个 Key，所有业务系统共用：
 /// 页面直接展示它的全部信息与调用方式；已有启用中的 Key 时拒绝再创建（吊销后可重建）。
+/// 管理面不按租户隔离（本组端点已要求平台管理员）。Key 记录带创建者的租户，决定其调用落在哪个租户。
 /// 明文 Key 按租户加密存储，管理员可随时回看（内部平台）。吊销为软删除（IsEnabled=false）。
 /// 分组已要求平台管理员。
 /// </summary>
@@ -50,18 +51,13 @@ internal static class ApiKeyManagementEndpoints
         r.ApiKeyId, r.Name, r.UserId, r.TenantId, r.Username, r.Scopes, r.Roles,
         r.IsEnabled, r.CreatedAt, r.ExpiresAt);
 
-    private static async Task<Results<Ok<ApiKeyResponse>, ProblemHttpResult>> GetAsync(
-        [FromQuery] string? tenantId,
-        [FromServices] IApiKeyManagementStore store, HttpContext context, CancellationToken ct)
+    private static async Task<Ok<ApiKeyResponse>> GetAsync(
+        [FromServices] IApiKeyManagementStore store, CancellationToken ct)
     {
-        string tenant = AgentEndpointRequestMapper.RequireTenant(context);
-        // The key is always the caller's own; an explicit foreign tenantId is rejected rather than ignored.
-        if (!string.IsNullOrWhiteSpace(tenantId) && tenantId != tenant)
-            return AgentAccess.Forbidden(context);
-        ApiKeyRecord? record = await store.GetAsync(tenant, ct).ConfigureAwait(false);
+        ApiKeyRecord? record = await store.GetAsync(ct).ConfigureAwait(false);
         if (record is null)
             return TypedResults.Ok(new ApiKeyResponse(null, null, null, CanCreate: true));
-        string? plain = await store.GetPlainKeyAsync(tenant, record.ApiKeyId, ct).ConfigureAwait(false);
+        string? plain = await store.GetPlainKeyAsync(record.ApiKeyId, ct).ConfigureAwait(false);
         return TypedResults.Ok(new ApiKeyResponse(
             View(record), plain, plain is null ? null : $"Authorization: Bearer {plain}",
             CanCreate: !record.IsEnabled));
@@ -126,7 +122,7 @@ internal static class ApiKeyManagementEndpoints
             return TypedResults.Problem(AgentProblemDetails.Conflict(e.Message, context));
         }
         string usage = $"Authorization: Bearer {plain}";
-        // The tenant's key is a singleton: Location is the collection root (GET returns it in full).
+        // The platform's key is a singleton: Location is the collection root (GET returns it in full).
         return TypedResults.Created("/api/v1/admin/api-keys",
             new CreateApiKeyResponse(View(record), plain, usage));
     }
@@ -135,7 +131,7 @@ internal static class ApiKeyManagementEndpoints
         string id, [FromBody] SetEnabledRequest request,
         [FromServices] IApiKeyManagementStore store, HttpContext context, CancellationToken ct)
     {
-        ApiKeyRecord? r = await store.SetEnabledAsync(AgentEndpointRequestMapper.RequireTenant(context), id, request.IsEnabled, ct).ConfigureAwait(false);
+        ApiKeyRecord? r = await store.SetEnabledAsync(id, request.IsEnabled, ct).ConfigureAwait(false);
         return r == null
             ? TypedResults.Problem(AgentProblemDetails.NotFound($"API key '{id}' was not found.", context))
             : TypedResults.Ok(View(r));
@@ -144,7 +140,7 @@ internal static class ApiKeyManagementEndpoints
     private static async Task<Results<NoContent, ProblemHttpResult>> DeleteAsync(
         string id, [FromServices] IApiKeyManagementStore store, HttpContext context, CancellationToken ct)
     {
-        bool removed = await store.DeleteAsync(AgentEndpointRequestMapper.RequireTenant(context), id, ct).ConfigureAwait(false);
+        bool removed = await store.DeleteAsync(id, ct).ConfigureAwait(false);
         return removed ? TypedResults.NoContent()
             : TypedResults.Problem(AgentProblemDetails.NotFound($"API key '{id}' was not found.", context));
     }

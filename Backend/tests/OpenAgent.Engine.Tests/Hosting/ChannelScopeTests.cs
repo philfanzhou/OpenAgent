@@ -117,10 +117,11 @@ public sealed class ChannelScopeTests
         Assert.Equal(body.GetProperty("key").GetProperty("userId").GetString(),
             detail.GetProperty("key").GetProperty("userId").GetString());
 
-        // Tenant-scoped: cannot ask for another tenant, and only this tenant's identity is visible.
+        // Platform-wide: the endpoint no longer filters by tenant. A conflicting tenant claim on the
+        // request itself is still rejected by TenantIdentityResolver before any endpoint runs.
         Assert.Equal(HttpStatusCode.Forbidden, (await admin.GetAsync("/api/v1/admin/api-keys?tenantId=other")).StatusCode);
         string listing = await admin.GetStringAsync("/api/v1/admin/api-keys");
-        Assert.Contains("corp.test", listing);
+        Assert.Equal(body.GetProperty("plainKey").GetString(), JsonDocument.Parse(listing).RootElement.GetProperty("plainKey").GetString());
 
         using var worker = app.GetTestClient();
         worker.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", body.GetProperty("plainKey").GetString());

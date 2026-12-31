@@ -10,19 +10,20 @@ namespace OpenAgent.Framework.Security;
 /// 第三方 API Key 的管理面存储。认证校验用 SHA256 哈希（与
 /// <see cref="EfThirdPartyApiKeyIdentityResolver"/> 一致）；另存一份按租户加密的明文副本，
 /// 供管理页回看（内部平台需要能查看明文）。吊销为 IsEnabled=false（软删除，便于审计）。
-/// 每租户只保留一个 Key：已有启用中的 Key 时拒绝再创建，吊销后可重建。
+/// 整个平台只有一个 Key，所有业务系统共用；管理面不按租户隔离。Key 记录仍带创建者的租户，
+/// 决定它调用的 Agent / 文件 / 会话落在哪个租户下。已有启用中的 Key 时拒绝再创建，吊销后可重建。
 /// </summary>
 public interface IApiKeyManagementStore
 {
-    /// <summary>本租户的 Key（按创建时间取最新一个）；没有则返回 null。</summary>
-    Task<ApiKeyRecord?> GetAsync(string tenant, CancellationToken ct);
-    /// <summary>本租户当前启用中的 Key 数量（0 或 1），用于判断能否新建。</summary>
-    Task<int> CountEnabledAsync(string tenant, CancellationToken ct);
+    /// <summary>平台唯一的 Key（按创建时间取最新一个）；没有则返回 null。</summary>
+    Task<ApiKeyRecord?> GetAsync(CancellationToken ct);
+    /// <summary>平台当前启用中的 Key 数量（0 或 1），用于判断能否新建。</summary>
+    Task<int> CountEnabledAsync(CancellationToken ct);
     Task<(ApiKeyRecord Record, string PlainKey)> CreateAsync(ApiKeyRecordSpec spec, CancellationToken ct);
     /// <summary>回看明文 Key。仅存摘要的旧记录返回 null。</summary>
-    Task<string?> GetPlainKeyAsync(string tenant, string id, CancellationToken ct);
-    Task<ApiKeyRecord?> SetEnabledAsync(string tenant, string id, bool enabled, CancellationToken ct);
-    Task<bool> DeleteAsync(string tenant, string id, CancellationToken ct);
+    Task<string?> GetPlainKeyAsync(string id, CancellationToken ct);
+    Task<ApiKeyRecord?> SetEnabledAsync(string id, bool enabled, CancellationToken ct);
+    Task<bool> DeleteAsync(string id, CancellationToken ct);
 }
 
 public sealed record ApiKeyRecord(
@@ -40,29 +41,28 @@ public sealed class EfApiKeyManagementStore(
     /// <summary>供 API Key 身份调用的默认权限：执行 Agent、调用模型。</summary>
     public const string DefaultScopes = "agent.execute model.invoke";
 
-    public async Task<ApiKeyRecord?> GetAsync(string tenant, CancellationToken ct)
+    public async Task<ApiKeyRecord?> GetAsync(CancellationToken ct)
     {
         await using OpenAgentDbContext db = await contexts.CreateDbContextAsync(ct).ConfigureAwait(false);
         ThirdPartyApiKeyEntity? e = await db.ThirdPartyApiKeys.AsNoTracking()
-            .Where(k => k.TenantId == tenant)
             .OrderByDescending(k => k.CreatedAt)
             .FirstOrDefaultAsync(ct).ConfigureAwait(false);
         return e is null ? null : ToRecord(e);
     }
 
-    public async Task<int> CountEnabledAsync(string tenant, CancellationToken ct)
+    public async Task<int> CountEnabledAsync(CancellationToken ct)
     {
         await using OpenAgentDbContext db = await contexts.CreateDbContextAsync(ct).ConfigureAwait(false);
-        return await db.ThirdPartyApiKeys.CountAsync(k => k.TenantId == tenant && k.IsEnabled, ct).ConfigureAwait(false);
+        return await db.ThirdPartyApiKeys.CountAsync(k => k.IsEnabled, ct).ConfigureAwait(false);
     }
 
     public async Task<(ApiKeyRecord, string)> CreateAsync(ApiKeyRecordSpec spec, CancellationToken ct)
     {
-        // 单 Key 模式：已有一个启用中的 Key 时拒绝再创建；吊销后可重建。
-        int enabled = await CountEnabledAsync(spec.TenantId, ct).ConfigureAwait(false);
+        // 平台单 Key：已有一个启用中的 Key 时拒绝再创建（不分租户）；吊销后可重建。
+        int enabled = await CountEnabledAsync(ct).ConfigureAwait(false);
         if (enabled >= 1)
             throw new InvalidOperationException(
-                $"Tenant '{spec.TenantId}' already has an API key; revoke it before creating a new one.");
+                "OpenAgent already has an API key; revoke it before creating a new one.");
 
         // 32 random bytes → base64url，加前缀便于识别与轮换。
         string plain = "oa_" + Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32))
@@ -92,31 +92,31 @@ public sealed class EfApiKeyManagementStore(
         return (ToRecord(entity), plain);
     }
 
-    public async Task<string?> GetPlainKeyAsync(string tenant, string id, CancellationToken ct)
+    public async Task<string?> GetPlainKeyAsync(string id, CancellationToken ct)
     {
         await using OpenAgentDbContext db = await contexts.CreateDbContextAsync(ct).ConfigureAwait(false);
         ThirdPartyApiKeyEntity? e = await db.ThirdPartyApiKeys.AsNoTracking()
-            .SingleOrDefaultAsync(k => k.TenantId == tenant && k.ApiKeyId == id, ct).ConfigureAwait(false);
+            .SingleOrDefaultAsync(k => k.ApiKeyId == id, ct).ConfigureAwait(false);
         if (e?.EncryptedKey is null) return null;
         return await secrets.ResolveAsync(e.TenantId, e.EncryptedKey, ct).ConfigureAwait(false);
     }
 
-    public async Task<ApiKeyRecord?> SetEnabledAsync(string tenant, string id, bool enabled, CancellationToken ct)
+    public async Task<ApiKeyRecord?> SetEnabledAsync(string id, bool enabled, CancellationToken ct)
     {
         await using OpenAgentDbContext db = await contexts.CreateDbContextAsync(ct).ConfigureAwait(false);
         ThirdPartyApiKeyEntity? e = await db.ThirdPartyApiKeys
-            .SingleOrDefaultAsync(k => k.TenantId == tenant && k.ApiKeyId == id, ct).ConfigureAwait(false);
+            .SingleOrDefaultAsync(k => k.ApiKeyId == id, ct).ConfigureAwait(false);
         if (e == null) return null;
         e.IsEnabled = enabled;
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
         return ToRecord(e);
     }
 
-    public async Task<bool> DeleteAsync(string tenant, string id, CancellationToken ct)
+    public async Task<bool> DeleteAsync(string id, CancellationToken ct)
     {
         await using OpenAgentDbContext db = await contexts.CreateDbContextAsync(ct).ConfigureAwait(false);
         ThirdPartyApiKeyEntity? e = await db.ThirdPartyApiKeys
-            .SingleOrDefaultAsync(k => k.TenantId == tenant && k.ApiKeyId == id, ct).ConfigureAwait(false);
+            .SingleOrDefaultAsync(k => k.ApiKeyId == id, ct).ConfigureAwait(false);
         if (e == null) return false;
         db.ThirdPartyApiKeys.Remove(e);
         await db.SaveChangesAsync(ct).ConfigureAwait(false);

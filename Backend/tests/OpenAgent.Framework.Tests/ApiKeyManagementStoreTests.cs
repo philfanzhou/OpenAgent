@@ -55,7 +55,7 @@ public class ApiKeyManagementStoreTests
         Assert.True(plain.Length >= 40);
 
         // the plaintext is recoverable by the management side, and the DB never holds it in the clear
-        Assert.Equal(plain, await store.GetPlainKeyAsync("acme", record.ApiKeyId, CancellationToken.None));
+        Assert.Equal(plain, await store.GetPlainKeyAsync(record.ApiKeyId, CancellationToken.None));
         await using (OpenAgentDbContext db = await factory.CreateDbContextAsync())
         {
             ThirdPartyApiKeyEntity row = await db.ThirdPartyApiKeys.SingleAsync();
@@ -74,37 +74,34 @@ public class ApiKeyManagementStoreTests
         Assert.Equal("erp-bot", identity.Username);
         Assert.Contains("agent.execute", identity.Claims["scope"]);
 
-        // a different tenant's key must not resolve for anyone else — hash is unique per key
+        // wrong key → no identity
         Assert.Null(await resolver.ResolveAsync(plain + "x", CancellationToken.None));
 
-        Assert.Null(await store.GetPlainKeyAsync("other", record.ApiKeyId, CancellationToken.None));
-        Assert.Null(await store.SetEnabledAsync("other", record.ApiKeyId, false, CancellationToken.None));
-        Assert.False(await store.DeleteAsync("other", record.ApiKeyId, CancellationToken.None));
+        // management is platform-wide: no tenant argument anywhere; unknown id → nothing
+        Assert.Null(await store.GetPlainKeyAsync("no-such-key", CancellationToken.None));
+        Assert.Null(await store.SetEnabledAsync("no-such-key", false, CancellationToken.None));
+        Assert.False(await store.DeleteAsync("no-such-key", CancellationToken.None));
         Assert.NotNull(await resolver.ResolveAsync(plain));
 
-        // unknown id → no plaintext
-        Assert.Null(await store.GetPlainKeyAsync("acme", "no-such-key", CancellationToken.None));
-
         // revoke → immediately rejected
-        ApiKeyRecord? revoked = await store.SetEnabledAsync("acme", record.ApiKeyId, false, CancellationToken.None);
+        ApiKeyRecord? revoked = await store.SetEnabledAsync(record.ApiKeyId, false, CancellationToken.None);
         Assert.NotNull(revoked);
         Assert.False(revoked!.IsEnabled);
         Assert.Null(await resolver.ResolveAsync(plain, CancellationToken.None));
     }
 
     [Fact]
-    public async Task GetReturnsOnlyThisTenantsKeyAndNeverExposesTheHash()
+    public async Task GetReturnsThePlatformsKeyRegardlessOfTenantAndNeverExposesTheHash()
     {
         var (_, store) = Build();
-        await store.CreateAsync(new ApiKeyRecordSpec("a", "t1", null, null, null, null, null), CancellationToken.None);
-        await store.CreateAsync(new ApiKeyRecordSpec("b", "t2", null, null, null, null, null), CancellationToken.None);
+        Assert.Null(await store.GetAsync(CancellationToken.None));
+        await store.CreateAsync(new ApiKeyRecordSpec("platform", "acme", null, null, null, null, null), CancellationToken.None);
 
-        ApiKeyRecord? t1 = await store.GetAsync("t1", CancellationToken.None);
-        ApiKeyRecord? none = await store.GetAsync("no-such-tenant", CancellationToken.None);
+        ApiKeyRecord? key = await store.GetAsync(CancellationToken.None);
 
-        Assert.NotNull(t1);
-        Assert.Equal("a", t1!.Name);
-        Assert.Null(none);
+        Assert.NotNull(key);
+        Assert.Equal("platform", key!.Name);
+        Assert.Equal("acme", key.TenantId);
         // ApiKeyRecord has no hash field at all — assert the type surface stays that way
         Assert.Null(typeof(ApiKeyRecord).GetProperty("KeyHash"));
     }
@@ -124,37 +121,37 @@ public class ApiKeyManagementStoreTests
     public async Task DeleteRemovesTheCredential()
     {
         var (_, store) = Build();
-        (ApiKeyRecord record, string plain) = await store.CreateAsync(
+        (ApiKeyRecord record, _) = await store.CreateAsync(
             new ApiKeyRecordSpec("temp", "acme", null, null, null, null, null), CancellationToken.None);
-        Assert.True(await store.DeleteAsync("acme", record.ApiKeyId, CancellationToken.None));
-        Assert.False(await store.DeleteAsync("acme", record.ApiKeyId, CancellationToken.None));
-        Assert.Null(await store.GetAsync("acme", CancellationToken.None));
+        Assert.True(await store.DeleteAsync(record.ApiKeyId, CancellationToken.None));
+        Assert.False(await store.DeleteAsync(record.ApiKeyId, CancellationToken.None));
+        Assert.Null(await store.GetAsync(CancellationToken.None));
     }
 
     [Fact]
-    public async Task OnlyOneEnabledKeyPerTenant_RejectsSecond_AllowsRebuildAfterRevoke()
+    public async Task OnlyOneEnabledKeyPlatformWide_RejectsSecondFromAnyTenant_AllowsRebuildAfterRevoke()
     {
         var (_, store) = Build();
         (ApiKeyRecord first, string firstPlain) = await store.CreateAsync(
             new ApiKeyRecordSpec("one", "acme", null, null, null, null, null), CancellationToken.None);
-        Assert.Equal(1, await store.CountEnabledAsync("acme", CancellationToken.None));
+        Assert.Equal(1, await store.CountEnabledAsync(CancellationToken.None));
 
-        // second create while the first is enabled → rejected
+        // the platform already has a key → rejected, even for a different tenant's admin
         InvalidOperationException error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
             store.CreateAsync(new ApiKeyRecordSpec("two", "acme", null, null, null, null, null), CancellationToken.None));
         Assert.Contains("already has an API key", error.Message);
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            store.CreateAsync(new ApiKeyRecordSpec("elsewhere", "other", null, null, null, null, null), CancellationToken.None));
+        Assert.Equal(1, await store.CountEnabledAsync(CancellationToken.None));
 
         // revoke → can create again, and Get surfaces the newest
-        await store.SetEnabledAsync("acme", first.ApiKeyId, false, CancellationToken.None);
-        Assert.Equal(0, await store.CountEnabledAsync("acme", CancellationToken.None));
+        await store.SetEnabledAsync(first.ApiKeyId, false, CancellationToken.None);
+        Assert.Equal(0, await store.CountEnabledAsync(CancellationToken.None));
         (ApiKeyRecord second, _) = await store.CreateAsync(
-            new ApiKeyRecordSpec("two", "acme", null, null, null, null, null), CancellationToken.None);
-        ApiKeyRecord? latest = await store.GetAsync("acme", CancellationToken.None);
+            new ApiKeyRecordSpec("two", "other", null, null, null, null, null), CancellationToken.None);
+        ApiKeyRecord? latest = await store.GetAsync(CancellationToken.None);
         Assert.Equal(second.ApiKeyId, latest!.ApiKeyId);
-        Assert.NotEqual(firstPlain, (await store.GetPlainKeyAsync("acme", second.ApiKeyId, CancellationToken.None)));
-
-        // another tenant is unaffected
-        await store.CreateAsync(new ApiKeyRecordSpec("elsewhere", "other", null, null, null, null, null), CancellationToken.None);
-        Assert.Equal(1, await store.CountEnabledAsync("other", CancellationToken.None));
+        Assert.Equal("other", latest.TenantId);
+        Assert.NotEqual(firstPlain, (await store.GetPlainKeyAsync(second.ApiKeyId, CancellationToken.None)));
     }
 }
