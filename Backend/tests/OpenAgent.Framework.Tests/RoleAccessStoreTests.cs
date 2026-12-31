@@ -42,6 +42,38 @@ public sealed class RoleAccessStoreTests
     }
 
     [RoleDatabaseFact]
+    public async Task Login_ResolvesOneAccountAcrossTenants_AndNeverGuessesBetweenMatches()
+    {
+        await using RoleDatabase db = new("bootstrap");
+        string tenant = db.NewTenant();
+        Guid role = await db.CreateRoleAsync(tenant, "reader");
+        SsoIdentity alice = new(Issuer, "a");
+
+        Assert.Null(await db.Store.ResolveLoginAsync("alice", default));
+        // A pending pre-assignment is not an account, and local Basic users are not SSO logins.
+        await db.Store.CreateInvitationAsync(tenant, "bob", role);
+        Assert.Null(await db.Store.ResolveLoginAsync("bob", default));
+        await db.Store.RegisterUserAsync(tenant, new("urn:openagent:basic", "test"), "test");
+        Assert.Null(await db.Store.ResolveLoginAsync("test", default));
+        Assert.Null(await db.Store.ResolveLoginAsync("", default));
+
+        // The login resolves the user's own tenant; surrounding whitespace and case are ignored.
+        await db.Store.RegisterUserAsync(tenant, alice, " Alice ", "alice@corp.test");
+        ChannelUser? resolved = await db.Store.ResolveLoginAsync(" ALICE ", default);
+        Assert.Equal(tenant, resolved!.TenantId);
+        Assert.Equal(alice, resolved.Identity);
+
+        // The role is whatever the account currently holds, read fresh every time.
+        var account = (await db.ListSignedInUsersAsync(tenant)).Single(item => item.Subject == "a");
+        Assert.Equal(RoleAccessWriteResult.Saved, await db.Store.SetUserRoleAsync(tenant, account.Id, role, account.Revision));
+        Assert.Equal(new ChannelUser(tenant, alice, "reader"), await db.Store.ResolveLoginAsync("alice", default));
+
+        // The same login in a second tenant is ambiguous: never pick the more privileged match.
+        await db.Store.RegisterUserAsync(db.NewTenant(), new(Issuer, "b"), "alice");
+        Assert.Null(await db.Store.ResolveLoginAsync("alice", default));
+    }
+
+    [RoleDatabaseFact]
     public async Task ChannelEmail_LosingVerificationRevokesOnlyChannelAccessUntilReverified()
     {
         await using RoleDatabase db = new("bootstrap");

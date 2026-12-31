@@ -133,6 +133,23 @@ internal sealed class RoleAccessStore(IDbContextFactory<OpenAgentDbContext> cont
         return new ChannelUser(tenant, identity, role?.Name);
     }
 
+    public async Task<ChannelUser?> ResolveLoginAsync(string username, CancellationToken ct)
+    {
+        // The platform API key carries only a login name. It is matched against every tenant so the
+        // request lands in the user's own tenant; a login that exists in two tenants is never guessed.
+        await using var database = await contexts.CreateDbContextAsync(ct).ConfigureAwait(false);
+        string normalized = NormalizeLogin(username);
+        var accounts = await database.SsoUserRoles.AsNoTracking()
+            .Where(u => u.Issuer != "urn:openagent:basic" && u.Username.Trim().ToUpper() == normalized)
+            .Select(u => new { u.TenantId, u.Issuer, u.Subject })
+            .Take(2).ToListAsync(ct).ConfigureAwait(false);
+        if (accounts.Count != 1 || string.IsNullOrWhiteSpace(accounts[0].Subject)) return null;
+
+        var identity = new SsoIdentity(accounts[0].Issuer, accounts[0].Subject);
+        var role = await GetAssignedRoleAsync(database, accounts[0].TenantId, identity, ct).ConfigureAwait(false);
+        return new ChannelUser(accounts[0].TenantId, identity, role?.Name);
+    }
+
     public async Task<AccessRole?> GetAssignedRoleAsync(
         string tenantId, SsoIdentity identity, CancellationToken cancellationToken = default)
     {

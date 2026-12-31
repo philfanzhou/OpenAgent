@@ -90,9 +90,15 @@ internal static class EndpointExtensions
             IAgentUserContext user = context.GetAgentRequest().User;
             SsoIdentity? identity = user.IsAuthenticated ? user.PlatformIdentity : null;
             string tenant = Endpoints.AgentEndpointRequestMapper.RequireTenant(context);
-            AccessRole? assigned = identity == null ? null : await roles.RegisterUserAsync(
-                tenant, identity, RoleAccessIdentity.LoginName(context.User, identity),
-                RoleAccessIdentity.VerifiedEmail(context.User), user.Username, cancellationToken).ConfigureAwait(false);
+            // A user resolved by the Engine (channel or on-behalf-of) already exists: read the role,
+            // never re-register, which could overwrite the account from an unverified profile.
+            AccessRole? assigned;
+            if (context.Features.Get<ChannelUser>() is { } resolved)
+                assigned = await roles.GetAssignedRoleAsync(tenant, resolved.Identity, cancellationToken).ConfigureAwait(false);
+            else
+                assigned = identity == null ? null : await roles.RegisterUserAsync(
+                    tenant, identity, RoleAccessIdentity.LoginName(context.User, identity),
+                    RoleAccessIdentity.VerifiedEmail(context.User), user.Username, cancellationToken).ConfigureAwait(false);
             return TypedResults.Ok(new MeResponse
             {
                 CanManageSettings = assigned?.IsAdministrator == true,
