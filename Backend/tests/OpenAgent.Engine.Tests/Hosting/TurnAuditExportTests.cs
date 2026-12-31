@@ -332,6 +332,48 @@ public sealed class TurnAuditExportTests
         Assert.Equal("user-1", exported.Tags.GetValueOrDefault(AuditAttributeNames.UserId));
         Assert.Equal("sinzoli", exported.Tags.GetValueOrDefault("openagent.username"));
     }
+    [Fact]
+    public async Task ChatStream_WithoutConversationId_StillExportsIdentityForTheDefaultAssistant()
+    {
+        // 默认助手首次对话：前端不带 X-Conversation-Id、不指定 Agent。审计台按
+        // openagent.conversation_id 归并会话，这条 span 上若缺少会话身份，该会话就永远
+        // 不会出现在审计台——与"其他 Agent 的会话正常"形成对比。
+        await using OtlpTestCollector collector = await OtlpTestCollector.StartAsync();
+        ScriptedRuntimeDriver driver = new([new AgentStreamEvent { Type = AgentStreamEventType.Content, Content = "Reply" }]);
+        await using StreamingHost host = await StartHostAsync(driver, collector.Endpoint);
+
+        using HttpRequestMessage request = new(HttpMethod.Post, ChatPath)
+        {
+            Content = JsonContent.Create(new ChatRequest { Message = "默认助手能被审计到吗" })
+        };
+        string traceId = SetTraceParent(request);
+        using HttpClient client = new(new SocketsHttpHandler { ActivityHeadersPropagator = null })
+        {
+            BaseAddress = host.Client.BaseAddress
+        };
+        using HttpResponseMessage response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
+        response.EnsureSuccessStatusCode();
+        Assert.Contains("event: done", await response.Content.ReadAsStringAsync());
+
+        OtlpTracePayload.Span[] spans = [];
+        for (int attempt = 0; attempt < 25; attempt++)
+        {
+            Assert.True(host.Services.GetRequiredService<TracerProvider>().ForceFlush(5000));
+            spans = collector.Requests.Where(r => r.Path == "/v1/traces")
+                .SelectMany(r => OtlpTracePayload.Read(r.Body))
+                .Where(s => s.Tags.GetValueOrDefault("langfuse.observation.input") == "默认助手能被审计到吗")
+                .ToArray();
+            if (spans.Length > 0) break;
+            await Task.Delay(40);
+        }
+
+        OtlpTracePayload.Span turn = Assert.Single(spans);
+        Assert.False(string.IsNullOrWhiteSpace(turn.Tags.GetValueOrDefault(AuditAttributeNames.ConversationId)),
+            $"conversation id missing on the exported turn span. tags: {string.Join("; ", turn.Tags.Select(kv => kv.Key + "=" + kv.Value))}");
+        Assert.False(string.IsNullOrWhiteSpace(turn.Tags.GetValueOrDefault(AuditAttributeNames.UserId)));
+        Assert.False(string.IsNullOrWhiteSpace(turn.Tags.GetValueOrDefault(AuditAttributeNames.AgentId)));
+        Assert.Equal(traceId, turn.TraceId);
+    }
     private static string SetTraceParent(HttpRequestMessage request)
     {
         string traceId = ActivityTraceId.CreateRandom().ToHexString();
