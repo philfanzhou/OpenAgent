@@ -181,7 +181,7 @@ TRX 与 `summary.md` 输出到 `Backend/tests/OpenAgent.Engine.Tests/bin/scenari
 | 编号 | 场景 | 层 | 最少用例数 | 测试类或方法 |
 |---|---|---|---|---|
 | FILE-01 | 上传文件可被工具读取并作为工作区文件交给模型 | runtime | 1 | `Scenario_File_UploadIsReadableByToolsAndSentToTheModelAsAWorkspaceFile` |
-| FILE-02 | 工具写入的文件可发布下载，对其他用户/租户不可见 | runtime | 1 | `Scenario_File_WrittenFileIsPublishedDownloadableAndInvisibleToOtherUsers` |
+| FILE-02 | 平台和原生写入工具按配置择一，成品可发布下载，对其他用户和租户不可见 | runtime | 2 | `Scenario_File_WrittenFileIsPublishedDownloadableAndInvisibleToOtherUsers` |
 | FILE-03 | 仅 outputs/ 下的成品可导出，中间产物不入库 | runtime | 1 | `Scenario_File_OnlyFinishedOutputsAreExported_AndOnlyWhileTheTurnIsAlive` |
 | FILE-04 | 上传、读取、大小与租户隔离 | unit | 1 | `FileAssetServiceTests` |
 | FILE-05 | 分享链接的受众、有效期与下载上限 | unit | 1 | `FileShareServiceTests` |

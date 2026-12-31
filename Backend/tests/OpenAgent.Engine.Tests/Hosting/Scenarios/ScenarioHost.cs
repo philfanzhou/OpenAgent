@@ -33,7 +33,8 @@ internal sealed record ScenarioOptions(
     bool EnableFiles = false,
     bool EnableBash = false,
     int TurnTimeoutSeconds = 120,
-    bool NoKeepAlive = false);
+    bool NoKeepAlive = false,
+    bool EnableWrite = false);
 
 /// <summary>
 /// 场景宿主：按 Program.cs 的装配与中间件顺序启动真实 Kestrel —— 真实认证（Bearer API Key）、
@@ -137,6 +138,10 @@ internal sealed class ScenarioHost(
         if (options.EnableBash)
         {
             settings["OpenCode:AllowedNativeTools:0"] = "bash";
+        }
+        if (options.EnableWrite)
+        {
+            settings["OpenCode:AllowedNativeTools:1"] = "write";
         }
         if (options.EnablePi)
         {

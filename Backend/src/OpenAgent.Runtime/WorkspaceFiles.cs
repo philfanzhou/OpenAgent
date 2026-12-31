@@ -20,6 +20,23 @@ internal sealed class WorkspaceFiles : IRuntimeWorkspaceFiles
         EnsureDirectory(Path.Combine(workspace, "outputs"));
     }
 
+    // Filter before session identity, prompt generation and MCP registration use the tool list.
+    internal static RuntimeInvocation SelectTools(RuntimeInvocation invocation, IReadOnlyList<string> nativeTools)
+    {
+        if (invocation.PrepareFilesAsync is null)
+        {
+            return invocation;
+        }
+        // Import only yields a workspace path. Keep platform writes unless native output can be delivered.
+        string? redundant = nativeTools.Count == 0 ? "import_file" : null;
+        if (nativeTools.Contains("write") && invocation.Tools.Any(tool => tool.Name == "publish_files"))
+        {
+            redundant = "write_file";
+        }
+        return redundant is null ? invocation
+            : invocation with { Tools = invocation.Tools.Where(tool => tool.Name != redundant).ToArray() };
+    }
+
     /// <summary>Write the inline attachment window before binding the optional platform file lease.</summary>
     internal static async Task<RuntimeFilePreparation?> PrepareAsync(string workspace, RuntimeInvocation invocation, CancellationToken ct)
     {

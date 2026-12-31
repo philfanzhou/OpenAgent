@@ -67,6 +67,7 @@ internal sealed class PiRuntime(PiOptions options, RuntimeToolBridge bridge, ILo
         if (!options.Enabled || !options.AllowedTenants.Contains(invocation.Turn.TenantId, StringComparer.Ordinal))
             throw new AgentException(AgentErrorCode.PermissionDenied, "Pi is not enabled for this tenant.");
 
+        invocation = WorkspaceFiles.SelectTools(invocation, options.AllowedNativeTools);
         string root = Path.Combine(Path.GetTempPath(), "openagent-pi-" + Guid.NewGuid().ToString("N"));
         string workspace = Path.Combine(root, "workspace");
         string agentDirectory = Path.Combine(root, "agent");

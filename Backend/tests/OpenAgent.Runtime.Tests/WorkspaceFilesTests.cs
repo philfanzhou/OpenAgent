@@ -12,6 +12,26 @@ public sealed class WorkspaceFilesTests : IDisposable
     private readonly string _home = Path.Combine(Path.GetTempPath(), "workspace-files-" + Guid.NewGuid().ToString("N"));
     private string _root => Path.Combine(_home, "workspace");
 
+    [Theory]
+    [InlineData(false, true, "write")]
+    [InlineData(true, false, "write")]
+    [InlineData(true, true, "write[work/*]")]
+    [InlineData(true, true, "bash")]
+    public void SelectTools_KeepsPlatformWriteWithoutAnUnrestrictedWriteAndDeliveryPath(
+        bool exchange, bool publish, string nativeTool)
+    {
+        static RuntimeTool Tool(string name) => new(name, "", "{}", (_, _) => throw new NotSupportedException());
+        List<RuntimeTool> tools = [Tool("write_file"), Tool("read_file")];
+        if (publish) tools.Add(Tool("publish_files"));
+        RuntimeInvocation invocation = new(new AgentRuntimeProfile { AgentId = "agent", Config = new(), Model = new() },
+            new TurnContext { TenantId = "tenant", UserId = "user", TraceId = "trace" }, "", [], tools)
+        {
+            PrepareFilesAsync = exchange ? (_, _) => throw new NotSupportedException() : null
+        };
+
+        Assert.Same(invocation, WorkspaceFiles.SelectTools(invocation, [nativeTool]));
+    }
+
     [Fact]
     public async Task PrepareAsync_AttachmentsAreAvailableWhenPlatformBindsTheFileLease()
     {

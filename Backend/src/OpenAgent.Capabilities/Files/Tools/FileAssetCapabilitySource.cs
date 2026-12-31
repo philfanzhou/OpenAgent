@@ -523,7 +523,7 @@ internal sealed class FileAssetCapabilitySource(
 
             foreach (string path in paths.Distinct(StringComparer.Ordinal))
             {
-                assets.Add(await exchange!.ExportAsync(path, fileName: null, cancellationToken).ConfigureAwait(false));
+                assets.Add(await exchange!.ExportAsync(path, cancellationToken).ConfigureAwait(false));
             }
             assets = assets.DistinctBy(asset => asset.FileId).ToList();
             await files.EnsureReferencesAsync(

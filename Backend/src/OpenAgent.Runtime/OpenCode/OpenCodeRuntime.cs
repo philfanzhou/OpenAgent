@@ -63,6 +63,7 @@ internal sealed class OpenCodeRuntime(IOptions<OpenCodeOptions> options, OpenCod
         {
             throw new AgentException(AgentErrorCode.InvalidRequest, "The selected runtime provider is not enabled.");
         }
+        invocation = WorkspaceFiles.SelectTools(invocation, options.Value.AllowedNativeTools);
         OpenCodeTurnGate.Slot slot = await _gate.EnterAsync(cancellationToken).ConfigureAwait(false);
         using CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(Math.Min(options.Value.TurnTimeoutSeconds,

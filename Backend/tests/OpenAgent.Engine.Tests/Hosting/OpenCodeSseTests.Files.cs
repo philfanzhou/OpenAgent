@@ -32,6 +32,9 @@ public sealed partial class OpenCodeSseTests
             {
                 case 0:
                     raw = call.Raw;
+                    Assert.Null(call.TryTool("export_file"));
+                    Assert.Null(call.TryTool("import_file"));
+                    Assert.NotNull(call.TryTool("write_file"));
                     await call.CallAsync(call.Tool("list_files"), new { });
                     break;
                 case 1:
@@ -68,31 +71,48 @@ public sealed partial class OpenCodeSseTests
         Assert.Equal("nosniff", Assert.Single(downloaded.Headers.GetValues("X-Content-Type-Options")));
     }
 
-    [ScenarioFact]
+    [ScenarioTheory]
+    [InlineData(false)]
+    [InlineData(true)]
     [Trait("TestCategory", "file"), Trait("Scenario", "FILE-02")]
-    public async Task Scenario_File_WrittenFileIsPublishedDownloadableAndInvisibleToOtherUsers()
+    public async Task Scenario_File_WrittenFileIsPublishedDownloadableAndInvisibleToOtherUsers(bool nativeWrite)
     {
-        const string content = "Summary written through the platform file tool.";
-        string fileId = string.Empty;
+        const string content = "Summary for download.";
+        string? writtenId = null;
         string publishResult = string.Empty;
         async Task Respond(ModelCall call)
         {
             if (call.ToolResults.Length == 0)
             {
-                await call.CallAsync(call.Tool("write_file"), new { fileName = "summary.txt", content });
+                if (nativeWrite)
+                {
+                    Assert.Null(call.TryTool("write_file"));
+                    await call.CallAsync(call.Tool("write"), new { path = "outputs/summary.txt", content });
+                }
+                else
+                {
+                    await call.CallAsync(call.Tool("write_file"), new { fileName = "summary.txt", content });
+                }
                 return;
             }
             if (call.ToolResults.Length == 1)
             {
-                fileId = JsonObject(ScenarioScripts.ToolText(call.LastToolResult)).GetProperty("fileId").GetString()!;
-                await call.CallAsync(call.Tool("publish_files"), new { fileIds = new[] { fileId } });
+                if (nativeWrite)
+                {
+                    await call.CallAsync(call.Tool("publish_files"), new { paths = new[] { "outputs/summary.txt" } });
+                }
+                else
+                {
+                    writtenId = JsonObject(ScenarioScripts.ToolText(call.LastToolResult)).GetProperty("fileId").GetString()!;
+                    await call.CallAsync(call.Tool("publish_files"), new { fileIds = new[] { writtenId } });
+                }
                 return;
             }
             publishResult = ScenarioScripts.ToolText(call.LastToolResult);
             await call.TextAsync("file-published");
         }
         await using ScenarioModel model = await ScenarioModel.StartAsync(Respond);
-        await using ScenarioHost host = await StartFileHostAsync(model);
+        await using ScenarioHost host = await StartScenarioHostAsync(model, options: new(EnableFiles: true, EnableWrite: nativeWrite));
         ScenarioIdentity member = Grant(host, "member");
         ScenarioIdentity eve = Grant(host, "eve");
         ScenarioIdentity mallory = Grant(host, "mallory", ScenarioIdentity.FullScopes, ScenarioWorld.TenantB);
@@ -100,8 +120,9 @@ public sealed partial class OpenCodeSseTests
         SseResult result = await host.StreamAsync(member, "file-written", "FILE-02");
 
         AssertCompleted(result, host);
-        Assert.Equal(fileId, Assert.Single(JsonObject(publishResult).GetProperty("files").EnumerateArray())
-            .GetProperty("fileId").GetString());
+        string fileId = Assert.Single(JsonObject(publishResult).GetProperty("files").EnumerateArray())
+            .GetProperty("fileId").GetString()!;
+        if (!nativeWrite) Assert.Equal(writtenId, fileId);
         ConversationMessage assistant = host.FindRecord(ScenarioWorld.TenantA, "file-written")!.Messages.Last(message => message.Role == "assistant");
         string[] published = [fileId];
         Assert.Equal(published, assistant.FileIds);
@@ -131,6 +152,8 @@ public sealed partial class OpenCodeSseTests
             switch (call.ToolResults.Length)
             {
                 case 0:
+                    Assert.Null(call.TryTool("export_file"));
+                    Assert.NotNull(call.TryTool("import_file"));
                     await call.CallAsync(call.Tool("shell"), new
                     {
                         command = "mkdir -p outputs work && printf 'exported result\\n' > outputs/result.txt && printf 'scratch\\n' > work/scratch.txt"
@@ -141,7 +164,7 @@ public sealed partial class OpenCodeSseTests
                     break;
                 case 2:
                     // outputs/ 之外的工作文件不能导出：中间产物不会进入会话存储。
-                    await call.CallAsync(call.Tool("export_file"), new { path = "work/scratch.txt" });
+                    await call.CallAsync(call.Tool("publish_files"), new { paths = new[] { "work/scratch.txt" } });
                     break;
                 default:
                     seen.AddRange(call.ToolResults.Select(ScenarioScripts.ToolText));

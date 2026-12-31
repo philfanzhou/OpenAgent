@@ -176,7 +176,7 @@ internal sealed class FileExchangeContext(
 
                 try
                 {
-                    await ExportAsync(path, fileName: null, budget.Token).ConfigureAwait(false);
+                    await ExportAsync(path, budget.Token).ConfigureAwait(false);
                 }
                 catch (Exception error) when (IsUnavailableOutput(error))
                 {
@@ -210,7 +210,7 @@ internal sealed class FileExchangeContext(
             operation, execution.Turn?.TraceId, fileId,
             error is AgentException agent ? agent.ErrorCode.ToString() : error.GetType().Name);
 
-    internal async Task<FileAsset> ExportAsync(string path, string? fileName, CancellationToken ct)
+    internal async Task<FileAsset> ExportAsync(string path, CancellationToken ct)
     {
         IRuntimeWorkspaceFiles workspace = _workspace
             ?? throw new AgentException(AgentErrorCode.InvalidRequest, "The runtime workspace is not attached.");
@@ -224,8 +224,7 @@ internal sealed class FileExchangeContext(
             {
                 await using RuntimeOutputFile snapshot = await workspace.SnapshotAsync(path, assets.Value.MaxFileSizeBytes, linked.Token).ConfigureAwait(false);
                 EnsureActive(linked.Token);
-                bool hasSuggestedName = !string.IsNullOrWhiteSpace(fileName);
-                string name = hasSuggestedName ? fileName! : snapshot.FileName;
+                string name = snapshot.FileName;
                 FileAssetService.ValidateFileNameLength(name);
                 if (name != Path.GetFileName(name) || name.Contains('\\') || name.Any(char.IsControl)
                     || name.Contains(':') || name is "." or "..")
@@ -233,7 +232,7 @@ internal sealed class FileExchangeContext(
                     throw new AgentException(AgentErrorCode.InvalidRequest, "The export file name is not allowed.");
                 }
                 if (_savedOutputs.TryGetValue(snapshot.RelativePath, out FileAsset? saved)
-                    && (!hasSuggestedName || saved.FileName == name) && saved.Length == snapshot.Length
+                    && saved.Length == snapshot.Length
                     && saved.Sha256.Equals(snapshot.Sha256, StringComparison.OrdinalIgnoreCase))
                 {
                     return saved;
