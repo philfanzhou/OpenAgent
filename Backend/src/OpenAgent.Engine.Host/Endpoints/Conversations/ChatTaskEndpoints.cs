@@ -28,7 +28,8 @@ internal static class ChatTaskEndpoints
             var key = new ChatTaskKey(AgentEndpointRequestMapper.RequireTenant(context), user.UserId,
                 item.ConversationId, item.TurnId);
             var run = runs.FindExact(key);
-            return item with { CanStop = run?.CanCancel == true, StopRequested = run?.StopRequested == true };
+            return run == null ? item
+                : item with { CanStop = run.CanCancel, StopRequested = run.StopRequested };
         }).ToArray();
         return TypedResults.Ok(page with { Items = items });
     }
@@ -40,17 +41,23 @@ internal static class ChatTaskEndpoints
         var user = context.GetAgentRequest().User;
         var key = new ChatTaskKey(AgentEndpointRequestMapper.RequireTenant(context), user.UserId,
             conversationId, turnId);
-        return await StopExactAsync(key, store, runs, ct).ConfigureAwait(false);
+        return await StopExactAsync(key, store, runs, ct, context.RequestServices.GetService<IChatTaskSignals>()).ConfigureAwait(false);
     }
 
     internal static async Task<IResult> StopExactAsync(ChatTaskKey key, IChatTaskStore store,
-        ConversationRunRegistry runs, CancellationToken ct)
+        ConversationRunRegistry runs, CancellationToken ct, IChatTaskSignals? signals = null)
     {
         // The stream may already have delivered the turn id while the history insert is pending.
         if (runs.StopExact(key)) return TypedResults.Ok(new { status = "requested" });
         string status = await store.GetStopStatusAsync(key, ct).ConfigureAwait(false);
         if (status == "not_found") return TypedResults.NotFound();
         if (status == "finished") return TypedResults.Ok(new { status });
-        return TypedResults.Conflict(new { status = "not_running" });
+        var result = signals == null ? ChatTaskSignal.Missing : await signals.RequestStopAsync(key, ct).ConfigureAwait(false);
+        return result switch
+        {
+            ChatTaskSignal.Stopping => TypedResults.Ok(new { status = "requested" }),
+            ChatTaskSignal.Unavailable => TypedResults.Json(new { status = "unavailable" }, statusCode: StatusCodes.Status503ServiceUnavailable),
+            _ => TypedResults.Conflict(new { status = "not_running" })
+        };
     }
 }

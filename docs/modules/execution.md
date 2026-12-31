@@ -99,3 +99,13 @@ RuntimeAgentExecutor.ExecuteStreamingAsync
 - HTTP 错误：Backend/src/OpenAgent.Engine/Hosting/Errors/AgentExceptionHandling.cs。
 - 工具隔离与预算：Backend/src/OpenAgent.Application/Tooling/Invocation/（IsolatedToolFunction、ToolResultBudgets、AgentExecutionOptions）。
 - 契约：Backend/src/OpenAgent.Contracts/Security/Exceptions.cs、Requests/AgentErrorCode.cs、Capabilities/ToolResult.cs。
+
+### 跨 Engine 任务状态
+
+启用 Redis 会话缓存后，同一部署的 Engine 需共用 PostgreSQL 和 Redis。任务列表按身份、会话和游标筛选后，每批最多读取 128 个任务信号。本机任务也会读取远端提交的停止标记，避免下一次心跳前重复显示停止按钮。Redis 不可用时，本机运行状态仍以执行节点为准。待审批数按账号统计，独立于当前页。执行节点每三秒刷新信号，三十秒过期。信号过期后，未结束的远端任务暂时显示为中断。
+
+远端停止仅接受有心跳的轮次。Redis 原子记录停止请求并保留原心跳到期时间。停止标记按租户、账号、会话和轮次隔离，独立保留 26 小时（执行恢复窗口）。执行节点在窗口内恢复心跳时检查停止标记并发起取消。Redis 数据丢失或标记过期后无法保证送达。本机取消也会同步停止信号，清理期间持续续期。`requested` 仅表示收到请求，最终状态以数据库为准。Redis 读取失败时保留数据库状态，无法确认存活的远端任务不可停止，也不计入待审批数。远端停止写入无法确认时返回 HTTP 503，可重试。
+
+未启用 Redis 时保持单节点行为。信号过期不触发接管或重放，此机制不转发 SSE 和审批。
+
+双节点复测时，给两个 Engine 分别设置独立的 `OpenCode__WorkspaceRoot` 和 `OpenCode__SessionStateRoot`。共用原生会话目录会使同一会话的新请求等待旧进程释放文件锁。让 A 同时流式执行两个不同会话，只断开 A 的 Redis 连接，在心跳过期前从 B 分别请求停止。超过 30 秒后确认 B 显示中断，并在 B 手动发起其中一个会话的新轮次。等新轮次完成后恢复 A 的连接，检查两个旧任务都已取消，未继续的会话保存了部分回复，另一个会话的版本、状态与消息和恢复前一致。

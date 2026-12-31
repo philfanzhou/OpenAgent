@@ -857,6 +857,17 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
             {
                 return;
             }
+            // A remote cancellation can arrive after a partition outlasted the lock.
+            // Reacquire only to settle the cancelled turn, never to resume execution.
+            bool recovering = error is OperationCanceledException && _conversation.Type == ConversationType.User
+                && _lockHandle is { IsHeld: false };
+            if (recovering)
+            {
+                await ReleaseLockAsync().ConfigureAwait(false);
+                _lockHandle = await _conversationLock.TryAcquireAsync(
+                    _conversation.TenantId!, _conversation.ConversationId!, DefaultLockTtl, CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
             EnsureCanPersist();
 
             // A failed commit must not persist both staged completion and a new partial response.
@@ -887,6 +898,7 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
                 _currentVersion,
                 _pending,
                 status,
+                allowConflictRetry: !recovering,
                 CancellationToken.None).ConfigureAwait(false);
             _stored = true;
             await PersistTitleAsync().ConfigureAwait(false);
@@ -903,7 +915,8 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
     {
         try
         {
-            if (_loaded && !_stored)
+            // A failed finalization has already released its lock. Do not retry during disposal.
+            if (_loaded && !_stored && (!_conversation.IsValid || _lockHandle != null))
             {
                 EnsureCanPersist();
                 ConversationStatus status = _pendingStatus;

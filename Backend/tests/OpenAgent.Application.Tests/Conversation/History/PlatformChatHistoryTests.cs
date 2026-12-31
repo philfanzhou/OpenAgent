@@ -636,7 +636,49 @@ public sealed class PlatformChatHistoryTests
         Assert.Equal(history.ContextWindow, record.Messages.Last().Metadata?.ContextWindow);
     }
 
-    private static PlatformChatHistory CreateTitleHistory(IConversationStore store, ILogger<PlatformChatHistory>? logger = null) => new(
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task CancelAfterLeaseExpiry_RequiresNewLeaseAndUnchangedVersion(bool newerVersion, bool busy)
+    {
+        InMemoryConversationStore store = new(new TitleUserContext());
+        var locks = new InMemoryConversationLock();
+        IConversationLockHandle? current = null;
+        var provider = new Mock<IConversationLock>();
+        provider.Setup(p => p.TryAcquireAsync("tenant-a", "conversation-title", It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()))
+            .Returns(async () => current = await locks.TryAcquireAsync("tenant-a", "conversation-title", TimeSpan.FromSeconds(30)));
+
+        await using var history = CreateTitleHistory(store, conversationLock: provider.Object);
+        await history.LoadAsync(default);
+        Assert.NotNull(current);
+        await current.DisposeAsync();
+        await using var other = busy
+            ? await locks.TryAcquireAsync("tenant-a", "conversation-title", TimeSpan.FromSeconds(30))
+            : null;
+        if (newerVersion)
+            Assert.True(await store.UpdateStatusAsync("tenant-a", "conversation-title", ConversationStatus.Completed, 1));
+        if (busy || newerVersion)
+        {
+            await Assert.ThrowsAsync<OpenAgent.Contracts.Security.AgentException>(
+                () => history.PersistFailureAsync(new OperationCanceledException()));
+        }
+        else
+        {
+            await history.PersistFailureAsync(new OperationCanceledException());
+        }
+
+        Assert.False(current?.IsHeld ?? false);
+        Assert.Equal(busy, other?.IsHeld ?? false);
+        var record = Assert.IsType<ConversationRecord>(await store.GetRecordAsync("tenant-a", "conversation-title"));
+        var expected = busy ? ConversationStatus.Running
+            : newerVersion ? ConversationStatus.Completed : ConversationStatus.Cancelled;
+        Assert.Equal(expected, record.Status);
+        Assert.Equal(busy || newerVersion ? 0 : 2, record.MessageCount);
+    }
+
+    private static PlatformChatHistory CreateTitleHistory(IConversationStore store, ILogger<PlatformChatHistory>? logger = null,
+        IConversationLock? conversationLock = null) => new(
         new PlatformChatHistoryContext(
             new ConversationContext("conversation-title", "tenant-a", "user-a", "agent-a", "trace-title", ConversationType.User),
             "model-a",
@@ -644,7 +686,7 @@ public sealed class PlatformChatHistoryTests
             [],
             SupportsMultimodal: false),
         new FileAssetExecutionContext(),
-        new InMemoryConversationLock(),
+        conversationLock ?? new InMemoryConversationLock(),
         new ConversationSessionStore(store, Options.Create(new ConversationStoreOptions())),
         logger ?? NullLogger<PlatformChatHistory>.Instance,
         null!,
