@@ -6,6 +6,7 @@ namespace OpenAgent.Framework;
 
 public sealed class OpenAgentDbContext(DbContextOptions<OpenAgentDbContext> options) : DbContext(options)
 {
+    internal DbSet<AccountMemoryEntity> AccountMemory => Set<AccountMemoryEntity>();
     internal DbSet<ConversationEntity> Conversations => Set<ConversationEntity>();
     internal DbSet<ConversationMessageEntity> ConversationMessages => Set<ConversationMessageEntity>();
     internal DbSet<FileAssetEntity> FileAssets => Set<FileAssetEntity>();
@@ -36,6 +37,7 @@ public sealed class OpenAgentDbContext(DbContextOptions<OpenAgentDbContext> opti
         RoleAccessConfiguration.Configure(modelBuilder);
         modelBuilder.ApplyConfiguration(new RuntimeConfigurationEntityConfiguration());
         modelBuilder.ApplyConfiguration(new McpConfigurationEntityConfiguration());
+        modelBuilder.ApplyConfiguration(new AccountMemoryEntityConfiguration());
         modelBuilder.ApplyConfiguration(new ChatTaskEntityConfiguration());
         modelBuilder.ApplyConfiguration(new ToolApprovalEntityConfiguration());
         modelBuilder.ApplyConfiguration(new ConversationEntityConfiguration());

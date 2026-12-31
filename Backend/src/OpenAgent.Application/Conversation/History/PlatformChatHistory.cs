@@ -81,6 +81,7 @@ internal sealed class PlatformChatHistory : IAsyncDisposable
     private int _currentVersion;
     private string _contextGeneration = string.Empty;
     private bool _checkpointValid;
+    internal void InvalidateCheckpoint() => _checkpointValid = false;
     internal string? Checkpoint => _checkpointValid ? $"{_currentVersion}:{_contextGeneration}" : null;
     private int _nextSequence = 1;
     private bool _loaded;

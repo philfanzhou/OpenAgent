@@ -59,6 +59,23 @@ public sealed class AcpExecutionTests
         Assert.DoesNotContain(final.Messages, message => message.TokenUsage is not null);
     }
 
+    [Fact]
+    public async Task AccountMemory_ClearInvalidatesCommittedNativeSession()
+    {
+        var memory = new Mock<IAccountMemory>();
+        memory.SetupSequence(m => m.ReadAsync(User.TenantId!, User.UserId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync("brief").ReturnsAsync((string?)null);
+        RecordingDriver driver = new(commit: true);
+        await using var runtime = AgentExecutorUsageTests.CreateRuntime(driver, configure: services => services.AddSingleton(memory.Object));
+        await runtime.Executor.ExecuteAsync(Request, User, default);
+        await runtime.Executor.ExecuteAsync(Request, User, default);
+
+        Assert.Contains("brief", driver.Requests[0].Messages[^1].Content);
+        Assert.DoesNotContain(driver.Requests[1].Messages, message => message.Content.Contains("brief"));
+        Assert.NotNull(driver.Requests[1].HistoryCheckpoint);
+        Assert.NotEqual(driver.Committed[0], driver.Requests[1].HistoryCheckpoint);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -237,6 +254,19 @@ public sealed class AcpExecutionTests
         ConversationRecord record = (await runtime.Store.GetRecordAsync("tenant-1", Request.ConversationId!))!;
         Assert.Equal(ConversationStatus.Completed, record.Status);
         Assert.Single(record.Messages, message => message.Role == "assistant" && message.Content == "ACP 回答");
+    }
+
+    [Fact]
+    public async Task AccountMemory_ReadFailureDoesNotResumeOrCommitAnUnverifiedSession()
+    {
+        var memory = new Mock<IAccountMemory>();
+        memory.Setup(m => m.ReadAsync(User.TenantId!, User.UserId, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new TimeoutException());
+        RecordingDriver driver = new(commit: true);
+        await using var runtime = AgentExecutorUsageTests.CreateRuntime(driver, configure: services => services.AddSingleton(memory.Object));
+        await runtime.Executor.ExecuteAsync(Request, User, default);
+        Assert.Null(Assert.Single(driver.Requests).HistoryCheckpoint);
+        Assert.Null(Assert.Single(driver.Committed));
     }
 
     private sealed class RecordingDriver(Exception? failure = null, bool commit = false) : IAgentRuntimeDriver
