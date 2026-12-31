@@ -33,7 +33,8 @@ internal sealed record ScenarioOptions(
     bool EnableFiles = false,
     bool EnableBash = false,
     int TurnTimeoutSeconds = 120,
-    bool NoKeepAlive = false);
+    bool NoKeepAlive = false,
+    bool UseSameSessionAndWorkspaceRoot = false);
 
 /// <summary>
 /// 场景宿主：按 Program.cs 的装配与中间件顺序启动真实 Kestrel —— 真实认证（Bearer API Key）、
@@ -126,7 +127,7 @@ internal sealed class ScenarioHost(
         {
             ["Authentication:Mode"] = "Basic",
             ["OpenCode:Executable"] = ScenarioFactAttribute.Executable("OPENAGENT_TEST_OPENCODE"),
-            ["OpenCode:WorkspaceRoot"] = Path.Combine(root, "workspaces"),
+            ["OpenCode:WorkspaceRoot"] = Path.Combine(root, options.UseSameSessionAndWorkspaceRoot ? "sessions" : "workspaces"),
             ["OpenCode:SessionStateRoot"] = Path.Combine(root, "sessions"),
             ["OpenCode:TurnTimeoutSeconds"] = options.TurnTimeoutSeconds.ToString(),
             ["OpenCode:RequestTimeoutSeconds"] = "30",
@@ -192,6 +193,7 @@ internal sealed class ScenarioHost(
         builder.Services.AddSingleton<IFileShareRepository>(new RecordingFileShareRepository());
         builder.Services.RemoveAll<IConversationStore>();
         // 当前用户上下文沿用生产注册（Scoped HttpCurrentUserContext）；会话存储换成进程内实现。
+        builder.Services.AddSingleton<IAccountMemory>(world);
         builder.Services.AddSingleton<IConversationStore>(world.Store);
         builder.Services.AddSingleton<ShutdownService>();
         builder.Services.AddEngineStreaming();

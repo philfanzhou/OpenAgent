@@ -1,5 +1,6 @@
 using OpenAgent.Contracts.Responses;
 using OpenAgent.Contracts.Configuration;
+using OpenAgent.Contracts.Conversation;
 using OpenAgent.Contracts.Runtime;
 using OpenAgent.Contracts.Security;
 using OpenAgent.Engine.Host.Endpoints.Agents;
@@ -80,6 +81,31 @@ internal static class EndpointExtensions
                 return Results.Ok(employee);
             return Results.Ok(new { user.TenantId, user.UserId, user.Roles });
         }).WithName("CurrentPlatformRoles").WithTags(AgentTag);
+
+        static async Task<IResult> AccountMemoryAsync(HttpContext context, [FromServices] IAccountMemory memory, CancellationToken ct)
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            var user = context.GetAgentRequest().User;
+            if (!user.IsAuthenticated || string.IsNullOrWhiteSpace(user.UserId)) return TypedResults.Unauthorized();
+            string tenant = Endpoints.AgentEndpointRequestMapper.RequireTenant(context);
+            if (HttpMethods.IsGet(context.Request.Method))
+                return TypedResults.Ok(new { note = await memory.ReadAsync(tenant, user.UserId, ct) });
+            string? note = null;
+            if (HttpMethods.IsPut(context.Request.Method))
+            {
+                if (!context.Request.HasJsonContentType() || context.Request.ContentLength is not (> 0 and <= 16384))
+                    return TypedResults.BadRequest();
+                try { note = await System.Text.Json.JsonSerializer.DeserializeAsync<string>(context.Request.Body, cancellationToken: ct); }
+                catch (System.Text.Json.JsonException) { return TypedResults.BadRequest(); }
+                if (string.IsNullOrWhiteSpace(note) || note.Length > 2000 || note.Contains('\0')) return TypedResults.BadRequest();
+            }
+            await memory.WriteAsync(tenant, user.UserId, note, ct);
+            return TypedResults.NoContent();
+        }
+
+        group.MapGet("/me/memory", AccountMemoryAsync).WithName("GetAccountMemory").WithTags(AgentTag);
+        group.MapPut("/me/memory", AccountMemoryAsync).WithName("PutAccountMemory").WithTags(AgentTag);
+        group.MapDelete("/me/memory", AccountMemoryAsync).WithName("DeleteAccountMemory").WithTags(AgentTag);
 
         group.MapGet("/me", async (
             HttpContext context,

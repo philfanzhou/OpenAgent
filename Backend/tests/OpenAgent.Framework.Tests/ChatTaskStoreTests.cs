@@ -24,6 +24,31 @@ public sealed class ChatTaskStoreTests
     }
 
     [TaskDatabaseFact]
+    public async Task AccountMemory_ConcurrentFirstWritesAreAtomicAndSharedOnlyWithinOwner()
+    {
+        var first = new EfAccountMemory(new Contexts());
+        var second = new EfAccountMemory(new Contexts());
+        string tenant = Guid.NewGuid().ToString("N");
+        const string user = "user:one";
+        try
+        {
+            await Task.WhenAll(first.WriteAsync(tenant, user, "one", default),
+                second.WriteAsync(tenant, user, "two", default));
+            Assert.Contains(await second.ReadAsync(tenant, user, default), new[] { "one", "two" });
+            await first.WriteAsync(tenant, user, "it's updated", default);
+            Assert.Equal("it's updated", await second.ReadAsync(tenant, user, default));
+            Assert.Null(await second.ReadAsync(tenant, "other", default));
+            Assert.Null(await second.ReadAsync(tenant + ":user", "one", default));
+            await second.WriteAsync(tenant, user, null, default);
+            Assert.Null(await first.ReadAsync(tenant, user, default));
+        }
+        finally
+        {
+            await first.WriteAsync(tenant, user, null, default);
+        }
+    }
+
+    [TaskDatabaseFact]
     public async Task TaskHistory_IsolatesOwner_PreservesFinalStatus_AndInterruptsOnRestart()
     {
         var contexts = new Contexts();
