@@ -117,10 +117,9 @@ public sealed class ChannelScopeTests
         Assert.Equal(body.GetProperty("key").GetProperty("userId").GetString(),
             detail.GetProperty("key").GetProperty("userId").GetString());
 
-        // Platform-wide: the endpoint no longer filters by tenant. A conflicting tenant claim on the
-        // request itself is still rejected by TenantIdentityResolver before any endpoint runs.
-        Assert.Equal(HttpStatusCode.Forbidden, (await admin.GetAsync("/api/v1/admin/api-keys?tenantId=other")).StatusCode);
-        string listing = await admin.GetStringAsync("/api/v1/admin/api-keys");
+        // Platform-wide: the endpoint no longer filters by tenant, so a tenantId query is ignored here
+        // (the live Router rejects conflicting tenant claims before the request reaches the Engine).
+        string listing = await admin.GetStringAsync("/api/v1/admin/api-keys?tenantId=other");
         Assert.Equal(body.GetProperty("plainKey").GetString(), JsonDocument.Parse(listing).RootElement.GetProperty("plainKey").GetString());
 
         using var worker = app.GetTestClient();
